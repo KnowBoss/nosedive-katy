@@ -29,10 +29,12 @@ function asReached(name: string, quid: string, repo: Bridge): ReachedRepo {
 	};
 }
 
-function isHeroRepo(repo: Bridge): boolean {
+/** Why a seeded repo is not reached, or undefined when its primary root is a hero or a base. */
+function whyUnreached(repo: Bridge): string | undefined {
 	const primary = repo.roots.find((root) => root.id === repo.root) ?? repo.roots[0];
-	const root = primary && findKbDoc(primary.dir, primary.id);
-	return typeof root?.fm.kind === "string" && /^(?:.*:)?hero$/.test(root.fm.kind);
+	const kind = (primary && findKbDoc(primary.dir, primary.id))?.fm.kind;
+	if (typeof kind === "string" && /^(?:.*:)?(?:hero|base)$/.test(kind)) return undefined;
+	return typeof kind === "string" && /^(?:.*:)?cape$/.test(kind) ? "its primary root is a cape, and katy never reaches a cape" : "not seeded";
 }
 
 function oneLine(error: unknown): string {
@@ -66,8 +68,9 @@ export async function findReachedRepos(ctx: Ctx): Promise<ReachedRepos> {
 			await dock({ usage: "u9dfd0b735ec95af1948f2b3311749c52", args: { ref: quid }, ctx: quiet });
 			const directory = dockPath(hero, doc);
 			const repo = readRepoConfig(directory);
-			if (!repo || !isHeroRepo(repo)) unreached.push({ name, quid, reason: "not seeded" });
-			else reached.push(asReached(name, quid, repo));
+			const why = repo ? whyUnreached(repo) : "not seeded";
+			if (why) unreached.push({ name, quid, reason: why });
+			else reached.push(asReached(name, quid, repo!));
 		} catch (error) {
 			unreached.push({ name, quid, reason: oneLine(error) });
 		}

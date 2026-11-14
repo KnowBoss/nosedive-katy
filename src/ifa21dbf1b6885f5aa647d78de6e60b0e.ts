@@ -1,7 +1,20 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { Args, Ctx } from "nosedive-core";
+import {
+	dockPath,
+	heroOf,
+	i01a1335487e477549d84a6fc2c901bf6 as describeCapeSource,
+	i01a13354845c7253a55b60bba87285d8 as findKbDoc,
+	i01a13dee4b1d78f7a699c3777bf63587 as readRepoConfig,
+	i01a14fb092177d36a478d40a47166c97 as gateUsage,
+	i01a18e40518e7f15a2066909dca2be43 as listKinds,
+	reposOf,
+	wornCapes,
+	type Args,
+	type Cape,
+	type Ctx,
+} from "nosedive-core";
 import {
 	findIndexedDocs,
 	indexedRepos,
@@ -101,6 +114,139 @@ export async function katyRead(ctx: Ctx, input: { quid: string; repo?: string })
 
 const one = (text: string) => text.replace(/\s+/g, " ").trim();
 
+/** An action named here is never listed, whichever cape has it: the work loop, and what sets up or serves a hero. */
+const NEVER_ACTIONS = new Set(["jump", "land", "pack", "bail", "seed", "dock", "helm", "mint", "katy"]);
+/** A cape named here, by repo or root name, lists nothing: the work cape as a whole, and katy's and helm's own. */
+const NEVER_CAPES = /^(?:nosedive-)?(?:work|helm|katy)$/;
+/** Of core's own actions only these are listed; the rest of core is left out until its status is decided. */
+const CORE_ACTIONS = new Set(["crud"]);
+
+/** The one place that says whether an action may ever be listed. @see kb/01a1dc31-f5c5-7044-a93d-f734ef99d689.md */
+export function mayList(cape: { name: string; shortName?: string }, action: string, core: boolean, gate: boolean): boolean {
+	if (NEVER_ACTIONS.has(action) || NEVER_CAPES.test(cape.name) || (cape.shortName !== undefined && NEVER_CAPES.test(cape.shortName))) return false;
+	return gate || !core || CORE_ACTIONS.has(action);
+}
+
+export type ListedAction = {
+	name: string;
+	gist: string;
+	kind: "crud" | "gate" | "cape";
+	/** The cape whose repo holds the documenting doc, and the doc's quid. */
+	cape: string;
+	quid: string;
+	usages: { text: string; summary?: string }[];
+	/** For a gate, the kinds that link it. */
+	kinds?: string[];
+};
+export type ActionsReport = { repo: string; actions: ListedAction[]; notListed: { cape: string; reason: string }[] };
+
+/** A cape's docs are cited by cape name and quid, as no cape's repo is one katy reaches. */
+export const citeCape = (action: { cape: string; quid: string }) => `cape=${action.cape} quid=${action.quid}`;
+
+const QUIDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+/** The quids of the docs a links list names as `<sect>.gate`. */
+function gateIds(links: unknown, sect: string): string[] {
+	if (!Array.isArray(links)) return [];
+	return links.flatMap((link) =>
+		link && typeof link === "object"
+			? Object.entries(link as Record<string, { rel?: unknown } | null>)
+					.filter(([, value]) => value?.rel === `${sect}.gate`)
+					.flatMap(([target]) => target.match(QUIDS)?.at(-1) ?? [])
+			: [],
+	);
+}
+
+/**
+ * Lists the actions katy may run in a repo: crud, the pass gates its kinds link, and the documented actions of the capes it wears.
+ *
+ * Worn capes are read from their source: the hero's dock of the cape's repo, or the local cape's directory.
+ *
+ * @see kb/01a1dc31-f5c5-7044-a93d-f734ef99d689.md
+ */
+export async function katyActions(ctx: Ctx, input: { repo?: string; action?: string }): Promise<ActionsReport> {
+	const found = await findReachedRepos(ctx);
+	const wanted = input.repo?.trim().toLowerCase();
+	const target = wanted ? found.reached.find((repo) => repo.name.toLowerCase() === wanted || repo.quid.toLowerCase() === wanted) : found.reached[0];
+	if (!target) {
+		const why = found.unreached.find((repo) => repo.name.toLowerCase() === wanted || repo.quid.toLowerCase() === wanted);
+		throw new ToolInputError(`repo ${input.repo} ${why ? `is not reached (${why.reason})` : "is unknown"}; repos: ${found.reached.map((repo) => repo.name).join(", ")}`);
+	}
+	const core = ctx.capes[0];
+	if (!core) throw new Error("katy runs without core, which lists crud and the gates");
+	const hero = heroOf(ctx);
+	const bridge = readRepoConfig(target.directory)!;
+
+	const worn: Cape[] = [];
+	const notListed: ActionsReport["notListed"] = [];
+	for (const each of wornCapes(bridge)) {
+		const repoDoc = reposOf(hero).find((doc) => String(doc.fm.id) === each.id);
+		const dir = each.dir ?? (repoDoc ? dockPath(hero, repoDoc) : undefined);
+		const config = dir && existsSync(dir) ? readRepoConfig(dir) : undefined;
+		if (!dir || !config) {
+			notListed.push({ cape: each.name, reason: "not docked in the hero" });
+			continue;
+		}
+		const source = describeCapeSource(dir);
+		const shortName = config.root ? findKbDoc(config.kbDir, config.root)?.fm.name : undefined;
+		worn.push({ id: each.id, owner: config.id, name: each.name, shortName: typeof shortName === "string" ? shortName : undefined, repoDir: dir, commit: "source", version: "source", docs: source.docs, index: {}, kinds: source.kinds });
+	}
+
+	const actions: ListedAction[] = [];
+	const describe = (doc: Cape["docs"][string]) => doc.usages.map((usage) => ({ text: usage.text, ...(usage.description?.summary ? { summary: one(usage.description.summary) } : {}) }));
+	const coreCrud = Object.entries(core.docs).find(([, doc]) => doc.kind === "action" && doc.name === "crud");
+	if (coreCrud && coreCrud[1].usages.length) actions.push({ name: "crud", gist: one(coreCrud[1].gist), kind: "crud", cape: core.name, quid: coreCrud[0], usages: describe(coreCrud[1]) });
+
+	// Pass's gates a kind of the repo links, as `nosedive pass` groups them; the hooks that run around crud are not runnable.
+	const all = [core, ...worn];
+	const kinds = listKinds(bridge, all).flatMap((group) => group.kinds);
+	for (const cape of all) {
+		for (const [quid, doc] of Object.entries(cape.docs)) {
+			if (doc.kind !== "action" || !mayList(cape, doc.name, cape === core, true)) continue;
+			const gates = doc.usages.flatMap((usage) => {
+				const gate = gateUsage(usage.text);
+				return gate && !gate.when ? [{ usage, sect: gate.sect }] : [];
+			});
+			const linking = new Set<string>();
+			const kept = gates.filter(({ sect }) => {
+				const linked = kinds.filter((kind) => gateIds((kind.meta as { links?: unknown }).links, sect).includes(quid));
+				for (const kind of linked) linking.add(kind.spellings[0]!);
+				return linked.length > 0;
+			});
+			if (kept.length) actions.push({ name: doc.name, gist: one(doc.gist), kind: "gate", cape: cape.name, quid, usages: describe({ ...doc, usages: kept.map(({ usage }) => usage) }), kinds: [...linking].sort() });
+		}
+	}
+
+	const taken = new Set(Object.values(core.docs).flatMap((doc) => (doc.kind === "action" && doc.top ? [doc.name] : [])));
+	for (const cape of worn) {
+		for (const [quid, doc] of Object.entries(cape.docs)) {
+			if (doc.kind !== "action" || !doc.top || taken.has(doc.name) || !mayList(cape, doc.name, false, false)) continue;
+			if (doc.usages.length === 0 || doc.usages.some((usage) => gateUsage(usage.text))) continue;
+			actions.push({ name: doc.name, gist: one(doc.gist), kind: "cape", cape: cape.name, quid, usages: describe(doc) });
+		}
+	}
+
+	const asked = input.action?.trim();
+	if (asked && !actions.some((action) => action.name === asked)) throw new ToolInputError(`repo ${target.name} has no listed action ${asked}; actions: ${actions.map((action) => action.name).join(", ")}`);
+	return { repo: target.name, actions: asked ? actions.filter((action) => action.name === asked) : actions, notListed };
+}
+
+/**
+ * Whether a usage of an action, as katy_actions lists it, is runnable in a repo; the run tool refuses whatever this says no to.
+ *
+ * An unknown repo, an unlisted action and a usage the action does not document all answer false.
+ */
+export async function katyRunnable(ctx: Ctx, input: { repo?: string; action: string; usage: string }): Promise<boolean> {
+	let report: ActionsReport;
+	try {
+		report = await katyActions(ctx, { repo: input.repo, action: input.action });
+	} catch (error) {
+		if (error instanceof ToolInputError) return false;
+		throw error;
+	}
+	return report.actions.some((action) => action.usages.some((usage) => one(usage.text) === one(input.usage)));
+}
+
 export function statusText(report: StatusReport): string {
 	return [
 		`hero ${report.hero}`,
@@ -122,6 +268,19 @@ export function searchText(report: SearchReport): string {
 			`   gist: ${one(result.gist)}`,
 			`   excerpt: ${result.excerpt}`,
 		]),
+	].join("\n");
+}
+
+/** Without `detail`, a line per action and its usage lines; with it, each usage's summary and the gate's kinds too. */
+export function actionsText(report: ActionsReport, detail: boolean): string {
+	return [
+		`repo ${report.repo}: ${report.actions.length} runnable action${report.actions.length === 1 ? "" : "s"}; run only a usage listed here`,
+		...report.actions.flatMap((action) => [
+			`- ${action.name}: ${action.gist} (${citeCape(action)})`,
+			...(detail && action.kinds ? [`  gate of kinds: ${action.kinds.join(", ")}`] : []),
+			...action.usages.flatMap((usage) => [`  ${usage.text}`, ...(detail && usage.summary ? [`    ${usage.summary}`] : [])]),
+		]),
+		...report.notListed.map((skipped) => `not listed: cape ${skipped.cape} (${skipped.reason})`),
 	].join("\n");
 }
 
@@ -219,9 +378,26 @@ export const TOOLS: McpTool[] = [
 			return readText(await katyRead(ctx, { quid: text(input, "quid", true)!, repo: text(input, "repo", false) }));
 		},
 	},
+	{
+		name: "katy_actions",
+		description: "List the nosedive actions that may be run in a repo: crud, gates and worn-cape actions, each with its exact usages and the doc that documents it. Run nothing else.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				repo: { type: "string", description: "Repo name; the hero when omitted." },
+				action: { type: "string", description: "One action's name, to see only it with its usages in full." },
+			},
+			additionalProperties: false,
+		},
+		async run(ctx, input) {
+			noOtherKeys(input, ["repo", "action"]);
+			const action = text(input, "action", false);
+			return actionsText(await katyActions(ctx, { repo: text(input, "repo", false), action }), action !== undefined);
+		},
+	},
 ];
 
-type Reply = { jsonrpc: "2.0"; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
+type Reply ={ jsonrpc: "2.0"; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
 
 const success = (id: Reply["id"], value: unknown): Reply => ({ jsonrpc: "2.0", id, result: value });
 const failure = (id: Reply["id"], code: number, message: string): Reply => ({ jsonrpc: "2.0", id, error: { code, message } });

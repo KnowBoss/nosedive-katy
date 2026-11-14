@@ -158,3 +158,37 @@ test("katy repos docks and lists every reached seeded repo", async (t) => {
 		"  reason not seeded",
 	]);
 });
+
+test("a repo whose primary root is a base is reached, and one whose primary root is a cape is not", async (t) => {
+	const temp = mkdtempSync(join(tmpdir(), "katy-reach-"));
+	t.after(() => rmSync(temp, { recursive: true, force: true }));
+	const previousUser = process.env.NOSEDIVE_USER_DIR;
+	process.env.NOSEDIVE_USER_DIR = join(temp, "user");
+	t.after(() => {
+		if (previousUser === undefined) delete process.env.NOSEDIVE_USER_DIR;
+		else process.env.NOSEDIVE_USER_DIR = previousUser;
+	});
+	const reachHero = "01a1dc3e-87ff-7d19-b5d1-db80641aaecb";
+	const baseRoot = "01a1dc3e-8801-7b16-bc9f-7a19e75b830e";
+	const baseRepo = "01a1dc3e-8800-76bd-add5-7506c81f3534";
+	const capeRoot = "01a1dc3e-8803-7790-8d7e-fe793fd3adae";
+	const capeRepo = "01a1dc3e-8802-763c-9442-120d305f6995";
+	const seededOf = (root: string, kind: string, name: string) => bareOrigin(temp, name, {
+		".nosedive/config.yaml": `id: ${root}\nworkspace: ./workspace\nroots:\n  - kb/${root}.md\n`,
+		".nosedive/kinds/.keep": "",
+		".nosedive/repos/.keep": "",
+		[`kb/${root}.md`]: rootDoc(root, kind, name),
+	});
+	const base = seededOf(baseRoot, "base", "a-base");
+	const cape = seededOf(capeRoot, "cape", "a-cape");
+	const hero = gitRepo(join(temp, "hero"), {
+		".nosedive/config.yaml": `id: ${reachHero}\nworkspace: ./workspace\nroots:\n  - self/${reachHero}.md\n`,
+		".nosedive/kinds/.keep": "",
+		[`.nosedive/repos/${baseRepo}.md`]: repoDoc(baseRepo, "a-base", base.origin),
+		[`.nosedive/repos/${capeRepo}.md`]: repoDoc(capeRepo, "a-cape", cape.origin),
+		[`self/${reachHero}.md`]: rootDoc(reachHero, "hero", "reach-hero"),
+	});
+	const found = await findReachedRepos({ cwd: hero, out: () => undefined, err: () => undefined, stdin: async () => "", capes: [] });
+	assert.deepEqual(found.reached.map((repo) => repo.name), ["reach-hero", "a-base"]);
+	assert.deepEqual(found.unreached, [{ name: "a-cape", quid: capeRepo, reason: "its primary root is a cape, and katy never reaches a cape" }]);
+});
