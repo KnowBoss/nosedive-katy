@@ -15,6 +15,6 @@ links:
 
 # katy
 
-## Child
+## Actions
 
 - [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Prints which hero katy was run from
