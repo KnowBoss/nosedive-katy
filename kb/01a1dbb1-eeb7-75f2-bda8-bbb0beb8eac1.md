@@ -17,4 +17,5 @@ links:
 
 ## Actions
 
-- [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Prints which hero katy was run from
+- [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Shows where Katy runs and which seeded repos it reaches
+  - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
