@@ -1,0 +1,13 @@
+---
+kind: cape
+id: 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1
+name: katy
+gist: "What katy holds"
+scopes:
+  - 01a1336b-c0b8-7cde-b7c6-285196062297:
+      canonical: true
+      version: 7bf363e12b620ec5e386d079712c729333bd43f4
+      schema: 99334726611c
+---
+
+# katy
