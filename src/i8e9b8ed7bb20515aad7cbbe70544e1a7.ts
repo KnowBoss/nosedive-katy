@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -458,6 +458,12 @@ function rememberedRepos(db: DatabaseSync): RememberedRepo[] {
  * @see kb/01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md
  */
 export async function refreshIndex(ctx: Ctx): Promise<RefreshSummary> {
+	const summary = await refreshIndexFiles(ctx);
+	writeFileSync(refreshedAtPath(ctx), new Date().toISOString());
+	return summary;
+}
+
+async function refreshIndexFiles(ctx: Ctx): Promise<RefreshSummary> {
 	const path = indexPath(ctx);
 	if (!existsSync(path)) return builtRefreshSummary(await buildIndex(ctx));
 
@@ -649,6 +655,61 @@ async function ensureIndex(ctx: Ctx, refresh: boolean): Promise<string> {
 		if (!current) await refreshIndex(ctx);
 	}
 	return path;
+}
+
+export type IndexedRepo = { name: string; quid: string; directory: string; docs: number };
+
+const refreshedAtPath = (ctx: Ctx) => join(dirname(indexPath(ctx)), "refreshed-at");
+
+/** When the index was last refreshed, even by a refresh that changed nothing; undefined before the first. */
+export function indexRefreshedAt(ctx: Ctx): Date | undefined {
+	const path = refreshedAtPath(ctx);
+	return existsSync(path) ? new Date(readFileSync(path, "utf8")) : undefined;
+}
+
+/**
+ * Lists the repos the index holds with their directories and document counts.
+ *
+ * @param ctx The hero whose cache to use; a missing index is built first.
+ * @param options Set refresh false only when the caller has just refreshed this index.
+ * @returns Indexed repos in index order.
+ * @see kb/01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md
+ */
+export async function indexedRepos(ctx: Ctx, options: IndexReadOptions = {}): Promise<IndexedRepo[]> {
+	const path = await ensureIndex(ctx, options.refresh !== false);
+	const db = new DatabaseSync(path);
+	try {
+		const rows = db.prepare(`
+			SELECT r.repo_name, r.repo_quid, r.directory, (SELECT count(*) FROM docs d WHERE d.repo_quid = r.repo_quid) AS docs
+			FROM repos r ORDER BY r.ordinal
+		`).all() as unknown as { repo_name: string; repo_quid: string; directory: string; docs: number }[];
+		return rows.map((row) => ({ name: row.repo_name, quid: row.repo_quid, directory: row.directory, docs: Number(row.docs) }));
+	} finally {
+		db.close();
+	}
+}
+
+/**
+ * Finds every indexed document with a quid; a quid can be held by more than one repo.
+ *
+ * @param ctx The hero whose cache to use; a missing index is built first.
+ * @param quid The document's quid.
+ * @param options Set refresh false only when the caller has just refreshed this index.
+ * @returns The documents in repo and path order.
+ * @see kb/01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md
+ */
+export async function findIndexedDocs(ctx: Ctx, quid: string, options: IndexReadOptions = {}): Promise<LinkDocument[]> {
+	const path = await ensureIndex(ctx, options.refresh !== false);
+	const db = new DatabaseSync(path);
+	try {
+		const rows = db.prepare(`
+			SELECT repo_name, repo_quid, doc_quid, path, kind, name, gist, title FROM docs
+			WHERE doc_quid = ? ORDER BY repo_name, path
+		`).all(quid) as unknown as DocumentRow[];
+		return rows.map(asDocument);
+	} finally {
+		db.close();
+	}
 }
 
 /**
