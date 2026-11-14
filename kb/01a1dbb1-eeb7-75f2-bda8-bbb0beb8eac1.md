@@ -10,7 +10,7 @@ scopes:
       schema: 99334726611c
 links:
   - kb/01a1dbb2-d070-7f05-9985-9001aba444c2.md:
-      rel: child.feat
+      rel: actions.feat
 ---
 
 # katy
