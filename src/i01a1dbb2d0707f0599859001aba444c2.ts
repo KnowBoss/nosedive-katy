@@ -3,6 +3,7 @@ import { i8e9b8ed7bb20515aad7cbbe70544e1a7 } from "./i8e9b8ed7bb20515aad7cbbe705
 import { ib36e630a330a56bab495ab82cf92eca5 } from "./ib36e630a330a56bab495ab82cf92eca5.ts";
 import { id6650520aeb8502795ba88127efcdab1 } from "./id6650520aeb8502795ba88127efcdab1.ts";
 import { i38a68c1859795c86aef80b8539420c3c } from "./i38a68c1859795c86aef80b8539420c3c.ts";
+import { ifa21dbf1b6885f5aa647d78de6e60b0e } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
 
 export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promise<void> {
 	switch (call.usage) {
@@ -14,6 +15,8 @@ export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promi
 			return id6650520aeb8502795ba88127efcdab1(call.args, call.ctx);
 		case "u38a68c1859795c86aef80b8539420c3c": // katy
 			return i38a68c1859795c86aef80b8539420c3c(call.args, call.ctx);
+		case "ufa21dbf1b6885f5aa647d78de6e60b0e": // katy mcp
+			return ifa21dbf1b6885f5aa647d78de6e60b0e(call.args, call.ctx);
 		default:
 			throw new Error(`katy has no impl for ${call.usage}`);
 	}
