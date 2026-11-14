@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { i01a1336a958f71c7beec4db3195c7966 as launch, i01a135419cdf7f3ba72a31c4092c5bb5 as loadSourceCape, type Ctx } from "nosedive-core";
-import { buildIndex, indexPath, readLinkEdges, searchIndex } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
+import { buildIndex, indexPath, readLinkEdges, refreshIndex, searchIndex } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
 
 const CAPE = resolve(import.meta.dirname, "..");
 const CAPE_ID = "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1";
@@ -66,6 +68,31 @@ function repoDoc(id: string, name: string, origin: string): string {
 
 function context(cwd: string): Ctx {
 	return { cwd, out: () => undefined, err: () => undefined, stdin: async () => "", capes: [] };
+}
+
+function generatedId(index: number): string {
+	return `01a1dbd6-0000-7000-8000-${String(index).padStart(12, "0")}`;
+}
+
+function indexSnapshot(path: string): { docs: unknown[]; links: unknown[] } {
+	const db = new DatabaseSync(path, { readOnly: true });
+	try {
+		const docs = db.prepare(`
+			SELECT repo_name, repo_quid, doc_quid, path, kind, name, gist, title, body, front_links_json
+			FROM docs ORDER BY repo_name, path
+		`).all();
+		const links = db.prepare(`
+			SELECT sr.repo_quid AS source_repo, s.doc_quid AS source_quid,
+				tr.repo_quid AS target_repo, t.doc_quid AS target_quid, l.rel
+			FROM links l
+			JOIN docs s ON s.rowid = l.source_rowid JOIN repos sr ON sr.repo_quid = s.repo_quid
+			JOIN docs t ON t.rowid = l.target_rowid JOIN repos tr ON tr.repo_quid = t.repo_quid
+			ORDER BY source_repo, source_quid, rel, target_repo, target_quid
+		`).all();
+		return { docs, links };
+	} finally {
+		db.close();
+	}
 }
 
 test("katy builds and deterministically searches every reached repo with resolved links", async (t) => {
@@ -150,4 +177,122 @@ test("katy builds and deterministically searches every reached repo with resolve
 		"gist Repair kits are shelf ready above the workbench",
 	]);
 	assert.match(out[4] ?? "", /^excerpt .*repair/i);
+});
+
+test("refresh follows reached-repo changes cheaply without docking", async (t) => {
+	const temp = mkdtempSync(join(tmpdir(), "katy-refresh-"));
+	t.after(() => rmSync(temp, { recursive: true, force: true }));
+	const user = join(temp, "user");
+	const previousUser = process.env.NOSEDIVE_USER_DIR;
+	process.env.NOSEDIVE_USER_DIR = user;
+	t.after(() => {
+		if (previousUser === undefined) delete process.env.NOSEDIVE_USER_DIR;
+		else process.env.NOSEDIVE_USER_DIR = previousUser;
+	});
+
+	const source = generatedId(10);
+	const future = generatedId(900);
+	const addedDoc = generatedId(901);
+	const mixedDoc = generatedId(902);
+	const seededFiles: Record<string, string> = {
+		".nosedive/config.yaml": `id: ${SEEDED_ROOT}\nworkspace: ./workspace\nroots:\n  - kb/${SEEDED_ROOT}.md\n`,
+		[`.nosedive/kinds/.keep`]: "",
+		[`.nosedive/repos/.keep`]: "",
+		[`kb/${SEEDED_ROOT}.md`]: rootDoc(SEEDED_ROOT, "hero", "seeded-home"),
+	};
+	for (let index = 0; index < 320; index++) {
+		const id = generatedId(index);
+		seededFiles[`kb/${id}.md`] = doc(id, "memo", `generated-${index}`, `Generated record ${index}`, `Stable generated body number ${index}.`);
+	}
+	seededFiles[`kb/${generatedId(1)}.md`] = doc(generatedId(1), "memo", "rename-record", "Rename test record", "A unique amberrename marker.");
+	seededFiles[`kb/${generatedId(2)}.md`] = doc(generatedId(2), "memo", "remove-record", "Remove test record", "A unique scarletremove marker.");
+	seededFiles[`kb/${source}.md`] = doc(source, "memo", "link-source", "Links to future records", `The [future record](${future}.md) may arrive later.`);
+	const origin = bareOrigin(temp, seededFiles);
+	const hero = gitRepo(join(temp, "hero"), {
+		".nosedive/config.yaml": `id: ${HERO}\nworkspace: ./workspace\nroots:\n  - self/${HERO}.md\n`,
+		[`.nosedive/repos/${SEEDED_REPO}.md`]: repoDoc(SEEDED_REPO, "seeded", origin),
+		[`self/${HERO}.md`]: rootDoc(HERO, "hero", "test-hero"),
+	});
+	const ctx = context(hero);
+	await buildIndex(ctx);
+	const index = indexPath(ctx);
+	const dock = join(user, "docks", "test-hero", "seeded");
+
+	const beforeDb = new DatabaseSync(index, { readOnly: true });
+	const beforeRow = beforeDb.prepare("SELECT rowid, repo_quid, doc_quid, path, gist, body FROM docs WHERE doc_quid = ?").get(generatedId(3));
+	beforeDb.close();
+	const beforeMtime = statSync(index, { bigint: true }).mtimeNs;
+	const started = performance.now();
+	const unchanged = await refreshIndex(ctx);
+	const elapsed = performance.now() - started;
+	t.diagnostic(`no-change refresh of 323 docs: ${elapsed.toFixed(1)}ms`);
+	assert.deepEqual(unchanged, { added: 0, changed: 0, removed: 0, unchanged: 323 });
+	assert.ok(elapsed < 750, `expected a well-under-one-second refresh, got ${elapsed.toFixed(1)}ms`);
+	assert.equal(statSync(index, { bigint: true }).mtimeNs, beforeMtime, "an unchanged refresh does not write the database");
+	const afterDb = new DatabaseSync(index, { readOnly: true });
+	assert.deepEqual(afterDb.prepare("SELECT rowid, repo_quid, doc_quid, path, gist, body FROM docs WHERE doc_quid = ?").get(generatedId(3)), beforeRow);
+	afterDb.close();
+
+	const addedPath = join(dock, "kb", `${addedDoc}.md`);
+	writeFileSync(addedPath, doc(addedDoc, "memo", "arrival", "Fresh apricot signal", "A newly added apricot document."));
+	assert.equal((await searchIndex(ctx, "apricot"))[0]?.quid, addedDoc, "search refreshes an added document");
+
+	const editedPath = join(dock, "kb", `${generatedId(3)}.md`);
+	writeFileSync(editedPath, doc(generatedId(3), "memo", "generated-3", "Edited cobalt gist", "The body now carries a cobalt beacon."));
+	const edited = await searchIndex(ctx, "cobalt");
+	assert.equal(edited[0]?.quid, generatedId(3));
+	assert.equal(edited[0]?.gist, "Edited cobalt gist");
+
+	const renamedDirectory = join(dock, "kb", "renamed");
+	mkdirSync(renamedDirectory, { recursive: true });
+	const renamedPath = join(renamedDirectory, `${generatedId(1)}.md`);
+	renameSync(join(dock, "kb", `${generatedId(1)}.md`), renamedPath);
+	assert.equal((await searchIndex(ctx, "amberrename"))[0]?.path, `kb/renamed/${generatedId(1)}.md`);
+
+	rmSync(join(dock, "kb", `${generatedId(2)}.md`));
+	assert.deepEqual(await searchIndex(ctx, "scarletremove"), []);
+
+	const futurePath = join(dock, "kb", `${future}.md`);
+	writeFileSync(futurePath, doc(future, "memo", "future-record", "Future link target", "The target has arrived."));
+	assert.deepEqual((await readLinkEdges(ctx, source)).outgoing.map(({ quid, rel }) => ({ quid, rel })), [{ quid: future, rel: "" }], "an unchanged source gains an edge into an added doc");
+	rmSync(futurePath);
+	assert.deepEqual((await readLinkEdges(ctx, source)).outgoing, [], "an unchanged source loses its edge when the target is removed");
+
+	const sourcePath = join(dock, "kb", `${source}.md`);
+	writeFileSync(sourcePath, doc(source, "memo", "link-source", "Links to existing records", `See [generated seven](${generatedId(7)}.md).`));
+	assert.deepEqual((await readLinkEdges(ctx, source)).outgoing.map(({ quid, rel }) => ({ quid, rel })), [{ quid: generatedId(7), rel: "" }]);
+	writeFileSync(sourcePath, doc(source, "memo", "link-source", "No current links", "The link was removed."));
+	assert.deepEqual((await readLinkEdges(ctx, source)).outgoing, []);
+
+	writeFileSync(join(dock, "kb", `${mixedDoc}.md`), doc(mixedDoc, "memo", "mixed-add", "Mixed batch addition", "Mixed batch saffron phrase."));
+	writeFileSync(join(dock, "kb", `${generatedId(4)}.md`), doc(generatedId(4), "memo", "generated-4", "Mixed batch edit", "Mixed batch indigo phrase."));
+	renameSync(join(dock, "kb", `${generatedId(5)}.md`), join(renamedDirectory, `${generatedId(5)}.md`));
+	rmSync(join(dock, "kb", `${generatedId(6)}.md`));
+	writeFileSync(sourcePath, doc(source, "memo", "link-source", "Mixed batch link", `See [generated seven](${generatedId(7)}.md).`));
+	git(["add", "-A"], dock);
+	git(["-c", "user.name=Katy Test", "-c", "user.email=katy@example.test", "commit", "-q", "-m", "mixed changes"], dock);
+	const mixed = await refreshIndex(ctx);
+	assert.deepEqual({ added: mixed.added, changed: mixed.changed, removed: mixed.removed }, { added: 2, changed: 2, removed: 2 });
+	assert.ok(mixed.unchanged > 300);
+	const incremental = indexSnapshot(index);
+	await buildIndex(ctx);
+	assert.deepEqual(indexSnapshot(index), incremental, "incremental rows and edges equal a fresh rebuild");
+
+	const oldSchema = new DatabaseSync(index);
+	oldSchema.exec("PRAGMA user_version = 0");
+	oldSchema.close();
+	const rebuilt = await refreshIndex(ctx);
+	assert.ok(rebuilt.added > 300, "an older schema is replaced by a full build");
+	assert.equal(rebuilt.changed, 0);
+
+	rmSync(origin, { recursive: true, force: true });
+	const offlinePath = join(dock, "kb", `${generatedId(8)}.md`);
+	writeFileSync(offlinePath, doc(generatedId(8), "memo", "generated-8", "Offline refresh", "The originless refresh finds a vermilion signal."));
+	assert.equal((await searchIndex(ctx, "vermilion"))[0]?.quid, generatedId(8), "refresh succeeds after the origin is deleted");
+	writeFileSync(offlinePath, doc(generatedId(8), "memo", "generated-8", "Skipped refresh", "The body now carries a heliotrope signal."));
+	assert.deepEqual(await searchIndex(ctx, "heliotrope", { refresh: false }), [], "a caller that just refreshed can explicitly skip another refresh");
+	assert.equal((await searchIndex(ctx, "heliotrope"))[0]?.quid, generatedId(8));
+	renameSync(dock, `${dock}-gone`);
+	const gone = await refreshIndex(ctx);
+	assert.ok(gone.removed > 300, "a remembered repo directory that disappeared removes its docs without error");
 });
