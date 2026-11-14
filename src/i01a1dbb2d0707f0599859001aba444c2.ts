@@ -4,6 +4,7 @@ import { ib36e630a330a56bab495ab82cf92eca5 } from "./ib36e630a330a56bab495ab82cf
 import { id6650520aeb8502795ba88127efcdab1 } from "./id6650520aeb8502795ba88127efcdab1.ts";
 import { i38a68c1859795c86aef80b8539420c3c } from "./i38a68c1859795c86aef80b8539420c3c.ts";
 import { ifa21dbf1b6885f5aa647d78de6e60b0e } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
+import { ia1126bbfe605526e9ea7455c4cef546b } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 
 export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promise<void> {
 	switch (call.usage) {
@@ -17,6 +18,8 @@ export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promi
 			return i38a68c1859795c86aef80b8539420c3c(call.args, call.ctx);
 		case "ufa21dbf1b6885f5aa647d78de6e60b0e": // katy mcp
 			return ifa21dbf1b6885f5aa647d78de6e60b0e(call.args, call.ctx);
+		case "ua1126bbfe605526e9ea7455c4cef546b": // katy config [--endpoint <url>] [--model <name>] [--context <tokens>] [--output <tokens>] [--allow-remote-endpoint]
+			return ia1126bbfe605526e9ea7455c4cef546b(call.args, call.ctx);
 		default:
 			throw new Error(`katy has no impl for ${call.usage}`);
 	}

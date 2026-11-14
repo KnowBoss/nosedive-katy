@@ -1,0 +1,8 @@
+# katy's local model. Build it with:  ollama create nosedive-qwen:4b -f Modelfile
+# The name is katy's default model setting.
+FROM qwen3.5:4b
+
+# Ollama otherwise defaults this custom-provider path to a 4K runtime context,
+# which leaves no room for an MCP result and a final answer.
+PARAMETER num_ctx 16384
+PARAMETER temperature 0.2
