@@ -4,8 +4,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { Ctx } from "nosedive-core";
-import { MAX_BODY_CHARS, MAX_SEARCH_LIMIT, serveMcp, TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
+import * as nosediveCore from "nosedive-core";
+import type { Cape, Ctx } from "nosedive-core";
+import { katyActions, katyRunnable, mayList, MAX_BODY_CHARS, MAX_SEARCH_LIMIT, serveMcp, TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
+
+/** The running core is itself a cape: its docs and kinds are what a hero's listing is made from. */
+const coreCape = nosediveCore as unknown as Cape;
+const TOOLBOX_REPO = "01a1dc3e-87f7-7f23-ad4d-8f8791784158";
+const TOOLBOX_ROOT = "01a1dc3e-87f8-7d9b-b491-7605bde29d71";
+const HAMMER = "01a1dc3e-87f9-779e-b9c4-28f1ac3c955e";
+const IDLE = "01a1dc3e-87fa-74a2-8492-12455a9faabc";
+const JUMP = "01a1dc3e-87fb-7663-94ee-fd791a4e7562";
+const WORK_REPO = "01a1dc3e-87fc-7b21-9e15-81c1b843153e";
+const WORK_ROOT = "01a1dc3e-87fd-74e8-a4e6-b8f902866820";
+const CHISEL = "01a1dc3e-87fe-78df-b7ad-ff77ec2f3ec5";
 
 const CORE = "01a1336b-c0b8-7cde-b7c6-285196062297";
 const HERO = "01a1dc31-bb61-72ab-8cb2-2581bf2f192d";
@@ -51,8 +63,14 @@ function doc(id: string, kind: string, name: string, gist: string, body: string,
 	return `---\nkind: ${kind}\nid: ${id}\nname: ${name}\ngist: ${JSON.stringify(gist)}\n${links}---\n\n# ${name}\n\n${body}\n`;
 }
 
-function rootDoc(id: string, kind: string, name: string): string {
-	return `---\nkind: ${kind}\nid: ${id}\nname: ${name}\ngist: ${JSON.stringify(`${name} root`)}\nscopes:\n  - ${CORE}:\n      canonical: true\n---\n\n# ${name}\n`;
+function rootDoc(id: string, kind: string, name: string, links = ""): string {
+	return `---\nkind: ${kind}\nid: ${id}\nname: ${name}\ngist: ${JSON.stringify(`${name} root`)}\nscopes:\n  - ${CORE}:\n      canonical: true\n${links}---\n\n# ${name}\n`;
+}
+
+/** An action of a cape, which documents each usage but has no code. */
+function actionDoc(id: string, name: string, gist: string, usages: string[]): string {
+	const meta = usages.length ? `meta:\n  usages:\n${usages.map((usage) => `    - ${JSON.stringify(usage)}\n`).join("")}` : "";
+	return `---\nkind: action\nid: ${id}\nname: ${name}\ngist: ${JSON.stringify(gist)}\nscopes:\n  - ${CORE}:\n      canonical: true\n${meta}---\n\n# ${name}\n`;
 }
 
 function repoDoc(id: string, name: string, origin: string): string {
@@ -71,7 +89,7 @@ function seededFiles(root: string, docs: Record<string, string>): Record<string,
 type Fixture = Ctx & { lines: string[] };
 
 /** A hero over two seeded repos that both hold SHARED, one repo that cannot be fetched, and a doc too long to return whole. */
-function fixture(t: TestContext): Fixture {
+function fixture(t: TestContext, withCapes = false): Fixture {
 	const temp = mkdtempSync(join(tmpdir(), "katy-mcp-"));
 	t.after(() => rmSync(temp, { recursive: true, force: true }));
 	const previousUser = process.env.NOSEDIVE_USER_DIR;
@@ -81,8 +99,22 @@ function fixture(t: TestContext): Fixture {
 		else process.env.NOSEDIVE_USER_DIR = previousUser;
 	});
 
+	// With capes, alpha wears a toolbox cape and a work cape, both registered in alpha and in the hero.
+	const toolbox = withCapes ? bareOrigin(temp, "toolbox", seededFiles(TOOLBOX_ROOT, {
+		[`kb/${TOOLBOX_ROOT}.md`]: rootDoc(TOOLBOX_ROOT, "cape", "toolbox"),
+		[`kb/${HAMMER}.md`]: actionDoc(HAMMER, "hammer", "Drives a nail", ["hammer <nail>", "hammer --all"]),
+		[`kb/${IDLE}.md`]: actionDoc(IDLE, "idle", "Documents no usage", []),
+		[`kb/${JUMP}.md`]: actionDoc(JUMP, "jump", "A work-loop name in another cape", ["jump <thing>"]),
+	})) : "";
+	const work = withCapes ? bareOrigin(temp, "nosedive-work", seededFiles(WORK_ROOT, {
+		[`kb/${WORK_ROOT}.md`]: rootDoc(WORK_ROOT, "cape", "work"),
+		[`kb/${CHISEL}.md`]: actionDoc(CHISEL, "chisel", "An action of the work cape", ["chisel <stone>"]),
+	})) : "";
+	const capeRepos = withCapes ? { [TOOLBOX_REPO]: repoDoc(TOOLBOX_REPO, "toolbox", toolbox), [WORK_REPO]: repoDoc(WORK_REPO, "nosedive-work", work) } : {};
+	const wears = (id: string) => `  - .nosedive/repos/${id}.md:\n      rel: tools.cape\n`;
 	const alpha = bareOrigin(temp, "alpha", seededFiles(ALPHA_ROOT, {
-		[`kb/${ALPHA_ROOT}.md`]: rootDoc(ALPHA_ROOT, "hero", "alpha-home"),
+		...Object.fromEntries(Object.entries(capeRepos).map(([id, text]) => [`.nosedive/repos/${id}.md`, text])),
+		[`kb/${ALPHA_ROOT}.md`]: rootDoc(ALPHA_ROOT, "hero", "alpha-home", withCapes ? `links:\n${wears(TOOLBOX_REPO)}${wears(WORK_REPO)}` : ""),
 		[`kb/${EQUIPMENT}.md`]: doc(EQUIPMENT, "supply", "repair-kit", "Repair kits sit above the workbench", `Use the labeled case. See the [maintenance manual](${MANUAL}.md).`),
 		[`kb/${MANUAL}.md`]: doc(MANUAL, "memo", "maintenance-manual", "How equipment is maintained", "Inspection schedule and spare parts."),
 		[`kb/${SHARED}.md`]: doc(SHARED, "memo", "shared-alpha", "The alpha copy of a shared doc", "Alpha explains the lanterns."),
@@ -99,6 +131,7 @@ function fixture(t: TestContext): Fixture {
 		[`.nosedive/repos/${ALPHA}.md`]: repoDoc(ALPHA, "alpha", alpha),
 		[`.nosedive/repos/${BETA}.md`]: repoDoc(BETA, "beta", beta),
 		[`.nosedive/repos/${GONE}.md`]: repoDoc(GONE, "gone", join(temp, "gone.git")),
+		...Object.fromEntries(Object.entries(capeRepos).map(([id, text]) => [`.nosedive/repos/${id}.md`, text])),
 		[`self/${HERO}.md`]: rootDoc(HERO, "hero", "test-hero"),
 		[`self/${SOURCE}.md`]: doc(SOURCE, "memo", "source-map", "Links local and reached records", "Map notes.", sourceLinks),
 		[`self/${LOCAL}.md`]: doc(LOCAL, "memo", "local-record", "A local target", "Local details."),
@@ -153,7 +186,7 @@ test("the protocol layer answers initialize, ping, tools/list, unknown methods a
 	assert.equal(first!.result.protocolVersion, "2025-06-18", "an unknown protocol version gets the newest one");
 
 	const tools = replies[2]!.result.tools as { name: string; description: string; inputSchema: any }[];
-	assert.deepEqual(tools.map((tool) => tool.name), ["katy_status", "katy_search", "katy_read"]);
+	assert.deepEqual(tools.map((tool) => tool.name), ["katy_status", "katy_search", "katy_read", "katy_actions"]);
 	assert.deepEqual(tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
 	for (const tool of tools) {
 		assert.ok(tool.description.length > 20 && tool.description.length < 220, `${tool.name} has a short description`);
@@ -167,6 +200,11 @@ test("the protocol layer answers initialize, ping, tools/list, unknown methods a
 	assert.equal(tools[1]!.inputSchema.properties.limit.maximum, MAX_SEARCH_LIMIT);
 	assert.deepEqual(Object.keys(tools[2]!.inputSchema.properties), ["quid", "repo"]);
 	assert.deepEqual(tools[2]!.inputSchema.required, ["quid"]);
+	assert.deepEqual(Object.keys(tools[3]!.inputSchema.properties), ["repo", "action"]);
+	assert.equal(tools[3]!.inputSchema.required, undefined, "both inputs are optional");
+	assert.equal(tools[3]!.inputSchema.properties.repo.type, "string");
+	assert.equal(tools[3]!.inputSchema.properties.action.type, "string");
+	assert.match(tools[3]!.description, /^List the nosedive actions that may be run in a repo/);
 });
 
 test("katy_status names reached repos with counts, unreached repos with why, and the refresh time", async (t) => {
@@ -282,7 +320,7 @@ test("bad calls are tool results or protocol errors the caller can act on", asyn
 		assert.equal(textOf(replies[index]!), message);
 	});
 	assert.equal(replies[7]!.error?.code, -32602);
-	assert.match(replies[7]!.error!.message, /unknown tool katy_run; tools: katy_status, katy_search, katy_read/);
+	assert.match(replies[7]!.error!.message, /unknown tool katy_run; tools: katy_status, katy_search, katy_read, katy_actions/);
 	assert.equal(replies[8]!.error?.code, -32602);
 	assert.equal(replies[9]!.result.isError, false, "the server still works after errors");
 });
@@ -298,4 +336,108 @@ test("nothing but JSON lines reaches stdout", async (t) => {
 	assert.deepEqual(written, [], "the tools print nothing themselves");
 	assert.equal(ctx.lines.length, 4);
 	for (const line of ctx.lines) assert.doesNotThrow(() => JSON.parse(line));
+});
+
+const TOOLBOX_CITE = `cape=toolbox quid=${HAMMER}`;
+
+test("katy_actions lists crud and the gates its kinds link for the hero, and never the work loop", async (t) => {
+	const ctx = fixture(t, true);
+	ctx.capes = [coreCape];
+	const [reply] = await exchange(ctx, [call(1, "katy_actions")]);
+	assert.equal(reply!.result.isError, false);
+	const lines = textOf(reply!).split("\n");
+	assert.match(lines[0]!, /^repo test-hero: \d+ runnable actions; run only a usage listed here$/);
+	assert.match(lines[1]!, /^- crud: Reads, mints and edits kb docs \(cape=\S+ quid=01a13354-7dea-7604-b903-b94a5aca2b83\)$/);
+	assert.ok(lines.includes("  crud <quid> --gist <gist>"), "crud's usages are listed as a person types them");
+	assert.ok(lines.includes("  pass --test <cape>"), "a gate a core kind links is listed");
+	assert.ok(lines.some((line) => /^- cape-tests-pass: .* \(cape=\S+ quid=01a138b2-b8f3-7d32-82d2-274fae0f5007\)$/.test(line)));
+	for (const gone of ["jump", "land", "pack", "bail", "seed", "dock", "helm", "mint", "katy", "pass", "next", "hammer"]) {
+		assert.ok(!lines.some((line) => line.startsWith(`- ${gone}:`)), `${gone} is not listed`);
+	}
+	assert.ok(!lines.some((line) => /^ {2}(jump|land|pack|bail|seed|dock|mint|katy)\b/.test(line)));
+	assert.ok(!lines.some((line) => line.includes("pass --turn")), "gates no kind links are left out");
+});
+
+test("a repo lists the documented actions of the capes it wears, and not the work cape's or an undocumented one", async (t) => {
+	const ctx = fixture(t, true);
+	ctx.capes = [coreCape];
+	const report = await katyActions(ctx, { repo: "alpha" });
+	assert.deepEqual(report.notListed, []);
+	assert.deepEqual(report.actions.filter((action) => action.kind === "cape"), [
+		{ name: "hammer", gist: "Drives a nail", kind: "cape", cape: "toolbox", quid: HAMMER, usages: [{ text: "hammer <nail>" }, { text: "hammer --all" }] },
+	]);
+	const [all] = await exchange(ctx, [call(1, "katy_actions", { repo: "alpha" })]);
+	const lines = textOf(all!).split("\n");
+	assert.ok(lines.includes(`- hammer: Drives a nail (${TOOLBOX_CITE})`));
+	assert.deepEqual(lines.slice(lines.indexOf(`- hammer: Drives a nail (${TOOLBOX_CITE})`) + 1), ["  hammer <nail>", "  hammer --all"]);
+	const text = textOf(all!);
+	assert.ok(!/- idle:/.test(text), "an action whose doc documents no usage is left out");
+	assert.ok(!/- jump:/.test(text) && !text.includes("jump <thing>"), "a work-loop name is left out of any cape");
+	assert.ok(!/- chisel:/.test(text), "nothing from the work cape is listed");
+
+	const [hero] = await exchange(ctx, [call(1, "katy_actions")]);
+	assert.ok(!textOf(hero!).includes("hammer"), "the hero wears no cape, so it has no cape actions");
+});
+
+test("action narrows the listing to one action, with each usage's summary", async (t) => {
+	const ctx = fixture(t, true);
+	ctx.capes = [coreCape];
+	const [one, crud, gate] = await exchange(ctx, [
+		call(1, "katy_actions", { repo: "alpha", action: "hammer" }),
+		call(2, "katy_actions", { action: "crud" }),
+		call(3, "katy_actions", { action: "cape-tests-pass" }),
+	]);
+	assert.equal(textOf(one!), `repo alpha: 1 runnable action; run only a usage listed here\n- hammer: Drives a nail (${TOOLBOX_CITE})\n  hammer <nail>\n  hammer --all`);
+	const crudLines = textOf(crud!).split("\n");
+	assert.equal(crudLines.filter((line) => line.startsWith("- ")).length, 1);
+	assert.ok(crudLines.some((line) => /^ {4}\S/.test(line)), "the full block gives each usage a description");
+	assert.ok(textOf(gate!).includes("  gate of kinds: "), "a gate names the kinds that link it");
+});
+
+test("an unknown repo or action is an error result that lists the valid names", async (t) => {
+	const ctx = fixture(t, true);
+	ctx.capes = [coreCape];
+	const [repo, unreached, action] = await exchange(ctx, [
+		call(1, "katy_actions", { repo: "nowhere" }),
+		call(2, "katy_actions", { repo: "toolbox" }),
+		call(3, "katy_actions", { repo: "alpha", action: "jump" }),
+	]);
+	assert.equal(repo!.result.isError, true);
+	assert.equal(textOf(repo!), "repo nowhere is unknown; repos: test-hero, alpha, beta");
+	assert.equal(unreached!.result.isError, true);
+	assert.match(textOf(unreached!), /^repo toolbox is not reached \(.*cape.*\); repos: test-hero, alpha, beta$/);
+	assert.equal(action!.result.isError, true);
+	assert.match(textOf(action!), /^repo alpha has no listed action jump; actions: crud, .*hammer$/);
+});
+
+test("katyRunnable says yes to a listed usage and no to anything else", async (t) => {
+	const ctx = fixture(t, true);
+	ctx.capes = [coreCape];
+	const runnable = (action: string, usage: string, repo?: string) => katyRunnable(ctx, { repo, action, usage });
+	assert.equal(await runnable("crud", "crud <quid> --gist <gist>"), true);
+	assert.equal(await runnable("crud", "crud  <quid>   --gist <gist>"), true, "spacing does not matter");
+	assert.equal(await runnable("cape-tests-pass", "pass --test <cape>"), true);
+	assert.equal(await runnable("hammer", "hammer --all", "alpha"), true);
+	assert.equal(await runnable("hammer", "hammer --all"), false, "the hero wears no toolbox");
+	assert.equal(await runnable("hammer", "hammer --everything", "alpha"), false, "an undocumented usage");
+	assert.equal(await runnable("crud", "crud --gist <gist>"), false);
+	assert.equal(await runnable("idle", "idle", "alpha"), false, "no documented usage");
+	assert.equal(await runnable("jump", "jump <thing>", "alpha"), false, "a work-loop action");
+	assert.equal(await runnable("chisel", "chisel <stone>", "alpha"), false, "an action of the work cape");
+	assert.equal(await runnable("land", "land"), false);
+	assert.equal(await runnable("crud", "crud <quid>", "nowhere"), false, "an unknown repo");
+});
+
+test("the never-listed rule names the work loop, hero setup and katy, and only crud of core", () => {
+	for (const action of ["jump", "land", "pack", "bail", "seed", "dock", "helm", "mint", "katy"]) {
+		assert.equal(mayList({ name: "toolbox" }, action, false, false), false, action);
+		assert.equal(mayList({ name: "toolbox" }, action, false, true), false, `${action} as a gate`);
+	}
+	for (const cape of [{ name: "nosedive-work" }, { name: "x", shortName: "work" }, { name: "nosedive-katy" }, { name: "nosedive-helm" }]) {
+		assert.equal(mayList(cape, "anything", false, false), false, cape.name);
+	}
+	assert.equal(mayList({ name: "nosedive-core" }, "crud", true, false), true);
+	assert.equal(mayList({ name: "nosedive-core" }, "next", true, false), false, "core's other actions are left out");
+	assert.equal(mayList({ name: "nosedive-core" }, "cape-tests-pass", true, true), true, "core's gates are listed");
+	assert.equal(mayList({ name: "toolbox" }, "hammer", false, false), true);
 });
