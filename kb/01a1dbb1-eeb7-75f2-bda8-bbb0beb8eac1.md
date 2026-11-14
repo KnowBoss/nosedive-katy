@@ -8,6 +8,9 @@ scopes:
       canonical: true
       version: 7bf363e12b620ec5e386d079712c729333bd43f4
       schema: 99334726611c
+links:
+  - kb/01a1dbb2-d070-7f05-9985-9001aba444c2.md:
+      rel: child.feat
 ---
 
 # katy
