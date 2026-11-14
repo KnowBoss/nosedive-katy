@@ -19,4 +19,5 @@ links:
 
 - [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Builds and searches Katy's full-text index and shows the repos it reaches
   - [Katy index](01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md): How Katy builds, searches and traverses its disposable full-text index
+  - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves read tools over MCP
   - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
