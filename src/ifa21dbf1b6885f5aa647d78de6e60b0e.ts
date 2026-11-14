@@ -397,7 +397,7 @@ export const TOOLS: McpTool[] = [
 	},
 ];
 
-type Reply ={ jsonrpc: "2.0"; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
+type Reply = { jsonrpc: "2.0"; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
 
 const success = (id: Reply["id"], value: unknown): Reply => ({ jsonrpc: "2.0", id, result: value });
 const failure = (id: Reply["id"], code: number, message: string): Reply => ({ jsonrpc: "2.0", id, error: { code, message } });
