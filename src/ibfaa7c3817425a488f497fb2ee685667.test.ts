@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
+import { networkInterfaces, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { Ctx } from "nosedive-core";
 import { i01a1336a958f71c7beec4db3195c7966 as launch, i01a135419cdf7f3ba72a31c4092c5bb5 as loadSourceCape } from "nosedive-core";
 import { opencodeDir } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
+import { issueCode } from "./iab0c6affda0159e09418d7c49bbebd4d.ts";
 import { buildIndex, indexPath, searchIndex } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
 import { findReachedRepos } from "./id6650520aeb8502795ba88127efcdab1.ts";
 import {
@@ -189,17 +190,21 @@ function fakeOpenCode(t: TestContext, temp: string): { dir: string; log: string 
 	writeFileSync(join(dir, "fake.mjs"), `
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--version") {
 	console.log(process.env.FAKE_VERSION ?? "${PINNED_OPENCODE}");
 	process.exit(0);
 }
 const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(OPENCODE_|XDG_|PWD$)/.test(name)));
-writeFileSync(process.env.FAKE_LOG, JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, grandchild: grandchild.pid, env }));
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^(OPENCODE_|XDG_|PWD$|KATY_USER$)/.test(name)));
+const started = JSON.stringify({ args, cwd: process.cwd(), pid: process.pid, grandchild: grandchild.pid, env });
+writeFileSync(process.env.FAKE_LOG, started);
+appendFileSync(process.env.FAKE_LOG + ".all", started + "\\n");
 if (process.env.FAKE_EXIT) process.exit(Number(process.env.FAKE_EXIT));
-createServer((request, response) => response.end("ok")).listen(Number(args[args.indexOf("--port") + 1]), args[args.indexOf("--hostname") + 1]);
+const host = args[args.indexOf("--hostname") + 1];
+const server = createServer((request, response) => response.end(request.url === "/who" ? JSON.stringify({ pid: process.pid, user: process.env.KATY_USER ?? null }) : "ok"));
+server.listen(Number(args[args.indexOf("--port") + 1]), host, () => console.log("opencode server listening on http://" + host + ":" + server.address().port));
 `);
 	if (process.platform === "win32") {
 		writeFileSync(join(dir, "opencode.cmd"), `@echo off\r\n"${process.execPath}" "%~dp0fake.mjs" %*\r\n`);
@@ -493,8 +498,8 @@ test("serve checks, builds, starts OpenCode as documented, prints the address on
 	await until(() => f.lines.length > 0, "the address");
 	assert.deepEqual(f.lines, [`katy serving OpenCode at http://127.0.0.1:${port}`]);
 	const started = JSON.parse(readFileSync(fake.log, "utf8")) as Started;
-	assert.deepEqual(started.args, ["serve", "--hostname", "127.0.0.1", "--port", String(port)]);
-	const dir = opencodeDir(HERO);
+	assert.deepEqual(started.args, ["serve", "--hostname", "127.0.0.1", "--port", "0"], "the guest listens on loopback, on a port the OS picks");
+	const dir = join(opencodeDir(HERO), "guest");
 	assert.equal(started.env.OPENCODE_CONFIG, join(dir, "opencode.json"));
 	assert.ok(existsSync(started.env.OPENCODE_CONFIG!), "the config is written before OpenCode starts");
 	const config = JSON.parse(readFileSync(started.env.OPENCODE_CONFIG!, "utf8")) as { provider: { katy: { options: { baseURL: string } } } };
@@ -514,7 +519,8 @@ test("serve checks, builds, starts OpenCode as documented, prints the address on
 	writeFileSync(join(f.hero, "self", `${NEW_HERO_DOC}.md`), doc(NEW_HERO_DOC, "memo", "late-note", "Added while serving", "A marmalade recipe, added while serve runs."));
 	await until(async () => (await quids(f, "marmalade")).length === 1, "the timer to index the new doc");
 	assert.equal(f.lines.length, 1, "the address is printed once");
-	assert.deepEqual(f.errs, []);
+	assert.deepEqual(f.errs.map((line) => line.replace(/\d+$/, "<port>")), ["katy: started OpenCode for guest on 127.0.0.1:<port>"]);
+	assert.ok(!("KATY_USER" in started.env), "the guest has no user");
 
 	stop.abort();
 	await running;
@@ -591,4 +597,159 @@ test("katy serve, as the usage, refuses what cannot be served with its message a
 	assert.match(err.join("\n"), /--context takes a whole number of tokens/);
 	assert.deepEqual(out, []);
 	assert.ok(!existsSync(fake.log), "opencode was never started");
+});
+
+const ADA = "01a1dfe4-0000-7000-8000-000000000002";
+const adaDoc = `---\nkind: user\nid: ${ADA}\nname: Ada Example\ngist: "Ada uses Katy"\nscopes:\n  - ${CAPE_ID}:\n      canonical: true\nmeta:\n  email: ada@example.com\n---\n\n# Ada Example\n`;
+
+type Answer = { status: number; headers: IncomingHttpHeaders; body: string };
+
+/** One HTTP request to katy, as a browser makes it: its own Host and Origin, and the cookies it was given. */
+function ask(port: number, method: string, path: string, options: { cookie?: string; form?: Record<string, string> } = {}): Promise<Answer> {
+	return new Promise((resolve, reject) => {
+		const body = options.form ? new URLSearchParams(options.form).toString() : undefined;
+		const headers: Record<string, string> = { host: `katy.test:${port}`, origin: `http://katy.test:${port}`, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin", accept: "text/html" };
+		if (options.cookie) headers.cookie = options.cookie;
+		if (body !== undefined) Object.assign(headers, { "content-type": "application/x-www-form-urlencoded", "content-length": String(Buffer.byteLength(body)) });
+		const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+			let text = "";
+			res.on("data", (chunk: Buffer) => (text += chunk));
+			res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, body: text }));
+		});
+		req.on("error", reject);
+		req.end(body);
+	});
+}
+
+const cookiesOf = (answer: Answer) => (answer.headers["set-cookie"] ?? []).map((cookie) => cookie.split(";")[0]).join("; ");
+
+/** What each fake OpenCode that was started recorded, oldest first. */
+const startedAll = (fake: { log: string }) => readFileSync(`${fake.log}.all`, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Started);
+
+/** The fake starts a child that outlives it; those are the test's own, so the test ends them. */
+function killGrandchildren(t: TestContext, fake: { log: string }): void {
+	t.after(() => {
+		if (!existsSync(`${fake.log}.all`)) return;
+		for (const { grandchild } of startedAll(fake)) {
+			try {
+				process.kill(grandchild);
+			} catch {
+				// It had gone already.
+			}
+		}
+	});
+}
+
+test("serve fronts OpenCode: a guest and each signed-in user get their own instance on loopback, in their own directory, and stopping serve stops all", async (t) => {
+	const f = fixture(t);
+	writeFileSync(join(f.hero, "self", `${ADA}.md`), adaDoc);
+	const endpoint = await modelServer(t, () => models("nosedive-qwen:4b"));
+	const fake = fakeOpenCode(t, f.temp);
+	killGrandchildren(t, fake);
+	const port = await freePort();
+	const stop = new AbortController();
+	const running = serve(f.ctx, { settings: { endpoint }, hostname: "127.0.0.1", port, intervalSeconds: 60, allowOpencodeVersion: false }, stop.signal);
+	running.catch(() => undefined);
+	await until(() => f.lines.length > 0, "the address");
+	assert.deepEqual(f.lines, [`katy serving OpenCode at http://127.0.0.1:${port}`]);
+
+	// A browser with no cookie is a guest.
+	const guest = JSON.parse((await ask(port, "GET", "/who")).body) as { pid: number; user: string | null };
+	assert.equal(guest.user, null);
+	// Ada signs in with a code from `katy code`, and is asked nothing, having just answered.
+	const issued = await issueCode(f.ctx, "ada@example.com");
+	const signedIn = await ask(port, "POST", "/.katy/sign-in/code", { form: { email: "ada@example.com", code: issued!.code } });
+	assert.equal(signedIn.status, 303, signedIn.body);
+	const cookie = cookiesOf(signedIn);
+	const ada = JSON.parse((await ask(port, "GET", "/who", { cookie })).body) as { pid: number; user: string | null };
+	assert.equal(ada.user, ADA, "KATY_USER is the user's quid in the user's instance");
+	assert.notEqual(ada.pid, guest.pid);
+	const guestAgain = JSON.parse((await ask(port, "GET", "/who")).body) as { pid: number };
+	assert.equal(guestAgain.pid, guest.pid, "the guests share one instance");
+
+	const [first, second] = startedAll(fake);
+	assert.equal(first!.pid, guest.pid);
+	assert.equal(second!.pid, ada.pid);
+	const base = opencodeDir(HERO);
+	for (const [started, key] of [[first!, "guest"], [second!, ADA]] as const) {
+		const dir = join(base, key);
+		assert.deepEqual(started.args, ["serve", "--hostname", "127.0.0.1", "--port", "0"], `${key} listens on loopback only, on a port the OS picks`);
+		assert.equal(started.env.OPENCODE_CONFIG, join(dir, "opencode.json"), `${key}'s own config`);
+		assert.equal(started.env.XDG_DATA_HOME, join(dir, "xdg", "data"), `${key}'s own state and history`);
+		assert.equal(started.env.XDG_CONFIG_HOME, join(dir, "xdg", "config"));
+		assert.equal(started.cwd.toLowerCase(), join(dir, "cwd").toLowerCase(), `${key}'s own working directory`);
+		assert.equal(started.env.PWD, join(dir, "cwd"));
+	}
+	assert.ok(!("KATY_USER" in first!.env), "the guest has no user");
+	assert.equal(second!.env.KATY_USER, ADA);
+	type Written = { permission: Record<string, string>; agents: { katy: { system: string } } };
+	const guestConfig = JSON.parse(readFileSync(first!.env.OPENCODE_CONFIG!, "utf8")) as Written;
+	const adaConfig = JSON.parse(readFileSync(second!.env.OPENCODE_CONFIG!, "utf8")) as Written;
+	assert.ok(!("katy_run" in guestConfig.permission), "the guest's config has no run tool");
+	assert.equal(adaConfig.permission.katy_run, "ask", "the user's asks");
+	assert.notEqual(guestConfig.agents.katy.system, adaConfig.agents.katy.system);
+
+	// Neither answers on the machine's own address, whatever katy listens on.
+	const ports = f.errs.map((line) => /on 127\.0\.0\.1:(\d+)$/.exec(line)?.[1]).filter((value): value is string => value !== undefined).map(Number);
+	assert.equal(ports.length, 2);
+	assert.equal(new Set([...ports, port]).size, 3, "three listeners, three ports");
+	const outside = Object.values(networkInterfaces()).flat().filter((entry) => entry && entry.family === "IPv4" && !entry.internal).map((entry) => entry!.address);
+	for (const address of outside) {
+		for (const instancePort of ports) {
+			await assert.rejects(fetch(`http://${address}:${instancePort}/who`, { signal: AbortSignal.timeout(3000) }), `${address}:${instancePort} must not answer`);
+		}
+	}
+	for (const instancePort of ports) assert.equal((await fetch(`http://127.0.0.1:${instancePort}/who`)).status, 200, "on loopback it does");
+
+	stop.abort();
+	await running;
+	for (const started of [first!, second!]) {
+		assert.ok(!alive(started.pid), "every OpenCode is stopped");
+		assert.ok(!alive(started.grandchild), "and what it started");
+	}
+	await assert.rejects(fetch(`http://127.0.0.1:${port}/who`), "and katy no longer answers");
+	assert.ok(f.errs.some((line) => line === "katy: stopped OpenCode for guest (katy is stopping)"));
+	assert.ok(f.errs.some((line) => line === `katy: stopped OpenCode for ${ADA} (katy is stopping)`));
+});
+
+test("serve stops a user's idle instance and starts it again on the next request, and starts a guest's again after it dies, while katy keeps running", async (t) => {
+	const f = fixture(t);
+	writeFileSync(join(f.hero, "self", `${ADA}.md`), adaDoc);
+	const endpoint = await modelServer(t, () => models("nosedive-qwen:4b"));
+	const fake = fakeOpenCode(t, f.temp);
+	killGrandchildren(t, fake);
+	const port = await freePort();
+	const stop = new AbortController();
+	const running = serve(f.ctx, { settings: { endpoint }, hostname: "127.0.0.1", port, intervalSeconds: 60, allowOpencodeVersion: false }, stop.signal, { idleMs: 700, sweepMs: 100 });
+	running.catch(() => undefined);
+	await until(() => f.lines.length > 0, "the address");
+	const who = async (cookie?: string) => JSON.parse((await ask(port, "GET", "/who", { cookie })).body) as { pid: number; user: string | null };
+
+	const issued = await issueCode(f.ctx, "ada@example.com");
+	const cookie = cookiesOf(await ask(port, "POST", "/.katy/sign-in/code", { form: { email: "ada@example.com", code: issued!.code } }));
+	const first = await who(cookie);
+	assert.equal(first.user, ADA);
+	await until(() => !alive(first.pid), "the idle instance to be stopped", 10000);
+	const guestPid = (await who()).pid;
+	assert.ok(alive(guestPid), "the guest's stays");
+	const second = await who(cookie);
+	assert.equal(second.user, ADA);
+	assert.notEqual(second.pid, first.pid, "started again by the next request");
+	assert.ok(f.errs.some((line) => line === `katy: stopped OpenCode for ${ADA} (idle)`));
+
+	// The guest dies by itself: the next request starts it again.
+	process.kill(guestPid);
+	await until(() => !alive(guestPid), "the guest to die");
+	// A request in the instant before katy has noticed the death meets a closed port and gets a 502 page; the next one finds a new guest.
+	await until(async () => (await who().catch(() => ({ pid: guestPid }))).pid !== guestPid, "a new guest", 10000);
+	assert.ok(f.errs.some((line) => /OpenCode for guest ended by itself/.test(line)));
+	assert.equal(await Promise.race([running.then(() => "stopped"), sleep(300).then(() => "running")]), "running", "katy itself kept running");
+	stop.abort();
+	await running;
+});
+
+test("a user's OpenCode gets KATY_USER, and the guest's never inherits one from the caller", () => {
+	const base = { PATH: "/bin", KATY_USER: "someone-from-the-callers-shell" };
+	assert.ok(!("KATY_USER" in openCodeEnvironment("/d", "/d/cwd", base)), "the guest has none, whatever the caller had");
+	assert.equal(openCodeEnvironment("/d", "/d/cwd", base, "01a1dfe4-0000-7000-8000-000000000002").KATY_USER, "01a1dfe4-0000-7000-8000-000000000002");
 });

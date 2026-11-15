@@ -359,11 +359,14 @@ function noOtherKeys(input: Input, allowed: string[]): void {
 	if (extra.length) throw new ToolInputError(`unknown input ${extra.join(", ")}; allowed: ${allowed.join(", ") || "none"}`);
 }
 
+/** What the run tool says when KATY_USER is not in its environment, which is how a guest's instance is started. */
+export const RUN_NEEDS_SIGN_IN = "katy_run is refused: nothing can be changed without signing in. Tell the person to sign in at the /.katy/ page of this address.";
+
 export type McpTool = {
 	name: string;
 	description: string;
 	inputSchema: Record<string, unknown>;
-	run(ctx: Ctx, input: Input): Promise<string>;
+	run(ctx: Ctx, input: Input, env?: NodeJS.ProcessEnv): Promise<string>;
 };
 
 export const TOOLS: McpTool[] = [
@@ -445,7 +448,9 @@ export const TOOLS: McpTool[] = [
 			required: ["command"],
 			additionalProperties: false,
 		},
-		async run(ctx, input) {
+		async run(ctx, input, env = process.env) {
+			// A guest's instance has no KATY_USER; its config has no run tool either, and this is the second lock.
+			if (!env.KATY_USER) throw new ToolInputError(RUN_NEEDS_SIGN_IN);
 			noOtherKeys(input, ["repo", "command"]);
 			return katyRun(ctx, { repo: text(input, "repo", false), command: text(input, "command", true)! });
 		},

@@ -8,12 +8,14 @@ import {
 	BUILTIN_TOOLS,
 	checkEndpoint,
 	DEFAULT_SETTINGS,
+	GUEST_PROMPT,
 	KATY_TOOLS,
 	opencodeConfig,
 	opencodeEnv,
 	PROMPT,
 	TOOL_PERMISSIONS,
 	toolName,
+	toolsFor,
 } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 import { TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
 
@@ -74,6 +76,31 @@ test("the four read tools are allowed, run asks, nothing else is, and every buil
 	const allowed = Object.entries(permission).filter(([, action]) => action !== "deny");
 	assert.deepEqual(allowed, [["katy_status", "allow"], ["katy_search", "allow"], ["katy_read", "allow"], ["katy_actions", "allow"], ["katy_run", "ask"]], "everything else is denied");
 	for (const tool of ["bash", "edit", "write", "read", "webfetch", "websearch"]) assert.ok(BUILTIN_TOOLS.includes(tool), tool);
+});
+
+test("a guest's config has the four read tools and no run tool, from the same mapping as a user's, and its prompt says where to sign in", () => {
+	const guest = opencodeConfig({}, SERVER, "guest") as Config;
+	const user = opencodeConfig({}, SERVER, "user") as Config;
+	assert.deepEqual(user, config(), "a user's is the one it always was");
+	assert.deepEqual(toolsFor("guest").map(([tool]) => tool), ["status", "search", "read", "actions"]);
+	assert.deepEqual(toolsFor("user").map(([tool]) => tool), KATY_TOOLS);
+	const allowed = Object.entries(guest.permission).filter(([, action]) => action !== "deny");
+	assert.deepEqual(allowed, [["katy_status", "allow"], ["katy_search", "allow"], ["katy_read", "allow"], ["katy_actions", "allow"]]);
+	assert.ok(!("katy_run" in guest.permission), "absent, so OpenCode's catch-all denies it");
+	assert.equal(decision(guest.permission, "katy_run"), "deny");
+	assert.ok(!Object.values(guest.permission).includes("ask"), "nothing asks: nothing can be changed");
+	for (const tool of BUILTIN_TOOLS) assert.equal(decision(guest.permission, tool), "deny", tool);
+	assert.deepEqual(guest.mcp, user.mcp, "the same MCP server, which refuses run itself without KATY_USER");
+	assert.equal(guest.agents.katy!.system, GUEST_PROMPT);
+	assert.notEqual(GUEST_PROMPT, PROMPT);
+	assert.doesNotMatch(GUEST_PROMPT, /katy_run/);
+	assert.match(GUEST_PROMPT, /Nothing can be changed here/);
+	assert.match(GUEST_PROMPT, /signing in/);
+	assert.match(GUEST_PROMPT, /\/\.katy\//);
+	for (const tool of toolsFor("guest")) assert.ok(GUEST_PROMPT.includes(toolName(tool[0])), tool[0]);
+	assert.ok(GUEST_PROMPT.length < 1500, `${GUEST_PROMPT.length} characters`);
+	const { [toolName("run")]: _run, ...rest } = user.permission;
+	assert.deepEqual(rest, guest.permission, "the permissions differ by the run tool and by nothing else");
 });
 
 test("sharing, updates, snapshots, plugins and web access are off", () => {

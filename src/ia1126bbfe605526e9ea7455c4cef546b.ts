@@ -32,6 +32,12 @@ export const TOOL_PERMISSIONS = { status: "allow", search: "allow", read: "allow
 export const KATY_TOOLS: string[] = Object.keys(TOOL_PERMISSIONS);
 /** What OpenCode calls an MCP server's tool: the server's name, then the tool's; the one place a tool's name is spelled for the model. */
 export const toolName = (tool: string) => `${SERVER}_${tool}`;
+/** The key of the one OpenCode every browser that has not signed in shares; a signed-in user's is their quid. */
+export const GUEST = "guest";
+/** Who an OpenCode instance is for: a guest reads, a user may also ask to change things. */
+export type Role = "guest" | "user";
+/** The tools a role is given, from the one mapping: a guest gets what needs no approval, so no tool that changes anything. */
+export const toolsFor = (role: Role): [string, "allow" | "ask"][] => Object.entries(TOOL_PERMISSIONS).filter(([, action]) => role === "user" || action === "allow");
 
 /** Every built-in tool and gated capability of OpenCode 1.19.5 that the config denies by name, besides the catch-all `*`. */
 export const BUILTIN_TOOLS = [
@@ -49,6 +55,14 @@ export const PROMPT = `You answer questions from the knowledge base of one nosed
 3. End with a citation line for each doc you used, copied exactly from the tool result: repo=<name> quid=<quid> path=<path>. Never invent a citation.
 4. State what the docs say; label anything else as inference. If nothing matches, say so.
 5. To change something, call ${toolName("actions")} for the repo, copy one listed usage and fill every placeholder from the docs or the person's words, then call ${toolName("run")} with repo and that command, without "nosedive". The person approves it first. Never invent an action or an argument. Say what ran and cite the doc it changed.`;
+
+/** What a guest's agent is told: the same as PROMPT with no way to change anything, and where to sign in. */
+export const GUEST_PROMPT = `You answer questions from the knowledge base of one nosedive hero. Your only tools are ${toolsFor("guest").map(([tool]) => toolName(tool)).join(", ")}.
+1. Search before you answer: call ${toolName("search")} with a few plain words.
+2. When details matter, call ${toolName("read")} on the best match, by quid.
+3. End with a citation line for each doc you used, copied exactly from the tool result: repo=<name> quid=<quid> path=<path>. Never invent a citation.
+4. State what the docs say; label anything else as inference. If nothing matches, say so.
+5. Nothing can be changed here and you have no tool that changes anything. If asked to change something, say that signing in is how to change things: open the /.katy/ page of this address. Do not try anything else.`;
 
 /** How OpenCode is told to start katy's MCP server. */
 export type McpServer = { command: string[]; cwd: string };
@@ -110,7 +124,7 @@ export function checkSettings(settings: ConfigSettings): ConfigSettings {
  *
  * @see kb/01a1dc5a-62d4-7a93-977a-99c84af125a4.md
  */
-export function opencodeConfig(given: Partial<ConfigSettings>, server: McpServer): Record<string, unknown> {
+export function opencodeConfig(given: Partial<ConfigSettings>, server: McpServer, role: Role = "user"): Record<string, unknown> {
 	const settings = checkSettings({ ...DEFAULT_SETTINGS, ...given });
 	const model = `${PROVIDER}/${settings.model}`;
 	return {
@@ -131,7 +145,9 @@ export function opencodeConfig(given: Partial<ConfigSettings>, server: McpServer
 			},
 		},
 		agents: {
-			katy: { system: PROMPT, mode: "primary", description: "Answers from the kb, and changes it when the person approves" },
+			katy: role === "guest"
+				? { system: GUEST_PROMPT, mode: "primary", description: "Answers from the kb" }
+				: { system: PROMPT, mode: "primary", description: "Answers from the kb, and changes it when the person approves" },
 			...Object.fromEntries(BUILTIN_AGENTS.map((name) => [name, { disabled: true }])),
 		},
 		mcp: { servers: { [SERVER]: { type: "local", command: server.command, cwd: server.cwd, timeout: { catalog: 30000, execution: 30000 } } } },
@@ -139,7 +155,7 @@ export function opencodeConfig(given: Partial<ConfigSettings>, server: McpServer
 		permission: {
 			"*": "deny",
 			...Object.fromEntries(BUILTIN_TOOLS.map((tool) => [tool, "deny"])),
-			...Object.fromEntries(Object.entries(TOOL_PERMISSIONS).map(([tool, action]) => [toolName(tool), action])),
+			...Object.fromEntries(toolsFor(role).map(([tool, action]) => [toolName(tool), action])),
 		},
 	};
 }
@@ -196,11 +212,15 @@ export function settingsFromArgs(args: Args): Partial<ConfigSettings> {
 	return given;
 }
 
-/** Writes the config for the hero under the user directory, with the MCP server started as this process was, and says where. */
-export function writeOpencodeConfig(ctx: Ctx, given: Partial<ConfigSettings>): { dir: string; file: string } {
+/**
+ * Writes the config for the hero under the user directory, with the MCP server started as this process was, and says where.
+ *
+ * With no key it is the user's config beside the index, as `katy config` prints it; with a key, an instance's own under that key's directory, and the guest's has no run tool.
+ */
+export function writeOpencodeConfig(ctx: Ctx, given: Partial<ConfigSettings>, key?: string): { dir: string; file: string } {
 	const hero = heroOf(ctx);
-	const dir = opencodeDir(hero.id!);
-	const config = opencodeConfig(given, { command: [process.execPath, process.argv[1]!, "katy", "mcp"], cwd: hero.dir });
+	const dir = key === undefined ? opencodeDir(hero.id!) : join(opencodeDir(hero.id!), key);
+	const config = opencodeConfig(given, { command: [process.execPath, process.argv[1]!, "katy", "mcp"], cwd: hero.dir }, key === GUEST ? "guest" : "user");
 	mkdirSync(dir, { recursive: true });
 	const file = join(dir, "opencode.json");
 	writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);

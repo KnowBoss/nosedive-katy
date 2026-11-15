@@ -3,9 +3,12 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Args, Ctx } from "nosedive-core";
-import { checkSettings, DEFAULT_SETTINGS, opencodeEnv, settingsFromArgs, text, whole, writeOpencodeConfig, type ConfigSettings } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
+import { checkSettings, DEFAULT_SETTINGS, GUEST, opencodeEnv, settingsFromArgs, text, whole, writeOpencodeConfig, type ConfigSettings } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 import { buildIndex, indexedReachedRepos, refreshIndex, type RefreshSummary } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
 import { findReachedRepos } from "./id6650520aeb8502795ba88127efcdab1.ts";
+import { checkCode, cleanAuth, endSession, userForSession } from "./iab0c6affda0159e09418d7c49bbebd4d.ts";
+import { createInstances, type RunningInstance } from "./i01a1dfe288117e21887d89e1d35a9f0d.ts";
+import { createFront } from "./i01a1dfe29b0b7d45b9727080c9c2a0b2.ts";
 
 /** The OpenCode whose config schema and flags the config and `katy serve` are written to. */
 export const PINNED_OPENCODE = "1.19.5";
@@ -111,10 +114,10 @@ export function checkOpenCode(pathList: string, allowOtherVersion: boolean): str
 	return program;
 }
 
-/** What OpenCode runs with: the caller's environment without any `OPENCODE_` variable of its own, then exactly katy's, and `PWD` at the directory it runs in. */
-export function openCodeEnvironment(dir: string, cwd: string, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	const inherited = Object.entries(base).filter(([name]) => !name.toUpperCase().startsWith("OPENCODE_"));
-	return { ...Object.fromEntries(inherited), ...opencodeEnv(dir), PWD: cwd };
+/** What OpenCode runs with: the caller's environment without any `OPENCODE_` variable of its own and without its `KATY_USER`, then exactly katy's, `PWD` at the directory it runs in, and `KATY_USER` for a user's instance. */
+export function openCodeEnvironment(dir: string, cwd: string, base: NodeJS.ProcessEnv = process.env, user?: string): NodeJS.ProcessEnv {
+	const inherited = Object.entries(base).filter(([name]) => !name.toUpperCase().startsWith("OPENCODE_") && name.toUpperCase() !== "KATY_USER");
+	return { ...Object.fromEntries(inherited), ...opencodeEnv(dir), PWD: cwd, ...(user === undefined ? {} : { KATY_USER: user }) };
 }
 
 export type CycleReport = {
@@ -244,8 +247,7 @@ const clientHost = (host: string) => (host === "0.0.0.0" ? "127.0.0.1" : host ==
 const authority = (host: string, port: number) => `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 /** Waits until `url` answers with any HTTP status, the child exits, or the stop. */
-async function waitUntilUp(url: string, exited: () => string | undefined, stop: AbortSignal, timeoutMs: number): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
+async function waitUntilUp(url: string, exited: () => string | undefined, stop: AbortSignal, deadline: number): Promise<void> {
 	while (Date.now() < deadline && !stop.aborted) {
 		const gone = exited();
 		if (gone) throw new Error(`opencode ${gone} before it answered at ${url}`);
@@ -256,40 +258,43 @@ async function waitUntilUp(url: string, exited: () => string | undefined, stop: 
 			await sleep(150);
 		}
 	}
-	if (!stop.aborted) throw new Error(`opencode did not answer at ${url} within ${Math.round(timeoutMs / 1000)} seconds`);
+	if (!stop.aborted) throw new Error(`opencode did not answer at ${url} in time`);
 }
 
-export type ServeHooks = { upTimeoutMs?: number };
+/** What OpenCode prints once it listens, with the port the OS gave it. */
+const LISTENING = /listening on http:\/\/[^\s:]+:(\d+)/;
+const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Serves OpenCode's web UI over katy's index until `stop` is aborted or OpenCode exits.
+ * Starts the OpenCode for a key, `guest` or a user's quid, and waits until it answers.
  *
- * Checks the model endpoint and the OpenCode version, builds the index, writes the config, starts `opencode serve`, which serves the same web UI as `opencode web` but opens no browser, reading only that config, and refreshes the index each interval. Stopping, by `stop` or OpenCode's own exit, stops the timer and OpenCode's whole process tree. Nothing is started when a check fails.
+ * It listens on 127.0.0.1 on a port the OS picks (`--port 0`; OpenCode prints which), so no instance can be reached from another machine and none collides with another. It has its own directory, config, XDG homes and working directory under `<opencode dir>/<key>/`, so no history or state is shared with another instance; a user's has `KATY_USER` in its environment, which the MCP server and the run tool inherit. It is a child of this process with a guard that ends its tree if this process is killed outright.
  *
- * @throws When a check fails, OpenCode cannot start, or OpenCode exits by itself.
  * @see kb/01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md
  */
-export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, hooks: ServeHooks = {}): Promise<void> {
-	const settings = checkSettings({ ...DEFAULT_SETTINGS, ...options.settings });
-	await checkModel(settings);
-	const program = checkOpenCode(process.env.PATH ?? "", options.allowOpencodeVersion);
-	await buildIndex(ctx, await findReachedRepos(ctx));
-	const { dir } = writeOpencodeConfig(ctx, options.settings);
-
+export async function startOpenCode(ctx: Ctx, program: string, settings: Partial<ConfigSettings>, key: string, upTimeoutMs = 60000, stop: AbortSignal = new AbortController().signal): Promise<RunningInstance> {
+	if (key !== GUEST && !QUID.test(key)) throw new Error(`${JSON.stringify(key)} is neither the guest nor a user's quid`);
+	const { dir } = writeOpencodeConfig(ctx, settings, key);
 	// A directory that is no repo, so OpenCode finds no project in it.
 	const cwd = join(dir, "cwd");
 	mkdirSync(cwd, { recursive: true });
-	const { file, args, verbatim } = launcher(program, ["serve", "--hostname", options.hostname, "--port", String(options.port)]);
+	const { file, args, verbatim } = launcher(program, ["serve", "--hostname", "127.0.0.1", "--port", "0"]);
 	const child = spawn(file, args, {
 		cwd,
-		env: openCodeEnvironment(dir, cwd),
+		env: openCodeEnvironment(dir, cwd, process.env, key === GUEST ? undefined : key),
 		stdio: ["ignore", "pipe", "pipe"],
 		windowsHide: true,
 		windowsVerbatimArguments: verbatim,
 		detached: process.platform !== "win32",
 	});
 	let tail = "";
-	for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk: Buffer) => (tail = (tail + chunk.toString()).slice(-1500)));
+	let output = "";
+	for (const stream of [child.stdout, child.stderr]) {
+		stream.on("data", (chunk: Buffer) => {
+			tail = (tail + chunk.toString()).slice(-1500);
+			if (!LISTENING.test(output)) output += chunk.toString();
+		});
+	}
 	let ended: string | undefined;
 	const exited = new Promise<void>((resolve) => {
 		child.once("error", (error) => {
@@ -302,25 +307,100 @@ export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, 
 		});
 	});
 	const exitedEarly = () => (ended === undefined ? undefined : `${ended}${tail.trim() ? ` (${oneLine(tail.trim()).slice(-300)})` : ""}`);
-	const stopped = new Promise<void>((resolve) => (stop.aborted ? resolve() : stop.addEventListener("abort", () => resolve(), { once: true })));
-
 	const guard = child.pid === undefined ? undefined : guardTree(process.pid, child.pid);
-	let cycles: { stop(): Promise<void> } | undefined;
-	try {
-		const url = `http://${authority(clientHost(options.hostname), options.port)}`;
-		await Promise.race([waitUntilUp(`${url}/global/health`, exitedEarly, stop, hooks.upTimeoutMs ?? 60000), exited]);
-		if (stop.aborted) return;
-		const early = exitedEarly();
-		if (early) throw new Error(`opencode ${early} before it answered at ${url}`);
-		ctx.out(`katy serving OpenCode at http://${authority(options.hostname, options.port)}`);
-		if (!isLoopback(options.hostname)) ctx.err(`katy: warning: ${options.hostname} is not loopback, and katy puts no login in front of OpenCode yet`);
-		cycles = startCycles(() => loggedCycle(ctx), options.intervalSeconds * 1000);
-		await Promise.race([stopped, exited]);
-		const late = exitedEarly();
-		if (late && !stop.aborted) throw new Error(`opencode ${late}`);
-	} finally {
+	const stopThis = async () => {
 		await stopTree(child);
 		guard?.release();
+	};
+	try {
+		const deadline = Date.now() + upTimeoutMs;
+		let port: number | undefined;
+		while (port === undefined) {
+			const gone = exitedEarly();
+			if (gone) throw new Error(`opencode ${gone} before it answered`);
+			if (Date.now() >= deadline || stop.aborted) throw new Error(`opencode did not say where it listens within ${Math.round(upTimeoutMs / 1000)} seconds`);
+			const found = LISTENING.exec(output);
+			if (found) port = Number(found[1]);
+			else await sleep(100);
+		}
+		await waitUntilUp(`http://127.0.0.1:${port}/global/health`, exitedEarly, stop, deadline);
+		return { port, stop: stopThis, exited: exited.then(() => guard?.release()) };
+	} catch (error) {
+		await stopThis();
+		throw error;
+	}
+}
+
+export type ServeHooks = {
+	upTimeoutMs?: number;
+	/** What the instance manager and the idle sweep see as now, and how often the sweep runs; tests set them. */
+	now?: () => number;
+	idleMs?: number;
+	sweepMs?: number;
+};
+
+/**
+ * Serves OpenCode's web UI over katy's index until `stop` is aborted.
+ *
+ * Checks the model endpoint and the OpenCode version, builds the index, starts the guest OpenCode, then listens itself: browsers are proxied to the guest, or, once signed in and asked "continuing as", to their own OpenCode, started on demand and stopped when idle. Each interval it refreshes the index and clears out expired codes and sessions. Stopping stops the timers, the listener and every OpenCode's whole process tree. Nothing is listened on when a check fails or the guest does not start.
+ *
+ * @throws When a check fails, the guest OpenCode cannot start, or the address cannot be listened on.
+ * @see kb/01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md
+ */
+export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, hooks: ServeHooks = {}): Promise<void> {
+	const settings = checkSettings({ ...DEFAULT_SETTINGS, ...options.settings });
+	await checkModel(settings);
+	const program = checkOpenCode(process.env.PATH ?? "", options.allowOpencodeVersion);
+	await buildIndex(ctx, await findReachedRepos(ctx));
+	const log = (line: string) => ctx.err(line);
+
+	const instances = createInstances((key) => startOpenCode(ctx, program, options.settings, key, hooks.upTimeoutMs ?? 60000, stop), {
+		log,
+		keepAlive: (key) => key === GUEST,
+		now: hooks.now,
+		idleMs: hooks.idleMs,
+	});
+	const front = createFront({
+		auth: {
+			check: (email, code) => checkCode(ctx, email, code),
+			user: (token) => userForSession(ctx, token),
+			end: (token) => void endSession(ctx, token),
+		},
+		instances,
+		log,
+		now: hooks.now,
+	});
+	let cycles: { stop(): Promise<void> } | undefined;
+	let sweeping: NodeJS.Timeout | undefined;
+	try {
+		await instances.port(GUEST);
+		if (stop.aborted) return;
+		await new Promise<void>((resolve, reject) => {
+			front.server.once("error", reject);
+			front.server.listen(options.port, options.hostname, resolve);
+		});
+		ctx.out(`katy serving OpenCode at http://${authority(options.hostname, options.port)}`);
+		if (!isLoopback(options.hostname)) ctx.err(`katy: warning: ${options.hostname} is not loopback: anyone who can reach it is a guest, and can read everything katy reaches`);
+		cycles = startCycles(async () => {
+			await loggedCycle(ctx);
+			try {
+				cleanAuth(ctx);
+			} catch (error) {
+				log(`katy: clearing expired codes and sessions failed: ${oneLine(error)}`);
+			}
+		}, options.intervalSeconds * 1000);
+		sweeping = setInterval(() => {
+			front.sweep();
+			instances.sweep().catch(() => undefined);
+		}, hooks.sweepMs ?? 5000);
+		await new Promise<void>((resolve) => (stop.aborted ? resolve() : stop.addEventListener("abort", () => resolve(), { once: true })));
+	} finally {
+		clearInterval(sweeping);
+		if (front.server.listening) {
+			front.server.closeAllConnections();
+			await new Promise<void>((resolve) => front.server.close(() => resolve()));
+		}
+		await instances.stopAll();
 		await cycles?.stop();
 	}
 }
@@ -341,9 +421,9 @@ export function serveOptionsFromArgs(args: Args): ServeOptions {
 }
 
 /**
- * Starts OpenCode's web UI over katy's index
+ * Starts OpenCode's web UI over katy's index, behind katy's own sign-in
  *
- * Checks the model endpoint is allowed and answers with the model, and that `opencode` is the pinned version; builds the index and writes the OpenCode config; starts `opencode serve`, which serves the same web UI as `opencode web` without opening a browser, reading only that config and prints the address it serves on. While it runs it docks the reached repos again, which fetches and fast-forwards them, and refreshes the index every `--interval` seconds (60 by default). An interrupt or termination stops the timer and OpenCode's whole process tree and ends with code 0; OpenCode exiting by itself is a failure.
+ * Checks the model endpoint is allowed and answers with the model, and that `opencode` is the pinned version; builds the index; starts the guest `opencode serve` (the same web UI as `opencode web` without opening a browser, reading only its own config, which has no run tool); then listens itself on the hostname and port and prints that address. Browsers that have not signed in reach the guest; a signed-in one is asked "continuing as" and reaches its own user's OpenCode, started on demand and stopped when idle. While it runs it docks the reached repos again, which fetches and fast-forwards them, refreshes the index and clears expired codes and sessions every `--interval` seconds (60 by default). An interrupt or termination stops the timers, the listener and every OpenCode's whole process tree and ends with code 0; the guest OpenCode exiting before it answers is a failure.
  *
  * @param args What the usage matched: the settings of `katy config`, then the optional <host>, <port> and <seconds>.
  * @param ctx Where it runs, and how it reads and prints.
