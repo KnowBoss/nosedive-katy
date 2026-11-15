@@ -22,3 +22,4 @@ links:
   - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves read tools over MCP
   - [Katy opencode config](01a1dc5a-62d4-7a93-977a-99c84af125a4.md): How katy writes the OpenCode config it runs with, and what it takes to make OpenCode read only that
   - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
+  - [Katy serve](01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md): How katy serves OpenCode's web UI: the checks, the refresh timer, the index shared with the MCP server, and stopping
