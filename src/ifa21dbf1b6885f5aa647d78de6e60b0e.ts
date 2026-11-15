@@ -27,6 +27,7 @@ import {
 	type SearchResult,
 } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
 import { findReachedRepos } from "./id6650520aeb8502795ba88127efcdab1.ts";
+import { toolName } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 
 /** A longer body is cut, and the result says so. */
 export const MAX_BODY_CHARS = 24000;
@@ -92,7 +93,7 @@ function splitFrontMatter(raw: string): { frontMatter: string; body: string } {
 export async function katyRead(ctx: Ctx, input: { quid: string; repo?: string }): Promise<ReadReport> {
 	await refreshIndex(ctx);
 	const held = await findIndexedDocs(ctx, input.quid, { refresh: false });
-	if (!held.length) throw new ToolInputError(`no doc has quid ${input.quid}; use katy_search to find a quid`);
+	if (!held.length) throw new ToolInputError(`no doc has quid ${input.quid}; use ${toolName("search")} to find a quid`);
 	const wanted = input.repo?.trim().toLowerCase();
 	const matches = wanted ? held.filter((doc) => doc.repo.toLowerCase() === wanted || doc.repoQuid.toLowerCase() === wanted) : held;
 	if (wanted && !matches.length) throw new ToolInputError(`repo ${input.repo} does not hold ${input.quid}; repos that do: ${held.map((doc) => doc.repo).join(", ")}`);
@@ -232,7 +233,7 @@ export async function katyActions(ctx: Ctx, input: { repo?: string; action?: str
 }
 
 /**
- * Whether a usage of an action, as katy_actions lists it, is runnable in a repo; the run tool refuses whatever this says no to.
+ * Whether a usage of an action, as the actions tool lists it, is runnable in a repo; the run tool refuses whatever this says no to.
  *
  * An unknown repo, an unlisted action and a usage the action does not document all answer false.
  */
@@ -296,7 +297,7 @@ export function readText(report: ReadReport): string {
 		report.frontMatter,
 		"body:",
 		report.body,
-		...(report.cut ? [`[body cut at ${MAX_BODY_CHARS} of ${report.bodyLength} characters; katy_read cannot return the rest, so cite path=${doc.path} instead]`] : []),
+		...(report.cut ? [`[body cut at ${MAX_BODY_CHARS} of ${report.bodyLength} characters; ${toolName("read")} cannot return the rest, so cite path=${doc.path} instead]`] : []),
 		`links out ${report.outgoing.length}`,
 		...report.outgoing.map(edgeText),
 		`links in ${report.incoming.length}`,
@@ -330,7 +331,7 @@ export type McpTool = {
 
 export const TOOLS: McpTool[] = [
 	{
-		name: "katy_status",
+		name: "status",
 		description: "Show which repos katy reaches, how many docs each holds, which repos it could not reach and why, and when the index was last refreshed.",
 		inputSchema: { type: "object", properties: {}, additionalProperties: false },
 		async run(ctx, input) {
@@ -339,8 +340,8 @@ export const TOOLS: McpTool[] = [
 		},
 	},
 	{
-		name: "katy_search",
-		description: "Search the kb docs of every reached repo by plain words. Returns the best docs, each with repo, quid, path, kind, name, gist and an excerpt. Use katy_read to open one.",
+		name: "search",
+		description: `Search the kb docs of every reached repo by plain words. Returns the best docs, each with repo, quid, path, kind, name, gist and an excerpt. Use ${toolName("read")} to open one.`,
 		inputSchema: {
 			type: "object",
 			properties: {
@@ -362,12 +363,12 @@ export const TOOLS: McpTool[] = [
 		},
 	},
 	{
-		name: "katy_read",
+		name: "read",
 		description: "Read one doc whole by quid: front matter, body, and the docs it links to and from. Set repo only when told the quid is in several repos.",
 		inputSchema: {
 			type: "object",
 			properties: {
-				quid: { type: "string", description: "The doc's quid, as katy_search gave it." },
+				quid: { type: "string", description: `The doc's quid, as ${toolName("search")} gave it.` },
 				repo: { type: "string", description: "Repo name, only to choose between repos that hold the same quid." },
 			},
 			required: ["quid"],
@@ -379,7 +380,7 @@ export const TOOLS: McpTool[] = [
 		},
 	},
 	{
-		name: "katy_actions",
+		name: "actions",
 		description: "List the nosedive actions that may be run in a repo: crud, gates and worn-cape actions, each with its exact usages and the doc that documents it. Run nothing else.",
 		inputSchema: {
 			type: "object",
@@ -461,7 +462,7 @@ export async function serveMcp(ctx: Ctx, lines: AsyncIterable<string>): Promise<
 /**
  * Serves katy's read tools over MCP on stdio
  *
- * Reads newline-delimited JSON-RPC from stdin and answers on stdout with katy_status, katy_search and katy_read, until stdin closes. Core's ctx.stdin() waits for end of input, so this reads process.stdin by line itself.
+ * Reads newline-delimited JSON-RPC from stdin and answers on stdout with the status, search, read and actions tools, until stdin closes. Core's ctx.stdin() waits for end of input, so this reads process.stdin by line itself.
  *
  * @param args What the usage matched: nothing to bind.
  * @param ctx Where it runs, and how it reads and prints.
