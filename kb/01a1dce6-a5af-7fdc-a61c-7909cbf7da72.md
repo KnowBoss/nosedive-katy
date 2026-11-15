@@ -23,7 +23,7 @@ links:
 2. **Model.** `checkModel` asks `GET <endpoint>/models` within five seconds and wants the configured model in the list. Each failure says what was tried and what to do: start Ollama, point `--endpoint` at the running server, pull the model or build katy's from the Modelfile.
 3. **OpenCode.** `checkOpenCode` finds `opencode` on `PATH` (the `.cmd` shim npm installs on Windows included) and refuses any version but the pinned 1.19.5 unless `--allow-opencode-version` is given.
 4. **Index and config.** Docks every reached repo, builds the index, and writes the config as `katy config` does.
-5. **OpenCode.** Starts it with the environment `opencodeEnv` gives, and `PWD` and the working directory at `<user dir>/katy/<hero id>/opencode/cwd`, which is no repo, so OpenCode finds no project in it. An `OPENCODE_` variable of the caller's own is dropped first, so nothing but katy's config can reach it. Once `/global/health` answers it prints the address, once.
+5. **OpenCode.** Starts `opencode serve` (see below) with the environment `opencodeEnv` gives, and `PWD` and the working directory at `<user dir>/katy/<hero id>/opencode/cwd`, which is no repo, so OpenCode finds no project in it. An `OPENCODE_` variable of the caller's own is dropped first, so nothing but katy's config can reach it. Once `/global/health` answers it prints the address, once.
 6. **Timer.** Every interval, `runCycle`.
 7. **Stop.** On SIGINT, SIGTERM, SIGBREAK or SIGHUP it stops OpenCode's whole process tree, then the timer, and exits 0. OpenCode exiting by itself is a failure, with OpenCode's last words in the message.
 
