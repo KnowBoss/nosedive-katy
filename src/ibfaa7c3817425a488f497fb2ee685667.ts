@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Args, Ctx } from "nosedive-core";
 import { checkSettings, DEFAULT_SETTINGS, opencodeEnv, settingsFromArgs, text, whole, writeOpencodeConfig, type ConfigSettings } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
@@ -71,9 +71,22 @@ export function findExecutable(name: string, pathList: string, platform: NodeJS.
 	return undefined;
 }
 
-/** How to start a program: a `.cmd` shim, which Windows cannot start directly, goes through the command interpreter. */
+/**
+ * The program an npm `.cmd` shim runs, when the shim is the one npm writes: `"%dp0%\node_modules\<package>\bin\<name>.exe" %*`.
+ *
+ * Starting that program itself, not the shim, makes it serve's own child: Node ends its direct children with it on Windows, however it dies, but not what a shim's `cmd.exe` started.
+ */
+export function shimTarget(shim: string): string | undefined {
+	const named = /"%dp0%\\([^"]+\.exe)"/i.exec(readFileSync(shim, "utf8"))?.[1];
+	const target = named && join(dirname(shim), named);
+	return target && existsSync(target) ? target : undefined;
+}
+
+/** How to start a program: a `.cmd` shim, which Windows cannot start directly, is resolved to what it runs, else goes through the command interpreter. */
 function launcher(program: string, args: string[]): { file: string; args: string[]; verbatim: boolean } {
 	if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(program)) {
+		const target = shimTarget(program);
+		if (target) return { file: target, args, verbatim: false };
 		return { file: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c", `""${program}" ${args.join(" ")}"`], verbatim: true };
 	}
 	return { file: program, args, verbatim: false };
@@ -199,6 +212,32 @@ export async function stopTree(child: ChildProcess, graceMs = 5000): Promise<voi
 	await gone;
 }
 
+/** What the guard runs: ends the child's tree once the parent is gone, which a parent killed outright cannot do itself. */
+const GUARD = `
+const [parent, child] = process.argv.slice(1).map(Number);
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; } };
+setInterval(() => {
+	if (!alive(child)) process.exit(0);
+	if (alive(parent)) return;
+	if (process.platform === "win32") require("node:child_process").spawnSync("taskkill", ["/pid", String(child), "/T", "/F"], { windowsHide: true });
+	else try { process.kill(-child, "SIGKILL"); } catch {}
+	process.exit(0);
+}, 500);
+`;
+
+/**
+ * Ends a child's process tree if its parent dies without stopping it.
+ *
+ * Stopping serve with Ctrl+C or a signal stops OpenCode itself; this covers `taskkill /F`, SIGKILL and a crash, which give serve no chance to. A small process of its own, detached so that it outlives its parent, watches the parent's id twice a second. On Windows, a child of serve that is not behind a shim is ended with serve anyway (see `shimTarget`); this covers the rest. `release` ends it once the child has been stopped.
+ *
+ * @see kb/01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md
+ */
+export function guardTree(parentPid: number, childPid: number): { release(): void } {
+	const guard = spawn(process.execPath, ["-e", GUARD, String(parentPid), String(childPid)], { stdio: "ignore", windowsHide: true, detached: true });
+	guard.unref();
+	return { release: () => void guard.kill() };
+}
+
 const isLoopback = (host: string) => host === "localhost" || host === "::1" || /^127\./.test(host);
 /** The host a client connects to: a wildcard bind answers on loopback. */
 const clientHost = (host: string) => (host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host);
@@ -225,7 +264,7 @@ export type ServeHooks = { upTimeoutMs?: number };
 /**
  * Serves OpenCode's web UI over katy's index until `stop` is aborted or OpenCode exits.
  *
- * Checks the model endpoint and the OpenCode version, builds the index, writes the config, starts `opencode web` reading only that config, and refreshes the index each interval. Stopping, by `stop` or OpenCode's own exit, stops the timer and OpenCode's whole process tree. Nothing is started when a check fails.
+ * Checks the model endpoint and the OpenCode version, builds the index, writes the config, starts `opencode serve`, which serves the same web UI as `opencode web` but opens no browser, reading only that config, and refreshes the index each interval. Stopping, by `stop` or OpenCode's own exit, stops the timer and OpenCode's whole process tree. Nothing is started when a check fails.
  *
  * @throws When a check fails, OpenCode cannot start, or OpenCode exits by itself.
  * @see kb/01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md
@@ -240,7 +279,7 @@ export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, 
 	// A directory that is no repo, so OpenCode finds no project in it.
 	const cwd = join(dir, "cwd");
 	mkdirSync(cwd, { recursive: true });
-	const { file, args, verbatim } = launcher(program, ["web", "--hostname", options.hostname, "--port", String(options.port)]);
+	const { file, args, verbatim } = launcher(program, ["serve", "--hostname", options.hostname, "--port", String(options.port)]);
 	const child = spawn(file, args, {
 		cwd,
 		env: openCodeEnvironment(dir, cwd),
@@ -265,6 +304,7 @@ export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, 
 	const exitedEarly = () => (ended === undefined ? undefined : `${ended}${tail.trim() ? ` (${oneLine(tail.trim()).slice(-300)})` : ""}`);
 	const stopped = new Promise<void>((resolve) => (stop.aborted ? resolve() : stop.addEventListener("abort", () => resolve(), { once: true })));
 
+	const guard = child.pid === undefined ? undefined : guardTree(process.pid, child.pid);
 	let cycles: { stop(): Promise<void> } | undefined;
 	try {
 		const url = `http://${authority(clientHost(options.hostname), options.port)}`;
@@ -280,6 +320,7 @@ export async function serve(ctx: Ctx, options: ServeOptions, stop: AbortSignal, 
 		if (late && !stop.aborted) throw new Error(`opencode ${late}`);
 	} finally {
 		await stopTree(child);
+		guard?.release();
 		await cycles?.stop();
 	}
 }
@@ -302,7 +343,7 @@ export function serveOptionsFromArgs(args: Args): ServeOptions {
 /**
  * Starts OpenCode's web UI over katy's index
  *
- * Checks the model endpoint is allowed and answers with the model, and that `opencode` is the pinned version; builds the index and writes the OpenCode config; starts `opencode web` reading only that config and prints the address it serves on. While it runs it docks the reached repos again, which fetches and fast-forwards them, and refreshes the index every `--interval` seconds (60 by default). An interrupt or termination stops the timer and OpenCode's whole process tree and ends with code 0; OpenCode exiting by itself is a failure.
+ * Checks the model endpoint is allowed and answers with the model, and that `opencode` is the pinned version; builds the index and writes the OpenCode config; starts `opencode serve`, which serves the same web UI as `opencode web` without opening a browser, reading only that config and prints the address it serves on. While it runs it docks the reached repos again, which fetches and fast-forwards them, and refreshes the index every `--interval` seconds (60 by default). An interrupt or termination stops the timer and OpenCode's whole process tree and ends with code 0; OpenCode exiting by itself is a failure.
  *
  * @param args What the usage matched: the settings of `katy config`, then the optional <host>, <port> and <seconds>.
  * @param ctx Where it runs, and how it reads and prints.

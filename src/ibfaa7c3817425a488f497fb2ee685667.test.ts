@@ -17,12 +17,14 @@ import {
 	DEFAULT_INTERVAL_SECONDS,
 	DEFAULT_PORT,
 	findExecutable,
+	guardTree,
 	loggedCycle,
 	openCodeEnvironment,
 	PINNED_OPENCODE,
 	runCycle,
 	serve,
 	serveOptionsFromArgs,
+	shimTarget,
 	startCycles,
 } from "./ibfaa7c3817425a488f497fb2ee685667.ts";
 
@@ -270,6 +272,21 @@ test("the OpenCode check finds the program on the path, and refuses another vers
 	assert.ok(!existsSync(fake.log), "only `--version` was run");
 });
 
+test("an npm shim is resolved to the program it runs, and anything else is left to the command interpreter", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "katy-shim-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const target = join(dir, "node_modules", "opencode-ai", "bin", "opencode.exe");
+	mkdirSync(dirname(target), { recursive: true });
+	writeFileSync(target, "");
+	const shim = join(dir, "opencode.cmd");
+	writeFileSync(shim, "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\opencode-ai\\bin\\opencode.exe\"   %*\r\n");
+	assert.equal(shimTarget(shim), target);
+	writeFileSync(shim, "@echo off\r\nnode \"%~dp0fake.mjs\" %*\r\n");
+	assert.equal(shimTarget(shim), undefined, "a shim that is not npm's");
+	writeFileSync(shim, "\"%dp0%\\node_modules\\gone\\bin\\opencode.exe\" %*\r\n");
+	assert.equal(shimTarget(shim), undefined, "a target that is not there");
+});
+
 test("OpenCode's environment is the caller's without its own OPENCODE_ variables, then katy's, with PWD at its directory", () => {
 	const base = { PATH: "/bin", HOME: "/home/x", OPENCODE_CONFIG_CONTENT: "{}", opencode_permission: "{}", XDG_CONFIG_HOME: "/home/x/.config", PWD: "/somewhere" };
 	const env = openCodeEnvironment("/user/katy/h/opencode", "/user/katy/h/opencode/cwd", base);
@@ -300,21 +317,27 @@ test("a cycle picks up a commit pushed to a reached repo and a repo doc added to
 	await buildIndex(f.ctx, await findReachedRepos(f.ctx));
 	assert.deepEqual(await quids(f, "tangerine"), [ALPHA_DOC]);
 
-	const quiet = await runCycle(f.ctx);
+	const timed = async (what: string, run: () => ReturnType<typeof runCycle>) => {
+		const began = performance.now();
+		const report = await run();
+		t.diagnostic(`cycle, ${what}: ${Math.round(performance.now() - began)}ms`);
+		return report;
+	};
+	const quiet = await timed("nothing changed", () => runCycle(f.ctx));
 	assert.equal(quiet.rebuilt, false, "nothing changed, so a refresh, not a rebuild");
 	assert.deepEqual({ ...quiet.refresh, unchanged: undefined }, { added: 0, changed: 0, removed: 0, unchanged: undefined });
 	assert.deepEqual([quiet.kept, quiet.warnings], [[], []]);
 
 	pushToAlpha(f, PUSHED_DOC, "pushed-note", "A commit pushed to the origin brings a persimmon.");
 	assert.deepEqual(await quids(f, "persimmon"), [], "not indexed before the cycle");
-	const pushed = await runCycle(f.ctx);
+	const pushed = await timed("a commit pushed", () => runCycle(f.ctx));
 	assert.equal(pushed.rebuilt, false, "a new doc in a reached repo is a refresh");
 	assert.equal(pushed.refresh?.added, 1);
 	assert.deepEqual(await quids(f, "persimmon"), [PUSHED_DOC]);
 
 	const beta = seededRepo(f.temp, "beta", BETA_ROOT, { [`kb/${BETA_DOC}.md`]: doc(BETA_DOC, "memo", "beta-note", "A note in beta", "Beta keeps a kumquat shelf.") });
 	writeFileSync(join(f.hero, ".nosedive", "repos", `${BETA}.md`), repoDoc(BETA, "beta", beta.origin));
-	const added = await runCycle(f.ctx);
+	const added = await timed("a repo added, so a rebuild", () => runCycle(f.ctx));
 	assert.equal(added.rebuilt, true, "a new repo doc changes the repos reached, which only a build sees");
 	assert.deepEqual(await quids(f, "kumquat"), [BETA_DOC]);
 	assert.deepEqual(await quids(f, "persimmon"), [PUSHED_DOC]);
@@ -392,6 +415,23 @@ test("cycles never overlap, and stopping waits for the one in progress", async (
 	assert.ok(failures >= 2, "a throwing cycle does not end the timer");
 });
 
+test("the guard ends a child when its parent is killed outright, and not once it is released", async () => {
+	const idle = () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	const [parent, doomed, kept] = [idle(), idle(), idle()];
+	try {
+		guardTree(parent.pid!, doomed.pid!);
+		guardTree(parent.pid!, kept.pid!).release();
+		await sleep(1000);
+		assert.ok(alive(doomed.pid!) && alive(kept.pid!), "nothing is ended while the parent lives");
+		parent.kill("SIGKILL");
+		await until(() => !alive(doomed.pid!), "the guard to end the child", 10000);
+		await sleep(1500);
+		assert.ok(alive(kept.pid!), "a released child is left alone");
+	} finally {
+		for (const each of [parent, doomed, kept]) each.kill("SIGKILL");
+	}
+});
+
 test("a build replaces the index in place, so a reader in another process and a second refresher are never failed or shown a half-built index", async (t) => {
 	const f = fixture(t);
 	const found = await findReachedRepos(f.ctx);
@@ -453,7 +493,7 @@ test("serve checks, builds, starts OpenCode as documented, prints the address on
 	await until(() => f.lines.length > 0, "the address");
 	assert.deepEqual(f.lines, [`katy serving OpenCode at http://127.0.0.1:${port}`]);
 	const started = JSON.parse(readFileSync(fake.log, "utf8")) as Started;
-	assert.deepEqual(started.args, ["web", "--hostname", "127.0.0.1", "--port", String(port)]);
+	assert.deepEqual(started.args, ["serve", "--hostname", "127.0.0.1", "--port", String(port)]);
 	const dir = opencodeDir(HERO);
 	assert.equal(started.env.OPENCODE_CONFIG, join(dir, "opencode.json"));
 	assert.ok(existsSync(started.env.OPENCODE_CONFIG!), "the config is written before OpenCode starts");
