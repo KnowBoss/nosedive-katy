@@ -169,16 +169,41 @@ export function opencodeEnv(dir: string): Record<string, string> {
 	};
 }
 
-function whole(name: string, value: unknown): number | undefined {
+export function whole(name: string, value: unknown, unit = "of tokens"): number | undefined {
 	if (value === undefined) return undefined;
-	if (typeof value !== "string" || !/^\d+$/.test(value)) throw new Error(`--${name} takes a whole number of tokens`);
+	if (typeof value !== "string" || !/^\d+$/.test(value)) throw new Error(`--${name} takes a whole number ${unit}`);
 	return Number(value);
 }
 
-function text(name: string, value: unknown): string | undefined {
+export function text(name: string, value: unknown): string | undefined {
 	if (value === undefined) return undefined;
 	if (typeof value !== "string") throw new Error(`--${name} takes a value`);
 	return value;
+}
+
+/** The settings options of `katy config` and `katy serve`: the same ones, read once here. */
+export function settingsFromArgs(args: Args): Partial<ConfigSettings> {
+	const given: Partial<ConfigSettings> = { allowRemoteEndpoint: args.allowRemoteEndpoint === true };
+	const endpoint = text("endpoint", args.endpoint);
+	const model = text("model", args.model);
+	const context = whole("context", args.context);
+	const output = whole("output", args.output);
+	if (endpoint !== undefined) given.endpoint = endpoint;
+	if (model !== undefined) given.model = model;
+	if (context !== undefined) given.context = context;
+	if (output !== undefined) given.output = output;
+	return given;
+}
+
+/** Writes the config for the hero under the user directory, with the MCP server started as this process was, and says where. */
+export function writeOpencodeConfig(ctx: Ctx, given: Partial<ConfigSettings>): { dir: string; file: string } {
+	const hero = heroOf(ctx);
+	const dir = opencodeDir(hero.id!);
+	const config = opencodeConfig(given, { command: [process.execPath, process.argv[1]!, "katy", "mcp"], cwd: hero.dir });
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "opencode.json");
+	writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+	return { dir, file };
 }
 
 /**
@@ -193,21 +218,7 @@ function text(name: string, value: unknown): string | undefined {
  * @nosedive-feat 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1
  */
 export async function ia1126bbfe605526e9ea7455c4cef546b(args: Args, ctx: Ctx): Promise<void> {
-	const hero = heroOf(ctx);
-	const given: Partial<ConfigSettings> = { allowRemoteEndpoint: args.allowRemoteEndpoint === true };
-	const endpoint = text("endpoint", args.endpoint);
-	const model = text("model", args.model);
-	const context = whole("context", args.context);
-	const output = whole("output", args.output);
-	if (endpoint !== undefined) given.endpoint = endpoint;
-	if (model !== undefined) given.model = model;
-	if (context !== undefined) given.context = context;
-	if (output !== undefined) given.output = output;
-
-	const dir = opencodeDir(hero.id!);
-	const config = opencodeConfig(given, { command: [process.execPath, process.argv[1]!, "katy", "mcp"], cwd: hero.dir });
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "opencode.json"), `${JSON.stringify(config, null, 2)}\n`);
-	ctx.out(`wrote ${join(dir, "opencode.json")}`);
+	const { dir, file } = writeOpencodeConfig(ctx, settingsFromArgs(args));
+	ctx.out(`wrote ${file}`);
 	for (const [name, value] of Object.entries(opencodeEnv(dir))) ctx.out(`env ${name}=${value}`);
 }
