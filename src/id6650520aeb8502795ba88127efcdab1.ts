@@ -47,10 +47,11 @@ function oneLine(error: unknown): string {
  * Every non-hero repo is docked through core before its config, roots and managed directories are read. Failures are data so one bad repo does not hide the others.
  *
  * @param ctx The hero Katy runs in and core's IO context.
+ * @param warn Where dock's own notes go, such as a fetch that failed so the dock was used as it was; they are dropped when omitted.
  * @returns Reached repos, hero first, and repo docs that were not reached.
  * @see kb/01a1dbc7-bfee-73dd-a294-12626e3ba403.md
  */
-export async function findReachedRepos(ctx: Ctx): Promise<ReachedRepos> {
+export async function findReachedRepos(ctx: Ctx, warn?: (note: string) => void): Promise<ReachedRepos> {
 	const hero = heroOf(ctx);
 	const primary = hero.roots.find((root) => root.id === hero.root) ?? hero.roots[0];
 	const heroRoot = primary && findKbDoc(primary.dir, primary.id);
@@ -59,7 +60,7 @@ export async function findReachedRepos(ctx: Ctx): Promise<ReachedRepos> {
 	const reached = [asReached(heroRoot.fm.name, hero.id!, hero)];
 	const unreached: UnreachedRepo[] = [];
 	const docs = [...reposOf(hero)].sort((left, right) => compare(String(left.fm.name), String(right.fm.name)) || compare(String(left.fm.id), String(right.fm.id)));
-	const quiet = { ...ctx, out: () => undefined, err: () => undefined };
+	const quiet = { ...ctx, out: () => undefined, err: (note: string) => warn?.(note) };
 
 	for (const doc of docs) {
 		const name = String(doc.fm.name);

@@ -9,7 +9,7 @@ import {
 	type Args,
 	type Ctx,
 } from "nosedive-core";
-import { findReachedRepos, type ReachedRepo } from "./id6650520aeb8502795ba88127efcdab1.ts";
+import { findReachedRepos, type ReachedRepo, type ReachedRepos } from "./id6650520aeb8502795ba88127efcdab1.ts";
 
 const STOP_WORDS = new Set([
 	"a", "an", "and", "are", "as", "at", "be", "by", "did", "do", "does", "for", "from", "has", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "the", "this", "to", "was", "we", "what", "when", "where", "which", "who", "why", "with",
@@ -107,9 +107,20 @@ export function indexPath(ctx: Ctx): string {
 	return join(userDir(), "katy", id, "index.sqlite");
 }
 
+/** Opens the index for one process among several: waits for a lock held by another, and keeps readers and the one writer out of each other's way (WAL). @see kb/01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md */
+function openIndex(path: string): DatabaseSync {
+	const db = new DatabaseSync(path);
+	db.exec("PRAGMA busy_timeout = 15000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON");
+	return db;
+}
+
 function schema(db: DatabaseSync): void {
 	db.exec(`
-		PRAGMA foreign_keys = ON;
+		DROP TABLE IF EXISTS links;
+		DROP TABLE IF EXISTS files;
+		DROP TABLE IF EXISTS docs_fts;
+		DROP TABLE IF EXISTS docs;
+		DROP TABLE IF EXISTS repos;
 		CREATE TABLE repos (
 			repo_quid TEXT PRIMARY KEY,
 			repo_name TEXT NOT NULL,
@@ -343,22 +354,23 @@ function indexSummary(db: DatabaseSync, path: string): IndexSummary {
 /**
  * Rebuilds Katy's full-text index from every reached repo.
  *
- * The old cache is removed first. Documents are read with core's KB reader, then inserted in stable repo/path order before links are resolved across the complete set.
+ * The tables are replaced inside one transaction, never the file: a reader sees the old index or the new, and a failed build leaves the old one. Documents are read with core's KB reader, then inserted in stable repo/path order before links are resolved across the complete set.
  *
  * @param ctx The hero Katy runs in and core's IO context.
+ * @param reached The repos to index, when the caller has just docked them.
  * @returns The index path and per-repo document/link counts.
  * @see kb/01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md
  */
-export async function buildIndex(ctx: Ctx): Promise<IndexSummary> {
+export async function buildIndex(ctx: Ctx, reached?: ReachedRepos): Promise<IndexSummary> {
 	const path = indexPath(ctx);
-	const found = await findReachedRepos(ctx);
+	const found = reached ?? await findReachedRepos(ctx);
 	mkdirSync(dirname(path), { recursive: true });
-	rmSync(path, { force: true });
-	const db = new DatabaseSync(path);
+	const fresh = !existsSync(path);
+	const db = openIndex(path);
 	let complete = false;
 	try {
-		schema(db);
 		db.exec("BEGIN IMMEDIATE");
+		schema(db);
 		const insertRepo = db.prepare(`
 			INSERT INTO repos(repo_quid, repo_name, ordinal, directory, roots_json, repos_directory, kinds_directory)
 			VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -411,7 +423,7 @@ export async function buildIndex(ctx: Ctx): Promise<IndexSummary> {
 		throw error;
 	} finally {
 		db.close();
-		if (!complete) rmSync(path, { force: true });
+		if (!complete && fresh) rmSync(path, { force: true });
 	}
 }
 
@@ -467,13 +479,14 @@ async function refreshIndexFiles(ctx: Ctx): Promise<RefreshSummary> {
 	const path = indexPath(ctx);
 	if (!existsSync(path)) return builtRefreshSummary(await buildIndex(ctx));
 
-	let db = new DatabaseSync(path);
+	const db = openIndex(path);
 	try {
 		if (schemaVersion(db) !== SCHEMA_VERSION) {
 			db.close();
 			return builtRefreshSummary(await buildIndex(ctx));
 		}
-		db.exec("PRAGMA foreign_keys = ON");
+		// One writer at a time reads the old state and changes it; readers are not held up by it.
+		db.exec("BEGIN IMMEDIATE");
 		const repos = rememberedRepos(db);
 		const oldFiles = db.prepare(`
 			SELECT rowid, repo_quid, path, absolute_path, size, mtime_ns, content_hash, doc_rowid
@@ -525,9 +538,11 @@ async function refreshIndexFiles(ctx: Ctx): Promise<RefreshSummary> {
 		const documentsChanged = added + changed + removed > 0;
 		const hasWrites = documentsChanged || metadataOnly.length > 0
 			|| newFiles.length > 0 || removedFiles.length > 0 || changedFiles.length > 0;
-		if (!hasWrites) return { added, changed, removed, unchanged };
+		if (!hasWrites) {
+			db.exec("COMMIT");
+			return { added, changed, removed, unchanged };
+		}
 
-		db.exec("BEGIN IMMEDIATE");
 		try {
 			if (documentsChanged) db.exec("DELETE FROM links");
 			const deleteFts = db.prepare("DELETE FROM docs_fts WHERE rowid = ?");
@@ -604,6 +619,13 @@ async function refreshIndexFiles(ctx: Ctx): Promise<RefreshSummary> {
 			throw error;
 		}
 		return { added, changed, removed, unchanged };
+	} catch (error) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			// The transaction already ended.
+		}
+		throw error;
 	} finally {
 		try {
 			db.close();
@@ -645,7 +667,7 @@ async function ensureIndex(ctx: Ctx, refresh: boolean): Promise<string> {
 	const path = indexPath(ctx);
 	if (refresh || !existsSync(path)) await refreshIndex(ctx);
 	else {
-		const db = new DatabaseSync(path);
+		const db = openIndex(path);
 		let current = false;
 		try {
 			current = schemaVersion(db) === SCHEMA_VERSION;
@@ -661,10 +683,39 @@ export type IndexedRepo = { name: string; quid: string; directory: string; docs:
 
 const refreshedAtPath = (ctx: Ctx) => join(dirname(indexPath(ctx)), "refreshed-at");
 
-/** When the index was last refreshed, even by a refresh that changed nothing; undefined before the first. */
+/** When the index was last refreshed, even by a refresh that changed nothing; undefined before the first, or while another process is writing the stamp. */
 export function indexRefreshedAt(ctx: Ctx): Date | undefined {
 	const path = refreshedAtPath(ctx);
-	return existsSync(path) ? new Date(readFileSync(path, "utf8")) : undefined;
+	const at = existsSync(path) ? new Date(readFileSync(path, "utf8")) : undefined;
+	return at && !Number.isNaN(at.getTime()) ? at : undefined;
+}
+
+/** The repos the index was last built from, in the form findReachedRepos gives them; undefined when there is no index of this schema. */
+export function indexedReachedRepos(ctx: Ctx): ReachedRepo[] | undefined {
+	const path = indexPath(ctx);
+	if (!existsSync(path)) return undefined;
+	const db = openIndex(path);
+	try {
+		if (schemaVersion(db) !== SCHEMA_VERSION) return undefined;
+		const rows = db.prepare("SELECT repo_quid, repo_name, directory, roots_json, repos_directory, kinds_directory FROM repos ORDER BY ordinal").all() as unknown as {
+			repo_quid: string;
+			repo_name: string;
+			directory: string;
+			roots_json: string;
+			repos_directory: string | null;
+			kinds_directory: string | null;
+		}[];
+		return rows.map((row) => ({
+			name: row.repo_name,
+			quid: row.repo_quid,
+			directory: row.directory,
+			roots: JSON.parse(row.roots_json) as ReachedRepo["roots"],
+			...(row.repos_directory ? { reposDirectory: row.repos_directory } : {}),
+			...(row.kinds_directory ? { kindsDirectory: row.kinds_directory } : {}),
+		}));
+	} finally {
+		db.close();
+	}
 }
 
 /**
@@ -677,7 +728,7 @@ export function indexRefreshedAt(ctx: Ctx): Date | undefined {
  */
 export async function indexedRepos(ctx: Ctx, options: IndexReadOptions = {}): Promise<IndexedRepo[]> {
 	const path = await ensureIndex(ctx, options.refresh !== false);
-	const db = new DatabaseSync(path);
+	const db = openIndex(path);
 	try {
 		const rows = db.prepare(`
 			SELECT r.repo_name, r.repo_quid, r.directory, (SELECT count(*) FROM docs d WHERE d.repo_quid = r.repo_quid) AS docs
@@ -700,7 +751,7 @@ export async function indexedRepos(ctx: Ctx, options: IndexReadOptions = {}): Pr
  */
 export async function findIndexedDocs(ctx: Ctx, quid: string, options: IndexReadOptions = {}): Promise<LinkDocument[]> {
 	const path = await ensureIndex(ctx, options.refresh !== false);
-	const db = new DatabaseSync(path);
+	const db = openIndex(path);
 	try {
 		const rows = db.prepare(`
 			SELECT repo_name, repo_quid, doc_quid, path, kind, name, gist, title FROM docs
@@ -726,7 +777,7 @@ export async function searchIndex(ctx: Ctx, query: string, options: SearchOption
 	const path = await ensureIndex(ctx, options.refresh !== false);
 	const match = ftsQuery(query);
 	if (!match) return [];
-	const db = new DatabaseSync(path);
+	const db = openIndex(path);
 	try {
 		const repo = options.repo?.trim() ?? "";
 		const limit = Math.max(1, Math.min(Math.trunc(options.limit ?? 8) || 8, 100));
@@ -757,7 +808,7 @@ export async function searchIndex(ctx: Ctx, query: string, options: SearchOption
  */
 export async function readLinkEdges(ctx: Ctx, docQuid: string, repoQuid = "", options: IndexReadOptions = {}): Promise<LinkEdges> {
 	const path = await ensureIndex(ctx, options.refresh !== false);
-	const db = new DatabaseSync(path);
+	const db = openIndex(path);
 	try {
 		const doc = db.prepare(`
 			SELECT repo_name, repo_quid, doc_quid, path, kind, name, gist, title FROM docs
