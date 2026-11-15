@@ -81,10 +81,12 @@ function fixture(t: TestContext, options: { profile?: "local" | "remote"; second
 	process.env.NOSEDIVE_USER_DIR = userDir;
 	t.after(() => previous === undefined ? delete process.env.NOSEDIVE_USER_DIR : process.env.NOSEDIVE_USER_DIR = previous);
 
-	// The test gate runs with NOSEDIVE_HERO set to the cape, which would make crud write into the cape itself.
-	const heroEnv = process.env.NOSEDIVE_HERO;
-	delete process.env.NOSEDIVE_HERO;
-	t.after(() => heroEnv === undefined ? delete process.env.NOSEDIVE_HERO : process.env.NOSEDIVE_HERO = heroEnv);
+	// The test gate runs with --at ./katy, so NOSEDIVE_AT names the cape, and crud would write into the cape itself.
+	for (const name of ["NOSEDIVE_HERO", "NOSEDIVE_AT"]) {
+		const previousValue = process.env[name];
+		delete process.env[name];
+		t.after(() => previousValue === undefined ? delete process.env[name] : process.env[name] = previousValue);
+	}
 
 	let profile = "";
 	const extra: Record<string, string> = {};
@@ -131,10 +133,13 @@ async function session(f: Fixture, clock: () => Date) {
 
 test("katy:user can be minted with crud and requires one valid email", async (t) => {
 	const f = fixture(t);
-	const cape = await loadSourceCape(CAPE, CAPE_ID, "nosedive-katy");
+	// Core mints a kind only once its schema is on its owner's origin trunk, so wear a clone whose origin is this checkout.
+	const clone = join(f.temp, "cape");
+	git(["clone", "-q", CAPE, clone], f.temp);
+	const cape = await loadSourceCape(clone, CAPE_ID, "nosedive-katy");
 	const out: string[] = [];
 	const err: string[] = [];
-	const code = await launch(["crud", "katy:user", "A", "second", "pilot", "user", "--name", "grace-example", "--meta:email", "grace@example.com"], { ...f.ctx, capes: [coreCape, cape], out: (line) => out.push(line), err: (line) => err.push(line) });
+	const code = await launch(["crud","katy:user", "A", "second", "pilot", "user", "--name", "grace-example", "--meta:email", "grace@example.com"], { ...f.ctx, capes: [coreCape, cape], out: (line) => out.push(line), err: (line) => err.push(line) });
 	assert.equal(code, 0, err.join("\n"));
 	const minted = out[0];
 	assert.ok(minted);
