@@ -27,8 +27,9 @@ export const DEFAULT_SETTINGS: ConfigSettings = {
 export const ALLOW_REMOTE_FLAG = "--allow-remote-endpoint";
 export const PROVIDER = "katy";
 export const SERVER = "katy";
-/** The tools `katy mcp` serves by their own names, and the only ones the config allows: a tool added there stays denied until it is named here. */
-export const KATY_TOOLS = ["status", "search", "read", "actions"];
+/** The tools `katy mcp` serves by their own names, each with what OpenCode does when the model calls it: the one place that says which tools there are and which need the person's approval. A tool added there stays denied until it is named here. */
+export const TOOL_PERMISSIONS = { status: "allow", search: "allow", read: "allow", actions: "allow", run: "ask" } as const;
+export const KATY_TOOLS: string[] = Object.keys(TOOL_PERMISSIONS);
 /** What OpenCode calls an MCP server's tool: the server's name, then the tool's; the one place a tool's name is spelled for the model. */
 export const toolName = (tool: string) => `${SERVER}_${tool}`;
 
@@ -47,7 +48,7 @@ export const PROMPT = `You answer questions from the knowledge base of one nosed
 2. When details matter, call ${toolName("read")} on the best match, by quid.
 3. End with a citation line for each doc you used, copied exactly from the tool result: repo=<name> quid=<quid> path=<path>. Never invent a citation.
 4. State what the docs say; label anything else as inference. If nothing matches, say so.
-5. This build is read-only. To change something, call ${toolName("actions")}, report the documented usage, and say you did not run it. Never invent an action or an argument.`;
+5. To change something, call ${toolName("actions")} for the repo, copy one listed usage and fill every placeholder from the docs or the person's words, then call ${toolName("run")} with repo and that command, without "nosedive". The person approves it first. Never invent an action or an argument. Say what ran and cite the doc it changed.`;
 
 /** How OpenCode is told to start katy's MCP server. */
 export type McpServer = { command: string[]; cwd: string };
@@ -130,15 +131,15 @@ export function opencodeConfig(given: Partial<ConfigSettings>, server: McpServer
 			},
 		},
 		agents: {
-			katy: { system: PROMPT, mode: "primary", description: "Answers from the kb, read-only" },
+			katy: { system: PROMPT, mode: "primary", description: "Answers from the kb, and changes it when the person approves" },
 			...Object.fromEntries(BUILTIN_AGENTS.map((name) => [name, { disabled: true }])),
 		},
 		mcp: { servers: { [SERVER]: { type: "local", command: server.command, cwd: server.cwd, timeout: { catalog: 30000, execution: 30000 } } } },
-		// OpenCode's last matching rule wins, so deny first and allow the four tools last.
+		// OpenCode's last matching rule wins, so deny first and allow or ask for katy's tools last.
 		permission: {
 			"*": "deny",
 			...Object.fromEntries(BUILTIN_TOOLS.map((tool) => [tool, "deny"])),
-			...Object.fromEntries(KATY_TOOLS.map((tool) => [toolName(tool), "allow"])),
+			...Object.fromEntries(Object.entries(TOOL_PERMISSIONS).map(([tool, action]) => [toolName(tool), action])),
 		},
 	};
 }

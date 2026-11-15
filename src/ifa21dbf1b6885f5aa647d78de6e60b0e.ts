@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import {
 	dockPath,
 	heroOf,
+	i01a1bd8370eb761d998cc4d957a14cfd as dock,
 	i01a1335487e477549d84a6fc2c901bf6 as describeCapeSource,
 	i01a13354845c7253a55b60bba87285d8 as findKbDoc,
 	i01a13dee4b1d78f7a699c3777bf63587 as readRepoConfig,
@@ -28,6 +29,7 @@ import {
 } from "./i8e9b8ed7bb20515aad7cbbe70544e1a7.ts";
 import { findReachedRepos } from "./id6650520aeb8502795ba88127efcdab1.ts";
 import { toolName } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
+import { RunFailed, runText, i01a1dd1558187a4ab9150555aa7dc0cd as runListedCommand, parseCommandLine, type RunDeps } from "./i01a1dd1558187a4ab9150555aa7dc0cd.ts";
 
 /** A longer body is cut, and the result says so. */
 export const MAX_BODY_CHARS = 24000;
@@ -139,7 +141,8 @@ export type ListedAction = {
 	/** For a gate, the kinds that link it. */
 	kinds?: string[];
 };
-export type ActionsReport = { repo: string; actions: ListedAction[]; notListed: { cape: string; reason: string }[] };
+/** `repo` is the repo's name; `quid`, `directory` and `hero` say which it is, for a tool that acts in it. */
+export type ActionsReport = { repo: string; quid: string; directory: string; hero: boolean; actions: ListedAction[]; notListed: { cape: string; reason: string }[] };
 
 /** A cape's docs are cited by cape name and quid, as no cape's repo is one katy reaches. */
 export const citeCape = (action: { cape: string; quid: string }) => `cape=${action.cape} quid=${action.quid}`;
@@ -229,7 +232,7 @@ export async function katyActions(ctx: Ctx, input: { repo?: string; action?: str
 
 	const asked = input.action?.trim();
 	if (asked && !actions.some((action) => action.name === asked)) throw new ToolInputError(`repo ${target.name} has no listed action ${asked}; actions: ${actions.map((action) => action.name).join(", ")}`);
-	return { repo: target.name, actions: asked ? actions.filter((action) => action.name === asked) : actions, notListed };
+	return { repo: target.name, quid: target.quid, directory: target.directory, hero: target === found.reached[0], actions: asked ? actions.filter((action) => action.name === asked) : actions, notListed };
 }
 
 /**
@@ -246,6 +249,40 @@ export async function katyRunnable(ctx: Ctx, input: { repo?: string; action: str
 		throw error;
 	}
 	return report.actions.some((action) => action.usages.some((usage) => one(usage.text) === one(input.usage)));
+}
+
+/** Fetches and fast-forwards one repo's dock as `nosedive dock` does, returning what dock said, which is nothing when it went well. */
+async function syncDock(ctx: Ctx, quid: string): Promise<string[]> {
+	const notes: string[] = [];
+	await dock({ usage: "u9dfd0b735ec95af1948f2b3311749c52", args: { ref: quid }, ctx: { ...ctx, out: () => undefined, err: (note: string) => notes.push(note) } });
+	return notes;
+}
+
+/**
+ * Runs one command in a repo, held to the usages `katyActions` lists for it, then refreshes the index so the next search sees the change.
+ *
+ * A refusal or a failed run throws, with the whole report as its message, so the model gets it as an error result.
+ *
+ * @param deps What starts nosedive and how the dock is synced; tests replace them.
+ * @see kb/01a1dd15-5699-7837-a3f9-3c4cae403560.md
+ */
+export async function katyRun(ctx: Ctx, input: { repo?: string; command: string }, deps: Partial<RunDeps> = {}): Promise<string> {
+	// A line that cannot be parsed is refused before every repo is docked to list actions.
+	parseCommandLine(input.command);
+	const listing = await katyActions(ctx, { repo: input.repo });
+	const report = await runListedCommand(
+		{ command: input.command, listed: listing.actions, target: { name: listing.repo, directory: listing.directory, heroId: heroOf(ctx).id!, hero: listing.hero } },
+		{ sync: () => syncDock(ctx, listing.quid), ...deps },
+	);
+	let refreshed = "index refreshed";
+	try {
+		await refreshIndex(ctx);
+	} catch (error) {
+		refreshed = `index refresh failed (${one(error instanceof Error ? error.message : String(error))}); katy_search may not show the change yet`;
+	}
+	const result = `${runText(report)}\n${refreshed}`;
+	if (!report.ok) throw new RunFailed(result);
+	return result;
 }
 
 export function statusText(report: StatusReport): string {
@@ -396,6 +433,23 @@ export const TOOLS: McpTool[] = [
 			return actionsText(await katyActions(ctx, { repo: text(input, "repo", false), action }), action !== undefined);
 		},
 	},
+	{
+		name: "run",
+		description: `Run one nosedive command in a repo after the person approves it. Copy a usage from ${toolName("actions")}, fill every placeholder, and leave out "nosedive". Anything not listed is refused.`,
+		inputSchema: {
+			type: "object",
+			properties: {
+				repo: { type: "string", description: "Repo name. Katy never writes in the hero itself, so name one of the hero's repos." },
+				command: { type: "string", description: `One command line as listed by ${toolName("actions")}, for example: crud <quid> --gist "the new gist"` },
+			},
+			required: ["command"],
+			additionalProperties: false,
+		},
+		async run(ctx, input) {
+			noOtherKeys(input, ["repo", "command"]);
+			return katyRun(ctx, { repo: text(input, "repo", false), command: text(input, "command", true)! });
+		},
+	},
 ];
 
 type Reply = { jsonrpc: "2.0"; id: string | number | null; result?: unknown; error?: { code: number; message: string } };
@@ -437,7 +491,7 @@ export async function handleLine(ctx: Ctx, line: string): Promise<Reply | undefi
 				protocolVersion: asked && PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
 				capabilities: { tools: { listChanged: false } },
 				serverInfo: { name: "katy", version: "0.1.0" },
-				instructions: "Read-only access to the kb docs of one nosedive hero. Search first, read what matters, and cite repo, quid and path.",
+				instructions: "Access to the kb docs of one nosedive hero. Search first, read what matters, and cite repo, quid and path. Change a doc only with the run tool, using a usage the actions tool lists.",
 			});
 		}
 		case "ping":
@@ -460,9 +514,9 @@ export async function serveMcp(ctx: Ctx, lines: AsyncIterable<string>): Promise<
 }
 
 /**
- * Serves katy's read tools over MCP on stdio
+ * Serves katy's tools over MCP on stdio
  *
- * Reads newline-delimited JSON-RPC from stdin and answers on stdout with the status, search, read and actions tools, until stdin closes. Core's ctx.stdin() waits for end of input, so this reads process.stdin by line itself.
+ * Reads newline-delimited JSON-RPC from stdin and answers on stdout with the status, search, read, actions and run tools, until stdin closes. Core's ctx.stdin() waits for end of input, so this reads process.stdin by line itself.
  *
  * @param args What the usage matched: nothing to bind.
  * @param ctx Where it runs, and how it reads and prints.
