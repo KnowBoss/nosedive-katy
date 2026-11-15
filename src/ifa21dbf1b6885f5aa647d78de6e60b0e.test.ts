@@ -186,7 +186,7 @@ test("the protocol layer answers initialize, ping, tools/list, unknown methods a
 	assert.equal(first!.result.protocolVersion, "2025-06-18", "an unknown protocol version gets the newest one");
 
 	const tools = replies[2]!.result.tools as { name: string; description: string; inputSchema: any }[];
-	assert.deepEqual(tools.map((tool) => tool.name), ["status", "search", "read", "actions"]);
+	assert.deepEqual(tools.map((tool) => tool.name), ["status", "search", "read", "actions", "run"]);
 	assert.deepEqual(tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
 	assert.match(tools[1]!.description, /katy_read/, "a description names another tool as OpenCode shows it: server, then tool");
 	assert.match(tools[2]!.inputSchema.properties.quid.description, /katy_search/);
@@ -304,7 +304,7 @@ test("bad calls are tool results or protocol errors the caller can act on", asyn
 		call(5, "read", {}),
 		call(6, "status", { verbose: true }),
 		call(7, "read", "not an object"),
-		call(8, "run", {}),
+		call(8, "nothing", {}),
 		request(9, "tools/call", {}),
 		call(10, "status"),
 	]);
@@ -322,7 +322,7 @@ test("bad calls are tool results or protocol errors the caller can act on", asyn
 		assert.equal(textOf(replies[index]!), message);
 	});
 	assert.equal(replies[7]!.error?.code, -32602);
-	assert.match(replies[7]!.error!.message, /unknown tool run; tools: status, search, read, actions/);
+	assert.match(replies[7]!.error!.message, /unknown tool nothing; tools: status, search, read, actions, run/);
 	assert.equal(replies[8]!.error?.code, -32602);
 	assert.equal(replies[9]!.result.isError, false, "the server still works after errors");
 });

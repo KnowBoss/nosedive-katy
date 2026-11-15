@@ -12,6 +12,7 @@ import {
 	opencodeConfig,
 	opencodeEnv,
 	PROMPT,
+	TOOL_PERMISSIONS,
 	toolName,
 } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 import { TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
@@ -61,15 +62,17 @@ test("katy's MCP server is the only tool source, and one agent carries the promp
 	for (const name of ["build", "plan", "general", "explore"]) assert.deepEqual(made.agents[name], { disabled: true });
 });
 
-test("the four katy tools are the only tools allowed, and every built-in is denied", () => {
+test("the four read tools are allowed, run asks, nothing else is, and every built-in is denied", () => {
 	const { permission } = config();
 	assert.deepEqual(KATY_TOOLS, TOOLS.map((tool) => tool.name), "a tool added to katy mcp must be named in the config on purpose");
-	assert.deepEqual(KATY_TOOLS.map(toolName), ["katy_status", "katy_search", "katy_read", "katy_actions"], "the names OpenCode shows the model");
-	for (const tool of KATY_TOOLS) assert.equal(decision(permission, toolName(tool)), "allow", tool);
+	assert.deepEqual(KATY_TOOLS.map(toolName), ["katy_status", "katy_search", "katy_read", "katy_actions", "katy_run"], "the names OpenCode shows the model");
+	assert.deepEqual(TOOL_PERMISSIONS, { status: "allow", search: "allow", read: "allow", actions: "allow", run: "ask" });
+	for (const tool of ["status", "search", "read", "actions"]) assert.equal(decision(permission, toolName(tool)), "allow", tool);
+	assert.equal(decision(permission, "katy_run"), "ask", "the run tool asks the person, whatever the model says");
 	for (const tool of BUILTIN_TOOLS) assert.equal(decision(permission, tool), "deny", tool);
-	for (const unknown of ["codesearch", "apply_patch", "other_server_tool", "katy_run"]) assert.equal(decision(permission, unknown), "deny", `${unknown} is denied by the catch-all`);
-	const allowed = Object.entries(permission).filter(([, action]) => action !== "deny").map(([name]) => name);
-	assert.deepEqual(allowed, KATY_TOOLS.map(toolName));
+	for (const unknown of ["codesearch", "apply_patch", "other_server_tool", "katy_run2", "katy_runs", "katy"]) assert.equal(decision(permission, unknown), "deny", `${unknown} is denied by the catch-all`);
+	const allowed = Object.entries(permission).filter(([, action]) => action !== "deny");
+	assert.deepEqual(allowed, [["katy_status", "allow"], ["katy_search", "allow"], ["katy_read", "allow"], ["katy_actions", "allow"], ["katy_run", "ask"]], "everything else is denied");
 	for (const tool of ["bash", "edit", "write", "read", "webfetch", "websearch"]) assert.ok(BUILTIN_TOOLS.includes(tool), tool);
 });
 
@@ -98,10 +101,11 @@ test("settings change the endpoint, the model and the limits", () => {
 	assert.throws(() => config({ output: 1.5 }), /output/);
 });
 
-test("the prompt is short and names the four tools as OpenCode does", () => {
+test("the prompt is short and names the tools as OpenCode does", () => {
 	assert.ok(PROMPT.length < 1500, `${PROMPT.length} characters`);
 	for (const tool of KATY_TOOLS) assert.ok(PROMPT.includes(toolName(tool)), tool);
-	for (const rule of [/before you answer/, /repo=<name> quid=<quid> path=<path>/, /inference/, /read-only/, /Never invent an action/]) assert.match(PROMPT, rule);
+	for (const rule of [/before you answer/, /repo=<name> quid=<quid> path=<path>/, /inference/, /Never invent an action/, /katy_actions for the repo, copy one listed usage/, /fill every placeholder/, /katy_run with repo and that command, without "nosedive"/, /The person approves it first/, /cite the doc it changed/]) assert.match(PROMPT, rule);
+	assert.doesNotMatch(PROMPT, /read-only/, "the build is no longer read-only");
 });
 
 test("loopback and private-network endpoints pass, public ones and host names are refused, and the override allows them", () => {
