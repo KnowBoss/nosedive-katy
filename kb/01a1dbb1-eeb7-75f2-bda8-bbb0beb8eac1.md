@@ -11,6 +11,8 @@ scopes:
 links:
   - kb/01a1dbb2-d070-7f05-9985-9001aba444c2.md:
       rel: actions.feat
+  - kb/01a1dfa5-2020-7217-96ec-c42c29396658.md:
+      rel: kinds.feat
 ---
 
 # katy
