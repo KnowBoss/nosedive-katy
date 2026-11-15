@@ -64,6 +64,7 @@ test("katy's MCP server is the only tool source, and one agent carries the promp
 test("the four katy tools are the only tools allowed, and every built-in is denied", () => {
 	const { permission } = config();
 	assert.deepEqual(KATY_TOOLS, TOOLS.map((tool) => tool.name), "a tool added to katy mcp must be named in the config on purpose");
+	assert.deepEqual(KATY_TOOLS.map(toolName), ["katy_status", "katy_search", "katy_read", "katy_actions"], "the names OpenCode shows the model");
 	for (const tool of KATY_TOOLS) assert.equal(decision(permission, toolName(tool)), "allow", tool);
 	for (const tool of BUILTIN_TOOLS) assert.equal(decision(permission, tool), "deny", tool);
 	for (const unknown of ["codesearch", "apply_patch", "other_server_tool", "katy_run"]) assert.equal(decision(permission, unknown), "deny", `${unknown} is denied by the catch-all`);

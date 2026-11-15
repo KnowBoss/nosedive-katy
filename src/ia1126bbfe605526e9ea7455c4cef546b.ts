@@ -27,9 +27,9 @@ export const DEFAULT_SETTINGS: ConfigSettings = {
 export const ALLOW_REMOTE_FLAG = "--allow-remote-endpoint";
 export const PROVIDER = "katy";
 export const SERVER = "katy";
-/** The tools `katy mcp` serves, and the only ones the config allows: a tool added there stays denied until it is named here. */
-export const KATY_TOOLS = ["katy_status", "katy_search", "katy_read", "katy_actions"];
-/** What OpenCode calls an MCP server's tool: the server's name, then the tool's. */
+/** The tools `katy mcp` serves by their own names, and the only ones the config allows: a tool added there stays denied until it is named here. */
+export const KATY_TOOLS = ["status", "search", "read", "actions"];
+/** What OpenCode calls an MCP server's tool: the server's name, then the tool's; the one place a tool's name is spelled for the model. */
 export const toolName = (tool: string) => `${SERVER}_${tool}`;
 
 /** Every built-in tool and gated capability of OpenCode 1.19.5 that the config denies by name, besides the catch-all `*`. */
@@ -43,11 +43,11 @@ const BUILTIN_AGENTS = ["build", "plan", "general", "explore"];
 
 /** The one prompt katy's agent has. Short on purpose: a 4B model follows a few exact rules, not a manual. */
 export const PROMPT = `You answer questions from the knowledge base of one nosedive hero. Your only tools are ${KATY_TOOLS.map(toolName).join(", ")}.
-1. Search before you answer: call ${toolName("katy_search")} with a few plain words.
-2. When details matter, call ${toolName("katy_read")} on the best match, by quid.
+1. Search before you answer: call ${toolName("search")} with a few plain words.
+2. When details matter, call ${toolName("read")} on the best match, by quid.
 3. End with a citation line for each doc you used, copied exactly from the tool result: repo=<name> quid=<quid> path=<path>. Never invent a citation.
 4. State what the docs say; label anything else as inference. If nothing matches, say so.
-5. This build is read-only. To change something, call ${toolName("katy_actions")}, report the documented usage, and say you did not run it. Never invent an action or an argument.`;
+5. This build is read-only. To change something, call ${toolName("actions")}, report the documented usage, and say you did not run it. Never invent an action or an argument.`;
 
 /** How OpenCode is told to start katy's MCP server. */
 export type McpServer = { command: string[]; cwd: string };

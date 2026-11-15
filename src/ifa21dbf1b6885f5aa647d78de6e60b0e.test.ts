@@ -186,8 +186,10 @@ test("the protocol layer answers initialize, ping, tools/list, unknown methods a
 	assert.equal(first!.result.protocolVersion, "2025-06-18", "an unknown protocol version gets the newest one");
 
 	const tools = replies[2]!.result.tools as { name: string; description: string; inputSchema: any }[];
-	assert.deepEqual(tools.map((tool) => tool.name), ["katy_status", "katy_search", "katy_read", "katy_actions"]);
+	assert.deepEqual(tools.map((tool) => tool.name), ["status", "search", "read", "actions"]);
 	assert.deepEqual(tools.map((tool) => tool.name), TOOLS.map((tool) => tool.name));
+	assert.match(tools[1]!.description, /katy_read/, "a description names another tool as OpenCode shows it: server, then tool");
+	assert.match(tools[2]!.inputSchema.properties.quid.description, /katy_search/);
 	for (const tool of tools) {
 		assert.ok(tool.description.length > 20 && tool.description.length < 220, `${tool.name} has a short description`);
 		assert.equal(tool.inputSchema.type, "object");
@@ -207,9 +209,9 @@ test("the protocol layer answers initialize, ping, tools/list, unknown methods a
 	assert.match(tools[3]!.description, /^List the nosedive actions that may be run in a repo/);
 });
 
-test("katy_status names reached repos with counts, unreached repos with why, and the refresh time", async (t) => {
+test("the status tool names reached repos with counts, unreached repos with why, and the refresh time", async (t) => {
 	const ctx = fixture(t);
-	const [reply] = await exchange(ctx, [call(1, "katy_status")]);
+	const [reply] = await exchange(ctx, [call(1, "status")]);
 	assert.equal(reply!.result.isError, false);
 	const lines = textOf(reply!).split("\n");
 	assert.equal(lines[0], "hero test-hero");
@@ -224,14 +226,14 @@ test("katy_status names reached repos with counts, unreached repos with why, and
 	assert.match(lines[7]!, new RegExp(`^- repo=gone quid=${GONE} reason: cannot fetch gone`));
 });
 
-test("katy_search ranks docs, cites each one the same way, and honors repo, exclude and limit", async (t) => {
+test("the search tool ranks docs, cites each one the same way, and honors repo, exclude and limit", async (t) => {
 	const ctx = fixture(t);
 	const [plain, scoped, excluded, limited, none] = await exchange(ctx, [
-		call(1, "katy_search", { query: "repair kits" }),
-		call(2, "katy_search", { query: "lanterns", repo: "beta" }),
-		call(3, "katy_search", { query: "lanterns", exclude: [SHARED] }),
-		call(4, "katy_search", { query: "lanterns", limit: 1 }),
-		call(5, "katy_search", { query: "zebra" }),
+		call(1, "search", { query: "repair kits" }),
+		call(2, "search", { query: "lanterns", repo: "beta" }),
+		call(3, "search", { query: "lanterns", exclude: [SHARED] }),
+		call(4, "search", { query: "lanterns", limit: 1 }),
+		call(5, "search", { query: "zebra" }),
 	]);
 	const lines = textOf(plain!).split("\n");
 	assert.equal(lines[0], '1 docs match "repair kits", best first');
@@ -255,16 +257,16 @@ test("katy_search ranks docs, cites each one the same way, and honors repo, excl
 	assert.match(textOf(none!), /^no docs match "zebra"/);
 });
 
-test("katy_read returns the doc as written with its links, and asks for a repo when a quid is in two", async (t) => {
+test("the read tool returns the doc as written with its links, and asks for a repo when a quid is in two", async (t) => {
 	const ctx = fixture(t);
 	const [read, local, bare, named, wrong, missing, big] = await exchange(ctx, [
-		call(1, "katy_read", { quid: EQUIPMENT }),
-		call(2, "katy_read", { quid: SOURCE }),
-		call(3, "katy_read", { quid: SHARED }),
-		call(4, "katy_read", { quid: SHARED, repo: "beta" }),
-		call(5, "katy_read", { quid: MANUAL, repo: "beta" }),
-		call(6, "katy_read", { quid: "01a1dc31-0000-7000-8000-000000000000" }),
-		call(7, "katy_read", { quid: BIG }),
+		call(1, "read", { quid: EQUIPMENT }),
+		call(2, "read", { quid: SOURCE }),
+		call(3, "read", { quid: SHARED }),
+		call(4, "read", { quid: SHARED, repo: "beta" }),
+		call(5, "read", { quid: MANUAL, repo: "beta" }),
+		call(6, "read", { quid: "01a1dc31-0000-7000-8000-000000000000" }),
+		call(7, "read", { quid: BIG }),
 	]);
 	const text = textOf(read!);
 	assert.equal(read!.result.isError, false);
@@ -295,16 +297,16 @@ test("katy_read returns the doc as written with its links, and asks for a repo w
 test("bad calls are tool results or protocol errors the caller can act on", async (t) => {
 	const ctx = fixture(t);
 	const replies = await exchange(ctx, [
-		call(1, "katy_search", {}),
-		call(2, "katy_search", { query: "   " }),
-		call(3, "katy_search", { query: "x", limit: 2.5 }),
-		call(4, "katy_search", { query: "x", exclude: "nope" }),
-		call(5, "katy_read", {}),
-		call(6, "katy_status", { verbose: true }),
-		call(7, "katy_read", "not an object"),
-		call(8, "katy_run", {}),
+		call(1, "search", {}),
+		call(2, "search", { query: "   " }),
+		call(3, "search", { query: "x", limit: 2.5 }),
+		call(4, "search", { query: "x", exclude: "nope" }),
+		call(5, "read", {}),
+		call(6, "status", { verbose: true }),
+		call(7, "read", "not an object"),
+		call(8, "run", {}),
 		request(9, "tools/call", {}),
-		call(10, "katy_status"),
+		call(10, "status"),
 	]);
 	const messages = [
 		"query is required",
@@ -320,7 +322,7 @@ test("bad calls are tool results or protocol errors the caller can act on", asyn
 		assert.equal(textOf(replies[index]!), message);
 	});
 	assert.equal(replies[7]!.error?.code, -32602);
-	assert.match(replies[7]!.error!.message, /unknown tool katy_run; tools: katy_status, katy_search, katy_read, katy_actions/);
+	assert.match(replies[7]!.error!.message, /unknown tool run; tools: status, search, read, actions/);
 	assert.equal(replies[8]!.error?.code, -32602);
 	assert.equal(replies[9]!.result.isError, false, "the server still works after errors");
 });
@@ -331,7 +333,7 @@ test("nothing but JSON lines reaches stdout", async (t) => {
 	const writes = process.stdout.write;
 	process.stdout.write = ((chunk: unknown) => { written.push(String(chunk)); return true; }) as typeof process.stdout.write;
 	t.after(() => { process.stdout.write = writes; });
-	await exchange(ctx, [request(1, "initialize", {}), call(2, "katy_status"), call(3, "katy_search", { query: "lanterns" }), call(4, "katy_read", { quid: LOCAL })]);
+	await exchange(ctx, [request(1, "initialize", {}), call(2, "status"), call(3, "search", { query: "lanterns" }), call(4, "read", { quid: LOCAL })]);
 	process.stdout.write = writes;
 	assert.deepEqual(written, [], "the tools print nothing themselves");
 	assert.equal(ctx.lines.length, 4);
@@ -340,10 +342,10 @@ test("nothing but JSON lines reaches stdout", async (t) => {
 
 const TOOLBOX_CITE = `cape=toolbox quid=${HAMMER}`;
 
-test("katy_actions lists crud and the gates its kinds link for the hero, and never the work loop", async (t) => {
+test("the actions tool lists crud and the gates its kinds link for the hero, and never the work loop", async (t) => {
 	const ctx = fixture(t, true);
 	ctx.capes = [coreCape];
-	const [reply] = await exchange(ctx, [call(1, "katy_actions")]);
+	const [reply] = await exchange(ctx, [call(1, "actions")]);
 	assert.equal(reply!.result.isError, false);
 	const lines = textOf(reply!).split("\n");
 	assert.match(lines[0]!, /^repo test-hero: \d+ runnable actions; run only a usage listed here$/);
@@ -366,7 +368,7 @@ test("a repo lists the documented actions of the capes it wears, and not the wor
 	assert.deepEqual(report.actions.filter((action) => action.kind === "cape"), [
 		{ name: "hammer", gist: "Drives a nail", kind: "cape", cape: "toolbox", quid: HAMMER, usages: [{ text: "hammer <nail>" }, { text: "hammer --all" }] },
 	]);
-	const [all] = await exchange(ctx, [call(1, "katy_actions", { repo: "alpha" })]);
+	const [all] = await exchange(ctx, [call(1, "actions", { repo: "alpha" })]);
 	const lines = textOf(all!).split("\n");
 	assert.ok(lines.includes(`- hammer: Drives a nail (${TOOLBOX_CITE})`));
 	assert.deepEqual(lines.slice(lines.indexOf(`- hammer: Drives a nail (${TOOLBOX_CITE})`) + 1), ["  hammer <nail>", "  hammer --all"]);
@@ -375,7 +377,7 @@ test("a repo lists the documented actions of the capes it wears, and not the wor
 	assert.ok(!/- jump:/.test(text) && !text.includes("jump <thing>"), "a work-loop name is left out of any cape");
 	assert.ok(!/- chisel:/.test(text), "nothing from the work cape is listed");
 
-	const [hero] = await exchange(ctx, [call(1, "katy_actions")]);
+	const [hero] = await exchange(ctx, [call(1, "actions")]);
 	assert.ok(!textOf(hero!).includes("hammer"), "the hero wears no cape, so it has no cape actions");
 });
 
@@ -383,9 +385,9 @@ test("action narrows the listing to one action, with each usage's summary", asyn
 	const ctx = fixture(t, true);
 	ctx.capes = [coreCape];
 	const [one, crud, gate] = await exchange(ctx, [
-		call(1, "katy_actions", { repo: "alpha", action: "hammer" }),
-		call(2, "katy_actions", { action: "crud" }),
-		call(3, "katy_actions", { action: "cape-tests-pass" }),
+		call(1, "actions", { repo: "alpha", action: "hammer" }),
+		call(2, "actions", { action: "crud" }),
+		call(3, "actions", { action: "cape-tests-pass" }),
 	]);
 	assert.equal(textOf(one!), `repo alpha: 1 runnable action; run only a usage listed here\n- hammer: Drives a nail (${TOOLBOX_CITE})\n  hammer <nail>\n  hammer --all`);
 	const crudLines = textOf(crud!).split("\n");
@@ -398,9 +400,9 @@ test("an unknown repo or action is an error result that lists the valid names", 
 	const ctx = fixture(t, true);
 	ctx.capes = [coreCape];
 	const [repo, unreached, action] = await exchange(ctx, [
-		call(1, "katy_actions", { repo: "nowhere" }),
-		call(2, "katy_actions", { repo: "toolbox" }),
-		call(3, "katy_actions", { repo: "alpha", action: "jump" }),
+		call(1, "actions", { repo: "nowhere" }),
+		call(2, "actions", { repo: "toolbox" }),
+		call(3, "actions", { repo: "alpha", action: "jump" }),
 	]);
 	assert.equal(repo!.result.isError, true);
 	assert.equal(textOf(repo!), "repo nowhere is unknown; repos: test-hero, alpha, beta");
