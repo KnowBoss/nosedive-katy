@@ -6,6 +6,7 @@ import { i38a68c1859795c86aef80b8539420c3c } from "./i38a68c1859795c86aef80b8539
 import { ifa21dbf1b6885f5aa647d78de6e60b0e } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
 import { ia1126bbfe605526e9ea7455c4cef546b } from "./ia1126bbfe605526e9ea7455c4cef546b.ts";
 import { ibfaa7c3817425a488f497fb2ee685667 } from "./ibfaa7c3817425a488f497fb2ee685667.ts";
+import { iab0c6affda0159e09418d7c49bbebd4d } from "./iab0c6affda0159e09418d7c49bbebd4d.ts";
 
 export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promise<void> {
 	switch (call.usage) {
@@ -23,6 +24,8 @@ export async function i01a1dbb2d0707f0599859001aba444c2(call: ActionCall): Promi
 			return ia1126bbfe605526e9ea7455c4cef546b(call.args, call.ctx);
 		case "ubfaa7c3817425a488f497fb2ee685667": // katy serve [--endpoint <url>] [--model <name>] [--context <tokens>] [--output <tokens>] [--allow-remote-endpoint] [--hostname <host>] [--port <port>] [--interval <seconds>] [--allow-opencode-version]
 			return ibfaa7c3817425a488f497fb2ee685667(call.args, call.ctx);
+		case "uab0c6affda0159e09418d7c49bbebd4d": // katy code <email>
+			return iab0c6affda0159e09418d7c49bbebd4d(call.args, call.ctx);
 		default:
 			throw new Error(`katy has no impl for ${call.usage}`);
 	}
