@@ -19,7 +19,7 @@ links:
 
 - [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Builds and searches Katy's full-text index and shows the repos it reaches
   - [Katy index](01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md): How Katy builds, searches and traverses its disposable full-text index
-  - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves read tools over MCP
+  - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves its tools over MCP
   - [Katy opencode config](01a1dc5a-62d4-7a93-977a-99c84af125a4.md): How katy writes the OpenCode config it runs with, and what it takes to make OpenCode read only that
   - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
   - [Katy run](01a1dd15-5699-7837-a3f9-3c4cae403560.md): How katy runs one listed nosedive command in a reached repo, after the person approves it
