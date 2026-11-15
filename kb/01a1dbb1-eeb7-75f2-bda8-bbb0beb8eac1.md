@@ -26,4 +26,9 @@ links:
   - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
   - [Katy run](01a1dd15-5699-7837-a3f9-3c4cae403560.md): How katy runs one listed nosedive command in a reached repo, after the person approves it
   - [Katy serve](01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md): How katy serves OpenCode's web UI: the checks, the refresh timer, the index shared with the MCP server, and stopping
+  - [Katy sign-in codes](01a1dfa5-6679-741a-a670-e31d97999ce2.md): How Katy finds users, stores one-time codes and sessions, and expires them
   - [Run listed command](01a1dd15-5818-7a4a-b915-0555aa7dc0cd.md): Runs one nosedive command line in a reached repo, after matching it to a usage katy lists for that repo
+
+## Kinds
+
+- [User](../.nosedive/kinds/01a1dfa5-2020-7217-96ec-c42c29396658.md): A Katy sign-in user
