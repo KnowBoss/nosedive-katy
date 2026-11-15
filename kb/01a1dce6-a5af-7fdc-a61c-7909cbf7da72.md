@@ -8,6 +8,9 @@ scopes:
       canonical: true
       version: 7bf363e12b620ec5e386d079712c729333bd43f4
       schema: 82ef96cebaf5
+links:
+  - kb/01a1dbb2-d070-7f05-9985-9001aba444c2.md:
+      rel: parent.feat
 ---
 
 # Katy serve
