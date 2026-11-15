@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import * as nosediveCore from "nosedive-core";
 import type { Cape, Ctx } from "nosedive-core";
-import { katyActions, katyRunnable, mayList, MAX_BODY_CHARS, MAX_SEARCH_LIMIT, serveMcp, TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
+import { handleLine, katyActions, katyRunnable, mayList, MAX_BODY_CHARS, MAX_SEARCH_LIMIT, RUN_NEEDS_SIGN_IN, serveMcp, TOOLS } from "./ifa21dbf1b6885f5aa647d78de6e60b0e.ts";
 
 /** The running core is itself a cape: its docs and kinds are what a hero's listing is made from. */
 const coreCape = nosediveCore as unknown as Cape;
@@ -442,4 +442,23 @@ test("the never-listed rule names the work loop, hero setup and katy, and only c
 	assert.equal(mayList({ name: "nosedive-core" }, "next", true, false), false, "core's other actions are left out");
 	assert.equal(mayList({ name: "nosedive-core" }, "cape-tests-pass", true, true), true, "core's gates are listed");
 	assert.equal(mayList({ name: "toolbox" }, "hammer", false, false), true);
+});
+
+test("the run tool is refused outright when KATY_USER is not in its environment, as in a guest's instance", async () => {
+	const run = TOOLS.find((tool) => tool.name === "run")!;
+	const ctx = { cwd: tmpdir(), capes: [], out: () => undefined, err: () => undefined, stdin: async () => "" } as Ctx;
+	await assert.rejects(run.run(ctx, { command: "crud abc --gist x" }, {}), (error: Error) => error.message === RUN_NEEDS_SIGN_IN && /sign in/.test(error.message));
+	await assert.rejects(run.run(ctx, { command: "crud abc --gist x" }, { KATY_USER: "" }), /sign in/, "an empty one is none");
+	// With a user the refusal is gone: the tool goes on to its own checks, here the first, which needs no hero.
+	await assert.rejects(run.run(ctx, { command: "crud x && jump y" }, { KATY_USER: "01a1dfe3-0000-7000-8000-000000000002" }), /shell syntax/);
+	// Over the protocol, where the environment is the process's own.
+	const saved = process.env.KATY_USER;
+	delete process.env.KATY_USER;
+	try {
+		const reply = (await handleLine(ctx, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "run", arguments: { command: "crud abc --gist x" } } }))) as { result: { isError: boolean; content: { text: string }[] } };
+		assert.equal(reply.result.isError, true);
+		assert.equal(reply.result.content[0]!.text, RUN_NEEDS_SIGN_IN);
+	} finally {
+		if (saved !== undefined) process.env.KATY_USER = saved;
+	}
 });

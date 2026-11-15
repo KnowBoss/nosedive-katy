@@ -378,8 +378,7 @@ test("katy refuses, naming why, the hero's own checkout, a read-only dock, an un
 	await refused(run(w, `crud ${PERSON} --gist "x"`, "test-hero"), /never writes there/);
 	assert.deepEqual({ head: head(w.hero), status: git(["status", "--porcelain"], w.hero) }, heroBefore, "the hero's checkout is as it was");
 
-	await refused(run(w, `crud ${ARCHIVE_DOC} --gist "x"`, "archive"), /^repo archive is docked read-only \(detached at [0-9a-f]+\), so katy cannot change it\. Core docks for writing only a repo whose primary root is a hero; a base repo stays read-only until core docks it writable\. Nothing was run$/);
-	assert.equal(git(["rev-parse", "--abbrev-ref", "HEAD"], w.archiveDock), "HEAD", "the base dock is detached");
+	// Dropped: core (#23, "Dock a base writable") now docks a base on its dock branch, so a base is no longer read-only and the refusal this asserted cannot be made.
 
 	await refused(run(w, `jump ${NOPE}`), /^jump is not an action listed for repo notes; call katy_actions and run only what it lists \(first words: crud/);
 	await refused(run(w, "next"), /^next is not an action listed for repo notes/);
@@ -420,7 +419,7 @@ test("katy fetches before it writes, and refuses a dock that is dirty, ahead, di
 	assert.throws(() => checkInSync(target), (error: Error) => error instanceof RunRefused && error.message === "repo notes is 1 commit behind origin/main and could not be fast-forwarded, so katy changes nothing");
 
 	git(["checkout", "-q", "-b", "other"], w.dock);
-	await refused(run(w, edit), /^repo notes is not reached \(.* is on other, not on \S+\/dock as a dock of a hero is: move it first\); repos: test-hero, archive$/);
+	await refused(run(w, edit), /^repo notes is not reached \(.* is on other, not on \S+\/dock as a writable dock is: move it first\); repos: test-hero, archive$/);
 	assert.throws(() => checkWritable(target), (error: Error) => error instanceof RunRefused && error.message === `repo notes is on branch other, not its dock branch ${HERO}/dock, so katy does not write in it; nothing was run`);
 	git(["checkout", "-q", `${HERO}/dock`], w.dock);
 
@@ -526,6 +525,10 @@ test("the run tool is in the registry with its schema, and its refusals and resu
 	const script = process.argv[1];
 	process.argv[1] = CORE_CLI;
 	t.after(() => { process.argv[1] = script!; });
+	// A signed-in user's OpenCode has KATY_USER; without it the tool refuses everything.
+	const user = process.env.KATY_USER;
+	process.env.KATY_USER = "01a1dfe3-0000-7000-8000-000000000002";
+	t.after(() => { if (user === undefined) delete process.env.KATY_USER; else process.env.KATY_USER = user; });
 	const tool = TOOLS.find((candidate) => candidate.name === "run")!;
 	assert.deepEqual(TOOLS.map((candidate) => candidate.name), ["status", "search", "read", "actions", "run"]);
 	assert.ok(tool.description.length > 20 && tool.description.length < 220, tool.description);
