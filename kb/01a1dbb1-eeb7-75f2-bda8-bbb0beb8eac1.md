@@ -22,4 +22,6 @@ links:
   - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves read tools over MCP
   - [Katy opencode config](01a1dc5a-62d4-7a93-977a-99c84af125a4.md): How katy writes the OpenCode config it runs with, and what it takes to make OpenCode read only that
   - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
+  - [Katy run](01a1dd15-5699-7837-a3f9-3c4cae403560.md): How katy runs one listed nosedive command in a reached repo, after the person approves it
   - [Katy serve](01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md): How katy serves OpenCode's web UI: the checks, the refresh timer, the index shared with the MCP server, and stopping
+  - [Run listed command](01a1dd15-5818-7a4a-b915-0555aa7dc0cd.md): Runs one nosedive command line in a reached repo, after matching it to a usage katy lists for that repo
