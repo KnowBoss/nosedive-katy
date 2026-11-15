@@ -17,15 +17,16 @@ links:
 
 ## What it does
 
-`nosedive katy serve` puts OpenCode's web UI over katy's index. The code is [one file](../src/ibfaa7c3817425a488f497fb2ee685667.ts); each step below is a function that takes plain inputs, so the parts that need neither OpenCode nor the network are tested directly. In order, and nothing is started until the first three pass:
+`nosedive katy serve` puts OpenCode's web UI over katy's index, behind katy's own login ([Katy front](01a1dff0-3aba-75ad-b327-cd31943202b0.md)). The code is [one file](../src/ibfaa7c3817425a488f497fb2ee685667.ts); each step below is a function that takes plain inputs, so the parts that need neither OpenCode nor the network are tested directly. In order, and nothing is started until the first three pass:
 
-1. **Settings.** The same options as `katy config`, read by `settingsFromArgs` in [one place](../src/ia1126bbfe605526e9ea7455c4cef546b.ts), plus `--hostname` (default `127.0.0.1`), `--port` (default 4747, never 0, so the address is stable) and `--interval` (seconds, default 60). `checkEndpoint` refuses an endpoint that is not loopback or private-network.
+1. **Settings.** The same options as `katy config`, read by `settingsFromArgs` in [one place](../src/ia1126bbfe605526e9ea7455c4cef546b.ts), plus `--hostname` (default `127.0.0.1`) and `--port` (default 4747, never 0, so the address is stable), which are now katy's own address, and `--interval` (seconds, default 60). `checkEndpoint` refuses an endpoint that is not loopback or private-network.
 2. **Model.** `checkModel` asks `GET <endpoint>/models` within five seconds and wants the configured model in the list. Each failure says what was tried and what to do: start Ollama, point `--endpoint` at the running server, pull the model or build katy's from the Modelfile.
 3. **OpenCode.** `checkOpenCode` finds `opencode` on `PATH` (the `.cmd` shim npm installs on Windows included) and refuses any version but the pinned 1.19.5 unless `--allow-opencode-version` is given.
-4. **Index and config.** Docks every reached repo, builds the index, and writes the config as `katy config` does.
-5. **OpenCode.** Starts `opencode serve` (see below) with the environment `opencodeEnv` gives, and `PWD` and the working directory at `<user dir>/katy/<hero id>/opencode/cwd`, which is no repo, so OpenCode finds no project in it. An `OPENCODE_` variable of the caller's own is dropped first, so nothing but katy's config can reach it. Once `/global/health` answers it prints the address, once.
-6. **Timer.** Every interval, `runCycle`.
-7. **Stop.** On SIGINT, SIGTERM, SIGBREAK or SIGHUP it stops OpenCode's whole process tree, then the timer, and exits 0. OpenCode exiting by itself is a failure, with OpenCode's last words in the message.
+4. **Index.** Docks every reached repo and builds the index.
+5. **Guest.** Starts the guest OpenCode (`startOpenCode`, see below), which writes its own config; an OpenCode that exits before it answers fails `serve` with its last words.
+6. **Listen.** Katy listens on `--hostname` and `--port` and prints the address, once. A hostname that is not loopback prints a warning: whoever can reach it is a guest and can read everything katy reaches.
+7. **Timers.** Every interval, `runCycle`, then `cleanAuth`, which drops expired codes and idle sessions; and every five seconds a sweep of idle instances, visits and cached sessions.
+8. **Stop.** On SIGINT, SIGTERM, SIGBREAK or SIGHUP it stops the timers, closes the listener and its connections, then stops every OpenCode's whole process tree, and exits 0. Browsers get nothing more. An OpenCode that dies later is not a failure of `serve`: the next request starts it again.
 
 ## `serve`, not `web`
 
