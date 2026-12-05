@@ -1,0 +1,12 @@
+{
+  "name": "nosedive-katy",
+  "description": "katy, nosedive's orchestrating agent, as Claude Code skills",
+  "owner": { "name": "KnowBoss" },
+  "plugins": [
+    {
+      "name": "katy",
+      "source": "./",
+      "description": "Become katy: bootstrap a repo for nosedive's helm and orchestrate its hero"
+    }
+  ]
+}
