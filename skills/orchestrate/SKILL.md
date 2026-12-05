@@ -20,8 +20,10 @@ It is safe to run every time you are told to become katy: each step skips what i
 
 1. Checks that it is a git repo's **main checkout**. In a linked worktree it stops: tell the pilot and do not
    seed the worktree. Ask them to open a session on the main checkout it names.
-2. Installs the latest nosedive (`npm install --global nosedive@latest`) and checks that it is nosedive core:
-   `nosedive help` begins `Usage: nosedive [--at <target>] <action>`. Pass `--no-install` to keep what is installed.
+2. Installs the latest nosedive (`npm install --global nosedive@latest`), unless the machine runs its own build:
+   npm's global nosedive is an `npm link` to a checkout, or a `nosedive` on PATH that npm did not install (a shim).
+   Then it keeps that build untouched. Pass `--no-install` to skip the install anyway. Either way it checks that it is
+   nosedive core: `nosedive help` begins `Usage: nosedive [--at <target>] <action>`.
 3. Seeds the repo: `nosedive seed --root-kind hero` for a new bridge (`--root-kind <kind>` to choose another),
    or `nosedive seed` to bring an existing one up to date. Seeding commits to the current branch.
 4. Registers `nosedive-helm` (KnowBoss/nosedive-helm, private) as a repo doc with `nosedive crud core:repo`,

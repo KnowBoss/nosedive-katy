@@ -45,8 +45,11 @@ if (gitDir !== commonDir) fail(`${root} is a linked worktree; katy only bootstra
 const branch = run("git", ["branch", "--show-current"], { cwd: root, quiet: true }).out || "(detached)";
 console.log(`    ${root} on ${branch}`);
 
-// 2. The latest nosedive core.
+// 2. The latest nosedive core, unless the machine runs its own build: an `npm link`ed checkout, or a shim on PATH that npm
+// did not install. Installing over either would replace or shadow the pilot's build.
+const own = ownBuild();
 if (flag("--no-install")) step("skipping the nosedive install (--no-install)");
+else if (own) step(`keeping this machine's own nosedive (${own}); not installing from npm`);
 else {
 	step("installing the latest nosedive");
 	run("npm", ["install", "--global", "nosedive@latest"]);
@@ -88,3 +91,19 @@ run("nosedive", ["seed"], { cwd: root });
 
 step("katy is wearing the helm");
 run("nosedive", ["help"], { cwd: root });
+
+/** Why the nosedive on PATH is the pilot's own build, or undefined when it is missing or npm's registry install. */
+function ownBuild() {
+	const listed = run("npm", ["ls", "--global", "--json", "--depth=0", "nosedive"], { quiet: true, allowFail: true });
+	let installed;
+	try {
+		installed = JSON.parse(listed.out || "{}").dependencies?.nosedive;
+	} catch {
+		installed = undefined;
+	}
+	const resolved = String(installed?.resolved ?? "");
+	if (resolved.startsWith("file:") || installed?.link) return `npm global nosedive links to ${resolved.replace(/^file:/, "") || "a local checkout"}`;
+	const onPath = run("nosedive", ["help"], { quiet: true, allowFail: true }).ok;
+	if (onPath && !installed) return "nosedive is on PATH but npm did not install it";
+	return undefined;
+}

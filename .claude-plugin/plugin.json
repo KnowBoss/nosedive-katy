@@ -3,6 +3,5 @@
   "description": "katy: skills that wear nosedive's helm and orchestrate a hero",
   "author": { "name": "KnowBoss" },
   "homepage": "https://github.com/KnowBoss/nosedive-katy",
-  "repository": "https://github.com/KnowBoss/nosedive-katy",
-  "license": "MIT"
+  "repository": "https://github.com/KnowBoss/nosedive-katy"
 }
