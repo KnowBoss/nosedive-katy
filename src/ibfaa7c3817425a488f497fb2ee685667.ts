@@ -81,7 +81,7 @@ export function findExecutable(name: string, pathList: string, platform: NodeJS.
  */
 export function shimTarget(shim: string): string | undefined {
 	const named = /"%dp0%\\([^"]+\.exe)"/i.exec(readFileSync(shim, "utf8"))?.[1];
-	const target = named && join(dirname(shim), named);
+	const target = named && join(dirname(shim), ...named.split("\\"));
 	return target && existsSync(target) ? target : undefined;
 }
 

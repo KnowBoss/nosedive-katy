@@ -421,7 +421,10 @@ test("cycles never overlap, and stopping waits for the one in progress", async (
 });
 
 test("the guard ends a child when its parent is killed outright, and not once it is released", async () => {
-	const idle = () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	const idle = () => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+		stdio: "ignore",
+		detached: process.platform !== "win32",
+	});
 	const [parent, doomed, kept] = [idle(), idle(), idle()];
 	try {
 		guardTree(parent.pid!, doomed.pid!);

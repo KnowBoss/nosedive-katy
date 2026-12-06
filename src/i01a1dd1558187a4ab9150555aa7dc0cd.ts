@@ -271,7 +271,13 @@ async function runProgram(args: string[], directory: string, deps: RunDeps): Pro
 	const timeoutMs = deps.timeoutMs ?? RUN_TIMEOUT_MS;
 	let output = "";
 	let timedOut = false;
-	const child = spawn(file!, [...prefix, ...args], { cwd: directory, env: runEnvironment(deps.env), stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+	const child = spawn(file!, [...prefix, ...args], {
+		cwd: directory,
+		env: runEnvironment(deps.env),
+		stdio: ["ignore", "pipe", "pipe"],
+		windowsHide: true,
+		detached: process.platform !== "win32", // stopTree signals the child's process group on POSIX.
+	});
 	// A little past the cap is kept so the cut is known.
 	for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk: Buffer) => (output = output.length > MAX_OUTPUT_CHARS ? output : output + chunk.toString()));
 	const timer = setTimeout(() => {
