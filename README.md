@@ -39,6 +39,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:status` | both | Katy's connection, the pilot's queue, worktrees, docks |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>]` | app | The pilot tells katy something; it waits even while katy is disconnected |
+| `katy:braindump` | pilot | Queues a local brain refresh for Katy |
 | `katy:answer <question> <option> --pilot <user> [--device <id>] [--via <app>]` | app | The pilot's word on a question |
 | `katy:withdraw <id>` | app | Takes back an unread message |
 | `katy:rpc` | app | All of the above as JSON lines over stdio, with change events |
@@ -86,5 +87,9 @@ before.
 `claim.json`, which session is katy. A session in any worktree of the hero reaches the same katy. The pilot's word is
 recorded from the app they use. It does not stand against a program running as the same OS account, which could write
 the log itself.
+
+The session holding Katy's claim is the sole writer of the hero's gitignored `.nosedive/local/brain/`. Run
+`nosedive katy:braindump` or ask for a braindump in Katy chat. The command acknowledges the queued request immediately.
+Katy reads it on the next wait, updates the brain, and replies with the handoff location.
 
 Tests: `npm test` (or `nosedive pass --test 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1`). Typecheck: `npm run typecheck`.

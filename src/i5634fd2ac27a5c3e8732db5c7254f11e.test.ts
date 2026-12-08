@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i996f2a9140e158f39b4214dc41d7fc66 as connect } from "./i996f2a9140e158f39b4214dc41d7fc66.ts";
@@ -15,7 +16,7 @@ test("status", async () => {
 	await runImpl(connect, hero, { session: "s1", harness: "claude-code" });
 	await runImpl(tell, hero, { text: "hi", pilot: "dan" });
 	const after = (await runImpl(status, hero + "-wt")).json;
-	assert.equal(after.hero.dir, hero, "a worktree's session reaches the main checkout's katy");
+	assert.equal(realpathSync.native(after.hero.dir), realpathSync.native(hero), "a worktree's session reaches the main checkout's katy");
 	assert.equal(after.katy.state, "busy");
 	assert.equal(after.queue.unread, 1);
 	assert.equal(after.worktrees.length, 1);

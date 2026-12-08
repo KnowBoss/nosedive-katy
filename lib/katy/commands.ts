@@ -160,6 +160,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "braindump", side: "app", usage: "braindump",
+		gist: "Queues a braindump request for Katy",
+		async run(_params, env) {
+			const { hero, channel } = open(env);
+			return channel.tell("braindump", { user: hero.name });
+		},
+	},
+	{
 		name: "answer", side: "app", usage: "answer <question> <option> --pilot <user> [--device <id>] [--via <app>]",
 		gist: "The pilot's word: picks one option of katy's open question",
 		async run(params, env) {
