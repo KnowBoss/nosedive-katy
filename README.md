@@ -17,9 +17,9 @@ nosedive pass --attach-cape katy --ref main
 ## Become katy
 
 Install the user-level skill [`skills/become-katy`](skills/become-katy/SKILL.md) in your agents' skills folders, for
-example `~/.claude/skills/become-katy/SKILL.md` and `~/.agents/skills/become-katy/SKILL.md`. Write your default hero's
-path to `~/.nosedive/katy-hero`. Then tell any agent session "become katy", "start my day", "what's next?" or "I'm at my
-desk": it finds the hero, runs `katy:onboard`, connects and answers you through katy.
+example `~/.claude/skills/become-katy/SKILL.md` and `~/.agents/skills/become-katy/SKILL.md`. Then start an agent
+session in a clone of your hero repo and tell it "become katy", "start my day", "what's next?" or "I'm at my desk": it
+runs `katy:onboard`, connects and answers you through katy. Started anywhere else, it says it cannot continue.
 
 ## Commands
 
