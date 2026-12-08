@@ -3,6 +3,20 @@ import { watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+/** Windows refuses to rename over (or read) a file another process has open for a moment: retry those briefly. */
+const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await work();
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (attempt >= tries || !code || !BUSY_CODES.has(code)) throw error;
+			await new Promise((resolve) => setTimeout(resolve, delay * attempt));
+		}
+	}
+}
+
 /**
  * Katy's channel with the pilot: an append-only log in the hero's `.nosedive/local/katy/`, written by the session that
  * is katy (connect, wait, say, ask) and by the apps the pilot talks through (helm, the bridge: tell, answer, withdraw).
@@ -155,8 +169,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	async function claim(): Promise<KatyClaim | null> {
+		let text: string;
 		try {
-			return JSON.parse(await readFile(claimPath, "utf8")) as KatyClaim;
+			text = await retryBusy(() => readFile(claimPath, "utf8"));
+		} catch {
+			return null;
+		}
+		try {
+			return JSON.parse(text) as KatyClaim;
 		} catch {
 			return null;
 		}
@@ -166,7 +186,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		await mkdir(dir, { recursive: true });
 		const temp = `${claimPath}.${process.pid}.${randomUUID()}.tmp`;
 		await writeFile(temp, JSON.stringify(value), { mode: 0o600 });
-		await rename(temp, claimPath);
+		try {
+			await retryBusy(() => rename(temp, claimPath));
+		} catch (error) {
+			await unlink(temp).catch(() => {});
+			throw error;
+		}
 	}
 
 	/** The connected session, which must be `session`. */
