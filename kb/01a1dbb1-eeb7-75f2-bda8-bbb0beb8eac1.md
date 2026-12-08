@@ -2,37 +2,55 @@
 kind: cape
 id: 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1
 name: katy
-gist: "What katy holds"
+gist: "Katy: the pilot's knowledge transfer and orchestration agent, a command surface that speaks JSON"
 scopes:
   - 01a1336b-c0b8-7cde-b7c6-285196062297:
       canonical: true
       version: 7bf363e12b620ec5e386d079712c729333bd43f4
       schema: 99334726611c
 links:
-  - kb/01a1dbb2-d070-7f05-9985-9001aba444c2.md:
+  - kb/01a25325-c5bc-72b7-aab4-c8749f1a2866.md:
       rel: actions.feat
-  - kb/01a1dfa5-2020-7217-96ec-c42c29396658.md:
-      rel: kinds.feat
+  - kb/01a25325-c71f-7cbf-b88c-fe24045549fd.md:
+      rel: actions.feat
+  - kb/01a25325-c88f-71db-9dd9-81b6c53e00d8.md:
+      rel: actions.feat
+  - kb/01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md:
+      rel: actions.feat
+  - kb/01a25325-cb68-7fee-a413-ef3248986e44.md:
+      rel: actions.feat
+  - kb/01a25325-ccd4-71e0-a36c-dc720f06722e.md:
+      rel: actions.feat
+  - kb/01a25325-ce4f-7a59-a466-e22fb090da0c.md:
+      rel: actions.feat
+  - kb/01a25325-cfc4-748f-95a9-3b6ffb17a88b.md:
+      rel: actions.feat
+  - kb/01a25325-d14e-7389-8d4d-ddd5c75d008e.md:
+      rel: actions.feat
+  - kb/01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md:
+      rel: actions.feat
+  - kb/01a25325-d418-78b3-aff5-703059fe6efb.md:
+      rel: actions.feat
+  - kb/01a25325-d58b-7346-b960-20857928a38b.md:
+      rel: actions.feat
+  - kb/01a25325-d6fb-742e-bc92-814a294064ff.md:
+      rel: actions.feat
 ---
 
 # katy
 
 ## Actions
 
-- [Katy](01a1dbb2-d070-7f05-9985-9001aba444c2.md): Builds and searches Katy's full-text index and shows the repos it reaches
-  - [Katy front](01a1dfe2-9b0b-7d45-b972-7080c9c2a0b2.md): Fronts OpenCode: routes each browser to the guest or its user's instance, proxies it, and rewrites an always approval to once
-  - [Katy front](01a1dff0-3aba-75ad-b327-cd31943202b0.md): How katy listens, signs browsers in and fronts one OpenCode per user
-  - [Katy index](01a1dbd5-54d3-76f5-b4d5-ac806a5e9b45.md): How Katy builds, searches and traverses its disposable full-text index
-  - [Katy instances](01a1dfe2-8811-7e21-887d-89e1d35a9f0d.md): Keeps one OpenCode per key: started on demand once, stopped when idle, restarted when it dies
-  - [Katy mcp](01a1dc31-f5c5-7044-a93d-f734ef99d689.md): How katy serves its tools over MCP
-  - [Katy opencode config](01a1dc5a-62d4-7a93-977a-99c84af125a4.md): How katy writes the OpenCode config it runs with, and what it takes to make OpenCode read only that
-  - [Katy pages](01a1dfe2-9996-7294-8d91-9746b2006348.md): Makes katy's own pages, cookies and cross-site check, plain HTML and plain inputs
-  - [Katy repos](01a1dbc7-bfee-73dd-a294-12626e3ba403.md): How katy finds, docks and reports the repos its hero reaches
-  - [Katy run](01a1dd15-5699-7837-a3f9-3c4cae403560.md): How katy runs one listed nosedive command in a reached repo, after the person approves it
-  - [Katy serve](01a1dce6-a5af-7fdc-a61c-7909cbf7da72.md): How katy serves OpenCode's web UI: the checks, the refresh timer, the index shared with the MCP server, and stopping
-  - [Katy sign-in codes](01a1dfa5-6679-741a-a670-e31d97999ce2.md): How Katy finds users, stores one-time codes and sessions, and expires them
-  - [Run listed command](01a1dd15-5818-7a4a-b915-0555aa7dc0cd.md): Runs one nosedive command line in a reached repo, after matching it to a usage katy lists for that repo
-
-## Kinds
-
-- [User](../.nosedive/kinds/01a1dfa5-2020-7217-96ec-c42c29396658.md): A Katy sign-in user
+- [Answer](01a25325-d418-78b3-aff5-703059fe6efb.md): The pilot's word: picks one option of katy's open question
+- [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
+- [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
+- [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
+- [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
+- [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
+- [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
+- [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
+- [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
+- [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
+- [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
+- [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not read yet
+- [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not

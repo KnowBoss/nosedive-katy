@@ -1,0 +1,25 @@
+import type { Args, Ctx } from "nosedive-core";
+import { failure, runCommand } from "./commands.ts";
+import { serveRpc } from "./rpc.ts";
+
+/**
+ * Runs one katy command for `nosedive katy:<name>` and prints its answer as one line of JSON. A failure prints
+ * `{"ok":false,...}` on stdout too, so a harness reads one shape, then throws so nosedive exits 1.
+ */
+/** A failure already printed as JSON: nosedive only turns it into exit code 1. */
+export class KatyFailed extends Error {}
+
+export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
+	try {
+		ctx.out(JSON.stringify(await runCommand(name, args as Record<string, unknown>, { cwd: ctx.cwd })));
+	} catch (error) {
+		const failed = failure(error);
+		ctx.out(JSON.stringify(failed));
+		// nosedive sets the exit code from a thrown error: 1, with the message on stderr too.
+		throw new KatyFailed(failed.error);
+	}
+}
+
+export async function rpc(_args: Args, ctx: Ctx): Promise<void> {
+	await serveRpc(process.stdin, process.stdout, { cwd: ctx.cwd });
+}
