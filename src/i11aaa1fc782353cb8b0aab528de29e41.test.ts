@@ -1,0 +1,19 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { i996f2a9140e158f39b4214dc41d7fc66 as connect } from "./i996f2a9140e158f39b4214dc41d7fc66.ts";
+import { id410c9e43cbc5e2db47c491436971ad8 as ask } from "./id410c9e43cbc5e2db47c491436971ad8.ts";
+import { i62180b1967415409bc355ea1bb9dbfd6 as answer } from "./i62180b1967415409bc355ea1bb9dbfd6.ts";
+import { i11aaa1fc782353cb8b0aab528de29e41 as word } from "./i11aaa1fc782353cb8b0aab528de29e41.ts";
+
+test("word <option>", async () => {
+	const hero = makeHero();
+	await runImpl(connect, hero, { session: "s1" });
+	const { json: q } = await runImpl(ask, hero, { session: "s1", question: "Push?", options: ["Push", "Wait"] });
+	const none = await runImpl(word, hero, { option: q.options[0].id });
+	assert.equal(none.failed, true);
+	assert.equal(none.json.code, "no-word");
+	await runImpl(answer, hero, { question: q.id, option: q.options[0].id, pilot: "dan" });
+	assert.equal((await runImpl(word, hero, { option: q.options[0].id })).json.word.label, "Push");
+	assert.equal((await runImpl(word, hero, { option: q.options[1].id })).failed, true);
+});

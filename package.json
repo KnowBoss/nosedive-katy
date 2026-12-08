@@ -1,0 +1,15 @@
+{
+	"name": "nosedive-katy",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Katy: the pilot's knowledge transfer and orchestration agent for a nosedive hero, a command surface that speaks JSON.",
+	"type": "module",
+	"scripts": {
+		"typecheck": "tsc",
+		"test": "node --test src/*.test.ts lib/katy/*.test.ts"
+	},
+	"devDependencies": {
+		"@types/node": "^24.0.0",
+		"typescript": "^5.9.0"
+	}
+}

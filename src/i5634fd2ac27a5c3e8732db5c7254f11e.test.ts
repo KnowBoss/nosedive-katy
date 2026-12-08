@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { i996f2a9140e158f39b4214dc41d7fc66 as connect } from "./i996f2a9140e158f39b4214dc41d7fc66.ts";
+import { i2e6cf27d4ecb5510890d2cca693a2eab as tell } from "./i2e6cf27d4ecb5510890d2cca693a2eab.ts";
+import { i5634fd2ac27a5c3e8732db5c7254f11e as status } from "./i5634fd2ac27a5c3e8732db5c7254f11e.ts";
+
+test("status", async () => {
+	const hero = makeHero();
+	const before = (await runImpl(status, hero)).json;
+	assert.equal(before.katy.state, "disconnected");
+	assert.equal(before.hero.branch, "main");
+	spawnSync("git", ["-C", hero, "worktree", "add", "-q", "-b", "feat-x", hero + "-wt"]);
+	await runImpl(connect, hero, { session: "s1", harness: "claude-code" });
+	await runImpl(tell, hero, { text: "hi", pilot: "dan" });
+	const after = (await runImpl(status, hero + "-wt")).json;
+	assert.equal(after.hero.dir, hero, "a worktree's session reaches the main checkout's katy");
+	assert.equal(after.katy.state, "busy");
+	assert.equal(after.queue.unread, 1);
+	assert.equal(after.worktrees.length, 1);
+	assert.equal(after.worktrees[0].branch, "feat-x");
+});
