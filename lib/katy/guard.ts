@@ -20,7 +20,7 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
  */
 export const GUARDED = new Set([
 	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "find-work",
-	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "import",
+	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "import", "presence",
 ]);
 
 /** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */
@@ -91,6 +91,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (!GUARDED.has(name)) return;
 	// close <session> <thread> is katy's own close, held to its session by the claim.
 	if (name === "close" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
+	// presence with no value reads it: open to all.
+	if (name === "presence" && (params.presence === undefined || params.presence === null || params.presence === "")) return;
 	const claim = await channel.claim();
 	if (!claim) return;
 	const app = writer.rpc?.app;

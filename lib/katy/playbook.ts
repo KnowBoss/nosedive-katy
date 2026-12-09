@@ -177,6 +177,26 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Decisions go to the pilot one at a time: 2 to 4 options and your recommendation, with \`katy:ask\` in hook mode or
   \`harness.ask\` in chat mode.
 
+### The pilot's presence: here, away, stop
+
+The pilot sets it in an app (brij's header switch; \`katy:presence <here|away|stop>\` over its rpc); you never set it.
+\`katy:status\`, onboard, \`katy:thread\` and every \`katy:wait\` carry it as \`presence\` (with \`rules\`, what to do in
+it), and a hooked wait hands you each switch as a \`presence\` inbound. Read it at the start of every turn.
+
+- Label what you send with \`--kind\` on \`katy:say\` and \`katy:ask\`: \`decide\` (the pilot must choose), \`look\` (worth
+  their eyes, no choice) or \`fyi\`. Apps list the open Decides together.
+- **Here**: serve Decides one at a time, as the pilot's attention allows.
+- **Away** (AFK): keep working safely within the pilot's rules, and stop only when fully blocked by things that need
+  them. Queue every Decide (\`katy:ask --kind decide\`) and move on to other work. Interrupt only when blocking and
+  urgent: a broken main, or a force-push prompt you can't avoid. When the presence goes back to here, post one digest
+  thread (\`katy:say --title "While you were away" --kind look\`): done, merged, blocked, waiting on you (each open Decide
+  linked), then serve the Decides one at a time.
+- **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
+  running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
+  commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --retire\`, \`hire\`, \`agent --worktree\`) refuse with
+  code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
+  say where everything stands and wait.
+
 ### Approvals
 
 - An app such as brij may hold an approve hook: a land, a bail or a push off the pilot's branch, from you or a subagent,

@@ -97,6 +97,8 @@ links:
       rel: actions.feat
   - kb/01a25cba-341d-78ab-b430-d81ae0c2a96d.md:
       rel: actions.feat
+  - kb/01a25d06-a838-786b-b3c0-88d4116d5530.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -123,6 +125,7 @@ links:
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it
+- [Presence](01a25d06-a838-786b-b3c0-88d4116d5530.md): The pilot's presence, here, away or stop: reading it is open; the pilot sets it through an app
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
 - [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread
 - [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline

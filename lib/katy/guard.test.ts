@@ -96,7 +96,7 @@ test("an app connected through katy:rpc writes: in band, and by the token its re
 	const app = await rpcFor(hero, "brij");
 	try {
 		assert.equal(typeof app.ready.token, "string");
-		assert.equal(app.ready.version, "1.8.0");
+		assert.equal(app.ready.version, "1.9.0");
 		const rpcRecord = readFileSync(join(hero, ".nosedive", "local", "katy", "rpc", "brij.json"), "utf8");
 		assert.doesNotMatch(rpcRecord, new RegExp(app.ready.token), "only the token's hash is written down");
 		const inBand = await app.call("tell", { text: "from brij", ...PILOT });
