@@ -412,7 +412,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const talked = theirsText !== text && !(theirsText === undefined && merged.length === 0);
 		const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 		// Behind the tip: take what it changed since this machine's base (all that differs with no base) before merging.
-		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took);
+		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		for (const path of restored.written) if (!pulled.includes(path)) pulled.push(path);
 		backedUp.push(...restored.backedUp);
 		const localFiles = gather(hero, trees, secrets);
@@ -493,7 +493,7 @@ export async function restoreState(hero: Hero, channel: KatyChannel, config: Sta
 	const sync = await syncOf(channel, config.ref);
 	const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 	const trees = worktreePaths(hero, options.env);
-	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero));
+	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero), new Map(), new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 	const rest = { files, claim: parseClaim(tipFiles.get(CLAIM)), old: [...tipFiles.keys()].filter((path) => OLD_CONTEXT.test(path)) };
 	// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
 	const done = async () => (offline ? undefined : writeSync(channel, config.ref, tip, { local: [...gather(hero, trees).keys()] }));

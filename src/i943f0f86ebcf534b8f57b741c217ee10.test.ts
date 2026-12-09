@@ -11,9 +11,9 @@ test("build ready <id>", async () => {
 	const refused = (await runImpl(ready, hero, { id })).json;
 	assert.equal(refused.code, "not-ready");
 	assert.ok(refused.details.missing.some((item: string) => item.startsWith("no PR yet")));
-	await run({ step: "note", id, what: "pr", text: "https://github.com/o/r/pull/1", state: "draft", proof: "inline", check: "checker: no findings" });
+	await run({ step: "note", id, what: "pr", text: "https://github.com/o/r/pull/1", state: "draft", proof: "inline", check: "pass: checker, no findings" });
 	await run({ step: "note", id, what: "friction", text: "slow step", owner: "katy", state: "wontfix" });
-	assert.deepEqual((await runImpl(ready, hero, { id })).json.details.missing, ["friction f1 is wontfix with no reason (`--why <reason>`)", "no summary of what to look at (`build note <id> look <text>`)"]);
+	assert.deepEqual((await runImpl(ready, hero, { id })).json.details.missing, [`friction f1 is wontfix with no reason (\`katy:build note ${id} friction f1 --why <reason>\`)`, `no summary of what to look at (\`katy:build note ${id} look <text>\`)`]);
 	await run({ step: "note", id, what: "friction", text: "f1", why: "one-off" });
 	await run({ step: "note", id, what: "look", text: "the new command's output" });
 	const { json } = await runImpl(ready, hero, { id });

@@ -169,10 +169,12 @@ The pilot hands you a thing to build and hears back once, when it is ready for t
    worktree (\`katy:agent\`); never build yourself. Each brief requires a draft PR with \`## Proof\` near the top
    (as the hero's rules say), tests, and a final report with the PR, its head commit and the friction it hit.
 5. **Check every PR**: run a moot (where the hero wears the moot cape) or a fresh checker subagent on it, and check its
-   Proof shows the head commit. Note it: \`note <id> pr <url> --state draft --proof <url|inline> --check <result>\`.
+   Proof shows the head commit. Note it with its verdict first: \`note <id> pr <url> --state draft --proof <url|inline>
+   --check "pass: <what ran>"\` (or \`"fail: <what failed>"\`, which \`ready\` refuses).
 6. **Loop without the pilot**: a finding, a failing check or CI, or a conflict goes back to a subagent (the same one,
    or a fresh one after a pack) until every PR is green, proven and checked. A proven break is never ready.
-7. **Report once**: \`katy:build ready <id>\` refuses (\`not-ready\`) while a PR lacks Proof or a check, a question is
+7. **Report once**: only \`katy:build ready <id>\` marks a build ready; it refuses (\`not-ready\`, each gap with the
+   command that fixes it) while a PR lacks Proof or a passing check, a question is
    open, a dive is blocked, a friction item has no fix PR or reason, or nothing says what to look at
    (\`note <id> look <text>\`). Once it answers, send its \`report\` as one message, "ready for you to look at": the PRs
    and their states, the difit link, the Proof, what to look at, what was decided, and the always-improve PRs.

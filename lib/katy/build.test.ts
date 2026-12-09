@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync } from "node:fs";
+import { appendFileSync, copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildFile, fold, notReady, type BuildEvent } from "./build.ts";
@@ -45,13 +45,149 @@ test("a build record rides the pilot's state ref: saved on one machine, restored
 
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
-	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Dan Stace", null]);
+	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Dan Stace", "http://<machine-local>/"], "the difit event kept, its port redacted");
 	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
 
 	// Removed here once closed and pruned: the next save drops it from the ref, as with a removed worktree's context.
 	rmSync(buildFile(findHero(a, env("a")), id));
 	await A("state", { step: "save", reason: "test" });
 	assert.doesNotMatch(sh(remote, "ls-tree", "-r", "--name-only", REF), /katy\/builds\//);
+});
+
+/** Two clones of one hero on a bare remote, each with its own katy home, and a katy:* caller for each. */
+function twoMachines() {
+	const remote = tempDir("katy-remote-");
+	sh(remote, "init", "-q", "--bare", "-b", "main");
+	const a = makeHero();
+	sh(a, "remote", "add", "origin", remote);
+	sh(a, "push", "-q", "origin", "main");
+	const b = tempDir("katy-hero-b-");
+	assert.equal(spawnSync("git", ["clone", "-q", remote, b]).status, 0);
+	for (const dir of [a, b]) {
+		sh(dir, "config", "user.email", "pilot@example.com");
+		sh(dir, "config", "user.name", "Pilot");
+	}
+	const home = { a: tempDir("katy-home-a-"), b: tempDir("katy-home-b-") };
+	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", NOSEDIVE_USER_DIR: home[side] });
+	type Run = (name: string, params: Record<string, unknown>, env: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<unknown>;
+	const on = (dir: string, side: "a" | "b", run: Run = runCommand as Run) => async (name: string, params: Record<string, unknown> = {}) => (await run(name, params, { cwd: dir, env: env(side) })) as Record<string, any>;
+	return { remote, a, b, env, on };
+}
+
+test("a build whose text names a port survives the state ref whole: scrubbed field by field, every event kept", async () => {
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: "serve hello on port 8080", session: "s1" })).build;
+	await A("build", { step: "note", id, what: "decision", text: "keep port 8080, the app's", by: "Dan Stace" });
+	await A("build", { step: "note", id, what: "log", text: "ran it from /tmp/hello-run, pid 4242" });
+	await A("state", { step: "save", reason: "test" });
+	const onRef = sh(remote, "show", `${REF}:katy/builds/${id}.jsonl`);
+	assert.equal(onRef.split("\n").length, 3, "every event is on the ref: start, decision, log");
+	assert.doesNotMatch(onRef, /8080|4242|\/tmp\//, "no machine-local value reaches the ref");
+	await B("state", { step: "restore" });
+	const there = (await B("build", { step: "show", id })).build;
+	assert.equal(there.thing, "serve hello on port <machine-local>");
+	assert.deepEqual([there.decisions[0].text, there.decisions[0].by], ["keep port <machine-local>, the app's", "Dan Stace"]);
+	assert.deepEqual(there.log.map((one: { text: string }) => one.text), ["ran it from <machine-local>, pid <machine-local>"]);
+	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
+});
+
+/**
+ * An older katy, from before build records: this katy's lib/katy copied, with live-state's three build hooks taken out
+ * (`managed`, `localPath` and `gather` as they were), so the state ref's `katy/builds/` is not its to manage.
+ */
+async function olderKaty(): Promise<typeof runCommand> {
+	const here = import.meta.dirname;
+	const dir = tempDir("katy-older-");
+	for (const name of readdirSync(here)) if (name.endsWith(".ts") && !name.endsWith(".test.ts")) copyFileSync(join(here, name), join(dir, name));
+	let live = readFileSync(join(dir, "live-state.ts"), "utf8");
+	const cut = (re: RegExp) => {
+		assert.match(live, re, `the older katy's live-state needs ${re}`);
+		live = live.replace(re, "");
+	};
+	cut(/ \|\| BUILD\.test\(path\)/);
+	cut(/\tconst build = BUILD\.exec\(path\)\?\.\[1\];\n\tif \(build\) return [^\n]+\n/);
+	cut(/\tconst builds = join\(hero\.local, "katy", "builds"\);\n\ttry \{\n[\s\S]*?\n\t\} catch \(error\) \{\n\t\tif \(!missing\(error\)\) unreadable\(builds, error\);\n\t\}\n/);
+	writeFileSync(join(dir, "live-state.ts"), live);
+	return ((await import(join(dir, "commands.ts"))) as { runCommand: typeof runCommand }).runCommand;
+}
+
+test("an older katy restores and saves a ref holding katy/builds/: it leaves the record alone, and a newer katy still reads it whole", async () => {
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const older = on(b, "b", (await olderKaty()) as Parameters<typeof on>[2]);
+	const { id } = (await A("build", { step: "start", thing: "serve hello on port 8080" })).build;
+	await A("build", { step: "note", id, what: "decision", text: "call it hello", by: "Dan Stace" });
+	await A("state", { step: "save", reason: "test" });
+	const before = sh(remote, "rev-parse", `${REF}:katy/builds/${id}.jsonl`);
+	const restored = await older("state", { step: "restore" });
+	assert.equal(JSON.stringify(restored).includes("katy/builds/"), false, "the older katy doesn't place it");
+	assert.throws(() => readdirSync(join(b, ".nosedive", "local", "katy", "builds")), "nor writes it on its machine");
+	writeFileSync(join(b, ".nosedive", "local", "BRAIN.md"), "# Brain\n\n- the older katy's note\n");
+	const saved = await older("state", { step: "save", reason: "test" });
+	assert.equal(saved.changed, true);
+	assert.equal(sh(remote, "rev-parse", `${REF}:katy/builds/${id}.jsonl`), before, "carried over untouched by its save");
+	// The same machine, upgraded to this katy: its sync base holds the record (the older katy carried it), its files never
+	// did, so its restore writes it; and its next save keeps it on the ref.
+	const B = on(b, "b");
+	await B("state", { step: "restore" });
+	const back = (await B("build", { step: "show", id })).build;
+	assert.deepEqual([back.thing, back.decisions[0].text], ["serve hello on port <machine-local>", "call it hello"]);
+	await B("state", { step: "save", reason: "test" });
+	assert.equal(sh(remote, "rev-parse", `${REF}:katy/builds/${id}.jsonl`), before);
+});
+
+test("ready refuses a PR whose check failed, a check with no verdict, and a closed build; only ready marks a build ready", async () => {
+	const hero = makeHero();
+	const run = (params: Record<string, unknown>) => runCommand("build", params, { cwd: hero }).catch((error: { code: string; message: string; details?: { missing: string[] } }) => ({ error }));
+	const { id } = ((await run({ step: "start", thing: "x" })) as { build: { id: string } }).build;
+	const url = "https://github.com/o/r/pull/1";
+	assert.equal(((await run({ step: "note", id, what: "pr", text: url, check: "checker: 3 findings" })) as any).error.code, "invalid", "a check says pass or fail first");
+	await run({ step: "note", id, what: "pr", text: url, state: "draft", proof: "inline", check: "FAIL: 3 tests" });
+	await run({ step: "note", id, what: "look", text: "the output" });
+	const refused = (await run({ step: "ready", id })) as any;
+	assert.equal(refused.error.code, "not-ready");
+	assert.deepEqual(refused.error.details.missing, [`${url}'s check didn't pass (FAIL: 3 tests): fix it, then \`katy:build note ${id} pr ${url} --check "pass: <what ran>"\``]);
+	// A status note can't say ready, nor can a hand-written one in the record.
+	const noted = (await run({ step: "note", id, what: "status", text: "ready" })) as any;
+	assert.equal(noted.error.code, "invalid");
+	assert.match(noted.error.message, new RegExp(`katy:build ready ${id}`));
+	appendFileSync(buildFile(findHero(hero), id), `${JSON.stringify({ at: new Date().toISOString(), op: "note", what: "status", text: "ready" })}\n`);
+	assert.notEqual(((await run({ step: "show", id })) as any).build.status, "ready");
+	assert.equal(((await run({ step: "note", id, what: "status", text: "done" })) as any).error.code, "invalid", "close marks it done");
+	await run({ step: "note", id, what: "pr", text: url, check: "pass: 3 tests fixed, CI green" });
+	assert.equal(((await run({ step: "ready", id })) as any).build.status, "ready");
+	// A closed build is never ready, even with something missing: `closed` comes first.
+	const { id: other } = ((await run({ step: "start", thing: "y" })) as { build: { id: string } }).build;
+	await run({ step: "close", id: other, reason: "dropped" });
+	assert.equal(((await run({ step: "ready", id: other })) as any).error.code, "closed");
+});
+
+test("refusal hints are runnable: each names katy:build note with the build's id", async () => {
+	const hero = makeHero();
+	const run = (params: Record<string, unknown>) => runCommand("build", params, { cwd: hero }).catch((error: { details: { missing: string[] } }) => error);
+	const { id } = ((await run({ step: "start", thing: "x" })) as { build: { id: string } }).build;
+	await run({ step: "note", id, what: "pr", text: "u1", state: "draft" });
+	await run({ step: "note", id, what: "question", text: "which name?" });
+	await run({ step: "note", id, what: "friction", text: "slow", owner: "katy" });
+	const missing = ((await run({ step: "ready", id })) as { details: { missing: string[] } }).details.missing;
+	assert.equal(missing.length, 5);
+	for (const item of missing) assert.match(item, new RegExp(`\`katy:build note ${id} (pr u1|question q1|friction f1|look) `), item);
+});
+
+test("text after a key updates that item, not a new one", async () => {
+	const hero = makeHero();
+	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
+	const { id } = (await run({ step: "start", thing: "x" })).build;
+	await run({ step: "note", id, what: "decision", text: "call it hello", by: "Ada" });
+	const updated = await run({ step: "note", id, what: "decision", text: "d1 call it greet", by: "Dan Stace" });
+	assert.equal(updated.key, "d1");
+	assert.deepEqual(updated.build.decisions.map((d: { key: string; text: string; by: string }) => [d.key, d.text, d.by]), [["d1", "call it greet", "Dan Stace"]]);
+	await run({ step: "note", id, what: "question", text: "which name?" });
+	const answered = await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?", state: "answered" });
+	assert.deepEqual(answered.build.questions.map((q: { text: string; state: string }) => [q.text, q.state]), [["which name, hello or greet?", "answered"]]);
+	await assert.rejects(runCommand("build", { step: "note", id, what: "friction", text: "f2 nothing there" }, { cwd: hero }), (e: { code: string }) => e.code === "missing");
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
@@ -64,14 +200,14 @@ test("fold: keys update items in place, a cut-short line is skipped, and notRead
 	];
 	const build = fold("x", events);
 	assert.deepEqual(notReady(build), [
-		"u1 has no moot or check (`--check <result>`)",
-		"question q1 is still open: which name?",
-		"dive abc123 is blocked",
-		"no summary of what to look at (`build note <id> look <text>`)",
+		'u1 has no moot or check (`katy:build note x pr u1 --check "pass: <what ran>"`)',
+		"question q1 is still open (`katy:build note x question q1 --state answered --by <who>`): which name?",
+		"dive abc123 is blocked (`katy:build note x dive abc123 --state <state>` once it isn't)",
+		"no summary of what to look at (`katy:build note x look <text>`)",
 	]);
 	const later = fold("x", [...events, { at, op: "note", what: "question", text: "q1", state: "answered", by: "Dan Stace" }, { at, op: "note", what: "pr", text: "u1", state: "closed" }]);
 	assert.deepEqual([later.questions[0]!.state, later.questions[0]!.text, later.questions[0]!.by], ["answered", "which name?", "Dan Stace"]);
-	assert.ok(notReady(later).includes("no PR yet (`build note <id> pr <url> --state draft`)"), "a closed PR doesn't count");
+	assert.ok(notReady(later).includes("no PR yet (`katy:build note x pr <url> --state draft`)"), "a closed PR doesn't count");
 });
 
 test("a cut-short line in the record is skipped, not fatal", async () => {

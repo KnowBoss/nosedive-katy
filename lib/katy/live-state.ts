@@ -18,8 +18,8 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
  *   katy/builds/<id>.jsonl            <main>/.nosedive/local/katy/builds/<id>.jsonl (a build record: katy-build)
  *   claim.json                        none: which session is katy (harness, session, host, since, mode, tookOver)
  *
- * Every file is scrubbed (`scrubText`): no `## Machine-local` section, no line naming a pid, a port, a localhost address
- * or a /tmp/ path, no token. A save merges three ways against the commit this machine last synced with, so a machine never
+ * Every file is scrubbed (`scrubFile`): a markdown file keeps no `## Machine-local` section and no line naming a pid, a
+ * port, a localhost address or a /tmp/ path; a build record keeps every event, those values redacted in it; no token. A save merges three ways against the commit this machine last synced with, so a machine never
  * drops what another wrote, and a file this machine had and has no more (a removed worktree) is pruned. It first takes
  * what the tip changed since (with no sync base, the tip's copy of each file, this machine's kept aside), so the commit it
  * records as synced holds only what this machine has. Any other entry
@@ -98,6 +98,45 @@ export function scrubText(text: string, secrets: readonly string[] = []): string
 	return redactText(out.join("\n"), secrets);
 }
 
+/** What in a value names this machine: a pid or port number, a localhost address with its port, a /tmp/ path. */
+const LOCAL_SPANS: [RegExp, string][] = [
+	[/\b(pids?|ports?)\b([\s:=#]*)\d{2,}/gi, "$1$2<machine-local>"],
+	[/\b(?:localhost|127\.0\.0\.1|\[::1\]):\d+/gi, "<machine-local>"],
+	[/(^|[\s(`'"])\/tmp\/[^\s)`'",;]*/gi, "$1<machine-local>"],
+];
+
+/** A value with what names this machine replaced by `<machine-local>`, the rest kept. */
+export const scrubValue = (text: string) => LOCAL_SPANS.reduce((out, [re, to]) => out.replace(re, to), text);
+
+/**
+ * A JSON-lines file (a build record) as the state keeps it: every line kept, scrubbed field by field (each string value's
+ * pid, port, localhost address or /tmp/ path redacted, as `<machine-local>`), so no event is lost to a port in its text;
+ * a line that isn't JSON (cut short by a crash) is dropped; tokens and secrets redacted.
+ */
+export function scrubJsonl(text: string, secrets: readonly string[] = []): string {
+	const walk = (value: unknown): unknown => {
+		if (typeof value === "string") return scrubValue(redactText(value, secrets));
+		if (Array.isArray(value)) return value.map(walk);
+		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, walk(inner)]));
+		return value;
+	};
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		let value: unknown;
+		try {
+			value = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		out.push(JSON.stringify(walk(value)));
+	}
+	return out.length ? `${redactText(out.join("\n"), secrets)}\n` : "";
+}
+
+/** A state file scrubbed as its kind needs: a build record field by field, markdown line by line. */
+export const scrubFile = (path: string, text: string, secrets: readonly string[] = []) => (path.endsWith(".jsonl") ? scrubJsonl(text, secrets) : scrubText(text, secrets));
+
 /** A markdown file's machine-local sections, as they are: kept on this machine when a restore writes the state's copy. */
 export function machineLocal(text: string): string {
 	const out: string[] = [];
@@ -161,7 +200,7 @@ export function gather(hero: Hero, worktrees: Map<string, string>, secrets: read
 	const files = new Map<string, string>();
 	const add = (path: string, file: string) => {
 		const text = read(file);
-		if (text !== null) files.set(path, scrubText(text, secrets));
+		if (text !== null) files.set(path, scrubFile(path, text, secrets));
 	};
 	add(BRAIN, brainFile(hero));
 	let efforts: string[] = [];
@@ -294,9 +333,10 @@ export const backupName = (file: string, at = new Date()) => `${file}.local-${at
  * and this machine's, when it differs, is kept aside (`backedUp`, `<file>.local-<time>`). A context whose worktree isn't
  * here stays in the state, `unplaced`. A save runs this first, so what it records as synced is what this machine has.
  * `known` overrides the base for the paths it names: a save that retries passes what it took from the previous tip, so
- * that copy counts as synced, not as an edit made here.
+ * that copy counts as synced, not as an edit made here. `hadLocally`, the files this machine had at its last sync: a build
+ * record it never had is written even when the tip didn't change it.
  */
-export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map()): FilesRestored {
+export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map(), hadLocally: ReadonlySet<string> | null = null): FilesRestored {
 	const out: FilesRestored = { written: [], kept: [], unplaced: [], backedUp: [] };
 	const local = gather(hero, worktrees, secrets);
 	for (const [path, text] of tip) {
@@ -310,7 +350,10 @@ export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<str
 		if (mine === text) continue;
 		const hasBase = known.has(path) || base !== null;
 		const was = known.has(path) ? known.get(path) : base?.get(path);
-		if (!force && hasBase && was === text) continue;
+		// A build record missing here that this machine never had (it synced under an older katy, which left the record on
+		// the ref unmanaged) is written though the tip didn't change since: it isn't one this machine removed.
+		const neverHad = BUILD.test(path) && mine === undefined && hadLocally !== null && !hadLocally.has(path);
+		if (!force && hasBase && was === text && !neverHad) continue;
 		const changedHere = mine !== undefined && (!hasBase || was !== mine);
 		if (changedHere && !force && hasBase) {
 			out.kept.push(path);

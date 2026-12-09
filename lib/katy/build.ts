@@ -11,15 +11,30 @@ import { missing, read, unreadable } from "./live-state.ts";
  * questions, the friction in katy's own tooling with its fix (always-improve), and a log.
  *
  * One append-only JSON-lines file per build, `<hero>/.nosedive/local/katy/builds/<id>.jsonl`, one event per line, so
- * the state ref carries it as `katy/builds/<id>.jsonl` and scrubbing (a line naming a pid, a port, a localhost address
- * or a /tmp/ path is never saved) drops whole events, never half of one.
+ * the state ref carries it as `katy/builds/<id>.jsonl`, scrubbed field by field (a pid, a port, a localhost address or a
+ * /tmp/ path in an event's text is redacted, the event kept: `scrubJsonl`).
  */
 
 export const STATUSES = ["shaping", "building", "checking", "ready", "done"] as const;
+/** The statuses a note may set: `ready` is `katy:build ready`'s alone, `done` is `katy:build close`'s. */
+export const NOTED_STATUSES = ["shaping", "building", "checking"] as const;
+
+/** A decision, question or friction key (`d1`, `q2`, `f3`) at the start of a note's text, and the text after it, if any. */
+export function splitKey(text: string): { key: string | null; rest: string | null } {
+	const m = /^([dqf]\d+)(?:\s+([\s\S]*\S))?\s*$/.exec(text);
+	return m ? { key: m[1]!, rest: m[2] ?? null } : { key: null, rest: null };
+}
+
+/** A PR's check as the build keeps it: an explicit verdict, `pass` or `fail`, then what ran. */
+export const CHECK = /^(pass|fail)\b[\s:,;-]*([\s\S]*)$/i;
+const passed = (check: string | null) => CHECK.exec(check ?? "")?.[1]?.toLowerCase() === "pass";
+
+/** The runnable command for a step on a build, for refusal hints. */
+const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
 export const WHATS = ["status", "feat", "dive", "pr", "decision", "question", "friction", "look", "difit", "log"] as const;
 export type What = (typeof WHATS)[number];
 
-export type BuildEvent = { at: string; op: "start" | "note" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
+export type BuildEvent = { at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
 
 type Keyed = { key: string; text: string; at: string };
 export type Build = {
@@ -108,13 +123,15 @@ export function fold(id: string, list: BuildEvent[]): Build {
 		id, thing: start.thing ?? "", feat: start.feat ?? null, status: start.feat ? "building" : "shaping", started: start.at, session: start.session ?? null,
 		dives: [], prs: [], decisions: [], questions: [], friction: [], look: null, difit: null, log: [], closed: null, updated: start.at,
 	};
-	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, make: () => T, update: (item: T) => void) => {
-		const found = items.find((item) => item.key === event.text);
-		if (found) update(found);
+	// An item's key (`d1`), alone or with text after it, updates that item (the text, when given); other text adds one.
+	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, make: (text: string) => T, update: (item: T, text: string | null) => void) => {
+		const { key, rest } = splitKey(event.text ?? "");
+		const found = key ? items.find((item) => item.key === key) : undefined;
+		if (found) update(found, rest);
 		else {
-			const item = make();
+			const item = make(event.text ?? "");
 			items.push(item);
-			update(item);
+			update(item, null);
 		}
 	};
 	for (const event of list.slice(1)) {
@@ -124,10 +141,16 @@ export function fold(id: string, list: BuildEvent[]): Build {
 			build.status = "done";
 			continue;
 		}
+		// Only `katy:build ready` marks a build ready, once nothing is missing: its own event, never a status note.
+		if (event.op === "ready") {
+			if (!build.closed) build.status = "ready";
+			continue;
+		}
 		const text = event.text ?? "";
 		switch (event.what) {
 			case "status":
-				build.status = text;
+				// A status note can't say ready (only `ready` can) or done (only `close` can).
+				if ((NOTED_STATUSES as readonly string[]).includes(text)) build.status = text;
 				break;
 			case "feat":
 				build.feat = text;
@@ -149,21 +172,21 @@ export function fold(id: string, list: BuildEvent[]): Build {
 				break;
 			}
 			case "decision":
-				keyed(build.decisions, event, () => ({ key: `d${build.decisions.length + 1}`, text, at: event.at, by: null }), (item) => {
-					if (item.key !== text) item.text = text;
+				keyed(build.decisions, event, (text) => ({ key: `d${build.decisions.length + 1}`, text, at: event.at, by: null }), (item, text) => {
+					if (text) item.text = text;
 					if (event.by) item.by = event.by;
 				});
 				break;
 			case "question":
-				keyed(build.questions, event, () => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open" }), (item) => {
-					if (item.key !== text) item.text = text;
+				keyed(build.questions, event, (text) => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open" }), (item, text) => {
+					if (text) item.text = text;
 					if (event.by) item.by = event.by;
 					if (event.state) item.state = event.state;
 				});
 				break;
 			case "friction":
-				keyed(build.friction, event, () => ({ key: `f${build.friction.length + 1}`, text, at: event.at, owner: null, fix: null, state: null, why: null }), (item) => {
-					if (item.key !== text) item.text = text;
+				keyed(build.friction, event, (text) => ({ key: `f${build.friction.length + 1}`, text, at: event.at, owner: null, fix: null, state: null, why: null }), (item, text) => {
+					if (text) item.text = text;
 					if (event.owner) item.owner = event.owner;
 					if (event.fix) item.fix = event.fix;
 					if (event.why) item.why = event.why;
@@ -199,21 +222,25 @@ export function startBuild(hero: Hero, thing: string, options: { feat?: string; 
 export type NoteOptions = { by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; now?: Date };
 
 /**
- * Adds one event to a build: `status` (shaping, building, checking, ready, done), `feat`, `dive <id>`, `pr <url>`
- * (`--state`, `--proof`, `--check`), `decision <text> --by <who>`, `question <text>` (open until `--state answered`),
- * `friction <text> --owner <cape>` (`--fix <url>`, or `--state wontfix --why <reason>`), `look` (what the
- * pilot should look at), `difit <url>` or `log <text>`. A decision, question or friction item is updated by its key
- * (`d1`, `q1`, `f1`) as the text.
+ * Adds one event to a build: `status` (shaping, building, checking: `ready` marks it ready, `close` done), `feat`,
+ * `dive <id>`, `pr <url>` (`--state`, `--proof`, `--check pass|fail <what ran>`), `decision <text> --by <who>`,
+ * `question <text>` (open until `--state answered`), `friction <text> --owner <cape>` (`--fix <url>`, or `--state wontfix
+ * --why <reason>`), `look` (what the pilot should look at), `difit <url>` or `log <text>`. A decision, question or
+ * friction item is updated by its key (`d1`, `q1`, `f1`) as the text, with any text after the key as its new text.
  */
 export function noteBuild(hero: Hero, id: string, what: string, text: string, options: NoteOptions = {}): { build: Build; key: string | null } {
 	if (!(WHATS as readonly string[]).includes(what)) throw new KatyError(`katy:build note takes ${WHATS.join(", ")}, not ${JSON.stringify(what)}.`, 400, "invalid");
 	if (!text.trim()) throw new KatyError(`Give the ${what}'s text.`, 400, "invalid");
-	if (what === "status" && !(STATUSES as readonly string[]).includes(text)) throw new KatyError(`A build's status is one of ${STATUSES.join(", ")}, not ${JSON.stringify(text)}.`, 400, "invalid");
+	if (what === "status" && text === "ready") throw new KatyError(`A note can't mark a build ready: \`katy:build ready ${id}\` does, once nothing is missing.`, 400, "invalid");
+	if (what === "status" && text === "done") throw new KatyError(`A note can't mark a build done: \`katy:build close ${id}\` does.`, 400, "invalid");
+	if (what === "status" && !(NOTED_STATUSES as readonly string[]).includes(text)) throw new KatyError(`A note sets a build's status to one of ${NOTED_STATUSES.join(", ")}, not ${JSON.stringify(text)}.`, 400, "invalid");
+	if (options.check !== undefined && options.check !== "" && !CHECK.test(options.check)) throw new KatyError(`A PR's check starts with its verdict, pass or fail: ${cmd(id, `pr <url> --check "pass: <what ran>"`)} (or "fail: <what failed>").`, 400, "invalid");
 	const before = readBuild(hero, id);
 	if (before.closed) throw new KatyError(`Build ${id} is closed (${before.closed.reason ?? "done"}): start a new one.`, 409, "closed");
-	if (/^[dqf]\d+$/.test(text)) {
+	const { key } = splitKey(text);
+	if (key) {
 		const items = what === "decision" ? before.decisions : what === "question" ? before.questions : what === "friction" ? before.friction : null;
-		if (items && !items.some((item) => item.key === text)) throw new KatyError(`Build ${id} has no ${what} ${text}.`, 404, "missing");
+		if (items && !items.some((item) => item.key === key)) throw new KatyError(`Build ${id} has no ${what} ${key}.`, 404, "missing");
 	}
 	const now = options.now ?? new Date();
 	const { now: _now, ...rest } = options;
@@ -221,8 +248,8 @@ export function noteBuild(hero: Hero, id: string, what: string, text: string, op
 	append(hero, id, { at: now.toISOString(), op: "note", what: what as What, text, ...extra });
 	const build = readBuild(hero, id);
 	const items = what === "decision" ? build.decisions : what === "question" ? build.questions : what === "friction" ? build.friction : null;
-	const key = items ? (items.find((item) => item.key === text) ?? items[items.length - 1])!.key : null;
-	return { build, key };
+	const found = items ? (items.find((item) => item.key === key) ?? items[items.length - 1])!.key : null;
+	return { build, key: found };
 }
 
 export function closeBuild(hero: Hero, id: string, reason?: string, now = new Date()): Build {
@@ -251,26 +278,29 @@ export function listBuilds(hero: Hero, all = false) {
 const CLOSED_PR = /^(closed|abandoned)$/i;
 
 /**
- * What still stands between a build and "ready for you to look at": no PR, a PR with no Proof or no moot or check, an
+ * What still stands between a build and "ready for you to look at", each with the command that fixes it: no PR, a PR
+ * with no Proof, no moot or check, or a check that isn't a pass, an
  * open blocking question, a blocked dive, a friction item with neither a fix PR nor `wontfix` and its reason, and no summary of what
  * to look at.
  */
 export function notReady(build: Build): string[] {
 	const out: string[] = [];
+	const id = build.id;
 	const prs = build.prs.filter((pr) => !CLOSED_PR.test(pr.state ?? ""));
-	if (!prs.length) out.push("no PR yet (`build note <id> pr <url> --state draft`)");
+	if (!prs.length) out.push(`no PR yet (${cmd(id, "pr <url> --state draft")})`);
 	for (const pr of prs) {
-		if (!pr.proof) out.push(`${pr.url} has no Proof (\`--proof <url>\`, or "inline" when the description holds it)`);
-		if (!pr.check) out.push(`${pr.url} has no moot or check (\`--check <result>\`)`);
+		if (!pr.proof) out.push(`${pr.url} has no Proof (${cmd(id, `pr ${pr.url} --proof <url>`)}, or --proof inline when the description holds it)`);
+		if (!pr.check) out.push(`${pr.url} has no moot or check (${cmd(id, `pr ${pr.url} --check "pass: <what ran>"`)})`);
+		else if (!passed(pr.check)) out.push(`${pr.url}'s check didn't pass (${pr.check}): fix it, then ${cmd(id, `pr ${pr.url} --check "pass: <what ran>"`)}`);
 	}
-	for (const question of build.questions) if (question.state === "open") out.push(`question ${question.key} is still open: ${question.text}`);
-	for (const dive of build.dives) if (dive.state === "blocked") out.push(`dive ${dive.id} is blocked`);
+	for (const question of build.questions) if (question.state === "open") out.push(`question ${question.key} is still open (${cmd(id, `question ${question.key} --state answered --by <who>`)}): ${question.text}`);
+	for (const dive of build.dives) if (dive.state === "blocked") out.push(`dive ${dive.id} is blocked (${cmd(id, `dive ${dive.id} --state <state>`)} once it isn't)`);
 	for (const item of build.friction) {
 		if (item.fix) continue;
-		if (item.state !== "wontfix") out.push(`friction ${item.key} has no fix PR (\`--fix <url>\`) or \`--state wontfix --why <reason>\`: ${item.text}`);
-		else if (!item.why) out.push(`friction ${item.key} is wontfix with no reason (\`--why <reason>\`)`);
+		if (item.state !== "wontfix") out.push(`friction ${item.key} has no fix PR (${cmd(id, `friction ${item.key} --fix <url>`)}, or --state wontfix --why <reason>): ${item.text}`);
+		else if (!item.why) out.push(`friction ${item.key} is wontfix with no reason (${cmd(id, `friction ${item.key} --why <reason>`)})`);
 	}
-	if (!build.look) out.push("no summary of what to look at (`build note <id> look <text>`)");
+	if (!build.look) out.push(`no summary of what to look at (${cmd(id, "look <text>")})`);
 	return out;
 }
 
@@ -303,17 +333,19 @@ export function renderBuild(build: Build, heading = `Build ${build.id}: ${build.
 }
 
 /**
- * The ready report, once nothing stands in the way (`not-ready` names what does, as `details.missing`): marks the build
- * ready and returns the message katy sends the pilot, once.
+ * The ready report, once nothing stands in the way (`not-ready` names what does, as `details.missing`; a closed build is
+ * `closed`): marks the build ready, its own `ready` event, and returns the message katy sends the pilot, once.
  */
 export function readyBuild(hero: Hero, id: string, now = new Date()): { build: Build; report: string } {
 	const before = readBuild(hero, id);
+	if (before.closed) throw new KatyError(`Build ${id} is closed (${before.closed.reason ?? "done"}): it can't be ready; start a new one.`, 409, "closed");
 	const missingItems = notReady(before);
 	if (missingItems.length) {
 		const error = new KatyError(`Build ${id} isn't ready: ${missingItems.join("; ")}.`, 409, "not-ready") as KatyError & { details?: unknown };
 		error.details = { missing: missingItems };
 		throw error;
 	}
-	const build = before.status === "ready" ? before : noteBuild(hero, id, "status", "ready", { now }).build;
+	if (before.status !== "ready") append(hero, id, { at: now.toISOString(), op: "ready" });
+	const build = readBuild(hero, id);
 	return { build, report: renderBuild(build, `Ready for you to look at: ${build.thing}`) };
 }
