@@ -70,6 +70,15 @@ async function ok(dir: string, args: string[], input?: string | Buffer): Promise
 	return run.stdout;
 }
 
+/**
+ * What a state commit is made as: git's own identity when it has one, else the pilot's (`<pilot> <<pilot>@katy.invalid>`),
+ * so a machine with no `user.email` (a CI runner, a fresh box) still saves rather than failing on "tell me who you are".
+ */
+async function commitIdentity(dir: string, pilot: string): Promise<string[]> {
+	if ((await git(dir, ["var", "GIT_COMMITTER_IDENT"])).code === 0 && (await git(dir, ["var", "GIT_AUTHOR_IDENT"])).code === 0) return [];
+	return ["-c", `user.name=${pilot}`, "-c", `user.email=${pilot}@katy.invalid`];
+}
+
 // ---- who the pilot is, and where the state lives
 
 /** The default resolver: the `kind: pilot` doc in the hero's kb whose `meta.git-email` is `git config user.email`. */
@@ -385,7 +394,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const blob = (await ok(hero.dir, ["hash-object", "-w", "--stdin"], text)).trim();
 		let tree = await setBlob(hero.dir, tip, CONVERSATION.split("/"), blob);
 		for (const path of drops) tree = await dropPath(hero.dir, tree, path.split("/"));
-		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})${drops.length ? `; dropped ${drops.join(", ")}` : ""}\n`)).trim();
+		const commit = (await ok(hero.dir, [...(await commitIdentity(hero.dir, config.pilot)), "commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})${drops.length ? `; dropped ${drops.join(", ")}` : ""}\n`)).trim();
 		const push = await git(hero.dir, ["push", "-q", config.remote, `${commit}:${config.ref}`]);
 		if (push.code === 0) {
 			await ok(hero.dir, ["update-ref", config.ref, commit]);

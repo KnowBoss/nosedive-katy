@@ -80,7 +80,7 @@ test("import refuses what katy can't take, naming the event; nothing is written"
 
 test("the next save drops the old store's state-ref paths once, keeps every other; state-file reads one; another machine imports nothing twice", async () => {
 	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
-	sh(remote, "init", "-q", "--bare");
+	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
