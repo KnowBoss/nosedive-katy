@@ -4,7 +4,7 @@ import { docks, git, type Hero } from "./hero.ts";
 import type { KatyChannel, KatyItem } from "./channel.ts";
 
 /** One checkout of the hero other than its main one: where a piece of work happens. */
-export type Worktree = { path: string; branch: string | null; head: string | null; feat: string | null; agent: string | null; dirty: boolean; context: string | null };
+export type Worktree = { path: string; branch: string | null; head: string | null; feat: string | null; dive: string | null; agent: string | null; dirty: boolean; context: string | null };
 
 /** `git worktree list --porcelain`, the hero's main checkout left out. */
 export function parseWorktrees(porcelain: string): { path: string; head: string | null; branch: string | null }[] {
@@ -39,6 +39,7 @@ export function worktrees(hero: Hero): Worktree[] {
 			return {
 				path, branch, head,
 				feat: config("nosedive.feat") ?? config("nosedive.helm.feat"),
+				dive: config("nosedive.dive"),
 				agent: config("nosedive.agent"),
 				dirty: exists ? git(path, "status", "--porcelain").out.length > 0 : false,
 				context: exists ? contextOf(path) : null,

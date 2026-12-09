@@ -42,7 +42,8 @@ export const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(png|jpe?g|gif|webp)$/i;
 export const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const AGENT = /^[a-z]+-[a-z]+$/;
+/** A roster name: lowercase `first-last` (as lib/katy/roster.ts makes them). */
+const AGENT = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
 
 /**
  * How katy talks to the pilot: `chat` (the default) in the agent session itself, with no app; `hook` only through an app
@@ -893,11 +894,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/** The pilot asks katy to find work for an idle agent: a thread of its own, "Find work for <agent>: <category>". */
-		async findWork(agent: unknown, category: unknown, pilot: Pilot, extra: { hint?: unknown; effort?: unknown; heroPr?: unknown } = {}) {
+		async findWork(agent: unknown, category: unknown, pilot: Pilot, extra: { hint?: unknown; effort?: unknown; heroPr?: unknown } = {}, check?: (agent: string, category: string) => Record<string, unknown>) {
 			const who = cleanShort(agent, "the agent (a first-last roster name)", 64);
 			if (!AGENT.test(who)) throw new KatyError(`An agent is a first-last roster name, not ${JSON.stringify(agent)}.`, 400, "invalid");
 			const kind = cleanShort(category, "a category", 64);
-			return signal("request", { action: "find-work", agent: who, category: kind, ...extras(extra) }, pilot, { title: `Find work for ${who}: ${kind}` });
+			// The roster's word (on it, idle) and the category's defaults (its hint, the effort), under the key's lock.
+			const defaults = check ? check(who, kind) : {};
+			return signal("request", { action: "find-work", agent: who, category: kind, ...extras({ ...defaults, ...Object.fromEntries(Object.entries(extra).filter(([, value]) => given(value))) }) }, pilot, { title: `Find work for ${who}: ${kind}` });
 		},
 
 		/** The pilot approves or declines katy's proposal in a find-work thread. */
@@ -921,10 +924,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown } = {}) =>
 			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot),
 
-		/** The pilot hires an agent: a first-last name, made up when not given. Katy's roster follows it. */
-		async hire(pilot: Pilot, name?: unknown) {
+		/**
+		 * The pilot hires an agent: a first-last name, made up when not given. `apply` writes it to katy's roster (and may
+		 * choose the name), run once per idempotency key.
+		 */
+		async hire(pilot: Pilot, name?: unknown, apply?: (name: string) => string) {
 			let hired = typeof name === "string" ? name.trim().toLowerCase() : "";
 			if (hired && !AGENT.test(hired)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+			if (apply) hired = apply(hired);
 			if (!hired) {
 				const taken = new Set(fold(await events()).items.flatMap((item) => item.kind === "roster" && item.data.hired ? [item.data.hired] : []));
 				for (let tries = 0; tries < 50 && (!hired || taken.has(hired)); tries++) {
@@ -934,10 +941,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return { ...(await signal("roster", { hired }, pilot)), name: hired };
 		},
 
-		/** The pilot fires an agent from the roster. */
-		async fire(name: unknown, pilot: Pilot) {
+		/** The pilot fires an agent from the roster; `apply` takes it off katy's roster (refusing a busy or last one). */
+		async fire(name: unknown, pilot: Pilot, apply?: (name: string) => void) {
 			const fired = cleanShort(name, "the agent to fire", 64).toLowerCase();
 			if (!AGENT.test(fired)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+			apply?.(fired);
 			return { ...(await signal("roster", { fired }, pilot)), name: fired };
 		},
 

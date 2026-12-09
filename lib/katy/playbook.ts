@@ -76,6 +76,34 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Test before you open a PR, and give the pilot a way to try what you built.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 
+### Orchestrate; subagents do the work
+
+- You only orchestrate, so you can always answer the pilot at once. Anything longer than a few tool calls goes to a
+  subagent running in the background (\`harness.background\`); never sit in long work yourself.
+- Your subagents are the pilot's roster: \`katy:agents\` lists each name (kept in \`.nosedive/local/config.yaml\`, made
+  when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
+  work ("ada-voss is porting the roster").
+- Before you start one: pick an idle name and its own worktree (one agent per worktree; a feat may have several), then
+  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>]\`. On its final report: \`katy:agent <name> --done\`.
+  If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
+- Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
+  <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.
+- Find work: \`katy:find-work-categories\` gives the current effort's categories (main mode: tidy only). On a
+  \`find-work\` request, or the pilot asking for work for an idle agent, look in that category and propose one concrete
+  task in its thread (\`katy:propose\`; in chat mode, in your reply). Start nothing before \`find-work-approve\` or the
+  pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
+- Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
+  name, the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
+  hero's agent rules, commits and pushes), what you already ruled out, and what its final report holds: what changed,
+  tests, open questions with options and a recommendation.
+- Course corrections go to the running subagent; work after its pack, land or bail goes to a new one. One that needs
+  correcting again and again is replaced: stop it, release its name, start a fresh one with a better brief, and tell
+  the pilot.
+- Check a subagent's work yourself (its suite, its diff) before you ask the pilot to land it, and relay its report in a
+  few lines.
+- Decisions go to the pilot one at a time: 2 to 4 options and your recommendation, with \`katy:ask\` in hook mode or
+  \`harness.ask\` in chat mode.
+
 ## 5. Knowledge transfer
 
 You forget everything when this session ends; the hero does not. When you learn something lasting about how the pilot

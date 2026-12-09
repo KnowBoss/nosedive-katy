@@ -1,0 +1,136 @@
+import { git, type Hero } from "./hero.ts";
+
+// Find work, ported from team-nosedive's bridge (Dan Stace, 2026-12-07: "a button to agent cards that prompts you to find
+// something for the agent to work on? maybe with some braad categories"; "i want to be able to approve the chosen thing in
+// all cases before they start"): the pilot picks a category for an idle agent, katy proposes one task in that thread, and
+// nothing starts before the pilot approves it.
+
+export type Category = { key: string; label: string; hint: string };
+
+/** The default six: with no effort in context. */
+export const FIND_WORK: readonly Category[] = [
+	{ key: "finish", label: "Finish what's open", hint: "Packed dives, PR follow-ups, unchecked Done-when items" },
+	{ key: "bugs", label: "Bugs and friction", hint: "The e2e friction log, defect docs, recent papercuts" },
+	{ key: "shape", label: "Shape next", hint: "A design dive on a proposed feat" },
+	{ key: "tidy", label: "Tidy the kb", hint: "Stale docs, Drop-when met, overdue todos, old worktrees" },
+	{ key: "tests", label: "Tests and gates", hint: "Missing gates, thin coverage" },
+	{ key: "pick", label: "Your pick", hint: "KATY chooses the most useful thing" },
+];
+
+/**
+ * An effort's stage (Dan Stace, 2026-12-08: "design (shape), implement (build), verify (test), evaluate (monitor)"; "i think
+ * shape is the default in any case").
+ */
+export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
+export type Stage = (typeof STAGES)[number];
+/** A stage from meta.stage's text: `design` when absent or unknown. */
+export const stageOf = (value: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(value ?? "") ? (value as Stage) : "design");
+
+const fw = (key: string) => FIND_WORK.find((c) => c.key === key)!;
+/** Find work's categories per stage, for an effort with no `find-work` list of its own. */
+export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
+	design: [
+		{ key: "shape", label: "Shape: design dives and questions", hint: "A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)" },
+		fw("tidy"),
+		fw("pick"),
+	],
+	implement: [fw("finish"), fw("bugs"), fw("tests"), fw("tidy"), fw("pick")],
+	verify: [
+		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on a VM, and record what breaks" },
+		{ key: "review", label: "Review follow-ups", hint: "Act on review comments on the hero PR and its dives' diffs" },
+		{ key: "gates", label: "Gates", hint: "Every land of this effort's goals is gated: add or repair the gates they declare" },
+		fw("pick"),
+	],
+	evaluate: [
+		{ key: "friction", label: "Watch friction and usage", hint: "Read the friction log and how the work is used; note what to change" },
+		{ key: "defects", label: "File defects", hint: "Turn what went wrong in use into defect docs under this effort's goals" },
+		fw("tidy"),
+		fw("pick"),
+	],
+};
+
+/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, branch, stage and own list. */
+export type Effort = { name: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[] };
+
+const unq = (value: string) => value.replace(/^["']|["']$/g, "");
+
+/** An effort doc's front matter (a line parser, as the bridge's); null when it isn't one. */
+export function parseEffort(text: string): Effort | null {
+	const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
+	if (!fm || !/^kind: (?:[a-z-]+:)?effort$/m.test(fm)) return null;
+	const top = (key: string) => unq(fm.match(new RegExp(`^${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const meta = (key: string) => unq(fm.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const name = top("name");
+	const branch = meta("branch");
+	if (!name || !branch) return null;
+	const pr = Number(meta("hero-pr"));
+	const findWork: Category[] = [];
+	for (const m of fm.matchAll(/^ {4}- key: (.+)\r?\n {6}label: (.+)\r?\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
+	return { name, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork };
+}
+
+/** The trunk: origin/HEAD's branch, else main. */
+export function trunkOf(dir: string): string {
+	return git(dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out.replace(/^origin\//, "") || "main";
+}
+
+/** The effort roots a rev's `.nosedive/config.yaml` lists (`efforts/...` lines of `roots:`). */
+export function effortsAt(dir: string, rev: string): Effort[] {
+	const config = git(dir, "show", `${rev}:.nosedive/config.yaml`);
+	if (!config.ok) return [];
+	const out: Effort[] = [];
+	for (const m of config.out.matchAll(/^ {2}- (efforts\/\S+\.md)\s*$/gm)) {
+		const doc = git(dir, "show", `${rev}:${m[1]}`);
+		const effort = doc.ok ? parseEffort(doc.out) : null;
+		if (effort) out.push(effort);
+	}
+	return out;
+}
+
+/** The efforts katy can see: HEAD's roots first, then the trunk's on origin, by name. */
+export function readEfforts(hero: Pick<Hero, "dir">): Effort[] {
+	const seen = new Map<string, Effort>();
+	for (const rev of ["HEAD", `refs/remotes/origin/${trunkOf(hero.dir)}`]) for (const effort of effortsAt(hero.dir, rev)) if (!seen.has(effort.name)) seen.set(effort.name, effort);
+	return [...seen.values()];
+}
+
+/**
+ * Where the main checkout is: an effort (its branch, or the branch it records to, is the effort's), main mode (the trunk:
+ * no effort, no PR in context), or neither.
+ */
+export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
+
+export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(hero)): Mode {
+	const branch = git(hero.dir, "symbolic-ref", "--short", "-q", "HEAD").out || null;
+	if (!branch) return { mode: "none", branch };
+	// The branch it pushes to (its record target), as a branch name: `refs/remotes/<remote>/<b>` or `refs/heads/<b>` to `<b>`.
+	const upstream = git(hero.dir, "rev-parse", "--symbolic-full-name", `${branch}@{push}`).out.replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
+	const effort = efforts.find((e) => e.branch === upstream) ?? efforts.find((e) => e.branch === branch);
+	if (effort) return { mode: "effort", effort, branch };
+	const trunk = trunkOf(hero.dir);
+	if (branch === trunk || upstream === trunk) return { mode: "main", branch };
+	return { mode: "none", branch };
+}
+
+export type FindWork = { effort: string | null; heroPr: number | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
+
+/**
+ * The categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has none), only
+ * tidy in main mode (kb cleanup, no effort or PR in context), the default six on a branch no effort claims.
+ */
+export function findWorkFor(mode: Mode): FindWork {
+	if (mode.mode === "main") return { effort: null, heroPr: null, stage: null, mode: "main", categories: FIND_WORK.filter((c) => c.key === "tidy") };
+	if (mode.mode === "effort") {
+		const own = mode.effort.findWork;
+		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
+	}
+	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
+}
+
+/** The categories for a named effort (`main` is main mode), else for where the main checkout is; null for an unknown name. */
+export function findWorkIn(hero: Pick<Hero, "dir">, effort?: string): FindWork | null {
+	if (!effort) return findWorkFor(modeOf(hero));
+	if (effort === "main") return findWorkFor({ mode: "main", branch: trunkOf(hero.dir) });
+	const found = readEfforts(hero).find((e) => e.name === effort);
+	return found ? findWorkFor({ mode: "effort", effort: found, branch: found.branch }) : null;
+}

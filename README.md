@@ -71,11 +71,14 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:delete <thread> --pilot <user>` | app | Deletes a closed thread: a tombstone, none of its text or images |
 | `katy:seen <thread> --pilot <user>` | app | Clears a thread's New mark |
 | `katy:close-request <thread> --pilot <user>` | app | Asks katy to close a thread if it is done (checking until katy answers) |
-| `katy:find-work <agent> <category> --pilot <user> [--hint] [--effort] [--hero-pr]` | app | Asks katy to find work for an idle agent, in a thread of its own |
+| `katy:find-work <agent> <category> --pilot <user> [--hint] [--effort] [--hero-pr]` | app | Asks katy to find work for an idle agent on the roster, in a category of the current effort's, in a thread of its own |
+| `katy:find-work-categories [--effort <name>]` | both | Find work's categories: the effort's own, else its stage's; tidy only in main mode; six with no effort |
 | `katy:proposal-approve <thread> --pilot <user>` / `proposal-decline` | app | The pilot's word on katy's proposal in a find-work thread |
 | `katy:push-request --pilot <user> [--effort] [--branch]` | app | Asks katy to push the effort's branch |
 | `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main) |
-| `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | app | Roster changes for katy |
+| `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | both | The pilot's roster changes: written to the roster, and katy hears them (fire: idle only, never the last) |
+| `katy:agents` | both | The roster: each name idle or busy in a worktree, with its feat, dive and last activity |
+| `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>]` / `katy:agent <name> --done` | agent | Gives a name a worktree before katy starts that subagent; releases it on its final report |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
@@ -97,7 +100,15 @@ delivered and never acked is handed over again, `redelivered: true`, after katy 
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
 
-## Apps: katy over JSON (katy-rpc 1.1.0)
+## Subagents: the roster
+
+Katy orchestrates and stays responsive; subagents do the work. The pilot's roster is `orchestrator: { subagents: [...] }`
+in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-subagents` random `first-last` names, else
+4). Who works where is each worktree's own git config, set by `katy:agent` with `git config --worktree`:
+`nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
+in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
+
+## Apps: katy over JSON (katy-rpc 1.2.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps

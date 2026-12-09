@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { KatyError, type KatyChannel } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
@@ -8,6 +7,8 @@ import { importEvents, readStateFile, restoreState, saveState, stateConfig } fro
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { queue, status } from "./status.ts";
+import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
+import { findWorkIn } from "./find-work.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -279,7 +280,31 @@ export const COMMANDS: Command[] = [
 		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to find work of a category for an idle agent, in a thread of its own",
 		async run(params, env) {
-			return open(env).channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") });
+			const { hero, channel } = open(env);
+			const effort = str(params, "effort", false);
+			// The roster's word: the agent is on it and idle; the category is one of the effort's (main mode: tidy only).
+			const check = (agent: string, category: string) => {
+				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
+				const busy = assignments(hero).find((each) => each.agent === agent);
+				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
+				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
+				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero)!;
+				const chosen = work.categories.find((each) => each.key === category);
+				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "main" ? " (main mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
+				return { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined };
+			};
+			return channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") }, check);
+		},
+	},
+	{
+		name: "find-work-categories", side: "both", usage: "find-work-categories [--effort <name>]",
+		gist: "Find work's categories for the current effort (its own list, else its stage's), only tidy in main mode, the default six with no effort",
+		async run(params, env) {
+			const { hero } = open(env);
+			const effort = str(params, "effort", false);
+			const work = findWorkIn(hero, effort || undefined);
+			if (!work) throw new KatyError(`There is no effort ${JSON.stringify(effort)} on this checkout's branch or the trunk.`, 404, "missing");
+			return { ...work };
 		},
 	},
 	app("proposal-approve", "proposal-approve <thread>", "The pilot approves katy's proposal in a find-work thread", (channel, params) => channel.proposal(str(params, "thread"), "approve", pilot(params))),
@@ -299,17 +324,42 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hire", side: "app", usage: "hire --pilot <user> [--name <name>] [--device <id>] [--via <app>]",
+		name: "hire", side: "both", usage: "hire --pilot <user> [--name <name>] [--device <id>] [--via <app>]",
 		gist: "The pilot hires an agent for katy's roster, a first-last name",
 		async run(params, env) {
-			return open(env).channel.hire(pilot(params), param(params, "name"));
+			const { hero, channel } = open(env);
+			return channel.hire(pilot(params), param(params, "name"), (name) => hire(hero, name || undefined));
 		},
 	},
 	{
-		name: "fire", side: "app", usage: "fire <name> --pilot <user> [--device <id>] [--via <app>]",
-		gist: "The pilot fires an agent from katy's roster",
+		name: "fire", side: "both", usage: "fire <name> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "The pilot fires an idle agent from katy's roster, never the last",
 		async run(params, env) {
-			return open(env).channel.fire(str(params, "name"), pilot(params));
+			const { hero, channel } = open(env);
+			return channel.fire(str(params, "name"), pilot(params), (name) => fire(hero, name));
+		},
+	},
+	{
+		name: "agents", side: "both", usage: "agents",
+		gist: "Katy's subagent roster: each name idle or busy in a worktree, with its feat, dive and last activity",
+		async run(_params, env) {
+			return rosterView(open(env).hero);
+		},
+	},
+	{
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] | agent <name> --done",
+		gist: "Gives a roster name a worktree before katy starts that subagent, or releases it on the subagent's final report",
+		async run(params, env) {
+			const { hero } = open(env);
+			const name = str(params, "name").trim().toLowerCase();
+			if (flag(params, "done")) {
+				const released = release(hero, name);
+				return { agent: name, released: released?.path ?? null };
+			}
+			const worktree = str(params, "worktree", false) || str(params, "path", false);
+			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
+			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null });
+			return { agent: name, worktree: w.path, branch: w.branch, feat: w.feat, dive: w.dive, since: w.since };
 		},
 	},
 	{
