@@ -34,6 +34,7 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
+`thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
 `read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
@@ -54,7 +55,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
-| `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` | agent | Katy tells the pilot something: in a thread, as a reply (acking it), or as a new titled thread |
+| `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message or a request (acking it, in its thread), or as a new titled thread |
 | `katy:ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]` | agent | A question with buttons, each option a minted id; marks the thread New |
 | `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
@@ -120,7 +121,8 @@ Each app-side command above queues an item for katy's next hook-mode `wait`, eve
 `wait` hands them over in order: `message` (with `thread`, `images` as absolute paths, `command`), `answer`, `retract`,
 `thread` (closed, reopened, deleted by the pilot), `request` (close, find-work, find-work-approve, find-work-decline,
 push), `roster` (hired, fired), `effort` and `approval`. An item is `queued`, then `delivered` (a wait handed it over),
-then `heard` once katy acks it (`katy:ack`, or `say --reply-to` for a message, which also marks it `answered`). One
+then `heard` once katy acks it (`katy:ack`, or `say --reply-to` for a message, which also marks it `answered`, or a
+request, answered in its thread, katy-rpc 1.5.0). One
 delivered and never acked is handed over again, `redelivered: true`, after katy reconnects. `withdraw` works until a
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
@@ -133,7 +135,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.4.0)
+## Apps: katy over JSON (katy-rpc 1.5.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -170,7 +172,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a

@@ -189,7 +189,9 @@ export const COMMANDS: Command[] = [
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
 			const inbound = await open(env).channel.wait(str(params, "session"), seconds * 1000);
-			return { inbound, ...(inbound.length ? {} : { hint: "Nothing from the pilot: run katy:wait again." }) };
+			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
+			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
+			return { inbound, hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{

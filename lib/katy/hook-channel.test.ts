@@ -178,6 +178,37 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "say --reply-to answers an app's request (find-work, a close request) in its thread and acks it",
+		async run({ ok, wait, call }) {
+			const asked = await ok("find-work", { agent: "ada-stone", category: "tidy", ...PILOT });
+			const [request] = await wait();
+			const said = await ok("say", { session: "s1", text: "on it", "reply-to": request!.id });
+			assert.equal(said.thread, asked.thread, "in the request's thread");
+			const told = await ok("tell", { text: "done?", ...PILOT });
+			await wait();
+			await ok("close-request", { thread: told.thread, ...PILOT });
+			const [close] = await wait();
+			assert.deepEqual([close!.kind, close!.action], ["request", "close"]);
+			const why = await ok("say", { session: "s1", text: "not yet: one check left", "reply-to": close!.id });
+			assert.equal(why.thread, told.thread);
+			const { items, threads } = await ok("thread");
+			const status = (id: string) => (items as Record<string, any>[]).find((item) => item.id === id)!.status;
+			assert.deepEqual([status(request!.id), status(close!.id)], ["heard", "heard"], "acked: not handed over again");
+			assert.equal((items as Record<string, any>[]).find((item) => item.id === said.id)!.replyTo, request!.id);
+			assert.equal((threads as Record<string, any>[]).find((one) => one.id === told.thread)!.checking, false);
+			assert.deepEqual(await wait(), []);
+			const gone = await call("say", { session: "s1", text: "?", "reply-to": "01a25c1f-0000-7000-8000-000000000000" });
+			assert.equal(gone.code, "missing");
+			assert.match(gone.error ?? "", /--thread <thread id> alone/, "the refusal says how to retry");
+			// A reply to the request in one thread, sent with --thread naming another: refused, nothing written.
+			const before = (await ok("thread")).items.length;
+			const mixed = await call("say", { session: "s1", text: "on it", "reply-to": request!.id, thread: told.thread });
+			assert.equal(mixed.code, "thread-mismatch");
+			assert.equal((await ok("thread")).items.length, before);
+			assert.equal((await ok("say", { session: "s1", text: "on it, still", "reply-to": request!.id, thread: asked.thread })).thread, asked.thread, "the same thread is fine");
+		},
+	},
+	{
 		row: "say --thread answers in a thread; say --title starts one",
 		async run({ ok }) {
 			const told = await ok("tell", { text: "hi", ...PILOT });

@@ -2,11 +2,27 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterEach } from "node:test";
 import type { Args, Ctx } from "nosedive-core";
 
-/** A throwaway hero for tests: a git repo seeded just enough for katy (a config naming its id and root doc). */
+/** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
+const made: string[] = [];
+const removeMade = () => {
+	for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+};
+afterEach(removeMade);
+process.on("exit", removeMade);
+
+/** A temp dir (`<prefix>XXXXXX` in the OS temp dir) removed after the test that made it. */
+export function tempDir(prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	made.push(dir);
+	return dir;
+}
+
+/** A throwaway hero for tests, removed after the test: a git repo seeded just enough for katy (a config naming its id and root doc). */
 export function makeHero(): string {
-	const dir = mkdtempSync(join(tmpdir(), "katy-hero-"));
+	const dir = tempDir("katy-hero-");
 	const git = (...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
 	git("init", "-q", "-b", "main");
 	mkdirSync(join(dir, ".nosedive"), { recursive: true });

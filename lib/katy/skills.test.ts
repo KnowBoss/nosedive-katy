@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BY_NAME } from "./commands.ts";
 import { harnessNotes } from "./harness.ts";
 import { frontMatter } from "./hero.ts";
-import { makeHero } from "./test-hero.ts";
+import { makeHero, tempDir } from "./test-hero.ts";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const skills = join(repo, "skills");
@@ -83,7 +82,7 @@ test("the skill's commands, end to end in a scratch hero: status, onboard, then 
 });
 
 test("outside a hero katy's commands refuse with no-hero and write nothing", () => {
-	const plain = mkdtempSync(join(tmpdir(), "katy-not-a-hero-"));
+	const plain = tempDir("katy-not-a-hero-");
 	const res = katy(plain, "status");
 	assert.equal(res.status, 1);
 	assert.equal(res.json.code, "no-hero");
@@ -132,4 +131,21 @@ test("the playbook's approvals: the card names the asker, literal paths, a deny 
 	assert.match(PLAYBOOK, /Point the pilot at the card; don't ask again/);
 	assert.match(PLAYBOOK, /literal paths/);
 	assert.match(PLAYBOOK, /never retried: stop/);
+});
+
+test("hook mode: katy is quiet in the session, replies to each request in its thread, and reads every answer but the wait's", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.match(PLAYBOOK, /The pilot doesn't read the session: write no\s+reply, recap/);
+	assert.match(PLAYBOOK, /end each turn with the wait running and no text/);
+	assert.match(PLAYBOOK, /Reply to every request in\s+its own thread \(`katy:say --reply-to <request id>`/);
+	assert.match(PLAYBOOK, /Run every command but the wait in the foreground and read its answer/);
+	const notes = harnessNotes("claude-code");
+	assert.match(notes.wait, /never chained into the wait's command/);
+	assert.match(notes.wait, /In hook mode end each turn with no text/);
+});
+
+test("become-katy: in hook mode each command but the wait runs on its own in the foreground, and a turn ends with no text", () => {
+	const text = skill("become-katy");
+	assert.match(text, /In hook mode the pilot reads only the app/);
+	assert.match(text, /run `katy:wait` alone in the background; then end the turn with no text in this session/);
 });
