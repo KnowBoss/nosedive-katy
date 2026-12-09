@@ -6,6 +6,7 @@ import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
+import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
@@ -225,7 +226,7 @@ async function restore(params: Params, env: Env) {
 async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null) {
 	const signoff = await channel.signoffOf(session);
 	if (!signoff) return null;
-	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES);
+	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES, vendoredZerostars());
 	return set?.digest === signoff.rulesDigest ? signoff : null;
 }
 
@@ -289,6 +290,8 @@ export const COMMANDS: Command[] = [
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
 			const mode = "mode" in presence ? presence.mode : null;
 			const apps = channel.apps();
+			// The pilot's zerostars, katy's vendored list: part of the core rules, the same for every session of this katy.
+			const zerostars = vendoredZerostars();
 			return {
 				hero: { id: hero.id, name: hero.name, title: hero.title, dir: hero.dir },
 				katy: presence,
@@ -297,7 +300,9 @@ export const COMMANDS: Command[] = [
 				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
-				coreRules: CORE_RULES,
+				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
+				coreRules: CORE_RULES + zerostarsBlock(zerostars),
+				zerostars: { file: ZEROSTARS_FILE, digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				playbook: PLAYBOOK,
@@ -488,11 +493,11 @@ export const COMMANDS: Command[] = [
 			const confirmed = await channel.confirmRules(session, ids);
 			const folded = fold(confirmed);
 			const pending = folded.conflicts.filter((c) => c.unresolved);
-			const set = resolvedSet(folded, CORE_RULES);
+			const set = resolvedSet(folded, CORE_RULES, vendoredZerostars());
 			// Every rule resolved: the pilot's sign-off, their signature for this session, kept on their signatures ref too.
 			const config = set ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
 			const before = await channel.signoffOf(session);
-			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot }, set.digest) : null;
+			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot, zerostars: set.zerostars }, set.digest) : null;
 			const signature = signoff && signoff.id !== before?.id
 				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
 				: undefined;

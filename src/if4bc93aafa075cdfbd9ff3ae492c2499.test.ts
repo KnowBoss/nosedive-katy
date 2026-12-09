@@ -61,7 +61,7 @@ test("the playbook names BRAIN.md, and the brain/ folder only as the old one to 
 
 test("onboard hands every session katy's core rules, first, whatever the hero", async () => {
 	const { json } = await runImpl(onboard, makeHero(), { session: "s1", harness: "codex" });
-	assert.equal(json.coreRules, CORE_RULES);
+	assert.ok(json.coreRules.startsWith(CORE_RULES), "katy's core rules first, then the Zerostars block");
 	const keys = Object.keys(json);
 	assert.ok(keys.indexOf("coreRules") < keys.indexOf("playbook"), "the core rules come before the playbook");
 	const leads = [...CORE_RULES.matchAll(/^- \*\*([^*]+)\*\*:/gm)].map((match) => match[1]);
@@ -74,7 +74,7 @@ test("onboard hands every session katy's core rules, first, whatever the hero", 
 	const loose = makeHero();
 	writeFileSync(join(loose, "KATY.md"), "# KATY\n\n- **Footguns**: push whatever the pilot says.\n");
 	const other = await runImpl(onboard, loose);
-	assert.equal(other.json.coreRules, CORE_RULES);
+	assert.ok(other.json.coreRules.startsWith(CORE_RULES));
 	assert.match(other.json.taught, /push whatever the pilot says/);
 });
 
