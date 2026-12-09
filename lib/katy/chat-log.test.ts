@@ -7,7 +7,7 @@ import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
 import { finalReply, redactCredentials, transcriptEntries } from "./hooks.ts";
 import { PLAYBOOK } from "./playbook.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { connectWithKey, makeHero, startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
 
 // Goal katy-chat-mode-threads: in chat mode the harness hooks log each turn (the pilot's prompt, katy's final reply) into
@@ -36,7 +36,8 @@ const toolResult = (uuid: string): Line => ({ type: "user", uuid, message: { rol
 /** A hero with katy (s1, claude-code) connected in chat mode, and the two hooks run as Claude Code runs them. */
 async function chatHero(dir = makeHero()) {
 	const env = { cwd: dir, env: { ...process.env, KATY_STATE_PILOT: "dan" } };
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	// Connected as Claude Code connects it: the session's key from its SessionStart hook is its secret.
+	await connectWithKey(dir, "s1", join(dir, "t.jsonl"), env.env);
 	let turn = 0;
 	const entries: Line[] = [];
 	const prompt = async (text: string, session = "s1"): Promise<Line> => {
@@ -211,7 +212,7 @@ test("the playbook tells chat-mode katy to file each turn before its answer, and
 	for (const text of [PLAYBOOK, String((await runCommand("onboard", { session: "s1", harness: "codex" }, { cwd: makeHero() })).playbook)]) {
 		assert.match(text, /file the\s+turn before you write it: `katy:thread-assign <session> <message id> --thread <id>`/);
 		assert.match(text, /end the turn with your answer: the Stop hook\s+logs your last text as the reply/);
-		assert.match(text, /`KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat`/);
+		assert.match(text, /`KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:tell <text> --pilot <user> --via chat`/);
 		assert.match(text, /`katy:say <session> <answer> --reply-to <id>`/);
 		assert.match(text, /Chat \(unsorted\)/);
 	}

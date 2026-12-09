@@ -3,13 +3,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
-import { makeHero, runHook } from "../lib/katy/test-hero.ts";
+import { connectWithKey, makeHero, runHook } from "../lib/katy/test-hero.ts";
 import { i29b4f47516465479b69a5e827fe3249c as stop } from "./i29b4f47516465479b69a5e827fe3249c.ts";
 
 test("hook stop", async () => {
 	const hero = makeHero();
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 	const path = join(hero, "t.jsonl");
+	await connectWithKey(hero, "s1", path);
 	writeFileSync(path, [
 		{ type: "user", uuid: "u1", message: { role: "user", content: "what's next?" } },
 		{ type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] } },

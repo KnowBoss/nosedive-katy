@@ -20,7 +20,11 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x");
 	assert.equal(settings.hooks.PreCompact.length, 2, "the bridge's entry is left for the pilot to drop");
 	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true");
-	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }]);
+	// session-key on every start (no matcher), then the compaction reminder.
+	assert.deepEqual(settings.hooks.SessionStart, [
+		{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-key 2>/dev/null || true" }] },
+		{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] },
+	]);
 	assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook user-prompt 2>/dev/null || true" }] }]);
 	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true" }] }]);
 	// Again: nothing changes.

@@ -59,7 +59,7 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  * over again, `redelivered`, on the next link.
  */
 /** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules <session> <ids>...`): a new session starts with none. */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; thread?: string };
+export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; thread?: string; secretHash?: string };
 
 /**
  * The pilot's sign-off for a katy session (Dan Stace, 2026-12-09: "signoff on every resolved KATY rules becomes that
@@ -821,7 +821,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * `takeOver`, so two harnesses never answer the pilot at once. Reconnecting the same session keeps its claim but
 		 * starts a new link, so what it was handed and never acked comes again.
 		 */
-		async connect(session: string, harness: string, takeOver = false, mode?: unknown) {
+		/**
+		 * `auth`, from katy's process boundary: `secretHash`, the hash of the session's new secret, kept with the claim; and
+		 * `presented`, the hash of the secret the caller presented (KATY_SECRET), or null. A reconnect of the same session
+		 * while its claim is live must present the claim's secret, unless on the pilot's yes (`takeOver`); a claim made before
+		 * secrets, or a stale one, reconnects without. In-process callers give none and are trusted.
+		 */
+		async connect(session: string, harness: string, takeOver = false, mode?: unknown, auth?: { secretHash: string; presented?: string | null }) {
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
 			const wanted = cleanMode(mode);
 			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
@@ -832,15 +838,20 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (current && current.session !== session && live.state !== "stale" && !takeOver) {
 					throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
 				}
+				if (auth && auth.presented !== undefined && current && current.session === session && current.secretHash && live.state !== "stale" && !takeOver && auth.presented !== current.secretHash) {
+					throw new KatyError(`Session ${session} is katy already, and this katy:connect didn't present its secret (KATY_SECRET). Katy's own session keeps it from its first connect (in Claude Code, its SessionStart hook keeps it in the session's environment). A session that lost it (a compaction in a harness that keeps no session environment) reconnects only on the pilot's yes: ask them, then run katy:connect ${session} --take-over.`, 409, "secret-required");
+				}
 				const up = wanted === "hook" ? needApp() : apps();
 				const host = options.host ?? "unknown";
 				const same = current?.session === session;
 				const was = current?.mode ?? "chat";
 				const link = mint();
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
-				// sign-off; any other session starts with none.
-				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}) });
+				// A reconnect of the same session that proves it (its secret, or a trusted in-process call) keeps its current thread
+				// and the pilot's confirmed rules and sign-off. Any other session, and a same-id reconnect that didn't prove it (a
+				// take-over, a stale claim, a claim made before secrets), starts with none: the pilot confirms and signs off again.
+				const proven = same && (!auth || auth.presented === undefined || (!!current.secretHash && auth.presented === current.secretHash));
+				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(proven && current.rules?.length ? { rules: current.rules } : {}), ...(proven && current.signoff ? { signoff: current.signoff } : {}), ...(auth ? { secretHash: auth.secretHash } : same && current.secretHash ? { secretHash: current.secretHash } : {}) });
 				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 				return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };

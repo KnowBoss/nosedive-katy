@@ -26,7 +26,7 @@ export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
  * Runs a compaction hook for its harness: the hook's JSON from stdin, and only what the harness should show (the
  * reminder for katy's session, a saved line) on stdout. Never fails: a hook must not break the harness's compaction.
  */
-export async function hook(step: "pre-compact" | "session-start" | "user-prompt" | "stop", ctx: Ctx): Promise<void> {
+export async function hook(step: "pre-compact" | "session-start" | "session-key" | "user-prompt" | "stop", ctx: Ctx): Promise<void> {
 	try {
 		const input = await ctx.stdin().catch(() => "");
 		const result = await runCommand("hook", { step, input }, { cwd: ctx.cwd });

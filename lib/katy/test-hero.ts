@@ -7,6 +7,19 @@ import type { Args, Ctx } from "nosedive-core";
 import { hashToken, mintToken } from "./guard.ts";
 import { findHero } from "./hero.ts";
 
+/**
+ * Every test process gets its own nosedive user dir (session keys, docks), never the real ~/.nosedive, and katy's session
+ * secret as a harness would keep it in the session's environment: an in-process `connect` adopts it, and the CLI
+ * processes a test spawns inherit it.
+ */
+if (!process.env.NOSEDIVE_USER_DIR) {
+	const home = mkdtempSync(join(tmpdir(), "katy-user-"));
+	process.env.NOSEDIVE_USER_DIR = home;
+	process.on("exit", () => rmSync(home, { recursive: true, force: true }));
+}
+export const TEST_SECRET = "katy-test-secret-0123456789abcdefghijklmnopqrstuv";
+process.env.KATY_SECRET ??= TEST_SECRET;
+
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];
 const removeMade = () => {
@@ -138,4 +151,17 @@ export function rosterHero(worktreeConfig = true) {
 	git(dir, "worktree", "add", "-q", "-b", "a", a);
 	git(dir, "worktree", "add", "-q", "-b", "b", b);
 	return { dir, a, b, git, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * Connects `session` in `hero` as Claude Code would: its SessionStart hook (session-key) keeps the session's key for this
+ * transcript, and katy:connect adopts it as the session's secret, so the chat hooks prove the session. Returns the key.
+ */
+export async function connectWithKey(hero: string, session: string, transcript: string | null, env: NodeJS.ProcessEnv = process.env, harness = "claude-code"): Promise<string> {
+	const { sessionKey, readSessionKey } = await import("./hooks.ts");
+	const { runCommand } = await import("./commands.ts");
+	sessionKey({ ...env, CLAUDE_ENV_FILE: "" }, { session, transcript });
+	const key = readSessionKey(env, session, transcript)!;
+	await runCommand("connect", { session, harness }, { cwd: hero, env: { ...env, KATY_SECRET: key } });
+	return key;
 }

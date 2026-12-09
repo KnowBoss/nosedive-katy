@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { git, must, why } from "./gitx.ts";
 import type { KatySignoff } from "./channel.ts";
 
@@ -54,15 +56,43 @@ async function remoteTip(dir: string, remote: string, ref: string): Promise<stri
 	return tip;
 }
 
-export type SignatureResult = { ref: string; commit: string | null; pushed: boolean; error?: string; rewritten?: boolean };
+export type SignatureResult = { ref: string; commit: string | null; pushed: boolean; signed: boolean; unsigned?: string; error?: string; rewritten?: boolean };
+
+/** Never prompts: a key that needs a passphrase the agent doesn't hold fails the signing, and the commit goes unsigned. */
+const NO_PROMPT = { SSH_ASKPASS_REQUIRE: "force", SSH_ASKPASS: "false" };
+
+/**
+ * How a sign-off commit is signed: with the pilot's own SSH key, as their git config already says (`gpg.format ssh` and
+ * `user.signingkey`, read where the hero's git reads them). Katy never makes a key and never changes a config: with
+ * either missing, or a format other than ssh, the commit goes unsigned and `why` says so.
+ */
+export async function signingOf(dir: string): Promise<{ sign: true; key: string } | { sign: false; why: string }> {
+	const format = (await git(dir, ["config", "--get", "gpg.format"])).stdout.trim();
+	const key = (await git(dir, ["config", "--get", "user.signingkey"])).stdout.trim();
+	if (format !== "ssh") return { sign: false, why: `the pilot's git config has ${format ? `gpg.format ${format}` : "no gpg.format"}, not ssh: katy signs sign-offs only with an SSH key the pilot already set up (gpg.format ssh, user.signingkey), and changes no config` };
+	if (!key) return { sign: false, why: "the pilot's git config has gpg.format ssh but no user.signingkey: katy makes no key and changes no config" };
+	return { sign: true, key };
+}
+
+/** commit-tree, signed with the pilot's key when they set one up; unsigned (and why) when that isn't so or signing fails. */
+async function commitTree(dir: string, tree: string, parent: string | null, message: string, env: Record<string, string>, signing: Awaited<ReturnType<typeof signingOf>>): Promise<{ commit: string; signed: boolean; unsigned?: string }> {
+	const args = ["commit-tree", tree, ...(parent ? ["-p", parent] : [])];
+	if (signing.sign) {
+		const r = await git(dir, [...args.slice(0, 1), "-S", ...args.slice(1)], message, { ...env, ...NO_PROMPT });
+		if (r.code === 0) return { commit: r.stdout.trim(), signed: true };
+		return { commit: await must(dir, args, message, env), signed: false, unsigned: `signing with the pilot's key failed (${why(r)}): the commit is unsigned` };
+	}
+	return { commit: await must(dir, args, message, env), signed: false, unsigned: signing.why };
+}
 
 /** Replays commits (oldest first) onto `parent`, tree and message kept: this machine's sign-offs the remote hasn't got yet. */
-async function replay(dir: string, commits: string[], parent: string | null, env: Record<string, string>): Promise<string | null> {
+async function replay(dir: string, commits: string[], parent: string | null, env: Record<string, string>, signing: Awaited<ReturnType<typeof signingOf>>): Promise<string | null> {
 	let tip = parent;
 	for (const commit of commits) {
 		const tree = await must(dir, ["rev-parse", `${commit}^{tree}`]);
 		const message = (await git(dir, ["log", "-1", "--format=%B", commit])).stdout;
-		tip = await must(dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], message, env);
+		// A new parent means a new commit: it is signed again, with the same key, when the pilot set one up.
+		tip = (await commitTree(dir, tree, tip, message, env, signing)).commit;
 	}
 	return tip;
 }
@@ -77,36 +107,40 @@ export async function recordSignature(dir: string, remote: string, signoff: Katy
 	const message = `signoff ${signoff.digest}: ${signoff.pilot}, session ${signoff.session}, ${signoff.at}\n\n${signoff.trailer}\n`;
 	let error = "";
 	const env = identity(signoff.pilot);
+	const signing = await signingOf(dir);
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const theirs = await remoteTip(dir, remote, ref);
 		const mine = (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null;
 		if (theirs === undefined) {
 			// Offline: the chain grows on this machine's ref, pushed with the next sign-off.
-			const commit = await must(dir, ["commit-tree", tree, ...(mine ? ["-p", mine] : [])], message, env);
-			await must(dir, ["update-ref", ref, commit]);
-			return { ref, commit, pushed: false, error: `the hero's ${remote} can't be reached: the signature stays on the local ref, pushed with the next one` };
+			const made = await commitTree(dir, tree, mine, message, env, signing);
+			await must(dir, ["update-ref", ref, made.commit]);
+			return { ref, commit: made.commit, pushed: false, signed: made.signed, ...(made.unsigned ? { unsigned: made.unsigned } : {}), error: `the hero's ${remote} can't be reached: the signature stays on the local ref, pushed with the next one` };
 		}
 		// Append-only: the remote's chain must still hold every sign-off this machine pushed before. One it lost (a forced
 		// rewrite) is reported, and nothing is pushed over it.
 		const pushed = mine ? (await git(dir, ["for-each-ref", "--format=%(objectname)", `${ref}-pushed`])).stdout.trim() || null : null;
 		if (pushed && theirs && (await git(dir, ["merge-base", "--is-ancestor", pushed, theirs])).code !== 0) {
-			const commit = await must(dir, ["commit-tree", tree, ...(mine ? ["-p", mine] : [])], message, env);
+			const made = await commitTree(dir, tree, mine, message, env, signing);
+			const commit = made.commit;
 			await must(dir, ["update-ref", ref, commit]);
-			return { ref, commit, pushed: false, rewritten: true, error: `the remote's ${ref} no longer holds sign-offs pushed from here (${pushed.slice(0, 12)}): it was rewritten; the signature stays on the local ref, and nothing is pushed over it` };
+			return { ref, commit, pushed: false, signed: made.signed, ...(made.unsigned ? { unsigned: made.unsigned } : {}), rewritten: true, error: `the remote's ${ref} no longer holds sign-offs pushed from here (${pushed.slice(0, 12)}): it was rewritten; the signature stays on the local ref, and nothing is pushed over it` };
 		}
 		// This machine's sign-offs the remote hasn't got (made offline) are replayed onto its tip first, so none is lost.
 		const local = mine ? (await git(dir, ["rev-list", "--reverse", mine, ...(theirs ? [`^${theirs}`] : [])])).stdout.split("\n").filter(Boolean) : [];
-		const base = await replay(dir, local, theirs, env);
-		const commit = await must(dir, ["commit-tree", tree, ...(base ? ["-p", base] : [])], message, env);
+		const base = await replay(dir, local, theirs, env, signing);
+		const made = await commitTree(dir, tree, base, message, env, signing);
+		const commit = made.commit;
+		const sig = { signed: made.signed, ...(made.unsigned ? { unsigned: made.unsigned } : {}) };
 		await must(dir, ["update-ref", ref, commit]);
 		const push = await git(dir, ["push", "-q", remote, `${commit}:${ref}`]);
 		if (push.code === 0) {
 			await must(dir, ["update-ref", `${ref}-pushed`, commit]);
-			return { ref, commit, pushed: true };
+			return { ref, commit, pushed: true, ...sig };
 		}
 		error = why(push);
 	}
-	return { ref, commit: (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null, pushed: false, error: `the push was rejected twice: ${error}` };
+	return { ref, commit: (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null, pushed: false, signed: signing.sign, error: `the push was rejected twice: ${error}` };
 }
 
 export type Verified = { commit: string; signoff: { pilot: string; session: string; at: string; digest: string; algorithm: string }; rules: { core: string[]; hero: string[]; pilot: string[] }; recomputed: string; verified: boolean };
@@ -136,4 +170,50 @@ export async function verifySignature(dir: string, remote: string, pilot: string
 		}
 	}
 	return null;
+}
+
+/**
+ * The hero's allowed signers, in git's `gpg.ssh.allowedSignersFile` format (`<pilot> namespaces="git" <public key>` a line),
+ * committed in the hero so every clone checks the same list. Each pilot adds their own line, in a change reviewed like any
+ * hero rule; katy only reads it, and prints the line to add when a pilot's sign-off is signed by a key it doesn't list.
+ */
+export const ALLOWED_SIGNERS = ".nosedive/allowed_signers";
+
+/** The pilot's public key, from their own `user.signingkey` (a `key::` literal, a `.pub` file, or a private key beside its `.pub`). */
+async function publicKey(dir: string): Promise<string | null> {
+	const key = (await git(dir, ["config", "--get", "user.signingkey"])).stdout.trim();
+	if (!key) return null;
+	if (key.startsWith("key::")) return key.slice(5).trim();
+	if (/^(ssh-|ecdsa-|sk-)/.test(key)) return key;
+	const path = key.replace(/^~(?=\/)/, process.env.HOME ?? "~");
+	for (const file of [path.endsWith(".pub") ? path : `${path}.pub`]) {
+		try {
+			return readFileSync(file, "utf8").trim().split(/\s+/).slice(0, 2).join(" ");
+		} catch { /* none */ }
+	}
+	return null;
+}
+
+export type SshCheck = { signed: boolean; verified: boolean; signer: string | null; key: string | null; why?: string; add?: string };
+
+/**
+ * Checks a sign-off commit's SSH signature against the hero's allowed signers: `verified` only when it is good and the
+ * key is listed for the pilot the sign-off names. Unsigned is reported as unsigned, never as a failure to read.
+ */
+export async function checkSshSignature(hero: string, commit: string, pilot: string): Promise<SshCheck> {
+	const file = join(hero, ALLOWED_SIGNERS);
+	const listed = existsSync(file);
+	const r = await git(hero, ["-c", `gpg.ssh.allowedSignersFile=${listed ? file : "/dev/null"}`, "log", "-1", "--format=%G?%x00%GS%x00%GF", commit]);
+	const [status = "N", signer = "", key = ""] = r.stdout.trim().split("\0");
+	const mine = await publicKey(hero);
+	const add = mine ? `${pilot} namespaces="git" ${mine}` : undefined;
+	if (status === "N") return { signed: false, verified: false, signer: null, key: null, why: "unsigned: the pilot had no SSH signing key set up in their git config when they signed off" };
+	if (status === "G" && signer === pilot) return { signed: true, verified: true, signer, key: key || null };
+	if (status === "G") return { signed: true, verified: false, signer, key: key || null, why: `signed by ${signer}, not the pilot the sign-off names (${pilot})` };
+	if (status === "B") return { signed: true, verified: false, signer: null, key: key || null, why: "the signature is bad: the commit was changed after it was signed" };
+	return {
+		signed: true, verified: false, signer: null, key: key || null,
+		why: listed ? `the key isn't in the hero's ${ALLOWED_SIGNERS} for ${pilot}` : `the hero has no ${ALLOWED_SIGNERS} to check the key against`,
+		...(add ? { add } : {}),
+	};
 }
