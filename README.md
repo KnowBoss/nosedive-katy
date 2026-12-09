@@ -98,6 +98,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:state save [--reason <reason>]` | both | Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, merged, never forced |
 | `katy:state restore [--force]` | both | Restores it on this machine: the conversation merged, files the state changed written |
 | `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
+| `katy:hook pre-compact` / `katy:hook session-start` | harness | Compaction hooks: save katy's state before; re-onboard katy's session after |
+| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction hooks (and an `ask` rule for `state compact`) to the hero's Claude Code settings |
 | `katy:save-state` / `katy:restore-state` | both | The same as `state save` / `state restore`, kept for apps that call them |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
@@ -271,6 +273,45 @@ its events, by id (deterministic ids, so two machines importing the same old sto
 the ones its old store had heard marked heard; and with `drop`, its old store's paths on the state ref, which the next
 `katy:save-state` drops (`dropped` in its answer). `katy:state-file <path>` reads one such file at the ref's tip. brij
 migrates team-nosedive's bridge chat (`bridge-chat.json`, and the older `chat/messages.json`) this way.
+
+## Compaction hooks
+
+A harness that compacts a long conversation would leave katy without its context. Two commands, safe to run in any hero
+(each never fails and prints nothing it shouldn't), bring katy back:
+
+- `katy:hook pre-compact`: before a compaction, saves katy's state (`katy:state save --reason pre-compact`). Silent with
+  no pilot known, nothing changed, or katy not worn (the `2>/dev/null || true`).
+- `katy:hook session-start`: after a compaction, reads the hook's JSON on stdin (`session_id`, `source`) and, only for
+  the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md. Any other
+  session gets nothing. Katy's claim must name the harness's own session id for this to match: in Claude Code, connect
+  with `$CLAUDE_CODE_SESSION_ID` (onboard's `harness.session` says so).
+
+**Claude Code.** `nosedive katy:hook install` adds this to the hero's `.claude/settings.json` (`--local` for
+`settings.local.json`; `--nosedive nosedive` if nosedive core is installed globally), keeping everything else, and names
+any team-bridge compaction entries it finds (drop those once katy runs the day):
+
+```json
+{
+  "permissions": { "ask": ["Bash(*katy:state compact*)"] },
+  "hooks": {
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true" }] }
+    ],
+    "SessionStart": [
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }
+    ]
+  }
+}
+```
+
+A `SessionStart` hook's stdout joins the session's context, so the compacted session reads the reminder and BRAIN.md
+first.
+
+**Other harnesses.** Any harness that runs a command before compacting and on the first turn after can call the same two
+commands from the hero's checkout, passing `{"session_id":"<katy's session id>","source":"compact"}` on stdin to
+`session-start` and putting what it prints in front of the model. Where a harness has no such hooks (or compacts
+silently), the playbook covers it: katy saves its state as it goes (`katy:state save` after each BRAIN.md rewrite), and
+after a compaction runs `katy:onboard` first and reads BRAIN.md before anything else.
 
 ## Where katy keeps things
 

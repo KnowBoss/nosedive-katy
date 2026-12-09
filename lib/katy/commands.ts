@@ -5,6 +5,7 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
+import { hookInput, installClaudeHooks, preCompact, sessionStart } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
@@ -488,6 +489,21 @@ export const COMMANDS: Command[] = [
 				return result;
 			}
 			throw new KatyError(`katy:state takes save, restore or compact, not ${JSON.stringify(step)}.`, 400, "invalid");
+		},
+	},
+	{
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook install [--local] [--nosedive <command>]",
+		gist: "The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings",
+		async run(params, env) {
+			const step = str(params, "step");
+			const { hero, channel } = open(env);
+			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
+			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env);
+			if (step === "session-start") {
+				const raw = param(params, "input");
+				return sessionStart(hero, channel, env.env ?? process.env, hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {})));
+			}
+			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
