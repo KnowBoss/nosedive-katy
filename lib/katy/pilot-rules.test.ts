@@ -220,7 +220,7 @@ test("settled: the pilot's answer, carrying the conflict's settle marker, holds 
 	const heroKaty = "- **Replies**: lead with the result, then the detail.\n";
 	const first = foldRules(heroKaty, "- **Replies**: three lines at most.\n");
 	const marker = first.conflicts[0]!.settle;
-	assert.match(marker, /^\(settles hero: replies@[0-9a-f]{8}\)$/);
+	assert.match(marker, /^\(settles hero: replies@[0-9a-f]{16}\)$/, "a 64-bit hash");
 	const next = foldRules(heroKaty, `- **Replies**: three lines at most. ${marker}\n`);
 	assert.deepEqual(next.conflicts.map((c) => [c.wins, c.unresolved]), [["pilot", false]]);
 	assert.match(next.conflicts[0]!.why, /settled by the pilot: their rule holds for them/);
@@ -258,7 +258,7 @@ test("ruleHash ignores whitespace; settleMarker names the topic and pins both ru
 	const heroRule = parseRules("- **Tone**: be friendly\n", "hero")[0]!;
 	const mine = parseRules("- **Tone**: dry\n", "pilot")[0]!;
 	const marker = settleMarker("shared", "tone", heroRule, mine);
-	assert.match(marker, /^\(settles hero: tone@[0-9a-f]{8}\)$/);
+	assert.match(marker, /^\(settles hero: tone@[0-9a-f]{16}\)$/);
 	assert.equal(settleMarker("shared", "tone", heroRule, parseRules(`- **Tone**: dry ${marker}\n`, "pilot")[0]!), marker, "its own marker is no part of what it pins");
 	assert.notEqual(settleMarker("shared", "tone", heroRule, parseRules("- **Tone**: drier\n", "pilot")[0]!), marker, "the pilot's text is pinned");
 	assert.notEqual(settleMarker("shared", "tone", parseRules("- **Tone**: be warm\n", "hero")[0]!, mine), marker, "and the hero's");
@@ -611,4 +611,11 @@ test("attack 2: inflections meet: committing and commits, replied and replies, p
 	assert.equal(topicsMatch("replied", "replies"), true);
 	assert.equal(topicsMatch("planning", "plans"), true);
 	assert.ok(foldRules(H2, "- **Committing**: several feats per commit are fine.\n").conflicts.some((c) => c.kind === "shared" && c.unresolved));
+});
+
+test("attack 3: a 32-bit marker of an earlier version no longer settles: markers are 64-bit, and a short one is a stale one", () => {
+	const hero = "- **Pushes**: push only on the pilot's word.\n- **Replies**: lead with the result, then the detail.\n";
+	const settled = settleAll(hero, "- **Replies**: keep them short.");
+	const short = settled.replace(/@([0-9a-f]{16})\)/g, (_m, h: string) => `@${h.slice(0, 8)})`);
+	notInForce(foldRules(hero, short), "an 8-hex marker");
 });

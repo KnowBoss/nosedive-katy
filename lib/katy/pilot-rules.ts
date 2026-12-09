@@ -378,7 +378,7 @@ export function ruleHash(text: string): string {
 }
 
 /** A settle marker in a rule's text, stripped before reading its topics and hashing it. */
-const SETTLE_MARKER = /\s*\(settles hero: [^@()\n]*@[0-9a-f]{8}\)/g;
+const SETTLE_MARKER = /\s*\(settles hero: [^@()\n]*@[0-9a-f]{8,64}\)/g;
 
 /** A pilot rule's text without its settle markers: what a marker pins of it. */
 export function pilotCore(text: string): string {
@@ -405,13 +405,14 @@ function heroSide(kind: ConflictKind, topic: string, hero: KatyRule | null, hero
 /** The marker that settles a conflict: its topic, and a hash pinning both sides (the hero's, and the pilot rule's heading and text without its markers). */
 export function settleMarker(kind: ConflictKind, topic: string, hero: KatyRule | null, pilot: KatyRule, heroRules: KatyRule[] = hero ? [hero] : []): string {
 	const mine = `${collapse(pilot.section ?? "")}\n${collapse(pilotCore(pilot.text))}`;
-	const hash = createHash("sha256").update(`${heroSide(kind, topic, hero, heroRules)}\n${mine}`).digest("hex").slice(0, 8);
+	// 64 bits: a marker can't be reused on another text by finding a collision (32 bits fell to a birthday search in seconds).
+	const hash = createHash("sha256").update(`${heroSide(kind, topic, hero, heroRules)}\n${mine}`).digest("hex").slice(0, 16);
 	return `(settles hero: ${topic}@${hash})`;
 }
 
 /** The settle markers a pilot rule carries outside code, as written. */
 function markersIn(text: string): string[] {
-	return [...outsideCode(text).matchAll(/\(settles hero: [^@()\n]*@[0-9a-f]{8}\)/g)].map((m) => m[0]);
+	return [...outsideCode(text).matchAll(/\(settles hero: [^@()\n]*@[0-9a-f]{8,64}\)/g)].map((m) => m[0]);
 }
 
 /** Hero rules a pilot topic pairs with: by a topic of theirs, or, for a hero rule katy can't read a topic from, by a word of its text. */
