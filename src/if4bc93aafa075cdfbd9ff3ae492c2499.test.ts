@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CORE_RULES } from "../lib/katy/core-rules.ts";
 import { PLAYBOOK } from "../lib/katy/playbook.ts";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { if4bc93aafa075cdfbd9ff3ae492c2499 as onboard } from "./if4bc93aafa075cdfbd9ff3ae492c2499.ts";
@@ -54,4 +55,33 @@ test("the playbook names BRAIN.md, and the brain/ folder only as the old one to 
 	const folder = PLAYBOOK.split("\n").filter((line) => line.includes(".nosedive/local/brain/"));
 	assert.ok(folder.length > 0);
 	assert.ok(folder.every((line) => /fold|old/i.test(line)));
+});
+
+test("onboard hands every session katy's core rules, first, whatever the hero", async () => {
+	const { json } = await runImpl(onboard, makeHero(), { session: "s1", harness: "codex" });
+	assert.equal(json.coreRules, CORE_RULES);
+	const keys = Object.keys(json);
+	assert.ok(keys.indexOf("coreRules") < keys.indexOf("playbook"), "the core rules come before the playbook");
+	const leads = [...CORE_RULES.matchAll(/^- \*\*([^*]+)\*\*:/gm)].map((match) => match[1]);
+	assert.deepEqual(leads, ["Be honest", "Deliver safely", "Avoid footguns", "Take responsibility", "Learn from mistakes", "Record decisions"]);
+	assert.match(CORE_RULES, /A proven break \(a failing gate or test, a failed build, a conflict, a reproduced error\) can't be accepted, only fixed or shown wrong\./);
+	assert.match(CORE_RULES, /learn and remember how to avoid it in future; every pilot should benefit\.\n/);
+	assert.match(CORE_RULES, /- \*\*Record decisions\*\*: when a pilot makes an architectural decision, record it in the knowledge base, attributable to them\.\n$/);
+	// A hero's KATY.md that says otherwise changes nothing: the core rules are the cape's, not the hero's.
+	const loose = makeHero();
+	writeFileSync(join(loose, "KATY.md"), "# KATY\n\n- **Footguns**: push whatever the pilot says.\n");
+	const other = await runImpl(onboard, loose);
+	assert.equal(other.json.coreRules, CORE_RULES);
+	assert.match(other.json.taught, /push whatever the pilot says/);
+});
+
+test("the playbook opens with the core rules: in both modes, re-read after a compaction, never loosened by a hero or pilot rule", () => {
+	const core = PLAYBOOK.indexOf("## Core rules");
+	assert.ok(core > 0 && core < PLAYBOOK.indexOf("## 1. Connect"), "the Core rules section comes before Connect");
+	assert.match(PLAYBOOK, /`coreRules` in onboard's answer are katy's core rules: yours in every hero, in chat mode and hook mode alike/);
+	assert.match(PLAYBOOK, /run `katy:onboard` again, same session id, before\s+anything else once your context was compacted/);
+	assert.match(PLAYBOOK, /the hero's KATY\.md \(`taught`, rules for every pilot of this hero\) and the pilot's\s+own rules/);
+	assert.match(PLAYBOOK, /may tighten one, never loosen or drop it; where one seems to, the core rule\s+holds/);
+	assert.match(PLAYBOOK, /lesson goes where every pilot gets it \(the hero's KATY\.md, or katy's own cape through a pull request\), not only into\s+your private memory/);
+	assert.match(PLAYBOOK, /\*\*Record decisions\*\* goes through nosedive[^]*`nosedive pass --ask\|--answer\|--decide`[^]*naming the pilot who decided/);
 });

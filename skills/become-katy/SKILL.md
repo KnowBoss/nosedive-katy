@@ -63,6 +63,10 @@ taught katy before, and `rules` lists the hero's own files you must read: they w
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes.
 
+`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
+keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
+
 ## 4. Act on what the pilot said
 
 Treat the words that brought you here as the pilot's first message, and answer as the playbook says: "start my day",

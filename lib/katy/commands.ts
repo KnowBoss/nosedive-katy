@@ -6,6 +6,7 @@ import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
@@ -193,6 +194,8 @@ export const COMMANDS: Command[] = [
 				you,
 				apps,
 				queue: queue(await channel.items(1000)),
+				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
+				coreRules: CORE_RULES,
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
