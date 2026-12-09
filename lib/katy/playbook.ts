@@ -63,23 +63,26 @@ the next katy reads it here on onboard. Facts about the hero's work go in its kb
 
 ## 6. Own the local brain
 
-The session holding Katy's claim is the sole owner and writer of \`.nosedive/local/brain/\` in the hero's primary checkout.
-Other agents may read it and send you findings. Ask them to send you their handoff notes so you can verify and record them.
-Immediately before writing, use \`katy:status\` to verify that your session still holds the claim. Stop writing if ownership
-has changed.
+The session holding Katy's claim is the sole owner and writer of \`.nosedive/local/BRAIN.md\` in the hero's primary checkout: one
+markdown file, gitignored under \`.nosedive/local/\`. Other agents may read it and send you findings. Ask them to send you
+their handoff notes so you can verify and record them. Immediately before writing, use \`katy:status\` to verify that your
+session still holds the claim. Stop writing if ownership has changed.
 
 When the pilot requests a braindump in chat or with \`nosedive katy:braindump\`, refresh the brain on demand. Treat the queued
 \`braindump\` message from \`katy:wait\` like the pilot asking in chat. Refresh it before handing off and when your context
 reaches 80% full. The CLI queues the request. You write the handoff and report completion.
 
-- Keep \`README.md\` as the dated entry point and reading order, \`pilot.md\` for the pilot's standing rules in their words,
-  and \`state.md\` for the current work. Keep subject files where they already cover the work. Update existing notes so they
-  describe the current state, and preserve relevant history.
+- Shape the file as: a dated first line saying who rewrote it and from what; then the pilot's standing rules in their words;
+  where things live; one section per line of work (state, checkouts, branches, PRs, what was verified); gotchas; and one
+  numbered Outstanding list. Keep it current rather than appending: rewrite sections to describe now. History worth keeping
+  stays short.
+- If a \`.nosedive/local/brain/\` folder exists (onboard reports \`brain.oldFolder\`), fold what is still true into BRAIN.md,
+  then move the folder to \`.nosedive/local/temp/brain-retired-<date>/\`. Never delete it outright. Tell the pilot you did.
 - Record checkouts, branches, commits, PRs and their dependencies, running jobs, what was verified, and what is still open.
   Quote the pilot's requirements and give the next agent paths, commands, and the remaining steps in order. Label guesses.
 - Keep credentials out of the brain. Record where to find them if needed. Use \`nosedive crud\` for durable decisions, specs,
   and gotchas in the hero's KB. Save work in progress on its branch where authorized and record its location.
-- Tell the pilot where the brain is and which file to open first. For a queued request, reply with \`katy:say --thread\`
+- Tell the pilot where the brain is (the path onboard and braindump give as \`brain.path\`). For a queued request, reply with \`katy:say --thread\`
   using the request's ID. Keep the loop running after you reply.
 
 ## 7. Stop
