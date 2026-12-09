@@ -47,7 +47,7 @@ test("a sign-off is a commit on the pilot's signatures ref: signoff.json and the
 	assert.deepEqual([signed.signature.pushed, signed.signature.ref], [true, signaturesRef("dan")]);
 	const commit = signed.signature.commit;
 	assert.equal(sh(remote, "rev-parse", signaturesRef("dan")), commit);
-	assert.deepEqual(sh(remote, "ls-tree", "-r", "--name-only", commit).split("\n").filter((p) => !p.startsWith("rules/core/")), ["rules/hero/001.md", "rules/pilot/001.md", "signoff.json"]);
+	assert.deepEqual(sh(remote, "ls-tree", "-r", "--name-only", commit).split("\n").filter((p) => !p.startsWith("rules/core/")), ["rules/hero/001.md", "rules/pilot/001.md", "rules/zerostars/001.md", "signoff.json"]);
 	assert.equal(sh(remote, "cat-file", "blob", `${commit}:rules/pilot/001.md`), "**Tone**: dry.");
 	assert.equal(JSON.parse(sh(remote, "cat-file", "blob", `${commit}:signoff.json`)).digest, signed.signoff.digest);
 	assert.match(sh(remote, "log", "-1", "--format=%B", commit), new RegExp(`^Nosedive-Katy: ${signed.signoff.digest}$`, "m"));
