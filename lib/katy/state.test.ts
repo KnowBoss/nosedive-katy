@@ -26,6 +26,11 @@ function machines() {
 	const b = mkdtempSync(join(tmpdir(), "katy-hero-b-"));
 	const cloned = spawnSync("git", ["clone", "-q", remote, b], { encoding: "utf8" });
 	assert.equal(cloned.status, 0, cloned.stderr);
+	// Each machine has a git identity (a CI runner has none) for the commits these tests make themselves.
+	for (const dir of [a, b]) {
+		sh(dir, "config", "user.email", "pilot@example.com");
+		sh(dir, "config", "user.name", "Pilot");
+	}
 	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
 	const run = (dir: string) => (name: string, params: Record<string, unknown> = {}) => runCommand(name, params, { cwd: dir, env });
 	return { remote, a, b, on: { a: run(a), b: run(b) }, env };
@@ -334,6 +339,8 @@ test("a machine with no git identity still saves: the state commit is made as th
 	process.env.GIT_CONFIG_NOSYSTEM = "1";
 	try {
 		sh(a, "config", "user.useConfigOnly", "true");
+		sh(a, "config", "--unset", "user.email");
+		sh(a, "config", "--unset", "user.name");
 		assert.notEqual(spawnSync("git", ["-C", a, "var", "GIT_COMMITTER_IDENT"]).status, 0, "no identity here");
 		await on.a("tell", { text: "from a bare machine", pilot: "dan" });
 		const result = await on.a("save-state", { reason: "test" });

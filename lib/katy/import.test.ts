@@ -82,6 +82,8 @@ test("the next save drops the old store's state-ref paths once, keeps every othe
 	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
+	sh(a, "config", "user.email", "pilot@example.com");
+	sh(a, "config", "user.name", "Pilot");
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
 	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
