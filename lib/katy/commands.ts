@@ -706,8 +706,9 @@ export const COMMANDS: Command[] = [
 		name: "effort", side: "both",
 		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --check <dive>",
 		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
-		// A switch is the switchover, as katy:effort-switch runs it: the lock, nosedive.hero, the Switching thread.
-		run: (params, env) => effortCommand(params, env, (to, user) => effortSwitchCommand({ to, pilot: user, via: "katy" }, env)),
+		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
+		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
+		run: (params, env) => effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(({ ok: _ok, ...r }) => r)),
 	},
 	{
 		name: "pr", side: "both",

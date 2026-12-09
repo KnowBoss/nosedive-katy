@@ -41,7 +41,8 @@ before you claim a command exists.
 **One katy, one writer.** While you hold the claim, katy's conversation takes writes only from you and the pilot's
 running apps, each through its named \`katy:rpc\` (brij): the pilot works best with a single orchestrator session. Your
 own commands name your session already; for a pilot-side command you run yourself (\`katy:hire\`, \`katy:fire\`,
-\`katy:braindump\`, \`katy:tell\`), prefix it with \`KATY_SESSION=<session>\`. Never hand your session id to a subagent.
+\`katy:braindump\`, \`katy:tell\`, \`katy:effort <name>\`, which runs the switchover in a thread of its own), prefix it
+with \`KATY_SESSION=<session>\`. Never hand your session id to a subagent.
 Anything else, a subagent's or a scratch command run in the wrong folder, fails with code \`not-katy\` and writes
 nothing. When one of your subagents hits \`not-katy\`, it ran katy in the pilot's hero by mistake: have it run against
 its own scratch hero (\`NOSEDIVE_HERO=<scratch>\`), never take the claim over to get past it.
@@ -91,7 +92,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
-  WIP on their branch, or cancel) and act only on \`katy:word\`, then \`katy:effort-switch\` again; never stash on your own)
+  WIP on their branch, or cancel) and act only on \`katy:word\`, then \`katy:effort <to>\` again; never stash on your own)
   and \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
