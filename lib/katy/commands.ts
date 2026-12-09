@@ -76,8 +76,10 @@ async function tagThread(env: Env, params: Params, result: Record<string, unknow
 	if (!thread || result.duplicate) return result;
 	const { hero, channel } = open(env);
 	const given = effortParam(params);
-	const effort = given !== undefined ? given : await currentEffortName(hero.dir);
-	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
+	const current = given === undefined || given === null ? await currentEffortName(hero.dir) : undefined;
+	const effort = given !== undefined ? given : current!;
+	// A main the call named while the checkout is in an effort is recorded, so katy's own first reply keeps it in main.
+	const tag = await channel.tag(thread, effort, { by, ifUntagged: true, explicit: given === null && current !== null }).catch(() => null);
 	return { ...result, ...(tag ? { effort: tag.effort } : {}) };
 }
 

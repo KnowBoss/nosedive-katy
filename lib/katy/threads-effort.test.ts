@@ -121,3 +121,44 @@ test("katy:rpc writes an effort event when the main checkout's effort changes", 
 		t.done();
 	}
 });
+
+test("a thread the app starts in main while the checkout is in an effort stays in main: katy's first say or ask there doesn't move it", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		startApp(o.main);
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, env);
+		const effortOf = async (id: string) => ((await runCommand("thread", {}, env)).threads as Thread[]).find((x) => x.id === id)!.effort;
+		// brij's picker on main sends effort: main; with no effort, a tell takes the current one (alpha).
+		const told = await runCommand("tell", { text: "rotate the VM's key", pilot: "dan", via: "brij", effort: "main" }, env);
+		const main = told.thread as string;
+		assert.equal(told.effort, null);
+		const plain = (await runCommand("tell", { text: "the picker's badge", pilot: "dan", via: "brij" }, env)).thread as string;
+		await runCommand("say", { session: "s1", text: "on it", "reply-to": main }, env);
+		await runCommand("ask", { session: "s1", question: "now or later?", options: ["now", "later"], thread: main }, env);
+		await runCommand("say", { session: "s1", text: "on it", "reply-to": plain }, env);
+		assert.deepEqual([await effortOf(main), await effortOf(plain)], [null, "alpha"]);
+		const { newByEffort } = await runCommand("thread", {}, env);
+		assert.deepEqual(newByEffort, { main: 1 }, "katy's question marks it New in main");
+	} finally {
+		t.done();
+	}
+});
+
+test("a thread started in main mode with main named writes no tag: untagged is main already", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const env = { cwd: o.main };
+		const before = ((await runCommand("thread", {}, env)).items as unknown[]).length;
+		const told = await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij", effort: "main" }, env);
+		assert.equal(told.effort, null);
+		const items = (await runCommand("thread", {}, env)).items as { kind: string }[];
+		assert.equal(items.length, before + 1, "the message only, no tag event");
+	} finally {
+		t.done();
+	}
+});
