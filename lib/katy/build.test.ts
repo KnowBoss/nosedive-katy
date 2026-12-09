@@ -4,6 +4,7 @@ import { appendFileSync, copyFileSync, readdirSync, readFileSync, rmSync, writeF
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildFile, fold, notReady, type BuildEvent } from "./build.ts";
+import { scrubJsonl, scrubText } from "./live-state.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -188,6 +189,86 @@ test("text after a key updates that item, not a new one", async () => {
 	const answered = await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?", state: "answered" });
 	assert.deepEqual(answered.build.questions.map((q: { text: string; state: string }) => [q.text, q.state]), [["which name, hello or greet?", "answered"]]);
 	await assert.rejects(runCommand("build", { step: "note", id, what: "friction", text: "f2 nothing there" }, { cwd: hero }), (e: { code: string }) => e.code === "missing");
+});
+
+test("two machines noting one build at once: the ref and both machines end with every event, none moved aside", async () => {
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await A("build", { step: "note", id, what: "decision", text: "A-decision", by: "Ada" });
+	await B("build", { step: "note", id, what: "log", text: "B-log" });
+	await A("state", { step: "save", reason: "test" });
+	const savedB = await B("state", { step: "save", reason: "test" });
+	assert.equal(savedB.backedUp, undefined, "nothing kept aside");
+	await A("state", { step: "save", reason: "test" });
+	const onRef = sh(remote, "show", `${REF}:katy/builds/${id}.jsonl`);
+	assert.match(onRef, /A-decision/);
+	assert.match(onRef, /B-log/);
+	assert.equal(onRef.split("\n").length, 3, "start, A's decision and B's log, once each");
+	for (const side of [A, B]) {
+		const build = (await side("build", { step: "show", id })).build;
+		assert.deepEqual([build.decisions.map((d: { text: string }) => d.text), build.log.map((l: { text: string }) => l.text)], [["A-decision"], ["B-log"]]);
+	}
+	assert.equal(readdirSync(join(b, ".nosedive", "local", "katy", "builds")).filter((name) => name.includes(".local-")).length, 0);
+});
+
+test("two machines starting builds the same day mint different ids, and both builds reach the ref", async () => {
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	const one = (await A("build", { step: "start", thing: "hello" })).build.id;
+	const two = (await B("build", { step: "start", thing: "Hello!" })).build.id;
+	assert.notEqual(one, two);
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "save", reason: "test" });
+	await A("state", { step: "save", reason: "test" });
+	const paths = sh(remote, "ls-tree", "-r", "--name-only", REF).split("\n").filter((path) => path.startsWith("katy/builds/"));
+	assert.deepEqual(paths.sort(), [`katy/builds/${one}.jsonl`, `katy/builds/${two}.jsonl`].sort());
+	assert.deepEqual((await A("build", { step: "list" })).builds.map((x: { thing: string }) => x.thing).sort(), ["Hello!", "hello"]);
+});
+
+test("a build id never carries the thing's text, so no pid or port reaches the ref's paths", async () => {
+	const { remote, a, on } = twoMachines();
+	const A = on(a, "a");
+	const { id } = (await A("build", { step: "start", thing: "kill pid 48213 on localhost 5173" })).build;
+	await A("state", { step: "save", reason: "test" });
+	const paths = sh(remote, "ls-tree", "-r", "--name-only", REF);
+	assert.match(paths, new RegExp(`katy/builds/${id}\\.jsonl`));
+	assert.doesNotMatch(paths, /48213|5173/);
+});
+
+test("ready is cleared by a later failing check, a new question or a blocked dive", async () => {
+	const hero = makeHero();
+	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
+	const { id } = (await run({ step: "start", thing: "x" })).build;
+	const url = "https://github.com/o/r/pull/1";
+	const ready = async () => {
+		await run({ step: "note", id, what: "pr", text: url, state: "draft", proof: "inline", check: "pass: all green" });
+		await run({ step: "note", id, what: "look", text: "the output" });
+		assert.equal((await run({ step: "ready", id })).build.status, "ready");
+	};
+	await ready();
+	assert.equal((await run({ step: "note", id, what: "pr", text: url, check: "fail: CI red" })).build.status, "checking");
+	assert.deepEqual((await run({ step: "list" })).builds.map((x: { status: string }) => x.status), ["checking"]);
+	await ready();
+	assert.equal((await run({ step: "note", id, what: "question", text: "rename it?" })).build.status, "checking");
+	await run({ step: "note", id, what: "question", text: "q1", state: "answered", by: "Dan Stace" });
+	await ready();
+	assert.equal((await run({ step: "note", id, what: "dive", text: "abc", state: "blocked" })).build.status, "checking");
+	assert.equal((await run({ step: "note", id, what: "log", text: "still fine" })).build.status, "checking");
+});
+
+test("the scrub catches file:///tmp, path=/tmp and 0.0.0.0:port too", () => {
+	const line = JSON.stringify({ at: "x", op: "note", what: "log", text: "open file:///tmp/run/out.html, path=/tmp/x, listening on 0.0.0.0:5173" });
+	const out = scrubJsonl(line);
+	assert.doesNotMatch(out, /\/tmp\/|5173/);
+	assert.match(out, /<machine-local>/);
+	assert.equal(scrubText("served at 0.0.0.0:8080\nkeep\nsee file:///tmp/a\npath=/tmp/b"), "keep");
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {

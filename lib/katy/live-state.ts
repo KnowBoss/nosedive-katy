@@ -19,7 +19,8 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
  *   claim.json                        none: which session is katy (harness, session, host, since, mode, tookOver)
  *
  * Every file is scrubbed (`scrubFile`): a markdown file keeps no `## Machine-local` section and no line naming a pid, a
- * port, a localhost address or a /tmp/ path; a build record keeps every event, those values redacted in it; no token. A save merges three ways against the commit this machine last synced with, so a machine never
+ * port, a localhost address or a /tmp/ path; a build record keeps every event, those values redacted in it; no token.
+ * A build record merges as the union of its events (`unionJsonl`), never last-writer-wins. A save merges three ways against the commit this machine last synced with, so a machine never
  * drops what another wrote, and a file this machine had and has no more (a removed worktree) is pruned. It first takes
  * what the tip changed since (with no sync base, the tip's copy of each file, this machine's kept aside), so the commit it
  * records as synced holds only what this machine has. Any other entry
@@ -62,7 +63,7 @@ export const effortBrainFile = (hero: Hero, effort: string) => join(hero.local, 
 // ---- what is state, and what never is
 
 const MACHINE_LOCAL = /machine[- ]local/i;
-const LOCAL_LINE = /\bpids?\b[\s:=#]*\d{2,}|\bports?\b[\s:=#]*\d{2,}|\b(?:localhost|127\.0\.0\.1|\[::1\]):\d+|(?:^|[\s(`'"])\/tmp\//i;
+const LOCAL_LINE = /\bpids?\b[\s:=#]*\d{2,}|\bports?\b[\s:=#]*\d{2,}|(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1?\]):\d+|(?:^|[\s(`'"=:/])\/tmp\//i;
 
 /** Text with tokens and the given secrets redacted: brij's and the bridge's link tokens, headers, cookies and JSON token values. */
 export function redactText(text: string, secrets: readonly string[] = []): string {
@@ -98,11 +99,11 @@ export function scrubText(text: string, secrets: readonly string[] = []): string
 	return redactText(out.join("\n"), secrets);
 }
 
-/** What in a value names this machine: a pid or port number, a localhost address with its port, a /tmp/ path. */
+/** What in a value names this machine: a pid or port number, a localhost or 0.0.0.0 address with its port, a /tmp/ path (`file:///tmp/...` and `path=/tmp/...` too). */
 const LOCAL_SPANS: [RegExp, string][] = [
 	[/\b(pids?|ports?)\b([\s:=#]*)\d{2,}/gi, "$1$2<machine-local>"],
-	[/\b(?:localhost|127\.0\.0\.1|\[::1\]):\d+/gi, "<machine-local>"],
-	[/(^|[\s(`'"])\/tmp\/[^\s)`'",;]*/gi, "$1<machine-local>"],
+	[/(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1?\]):\d+/gi, "<machine-local>"],
+	[/(^|[\s(`'"=:/])\/tmp\/[^\s)`'",;]*/gi, "$1<machine-local>"],
 ];
 
 /** A value with what names this machine replaced by `<machine-local>`, the rest kept. */
@@ -132,6 +133,36 @@ export function scrubJsonl(text: string, secrets: readonly string[] = []): strin
 		out.push(JSON.stringify(walk(value)));
 	}
 	return out.length ? `${redactText(out.join("\n"), secrets)}\n` : "";
+}
+
+/** One event of a build record, parsed, with the key the merge dedupes it by: its id, else (older events) its scrubbed form. */
+function eventsOf(text: string, secrets: readonly string[]): { key: string; at: string; start: boolean; line: string }[] {
+	const out: { key: string; at: string; start: boolean; line: string }[] = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		let event: Record<string, unknown>;
+		try {
+			event = JSON.parse(line) as Record<string, unknown>;
+		} catch {
+			continue;
+		}
+		if (!event || typeof event !== "object") continue;
+		const key = typeof event.id === "string" && event.id ? `id:${event.id}` : `ev:${scrubJsonl(line, secrets).trim()}`;
+		out.push({ key, at: String(event.at ?? ""), start: event.op === "start", line });
+	}
+	return out;
+}
+
+/**
+ * Two copies of a build record merged as the union of their events (an append-only log: no machine's event is lost),
+ * deduped by event id, the first copy's line kept where both have it (this machine's, unscrubbed); its start first,
+ * then by time, each copy's order kept among equal times.
+ */
+export function unionJsonl(mine: string, theirs: string, secrets: readonly string[] = []): string {
+	const seen = new Set<string>();
+	const all = [...eventsOf(mine, secrets), ...eventsOf(theirs, secrets)].filter((event) => !seen.has(event.key) && (seen.add(event.key), true));
+	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.n - b.n));
+	return ordered.length ? `${ordered.map((event) => event.line).join("\n")}\n` : "";
 }
 
 /** A state file scrubbed as its kind needs: a build record field by field, markdown line by line. */
@@ -307,7 +338,12 @@ export async function editTree(main: string, tree: string | null, changes: reado
  */
 export function mergeFiles(tip: Map<string, string>, base: Map<string, string>, local: Map<string, string>, hadLocally: ReadonlySet<string>): Map<string, string> {
 	const out = new Map([...tip].filter(([path]) => managed(path)));
-	for (const [path, text] of local) if (base.get(path) !== text) out.set(path, text);
+	for (const [path, text] of local) {
+		if (base.get(path) === text) continue;
+		// A build record is an append-only log: this machine's events laid over the tip's, never in place of them.
+		const theirs = BUILD.test(path) ? tip.get(path) : undefined;
+		out.set(path, theirs === undefined ? text : unionJsonl(text, theirs));
+	}
 	for (const path of hadLocally) if (managed(path) && !local.has(path) && tip.get(path) === base.get(path)) out.delete(path);
 	return out;
 }
@@ -348,6 +384,17 @@ export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<str
 		}
 		const mine = local.get(path);
 		if (mine === text) continue;
+		// A build record this machine has takes the tip's events it lacks (a union, never a copy kept aside): one it
+		// doesn't have follows the rules below, so a record it removed stays removed.
+		if (BUILD.test(path) && mine !== undefined) {
+			const raw = read(file);
+			const merged = raw === null ? text : unionJsonl(raw, text, secrets);
+			if (raw !== merged && scrubJsonl(merged, secrets) !== mine) {
+				writeFileSync(file, merged);
+				out.written.push(path);
+			}
+			continue;
+		}
 		const hasBase = known.has(path) || base !== null;
 		const was = known.has(path) ? known.get(path) : base?.get(path);
 		// A build record missing here that this machine never had (it synced under an older katy, which left the record on

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { KatyError } from "./channel.ts";
@@ -34,7 +35,7 @@ const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
 export const WHATS = ["status", "feat", "dive", "pr", "decision", "question", "friction", "look", "difit", "log"] as const;
 export type What = (typeof WHATS)[number];
 
-export type BuildEvent = { at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
+export type BuildEvent = { id?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
 
 type Keyed = { key: string; text: string; at: string };
 export type Build = {
@@ -82,14 +83,19 @@ export function buildIds(hero: Hero): string[] {
 	}
 }
 
-/** A readable id for a new build: its date and a slug of the thing, `-2`, `-3`... when taken. */
-export function newId(hero: Hero, thing: string, now: Date): string {
-	const slug = thing.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "build";
-	const base = `${now.toISOString().slice(0, 10)}-${slug}`;
-	let id = base;
-	for (let n = 2; existsSync(buildFile(hero, id)); n++) id = `${base}-${n}`;
+/**
+ * A new build's id: its date and 8 random hex digits, unique across the pilot's machines (two machines starting builds
+ * on the same day never mint the same id), and nothing from the thing's text (which may name a port or a pid).
+ */
+export function newId(hero: Hero, now: Date): string {
+	let id: string;
+	do id = `${now.toISOString().slice(0, 10)}-${randomBytes(4).toString("hex")}`;
+	while (existsSync(buildFile(hero, id)));
 	return id;
 }
+
+/** A new event's id: what the state ref's merge dedupes a record's events by. */
+const eventId = () => randomBytes(8).toString("hex");
 
 function events(hero: Hero, id: string): BuildEvent[] {
 	if (!NAME.test(id)) throw new KatyError(`No build ${JSON.stringify(id)}: \`katy:build list\` names them.`, 404, "missing");
@@ -113,7 +119,7 @@ function append(hero: Hero, id: string, event: BuildEvent) {
 	const file = buildFile(hero, id);
 	// After a line cut short (a crash mid-write), start on a fresh line so this event stays whole.
 	const before = read(file);
-	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify(event)}\n`);
+	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify({ id: eventId(), ...event })}\n`);
 }
 
 /** Folds a build's events into what it is now. */
@@ -203,6 +209,9 @@ export function fold(id: string, list: BuildEvent[]): Build {
 				build.log.push({ at: event.at, text });
 				break;
 		}
+		// Ready holds only while nothing is missing: a later failing check, a new or reopened question, a blocked dive
+		// takes it back to checking, until `katy:build ready` again.
+		if (build.status === "ready" && notReady(build).length) build.status = "checking";
 	}
 	return build;
 }
@@ -214,7 +223,7 @@ export function readBuild(hero: Hero, id: string): Build {
 /** Starts a build record: the thing as the pilot said it, and its feat when katy already knows it. */
 export function startBuild(hero: Hero, thing: string, options: { feat?: string; session?: string; now?: Date } = {}): Build {
 	const now = options.now ?? new Date();
-	const id = newId(hero, thing, now);
+	const id = newId(hero, now);
 	append(hero, id, { at: now.toISOString(), op: "start", thing, ...(options.feat ? { feat: options.feat } : {}), ...(options.session ? { session: options.session } : {}) });
 	return readBuild(hero, id);
 }
