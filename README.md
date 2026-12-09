@@ -85,7 +85,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
 | `katy:retag <session> <thread> <effort>` / `--feat <feat>` | agent | Moves a thread to an effort (or main), or to its feat's effort |
 | `katy:efforts` | both | The effort roots (never a bare branch) and main mode, the current one, its Find work |
-| `katy:effort <name>\|main` | both | Switches the main checkout to an effort's branch, or the trunk; refuses a dirty or mid-rebase checkout, a dive on deck, another pilot's effort |
+| `katy:effort <name>\|main` | both | Switches the main checkout to an effort's branch, or the trunk, through [the switchover](#the-effort-switchover) as `katy:effort-switch` runs it (its thread, the lock, `nosedive.hero`); refuses a dirty or mid-rebase checkout, a dive on deck, another pilot's effort, or a switch already under way |
 | `katy:effort --new <name> [--branch] [--pilot] [--from <effort>]` | both | Makes an effort root and its branch |
 | `katy:effort --assign <dash> [--dry-run]` / `--retire <name> [--dry-run]` | both | A dash's handovers, or a merged effort's retirement, as commits and the plain pushes katy runs |
 | `katy:effort --check <dive>` | both | design-read-only, for a land gate: no work branch and no code in a design effort's dive, and no dive moves a stage |
@@ -253,17 +253,18 @@ effort BRAIN.md holds is `.nosedive/local/katy/brain.json`.
 An app's effort picker never switches anything itself: it sends `effort-switch <to>` (Dan Stace, 2026-12-09: "the effort
 switcher should send a request to katy and start the switchover in a new thread, telling the pilot to please stand by
 while their environment is prepared"). Katy checks the target (an effort root of this pilot's, or `main`; one switch at
-a time, else code `switching`), opens a thread "Switching to <to>" tagged with it, says "Please stand by while your
+a time, else code `switching`: the lock, `.nosedive/local/katy/switching.json`, is taken atomically, so a shell's request
+and katy:rpc's can't both win), opens a thread "Switching to <to>" tagged with it, says "Please stand by while your
 environment is prepared", and prepares it with a script ([`lib/katy/switchover.ts`](lib/katy/switchover.ts)), no katy
 session needed:
 
-1. A checkout with uncommitted tracked changes (listed), a merge or rebase under way, or a dive on deck doesn't move.
+1. It sets `nosedive.hero` to the hero's id in the main checkout's repo config (its worktrees share it), before anything
+   moves; a checkout that names another hero there is refused, unchanged, and a config it can't set stops the switch.
+2. A checkout with uncommitted tracked changes (listed), a merge or rebase under way, or a dive on deck doesn't move.
    Katy never stashes, resets or forces.
-2. It fetches the trunk and the effort's branch (offline: what's local, said so) and sets `origin/HEAD` when missing.
-3. It switches the main checkout to the branch that records to the effort's (made from origin when missing; a split
+3. It fetches the trunk and the effort's branch (offline: what's local, said so) and sets `origin/HEAD` when missing.
+4. It switches the main checkout to the branch that records to the effort's (made from origin when missing; a split
    home kept), fast-forwarding it when strictly behind, never when diverged.
-4. It sets `nosedive.hero` to the hero's id in the main checkout's repo config (its worktrees share it); a checkout that
-   names another hero there is refused, unchanged.
 5. It checks, never changes: `user.email` names a pilot doc, `core.hooksPath` is nosedive's pre-push gate (else run
    `nosedive seed`), `extensions.worktreeConfig` for the roster.
 6. It swaps BRAIN.md and saves the pilot's state, then lists the effort's worktrees.
@@ -272,6 +273,9 @@ session needed:
 Katy then says in the thread that it's ready (the branch, PR and git config) or what failed and what to do; on a
 failure the app stays on the old effort. Katy's session gets the outcome as an `effort` inbound in that thread: on ready
 it re-reads BRAIN.md and starts the worktrees' difits; on a dirty tree it asks the pilot how to keep the changes.
+
+`katy:effort <name>` (katy's session, or a shell) runs this same switchover, as `via katy`: there is no other way the
+main checkout moves, and while a switch is under way it is refused with code `switching`.
 
 The conversation's own rules are the team bridge's:
 tokens are redacted as values of the parsed events (the log stays valid JSON); a local log with a line that isn't JSON

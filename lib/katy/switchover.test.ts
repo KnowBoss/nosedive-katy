@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { createEffort, readMarker, setMeta, switchingFile } from "./efforts.ts";
+import { createEffort, readMarker, setMeta, switchEffort, switchingFile, takeSwitching } from "./efforts.ts";
+import { findHero } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
-import { HERO_KEY } from "./switchover.ts";
+import { HERO_KEY, planSwitch, prepareSwitch } from "./switchover.ts";
 import { commit, HERO_ID, sh, team } from "./test-team.ts";
 
 // The effort switchover (goal katy-effort-switchover). Every remote is a temp bare repo; nothing reaches a real one.
@@ -175,6 +177,148 @@ test("katy:rpc answers at once, then writes effort-switch preparing and ready, a
 		assert.equal(order.filter((x) => x.startsWith("effort:")).length, 1, "HEAD moving mid-switch doesn't make an early effort event");
 		const ready = lines.find((l) => l.event === "effort-switch" && l.state === "ready")!;
 		assert.deepEqual([ready.to, ready.from, ready.branch, ready.thread], ["alpha", "main", "alpha", lines.find((l) => l.id === 1)!.result.thread]);
+	} finally {
+		t.done();
+	}
+});
+
+// ---- one path moves the checkout (the moot of katy#39: katy:effort bypassed the lock, and the config was set too late)
+
+test("katy:effort <name> is refused while a switch is in flight; HEAD and the marker don't move", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		const held = takeSwitching(o.main, "alpha");
+		try {
+			const r = await runCommand("effort", { name: "beta" }, { cwd: o.main }).then(() => "ok", (e: { code?: string }) => e.code);
+			assert.equal(r, "switching");
+			await assert.rejects(switchEffort(o, "beta"), /a switch to alpha is under way/, "switchEffort itself refuses outside the switchover");
+		} finally {
+			held.release();
+		}
+		assert.equal(sh(o.main, "branch", "--show-current"), "main");
+		assert.equal(readMarker(o.main), null);
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:effort <name> during a switchover's state save is refused, so ready names the branch HEAD is on", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		const hero = findHero(o.main);
+		const plan = await planSwitch(o, "alpha");
+		const held = takeSwitching(o.main, "alpha");
+		let during: string | undefined;
+		const outcome = await prepareSwitch(hero, plan, {
+			save: async () => {
+				during = await runCommand("effort", { name: "beta" }, { cwd: o.main }).then(() => "ok", (e: { code?: string }) => e.code);
+				return {};
+			},
+		}).finally(() => held.release());
+		assert.equal(during, "switching");
+		assert.deepEqual([outcome.state, outcome.branch], ["ready", "alpha"]);
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+		assert.equal(readMarker(o.main)!.branch, "alpha");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:effort <name> runs the switchover: its Switching thread, nosedive.hero, the marker, via katy", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const r = await runCommand("effort", { name: "alpha" }, { cwd: o.main });
+		assert.deepEqual([r.state, r.branch, sh(o.main, "branch", "--show-current")], ["ready", "alpha", "alpha"]);
+		assert.ok(r.findWork, "it still says how to find work");
+		assert.equal(config(o.main, HERO_KEY), HERO_ID);
+		assert.equal(readMarker(o.main)!.effort, "alpha");
+		assert.equal(existsSync(switchingFile(o.main)), false);
+		const { items: all, threads } = await items(o.main);
+		assert.equal(threads.find((x) => x.id === r.thread)!.title, "Switching to alpha");
+		assert.match(all.find((i) => i.thread === r.thread && i.kind === "message" && /^Ready:/.test(i.text ?? ""))!.text!, /Set `nosedive\.hero`/);
+		// A failed switch answers ok:false with its code, and its thread says what to do.
+		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
+		const failed = await runCommand("effort", { name: "main" }, { cwd: o.main }).then(() => null, (e: { code?: string; details?: Record<string, unknown> }) => e);
+		assert.equal(failed?.code, "dirty");
+		assert.ok(failed?.details?.thread, "it names the switchover's thread");
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+	} finally {
+		t.done();
+	}
+});
+
+test("nosedive.hero that can't be set stops the switch before the checkout moves", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		// A held config lock: git config fails, as on a locked or read-only .git/config.
+		const lock = join(sh(o.main, "rev-parse", "--path-format=absolute", "--git-common-dir"), "config.lock");
+		writeFileSync(lock, "");
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.deepEqual([r.state, r.code], ["failed", "config"]);
+		assert.equal(sh(o.main, "branch", "--show-current"), "main", "the checkout didn't move");
+		assert.equal(readMarker(o.main), null);
+		const said = (await items(o.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
+		assert.match(said[1]!, /couldn't set nosedive\.hero/);
+		assert.match(said[1]!, /Nothing moved: you're still on main/);
+	} finally {
+		t.done();
+	}
+});
+
+test("takeSwitching is atomic: a second request landing mid-take loses, and a stale record is taken over", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const file = switchingFile(o.main);
+		mkdirSync(dirname(file), { recursive: true });
+		// Another request (katy:rpc's) runs between this one's look and its write: exactly one may win.
+		const real = fs.writeFileSync;
+		let nested: string | undefined;
+		let fired = false;
+		fs.writeFileSync = ((path: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+			if (!fired && typeof path === "string" && path.startsWith(file)) {
+				fired = true;
+				try {
+					takeSwitching(o.main, "beta");
+					nested = "won";
+				} catch (error) {
+					nested = (error as { code?: string }).code;
+				}
+			}
+			return (real as (...a: unknown[]) => void)(path, ...rest);
+		}) as typeof fs.writeFileSync;
+		syncBuiltinESMExports();
+		let outer: string;
+		try {
+			takeSwitching(o.main, "alpha");
+			outer = "won";
+		} catch (error) {
+			outer = (error as { code?: string }).code ?? "error";
+		} finally {
+			fs.writeFileSync = real;
+			syncBuiltinESMExports();
+		}
+		assert.ok(fired, "the second request ran mid-take");
+		assert.deepEqual([outer, nested].sort(), ["switching", "won"], `outer ${outer}, nested ${nested}`);
+		rmSync(file, { force: true });
+		// A stale record (its process gone, or half-written) is taken over.
+		writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, to: "gone", since: "long ago" }));
+		const taken = takeSwitching(o.main, "alpha");
+		assert.equal(JSON.parse(readFileSync(file, "utf8")).to, "alpha");
+		taken.release();
+		writeFileSync(file, "{");
+		takeSwitching(o.main, "alpha").release();
+		assert.equal(existsSync(file), false);
 	} finally {
 		t.done();
 	}

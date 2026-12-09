@@ -118,8 +118,8 @@ export type PrepareOptions = {
 };
 
 /**
- * Prepares the pilot's git environment for `plan.to`, in order: can the checkout move (never stashing, resetting or
- * forcing), fetch, the switch (fast-forwarding a branch strictly behind), `nosedive.hero`, the checks, the brain and the
+ * Prepares the pilot's git environment for `plan.to`, in order: `nosedive.hero` (set before anything moves), can the
+ * checkout move (never stashing, resetting or forcing), fetch, the switch (fast-forwarding a branch strictly behind), the checks, the brain and the
  * state, the effort's worktrees, and last the marker. Never throws: the outcome says what failed.
  */
 export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareOptions = {}): Promise<Outcome> {
@@ -128,12 +128,19 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 	const remote = opts.remote ?? o.remote ?? "origin";
 	const did: string[] = [];
 	const fix: string[] = [];
-	let branch: string | null = await headBranch(main);
+	const start: string | null = await headBranch(main);
+	let branch: string | null = start;
 	let moved = false;
 	try {
-		// 1. nosedive.hero: a checkout that names another hero is not this one's to move.
+		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
 		if (held && held !== hero.id) throw new Failed(`this checkout's git config says it belongs to the hero ${held} (${HERO_KEY}), not ${hero.id}`, "hero-mismatch", [`If ${main} really is this hero's checkout, run \`git -C ${main} config ${HERO_KEY} ${hero.id}\` and ask again.`]);
+		// Set before anything moves: a checkout that moved with the config unset would disagree with the marker.
+		if (!held) {
+			const set = await git(main, ["config", "--local", HERO_KEY, hero.id]);
+			if (set.code !== 0 || (await out1(main, ["config", "--local", "--get", HERO_KEY])) !== hero.id) throw new Failed(`couldn't set ${HERO_KEY}${set.code !== 0 ? `: ${why(set)}` : ""}`, "config", [`Check that \`git -C ${main} config ${HERO_KEY} ${hero.id}\` works (a read-only or locked .git/config?), then ask again.`]);
+			did.push(`Set \`${HERO_KEY}\` to this hero's id.`);
+		}
 		// 2. Can it move? Only when it has to.
 		const trunk = await trunkOf(main);
 		const target = effort ? await localBranchOf(main, effort) : trunk;
@@ -157,7 +164,7 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 		// 4. The switch, the marker held back until the end.
 		let s;
 		try {
-			s = await switchEffort(o, to, { mark: false, forward: true });
+			s = await switchEffort(o, to, { mark: false, forward: true, held: true });
 		} catch (error) {
 			throw new Failed((error as Error).message, "refused");
 		}
@@ -166,12 +173,6 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.forwarded) did.push(`Fast-forwarded \`${s.branch}\` by ${s.forwarded} commit${s.forwarded === 1 ? "" : "s"}.`);
 		if (s.diverged) fix.push(`\`${s.branch}\` has ${s.diverged.ahead} commit${s.diverged.ahead === 1 ? "" : "s"} its upstream lacks and is ${s.diverged.behind} behind: I left it as it is; rebase it when you're ready.`);
-		// 5. nosedive.hero.
-		if (!held) {
-			const set = await git(main, ["config", "--local", HERO_KEY, hero.id]);
-			if (set.code !== 0) throw new Failed(`couldn't set ${HERO_KEY}: ${why(set)}`, "config");
-			did.push(`Set \`${HERO_KEY}\` to this hero's id.`);
-		}
 		// 6. Checked, never changed.
 		const email = await out1(main, ["config", "user.email"]);
 		if (!(await pilotByGitEmail(hero, {}).catch(() => null))) fix.push(`\`user.email\` (${email ?? "unset"}) names no pilot doc: set it to your pilot doc's \`meta.git-email\` so katy knows you.`);
@@ -203,6 +204,9 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
 	} catch (error) {
 		const f = error instanceof Failed ? error : new Failed((error as Error).message, "failed");
+		// Say where the checkout really is, whatever step threw.
+		const head = await headBranch(main).catch(() => branch);
+		if (head !== start) [moved, branch] = [true, head];
 		const config = await configOf(main, branch).catch(() => ({}));
 		return { state: "failed", to, from, ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, branch, did, [...f.fix, ...fix]) };
 	}

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, retireEffort, setMeta, switchEffort } from "./efforts.ts";
+import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, retireEffort, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { findHero, type Hero } from "./hero.ts";
@@ -87,8 +87,14 @@ export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 	};
 }
 
-/** `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. */
-export async function effortCommand(p: Record<string, unknown>, t: TeamEnv) {
+/** Runs the effort switchover (katy:effort-switch's) for `name`, as `pilot` asking: what it answers. */
+export type Switchover = (name: string, pilot: string) => Promise<Record<string, unknown>>;
+
+/**
+ * `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. A switch goes through
+ * `switchover`, the one path that moves the main checkout (the switch-in-flight lock, `nosedive.hero`, its thread).
+ */
+export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, switchover?: Switchover) {
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
 	const made = text(p, "new");
@@ -115,8 +121,10 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv) {
 	}
 	const name = text(p, "name");
 	if (!name) throw new KatyError("Give an effort's <name>, or main.", 400, "invalid");
-	const s = await switchEffort(o, name).catch(fail);
-	return { ...s, findWork: findWorkFor(await modeOf(o)) };
+	if (!switchover) throw new KatyError("katy:effort <name> switches only through the switchover (katy:effort-switch).", 500, "internal");
+	const r = await switchover(name, o.pilot);
+	if (r.state === "failed") throw new KatyRefusal(`can't switch to ${name}: ${String(r.error ?? "the switchover failed")} (its thread says what to do)`, { thread: r.thread, to: r.to, from: r.from, ...(r.branch ? { branch: r.branch } : {}), fix: r.fix }, typeof r.code === "string" ? r.code : "failed");
+	return r.state === "ready" ? { ...r, findWork: findWorkFor(await modeOf(o)) } : r;
 }
 
 // ---- the hero PR

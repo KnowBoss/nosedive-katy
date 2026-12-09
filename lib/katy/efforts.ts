@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, recordTargets, trunkOf } from "./gitx.ts";
@@ -467,29 +467,71 @@ const pidAlive = (pid: number) => {
 
 /** The switch in flight, or null: none recorded, or its process is gone (a stale record). */
 export function readSwitching(main: string): Switching | null {
+	return liveSwitching(read(switchingFile(main)));
+}
+
+/** A switching record's text as the switch in flight, or null: none, unreadable, or its process gone. */
+function liveSwitching(text: string | null): Switching | null {
 	try {
-		const v = JSON.parse(read(switchingFile(main)) ?? "") as Switching;
+		const v = JSON.parse(text ?? "") as Switching;
 		return Number.isInteger(v.pid) && v.pid > 0 && pidAlive(v.pid) ? v : null;
 	} catch {
 		return null;
 	}
 }
 
+/** Writes `text` to a fresh temp file beside `file`: every switching record is whole before any reader can see it. */
+function staged(file: string, text: string): string {
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	writeFileSync(tmp, text, { flag: "wx" });
+	return tmp;
+}
+
 /**
- * Records a switch to `to` in flight, or throws naming the one already running. Returns the release (idempotent): it
+ * Records a switch to `to` in flight, or throws (code `switching`) naming the one already running. Atomic across
+ * processes (a shell's effort-switch and katy:rpc's): the record is written whole to a temp file and hard-linked into
+ * place, which fails when one exists. A stale record (its process gone, or unreadable) is moved aside and checked: only
+ * the stale one is removed, a fresh one someone else took meanwhile is put back. Returns the release (idempotent): it
  * removes the record only while it is still this one.
  */
 export function takeSwitching(main: string, to: string): { release: () => void; record: (thread: string) => void } {
-	const held = readSwitching(main);
-	if (held) throw Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
 	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString() };
 	const file = switchingFile(main);
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, `${JSON.stringify(mine)}\n`);
+	const busy = (held: Switching) => Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
+	for (let attempt = 0; ; attempt++) {
+		const tmp = staged(file, `${JSON.stringify(mine)}\n`);
+		try {
+			linkSync(tmp, file);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		} finally {
+			rmSync(tmp, { force: true });
+		}
+		const seen = read(file);
+		const held = liveSwitching(seen);
+		if (held) throw busy(held);
+		if (attempt >= 3) throw busy({ pid: 0, to: "another effort", since: "just now" });
+		// Stale: move it aside, then make sure what moved was that stale record and not one just taken.
+		const aside = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.stale`;
+		try {
+			renameSync(file, aside);
+		} catch {
+			continue;
+		}
+		const moved = read(aside);
+		if (moved !== seen) {
+			try {
+				linkSync(aside, file);
+			} catch {}
+		}
+		rmSync(aside, { force: true });
+	}
 	const ours = () => {
 		try {
 			const v = JSON.parse(read(file) ?? "") as Switching;
-			return v.pid === mine.pid && v.since === mine.since;
+			return v.pid === mine.pid && v.since === mine.since && v.to === mine.to;
 		} catch {
 			return false;
 		}
@@ -499,9 +541,16 @@ export function takeSwitching(main: string, to: string): { release: () => void; 
 			if (ours()) rmSync(file, { force: true });
 		},
 		record: (thread) => {
-			if (ours()) writeFileSync(file, `${JSON.stringify({ ...mine, thread })}\n`);
+			if (ours()) renameSync(staged(file, `${JSON.stringify({ ...mine, thread })}\n`), file);
 		},
 	};
+}
+
+/** Throws (code `switching`) while a switch is in flight, unless `held` says the caller is that switch. */
+export function assertNotSwitching(main: string, held = false) {
+	if (held) return;
+	const s = readSwitching(main);
+	if (s) throw Object.assign(new Error(`a switch to ${s.to} is under way (since ${s.since}): wait for it to finish`), { code: "switching" });
 }
 
 /**
@@ -511,7 +560,8 @@ export function takeSwitching(main: string, to: string): { release: () => void; 
  * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
  * and records the marker (the rpc's `effort` event).
  */
-export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean } = {}): Promise<Switched> {
+export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean } = {}): Promise<Switched> {
+	assertNotSwitching(o.main, opts.held);
 	const mark = opts.mark ?? true;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);

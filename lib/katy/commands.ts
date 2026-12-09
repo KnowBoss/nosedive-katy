@@ -575,7 +575,8 @@ export const COMMANDS: Command[] = [
 		name: "effort", side: "both",
 		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --check <dive>",
 		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
-		run: (params, env) => effortCommand(params, env),
+		// A switch is the switchover, as katy:effort-switch runs it: the lock, nosedive.hero, the Switching thread.
+		run: (params, env) => effortCommand(params, env, (to, user) => effortSwitchCommand({ to, pilot: user, via: "katy" }, env)),
 	},
 	{
 		name: "pr", side: "both",
@@ -613,6 +614,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 	try {
 		held = takeSwitching(hero.dir, plan.to);
 	} catch (error) {
+		if ((error as { code?: unknown }).code !== "switching") throw error;
 		throw new KatyError((error as Error).message, 409, "switching");
 	}
 	let deferred = false;
