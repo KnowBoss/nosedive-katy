@@ -186,8 +186,9 @@ test("text after a key updates that item, not a new one", async () => {
 	assert.equal(updated.key, "d1");
 	assert.deepEqual(updated.build.decisions.map((d: { key: string; text: string; by: string }) => [d.key, d.text, d.by]), [["d1", "call it greet", "Dan Stace"]]);
 	await run({ step: "note", id, what: "question", text: "which name?" });
-	const answered = await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?", state: "answered" });
-	assert.deepEqual(answered.build.questions.map((q: { text: string; state: string }) => [q.text, q.state]), [["which name, hello or greet?", "answered"]]);
+	await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?" });
+	const answered = await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered" });
+	assert.deepEqual(answered.build.questions.map((q: { text: string; state: string; answer: string }) => [q.text, q.state, q.answer]), [["which name, hello or greet?", "answered", "greet"]]);
 	await assert.rejects(runCommand("build", { step: "note", id, what: "friction", text: "f2 nothing there" }, { cwd: hero }), (e: { code: string }) => e.code === "missing");
 });
 
@@ -377,6 +378,66 @@ test("an event made after seeing another machine's sorts after it, whatever the 
 		assert.equal(build.prs[0].check, "fail: CI red after rebase");
 	}
 	await assert.rejects(runCommand("build", { step: "ready", id }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" } }), (e: { code: string }) => e.code === "not-ready");
+});
+
+test("concurrent notes on two machines sort by time: a later fail beats an earlier pass from the busier machine, and a check before a close stays", async () => {
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const url = "https://github.com/o/r/pull/1";
+	const at = (hhmm: string) => () => Date.parse(`2026-12-09T${hhmm}:00Z`);
+	const note = (dir: string, side: "a" | "b", now: () => number, params: Record<string, unknown>) => runCommand("build", { step: "note", ...params }, { cwd: dir, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" }, now });
+	const { id } = (await runCommand("build", { step: "start", thing: "x" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" }, now: at("09:00") })).build as { id: string };
+	await note(a, "a", at("09:01"), { id, what: "pr", text: url, state: "draft", proof: "inline" });
+	await note(a, "a", at("09:02"), { id, what: "look", text: "the output" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await note(b, "b", at("10:01"), { id, what: "log", text: "one" });
+	await note(b, "b", at("10:02"), { id, what: "log", text: "two" });
+	await note(b, "b", at("10:03"), { id, what: "pr", text: url, check: "pass: moot" });
+	await note(a, "a", at("10:30"), { id, what: "pr", text: url, check: "fail: CI red on head" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "save", reason: "test" });
+	await A("state", { step: "restore" });
+	assert.equal((await A("build", { step: "show", id })).build.prs[0].check, "fail: CI red on head");
+	await assert.rejects(runCommand("build", { step: "ready", id }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" } }), (e: { code: string }) => e.code === "not-ready");
+	// A check B noted before A closed the build (neither had seen the other's) is kept: it came before the close.
+	const { id: two } = (await runCommand("build", { step: "start", thing: "y" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" }, now: at("11:00") })).build as { id: string };
+	await note(a, "a", at("11:01"), { id: two, what: "pr", text: url, state: "draft" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await note(b, "b", at("11:03"), { id: two, what: "pr", text: url, check: "pass: moot" });
+	await runCommand("build", { step: "close", id: two, reason: "merged" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" }, now: at("11:31") });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "save", reason: "test" });
+	await A("state", { step: "restore" });
+	const closed = (await A("build", { step: "show", id: two })).build;
+	assert.deepEqual([closed.prs[0].check, closed.status], ["pass: moot", "done"]);
+});
+
+test("a question answered with text keeps the question and records the answer; restore --force takes the ref's record", async () => {
+	const hero = makeHero();
+	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
+	const { id } = (await run({ step: "start", thing: "x" })).build;
+	await run({ step: "note", id, what: "question", text: "Name it hello or greet?" });
+	const q = (await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered", by: "Dan Stace" })).build.questions[0];
+	assert.deepEqual([q.text, q.answer, q.state, q.by], ["Name it hello or greet?", "greet", "answered", "Dan Stace"]);
+	assert.match((await run({ step: "show", id })).text, /q1 answered: Name it hello or greet\? Answer: greet \(Dan Stace\)/);
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id: x } = (await A("build", { step: "start", thing: "x" })).build;
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await B("build", { step: "note", id: x, what: "log", text: "only on B" });
+	await B("state", { step: "restore", force: true });
+	assert.deepEqual((await B("build", { step: "show", id: x })).build.log, []);
+});
+
+test("the record scrub also catches macOS and Windows temp dirs, dev tunnels, a bare :port and an ssh port", () => {
+	for (const text of ["ran in /var/folders/xy/T/katy-123/", "C:\\Users\\dan\\AppData\\Local\\Temp\\x", "pass: moot at https://abc123-4966.uks1.devtunnels.ms/", "server listening on :3000", "ssh -p 2222 dev@10.0.0.4"]) {
+		assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text }))).text, "<machine-local>", text);
+	}
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {

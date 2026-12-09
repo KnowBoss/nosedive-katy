@@ -53,7 +53,7 @@ export type Build = {
 	dives: { id: string; state: string | null; by: string | null; ref: string | null }[];
 	prs: { url: string; state: string | null; proof: string | null; check: string | null }[];
 	decisions: (Keyed & { by: string | null })[];
-	questions: (Keyed & { by: string | null; state: string })[];
+	questions: (Keyed & { by: string | null; state: string; answer: string | null })[];
 	friction: (Keyed & { owner: string | null; fix: string | null; state: string | null; why: string | null })[];
 	look: string | null;
 	difit: string | null;
@@ -124,8 +124,9 @@ function append(hero: Hero, id: string, event: BuildEvent) {
 	const file = buildFile(hero, id);
 	// After a line cut short (a crash mid-write), start on a fresh line so this event stays whole.
 	const before = read(file);
-	// `seq` is one more than any event this machine's copy holds (another machine's too, once restored): a merge orders
-	// by it before time, so an event made after seeing another sorts after it, whatever the machines' clocks say.
+	// `seq` is a hybrid logical clock: the event's time in ms, or one more than any `seq` this machine's copy holds
+	// (another machine's too, once restored), whichever is later. A merge orders by it: what a machine wrote after
+	// seeing an event sorts after it whatever the clocks say, and events neither machine had seen sort by time.
 	let seq = 0;
 	for (const line of (before ?? "").split("\n")) {
 		try {
@@ -133,7 +134,7 @@ function append(hero: Hero, id: string, event: BuildEvent) {
 			if (typeof n === "number" && n > seq) seq = n;
 		} catch { /* a cut-short line */ }
 	}
-	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify({ id: eventId(), seq: seq + 1, ...event })}\n`);
+	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify({ id: eventId(), seq: Math.max(Date.parse(event.at) || 0, seq + 1), ...event })}\n`);
 }
 
 /** Folds a build's events into what it is now. */
@@ -204,8 +205,10 @@ export function fold(id: string, list: BuildEvent[]): Build {
 				});
 				break;
 			case "question":
-				keyed(build.questions, event, "q", (text) => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open" }), (item, text) => {
-					if (text) item.text = text;
+				keyed(build.questions, event, "q", (text) => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open", answer: null }), (item, text) => {
+					// Text after the key with `--state answered` is the answer: the question stays as it was asked.
+					if (text && event.state === "answered") item.answer = text;
+					else if (text) item.text = text;
 					if (event.by) item.by = event.by;
 					if (event.state) item.state = event.state;
 				});
@@ -356,7 +359,7 @@ export function renderBuild(build: Build, heading = `Build ${build.id}: ${build.
 	}
 	if (build.questions.length) {
 		lines.push("", "Questions:");
-		for (const item of build.questions) lines.push(`- ${item.key} ${item.state}: ${item.text}${item.by ? ` (${item.by})` : ""}`);
+		for (const item of build.questions) lines.push(`- ${item.key} ${item.state}: ${item.text}${item.answer ? ` Answer: ${item.answer}` : ""}${item.by ? ` (${item.by})` : ""}`);
 	}
 	if (build.friction.length) {
 		lines.push("", "Always-improve:");

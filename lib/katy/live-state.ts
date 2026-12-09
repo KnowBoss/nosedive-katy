@@ -106,6 +106,11 @@ const LOCAL_SPANS: [RegExp, string][] = [
 	[/(^|[\s(\[`'"=:/])(?:\/private)?\/tmp\/[^\s)\]`'",;]*/gi, "$1<machine-local>"],
 	// A URL with an explicit port: a dev server or a VM's tunnel (`http://myvm:4966/`, `http://10.0.0.4:4966/`).
 	[/\bhttps?:\/\/[^\s/:@]+:\d{2,5}\b[^\s)]*/gi, "<machine-local>"],
+	// A dev tunnel (its port is in the host name), macOS and Windows temp dirs, a bare `:3000`, an ssh port.
+	[/\b[^\s/]+\.devtunnels\.ms\b\S*/gi, "<machine-local>"],
+	[/(?:\/private)?\/var\/folders\/\S*|\b[a-z]:\\Users\\[^\s\\]+\\AppData\\Local\\Temp\\?\S*/gi, "<machine-local>"],
+	[/(?:^|\s):\d{2,5}\b/g, " <machine-local>"],
+	[/\bssh\b[^\n]*\s-p\s*\d{2,5}/gi, "<machine-local>"],
 ];
 
 /**
@@ -152,6 +157,7 @@ export function scrubJsonl(text: string, secrets: readonly string[] = []): strin
 /** One event of a build record, parsed, with the key the merge dedupes it by: its id, else (older events) its scrubbed form. */
 function eventsOf(text: string, secrets: readonly string[]): { key: string; seq: number; at: string; start: boolean; line: string }[] {
 	const out: { key: string; seq: number; at: string; start: boolean; line: string }[] = [];
+	// Older events carry no `seq`: their time stands in, so they sort among the rest as before.
 	for (const line of text.split("\n")) {
 		if (!line.trim()) continue;
 		let event: Record<string, unknown>;
@@ -162,7 +168,7 @@ function eventsOf(text: string, secrets: readonly string[]): { key: string; seq:
 		}
 		if (!event || typeof event !== "object") continue;
 		const key = typeof event.id === "string" && event.id ? `id:${event.id}` : `ev:${scrubJsonl(line, secrets).trim()}`;
-		out.push({ key, seq: typeof event.seq === "number" ? event.seq : 0, at: String(event.at ?? ""), start: event.op === "start", line });
+		out.push({ key, seq: typeof event.seq === "number" ? event.seq : Date.parse(String(event.at ?? "")) || 0, at: String(event.at ?? ""), start: event.op === "start", line });
 	}
 	return out;
 }
@@ -170,12 +176,13 @@ function eventsOf(text: string, secrets: readonly string[]): { key: string; seq:
 /**
  * Two copies of a build record merged as the union of their events (an append-only log: no machine's event is lost),
  * deduped by event id, the first copy's line kept where both have it (this machine's, unscrubbed); its start first,
- * then by `seq` (a Lamport counter: what a machine wrote after seeing an event comes after it), then by time.
+ * then by `seq` (a hybrid logical clock: what a machine wrote after seeing an event comes after it, the rest by time),
+ * then by time and event id, so both machines order ties the same way.
  */
 export function unionJsonl(mine: string, theirs: string, secrets: readonly string[] = []): string {
 	const seen = new Set<string>();
 	const all = [...eventsOf(mine, secrets), ...eventsOf(theirs, secrets)].filter((event) => !seen.has(event.key) && (seen.add(event.key), true));
-	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.n - b.n));
+	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : a.n - b.n));
 	return ordered.length ? `${ordered.map((event) => event.line).join("\n")}\n` : "";
 }
 
@@ -402,7 +409,8 @@ export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<str
 		// doesn't have follows the rules below, so a record it removed stays removed.
 		if (BUILD.test(path) && mine !== undefined) {
 			const raw = read(file);
-			const merged = raw === null ? text : unionJsonl(raw, text, secrets);
+			// `force` takes the state's copy, as for any other file.
+			const merged = raw === null || force ? text : unionJsonl(raw, text, secrets);
 			if (raw !== merged && scrubJsonl(merged, secrets) !== mine) {
 				writeFileSync(file, merged);
 				out.written.push(path);
