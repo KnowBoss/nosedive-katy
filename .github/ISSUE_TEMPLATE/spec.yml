@@ -1,0 +1,33 @@
+name: Spec
+description: A problem and the spec of its solution, edited as it is shaped. Open a PR that implements it and says "Closes #<this issue>".
+title: "<what it does, in a few words>"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is the spec's home: edit it as the design changes. The team reviews issues that have a published (not draft) pull request saying `Closes #<this issue>`. See CONTRIBUTING.md.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What hurts today, for whom, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Spec
+      description: The solution, short and bullet-first. Keep it current as you shape it.
+      placeholder: |
+        - ...
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: Checks a reviewer can run to see it works (tests, a command and its output, a page).
+      placeholder: |
+        - ...
+    validations:
+      required: true
