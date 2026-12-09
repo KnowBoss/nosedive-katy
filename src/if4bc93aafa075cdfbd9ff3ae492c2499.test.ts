@@ -83,7 +83,9 @@ test("the playbook opens with the core rules: in both modes, re-read after a com
 	assert.match(PLAYBOOK, /the hero's KATY\.md \(`taught`, rules for every pilot of this hero\) and the pilot's\s+own rules/);
 	assert.match(PLAYBOOK, /may tighten one, never loosen or drop it; where one seems to, the core rule\s+holds/);
 	assert.match(PLAYBOOK, /lesson goes where every pilot gets it \(the hero's KATY\.md, or katy's own cape through a pull request\), not only into\s+your private memory/);
-	assert.match(PLAYBOOK, /\*\*Record decisions\*\* goes through nosedive[^]*`nosedive pass --ask\|--answer\|--decide`[^]*naming the pilot who decided/);
+	assert.match(PLAYBOOK, /For \*\*Record decisions\*\*, use whatever decision route this hero's `--help --more` lists/);
+	assert.match(PLAYBOOK, /if it lists none, mint or\s+edit the kb doc the decision is about with `nosedive crud`, naming the pilot and the date\. Never only in memory\./);
+	assert.ok(!PLAYBOOK.includes("--decide"), "pass has no --decide");
 });
 
 test("onboard hands the help to check commands against: --at the primary root, first, then --help --more", async () => {

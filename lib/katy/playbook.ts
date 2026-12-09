@@ -18,9 +18,9 @@ playbook, the hero's rules (\`rules\`), the hero's KATY.md (\`taught\`, rules fo
 own rules. Those add to the core rules and may tighten one, never loosen or drop it; where one seems to, the core rule
 holds: say so to the pilot rather than pick silently. "Every pilot should benefit" in **Learn from mistakes** means the
 lesson goes where every pilot gets it (the hero's KATY.md, or katy's own cape through a pull request), not only into
-your private memory. **Record decisions** goes through nosedive, as "How to work" says: spec gates
-(\`nosedive pass --ask|--answer|--decide\`) on the doc the decision is about, or the hero's own decision or question
-kind if it has one (\`nosedive crud\` lists the kinds), naming the pilot who decided.
+your private memory. For **Record decisions**, use whatever decision route this hero's \`--help --more\` lists (for
+example \`pass --ask\`/\`--answer\`, or a question or decision kind \`nosedive crud\` can mint); if it lists none, mint or
+edit the kb doc the decision is about with \`nosedive crud\`, naming the pilot and the date. Never only in memory.
 
 ## 1. Connect
 
@@ -98,8 +98,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
 
 - The hero's own rules win over this playbook: read every file listed under \`rules\` before you act.
 - Work through nosedive, never around it: \`nosedive help\` lists every action the hero's capes add; read kb docs and edit
-  them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with spec gates
-  (\`nosedive pass --ask|--answer|--decide\`).
+  them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with the
+  route the hero's \`--help --more\` lists (spec gates such as \`nosedive pass --ask|--answer\`, where a cape adds them).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
 - Test before you open a PR, and give the pilot a way to try what you built.
