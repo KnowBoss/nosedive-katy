@@ -12,7 +12,7 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	const bridge = "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev bridge --save-state --reason pre-compact 2>/dev/null; exit 0";
 	writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)"] }, hooks: { PreCompact: [{ hooks: [{ type: "command", command: bridge }] }], PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] } }, null, 2) + "\n");
 	const first = (await runImpl(install, hero)).json;
-	assert.deepEqual([first.ok, first.changed, first.added, first.others], [true, true, ["PreCompact", "SessionStart"], [`PreCompact: ${bridge}`]]);
+	assert.deepEqual([first.ok, first.changed, first.added, first.others], [true, true, ["PreCompact", "SessionStart", "UserPromptSubmit", "Stop"], [`PreCompact: ${bridge}`]]);
 	const text = readFileSync(file, "utf8");
 	assert.match(text, /^\{\n {2}"permissions"/, "the file's two-space indentation is kept");
 	const settings = JSON.parse(text);
@@ -21,6 +21,8 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	assert.equal(settings.hooks.PreCompact.length, 2, "the bridge's entry is left for the pilot to drop");
 	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true");
 	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }]);
+	assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook user-prompt 2>/dev/null || true" }] }]);
+	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true" }] }]);
 	// Again: nothing changes.
 	assert.equal((await runImpl(install, hero)).json.changed, false);
 	assert.equal(readFileSync(file, "utf8"), text);

@@ -1,9 +1,10 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { KatyChannel } from "./channel.ts";
+import type { KatyChannel, KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
-import { readStateClaim, saveState, stateConfig } from "./state.ts";
+import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -121,6 +122,189 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report) };
 }
 
+// ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
+
+/** What a chat hook reads from its JSON: the session, the prompt (UserPromptSubmit), the transcript, a last reply where the harness gives one. */
+export type ChatHookInput = { session: string | null; prompt: string | null; transcript: string | null; lastReply: string | null };
+
+export function chatHookInput(text: string): ChatHookInput {
+	try {
+		const value = JSON.parse(text) as Record<string, unknown>;
+		const pick = (...names: string[]) => names.map((name) => value[name]).find((each) => typeof each === "string" && each.trim()) as string | undefined;
+		return {
+			session: pick("session_id", "sessionId", "session")?.trim() ?? null,
+			prompt: pick("prompt", "user_prompt") ?? null,
+			transcript: pick("transcript_path", "transcriptPath") ?? null,
+			lastReply: pick("last_assistant_message", "lastAssistantMessage") ?? null,
+		};
+	} catch {
+		return { session: null, prompt: null, transcript: null, lastReply: null };
+	}
+}
+
+/**
+ * Credential shapes a pasted prompt or an echoed reply may carry, each value replaced by `<redacted>` before anything is
+ * written: API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style pairs and PEM
+ * private-key blocks.
+ */
+export function redactCredentials(text: string): string {
+	return text
+		.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "<redacted private key>")
+		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>")
+		.replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "<redacted>")
+		.replace(/(\bauthorization\s*[:=]\s*)(?:(bearer|basic|token|bot)\s+)?[^\s"'`,;]+/gi, (_all, lead: string, scheme?: string) => `${lead}${scheme ? `${scheme} ` : ""}<redacted>`)
+		.replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
+		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
+}
+
+/** A chat text made safe to log: credential shapes, link tokens and the hero's known secrets redacted. */
+export function chatText(text: string, secrets: readonly string[]): string {
+	return redact(redactCredentials(text), secrets);
+}
+
+type Entry = { type?: string; uuid?: string; timestamp?: string; isMeta?: boolean; isSidechain?: boolean; message?: { role?: string; content?: unknown } };
+
+/** A transcript's entries (Claude Code's JSONL), oldest first; lines that aren't JSON are skipped. */
+export function transcriptEntries(path: string | null): Entry[] {
+	if (!path) return [];
+	let text: string;
+	try {
+		text = readFileSync(path, "utf8");
+	} catch {
+		return [];
+	}
+	const out: Entry[] = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const value = JSON.parse(line);
+			if (value && typeof value === "object") out.push(value as Entry);
+		} catch { /* skipped */ }
+	}
+	return out;
+}
+
+/** An entry's text blocks joined, null when it has none (tool calls, tool results, thinking). */
+function entryText(entry: Entry): string | null {
+	const content = entry.message?.content;
+	if (typeof content === "string") return content.trim() || null;
+	if (!Array.isArray(content)) return null;
+	const texts = content.flatMap((block) => block && typeof block === "object" && (block as { type?: string }).type === "text" && typeof (block as { text?: unknown }).text === "string" ? [(block as { text: string }).text] : []);
+	const joined = texts.join("\n\n").trim();
+	return joined || null;
+}
+
+/** Whether an entry is the pilot's own prompt: a user entry with text and no tool result, not harness metadata. */
+function isPrompt(entry: Entry): boolean {
+	if (entry.type !== "user" || entry.isMeta || entry.isSidechain) return false;
+	const content = entry.message?.content;
+	if (Array.isArray(content) && content.some((block) => (block as { type?: string })?.type === "tool_result")) return false;
+	return entryText(entry) !== null;
+}
+
+/**
+ * The turn's final reply: the last assistant text after the turn's prompt (the transcript's last pilot prompt), never a
+ * tool call, tool result or thinking; with its entry's uuid. Null when the turn has no text yet.
+ */
+export function finalReply(entries: readonly Entry[]): { text: string; uuid: string | null; prompt: string | null } | null {
+	let start = -1;
+	for (let at = entries.length - 1; at >= 0; at--) if (isPrompt(entries[at]!)) {
+		start = at;
+		break;
+	}
+	for (let at = entries.length - 1; at > start; at--) {
+		const entry = entries[at]!;
+		if (entry.type !== "assistant" || entry.isSidechain) continue;
+		const text = entryText(entry);
+		if (text) return { text, uuid: entry.uuid ?? null, prompt: start >= 0 ? entries[start]!.uuid ?? null : null };
+	}
+	return null;
+}
+
+const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\u0000")).digest("hex");
+/** The key prefix of one session's chat prompts, so its Stop hook finds the turn's prompt. */
+const promptPrefix = (session: string) => `chat-p:${hash(session).slice(0, 12)}:`;
+
+/** Katy's claim when the hook's session holds it in chat mode, else why not. */
+async function chatClaim(channel: KatyChannel, session: string | null): Promise<{ ok: true } | { ok: false; why: string }> {
+	if (!session) return { ok: false, why: "no-session" };
+	const claim = await channel.claim();
+	if (!claim) return { ok: false, why: "no-claim" };
+	if (claim.session !== session) return { ok: false, why: "not-katy" };
+	if ((claim.mode ?? "chat") !== "chat") return { ok: false, why: "hook-mode" };
+	return { ok: true };
+}
+
+async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
+	try {
+		return (await stateConfig(hero, env)).pilot;
+	} catch {
+		return "pilot";
+	}
+}
+
+/**
+ * Claude Code's UserPromptSubmit: records the prompt as the pilot's message (`via: chat`, heard), only for the session
+ * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
+ * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
+ */
+export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
+	const held = await chatClaim(channel, input.session);
+	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
+	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
+	const session = input.session!;
+	const entries = transcriptEntries(input.transcript);
+	// The entry before this prompt: the transcript may or may not hold the prompt itself yet.
+	let last = entries.length - 1;
+	if (last >= 0 && isPrompt(entries[last]!) && entryText(entries[last]!) === input.prompt.trim()) last--;
+	const anchor = (last >= 0 ? entries[last]!.uuid ?? entries[last]!.timestamp : undefined) ?? "start";
+	const key = `${promptPrefix(session)}${hash(input.prompt, anchor).slice(0, 40)}`;
+	const text = chatText(input.prompt, secretsOf(hero));
+	const result = await channel.chatMessage(session, text, await pilotName(hero, env), key);
+	return { event: "user-prompt", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread };
+}
+
+/**
+ * Claude Code's Stop: records katy's final reply of the turn (the last assistant text after the turn's prompt), answering
+ * the turn's pilot message, only for the session katy's claim names in chat mode. Keyed by the reply's transcript uuid
+ * (else its hash), so a replayed hook stores nothing new.
+ */
+export async function stop(hero: Hero, channel: KatyChannel, _env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "stop"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
+	const held = await chatClaim(channel, input.session);
+	if (!held.ok) return { event: "stop", recorded: false, printed: null, why: held.why };
+	const session = input.session!;
+	const found = finalReply(transcriptEntries(input.transcript));
+	const reply = found ?? (input.lastReply?.trim() ? { text: input.lastReply.trim(), uuid: null, prompt: null } : null);
+	if (!reply) return { event: "stop", recorded: false, printed: null, why: "no-reply" };
+	const key = `chat-r:${hash(session, reply.uuid ?? reply.text).slice(0, 40)}`;
+	// The turn's pilot message: the last one this session's prompt hook recorded, unless katy answered it already.
+	const items = await channel.items(5000);
+	const prefix = promptPrefix(session);
+	const events = await channelEvents(channel);
+	const prompts = events.filter((event) => event.kind === "message" && event.from === "pilot" && typeof (event as { key?: string }).key === "string" && (event as { key: string }).key.startsWith(prefix));
+	const turn = prompts.at(-1);
+	const answered = turn && items.some((item) => item.kind === "message" && item.from === "katy" && item.replyTo === (turn as { id: string }).id);
+	const text = chatText(reply.text, secretsOf(hero));
+	const result = await channel.chatReply(session, text, key, turn && !answered ? (turn as { id: string }).id : undefined);
+	return { event: "stop", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread };
+}
+
+/** The log's raw events (keys included), read through the channel's own file. */
+async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
+	try {
+		return readFileSync(join(channel.dir, "log.jsonl"), "utf8").split("\n").flatMap((line) => {
+			if (!line.trim()) return [];
+			try {
+				return [JSON.parse(line) as KatyEvent];
+			} catch {
+				return [];
+			}
+		});
+	} catch {
+		return [];
+	}
+}
+
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
@@ -133,6 +317,8 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 	return {
 		PreCompact: { hooks: [{ type: "command", command: run("pre-compact") }] },
 		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
+		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
+		Stop: { hooks: [{ type: "command", command: run("stop") }] },
 	};
 }
 
@@ -158,7 +344,7 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const added: string[] = [];
 	const others: string[] = [];
 	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive))) {
-		const kind = event === "PreCompact" ? "pre-compact" : "session-start";
+		const kind = ({ PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop" } as Record<string, string>)[event]!;
 		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind}`)));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|CONTEXT\.md/.test(hook.command ?? "")) others.push(`${event}: ${hook.command}`);
 		hooks[event] = [...list, entry];

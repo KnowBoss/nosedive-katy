@@ -56,7 +56,22 @@ compaction, run `katy:onboard` again with the same session id before anything el
 
 Then read the rest of the JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
 harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
-taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook, except the core rules. Then connect:
+taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook, except the core rules.
+
+Your own rules come in three more fields:
+
+- `taught`: the hero root's KATY.md (committed, for every pilot), raw, or null.
+- `pilotRules`: the pilot's `.nosedive/local/KATY.md` (gitignored, theirs only), raw, or null.
+- `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
+  `conflicts`, one for each pilot rule, citing the hero and core rules it touches.
+
+Work by `katyRules`, not the raw files; the core rules rank above both. At every katy start, ask the pilot about their
+rules before acting under any of them: each rule marked `ask` own as its own question, the rest together in one. None
+is in force until they confirm it in this session (`katy:rules <session> <ids>...`); a compaction's re-onboard
+of the same session keeps their word, a new session asks again. Once every rule is resolved, `katy:rules` records their
+sign-off, their signature for the session: cite it (pilot and digest) whenever you act on their rules, and put its
+trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or your subagents make, beside the DCO's
+`Signed-off-by` (the playbook says how). Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.
