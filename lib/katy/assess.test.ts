@@ -657,3 +657,35 @@ test("az: a project or repo name with parentheses or an apostrophe still makes a
 test("a refused link is named once per line", () => {
 	assert.equal(unsafeLines("- see [run](https\\://evil.example/x?leak=1) and [it](https://evil.example/y)", { hosts: ["gh:acme/app"] }).length, 2);
 });
+
+test("destinations are read as CommonMark reads them: across a line break, in a list item, with balanced parentheses; a bad escape refuses, never throws", () => {
+	const hosts = ["gh:acme/app"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => `${u.line}: ${u.why}`).join(" | ");
+	assert.match(why("- [docs]: http:evil.example/x\n- See [docs]."), /^1: it links to http:evil\.example/);
+	assert.match(why("- See [the run](\nhttp:evil.example/x)."), /it links to http:evil\.example/);
+	assert.match(why("- See [#1](https://github.com/acme/app/(x)/../../../attacker/repo)."), /links to/);
+	assert.match(why("- [#1](https://dev.azure.com/org/my%zzproject/_git/repo)"), /links to/);
+	assert.deepEqual(unsafeLines("- See [#9](https://github.com/acme/app/pull/9). And [it](https://github.com/acme/app/pull/10), done.", { hosts }), []);
+});
+
+test("trunk hours red: a red workflow that simply hasn't run again stays red while others run green", () => {
+	const at = (d: string) => Date.parse(`${d}Z`);
+	const runs = [
+		{ at: at("2026-11-30T20:00:00"), end: at("2026-11-30T21:00:00"), ok: true, workflow: "nightly-lint" },
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T00:00:00"), ok: false, workflow: "build" },
+		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T02:30:00"), ok: true, workflow: "nightly-lint" },
+	];
+	assert.equal(trunkHealth(runs, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-08T00:00:00")).hoursRed, 168);
+});
+
+test("the next assessment reads its repos from the front matter only, not from the findings' text", async () => {
+	const t = team(1);
+	try {
+		const main = t.machines[0]!.main;
+		const doc = renderReport({ ...pulled(), unread: [] }, "- Note:\n    - repo: \"secret-internal-repo\"\n      why: \"x\"", { id: "01a25000-0000-7000-8000-000000000888", heroRoot: null });
+		commit(main, "report", { [doc.path]: doc.text });
+		assert.deepEqual((await newestAssessment(main))?.repos, ["app"]);
+	} finally {
+		t.done();
+	}
+});

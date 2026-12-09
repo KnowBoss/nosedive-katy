@@ -383,10 +383,11 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !Number.isFinite(r.end)) continue;
 			if (inSpan(span, r.at)) spells++;
 			const green = list.slice(i + 1).find((n) => n.ok === true);
-			// With no green run since, a workflow that never ran again while others did is gone (renamed or deleted): its
-			// spell ends at the trunk's next run after its last; one that is simply still red runs on until now.
+			// With no green run since, a workflow that never ran again while a new one (one that never ran before) did was
+			// renamed or replaced: its spell ends at the new one's first run. One that is simply still red (a nightly, a
+			// path-filtered job, while others run) runs on until now.
 			const last = list[list.length - 1]!;
-			const after = green ? null : all.find((n) => n.workflow !== r.workflow && n.at > last.end);
+			const after = green ? null : all.find((n) => n.workflow !== r.workflow && n.at > last.end && !all.some((o) => o.workflow === n.workflow && o.at <= last.end));
 			const stop = green ? green.end : after ? after.at : end;
 			reds.push([Math.max(r.end, start), Math.min(stop, end)]);
 		}
@@ -555,10 +556,12 @@ async function newestOn(heroDir: string, refs: readonly string[]): Promise<Newes
 			if (!assessed || !isDay(assessed)) continue;
 			if (best && best.assessed >= assessed) continue;
 			// The repos it assessed, then those it couldn't read: the next assessment tries them all again.
-			const assessedRepos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			// Read from the front matter only: the findings' text can't add a repo to the next assessment.
+			const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+			const assessedRepos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(head)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
 			// Those it couldn't read, but for those whose repo doc was gone: they are dropped, not tried again.
 			const gone = DROPPED.map((code) => UNREAD[code]);
-			const unreadRepos = [...text.matchAll(/^ {4}- repo: "?([^"\r\n]+?)"?[ \t]*\r?\n {6}why: "?([^"\r\n]*?)"?[ \t]*$/gm)].filter((m) => !gone.includes(m[2]! as never)).map((m) => m[1]!);
+			const unreadRepos = [...head.matchAll(/^ {4}- repo: "?([^"\r\n]+?)"?[ \t]*\r?\n {6}why: "?([^"\r\n]*?)"?[ \t]*$/gm)].filter((m) => !gone.includes(m[2]! as never)).map((m) => m[1]!);
 			const repos = [...new Set([...assessedRepos, ...unreadRepos])];
 			best = { id: top(text, "id") ?? "", path, assessed, repos, until: metaValue(text, "meta.baseline.until"), ref };
 		}
@@ -732,14 +735,33 @@ export const CAPE_LINKS: readonly string[] = ["https://cli.github.com"];
  * Anything a markdown renderer may turn into a link: a URL of any scheme in any case (`HTTPS://`, `ftp://`), a bare
  * `www.` host, and a scheme-relative `//host` in a link target or at a word's start.
  */
-/** A line's markdown link destinations: `[x](dest)`, `![x](dest)`, `[x]: dest` and `<scheme:dest>`. */
-function destinations(line: string): string[] {
-	const out: string[] = [];
-	for (const m of line.matchAll(/\]\(\s*(<[^>]*>|[^\s)]*)/g)) out.push(m[1]!.replace(/^<|>$/g, ""));
-	const ref = /^\s{0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/.exec(line);
-	if (ref) out.push(ref[1]!.replace(/^<|>$/g, ""));
-	for (const m of line.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)) out.push(m[1]!);
-	return out.filter(Boolean);
+/**
+ * A text's markdown link destinations, each at its offset: `[x](dest)` and `![x](dest)` (a line break allowed after
+ * `](`, the destination read with balanced parentheses as CommonMark reads it), `[x]: dest` (in a list item or quote
+ * too, a line break allowed after the colon) and `<scheme:dest>`.
+ */
+function destinations(text: string): { dest: string; at: number }[] {
+	const out: { dest: string; at: number }[] = [];
+	const read = (from: number) => {
+		if (text[from] === "<") {
+			const close = text.indexOf(">", from);
+			return text.slice(from + 1, close < 0 ? undefined : close);
+		}
+		let depth = 0;
+		let end = from;
+		for (; end < text.length; end++) {
+			const c = text[end]!;
+			if (/\s/.test(c)) break;
+			if (c === "\\") { end++; continue; }
+			if (c === "(") depth++;
+			else if (c === ")") { if (depth === 0) break; depth--; }
+		}
+		return text.slice(from, end);
+	};
+	for (const m of text.matchAll(/\]\([ \t]*\n?[ \t]*/g)) out.push({ dest: read(m.index! + m[0].length), at: m.index! });
+	for (const m of text.matchAll(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+|>[ \t]*)*\[[^\]\n]+\]:[ \t]*\n?[ \t]*/gm)) out.push({ dest: read(m.index! + m[0].length), at: m.index! });
+	for (const m of text.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)) out.push({ dest: m[1]!, at: m.index! });
+	return out.filter((one) => one.dest);
 }
 
 const LINK = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s)>\]"']+|(?<![a-z0-9.-])www\.[^\s)>\]"']+|(?:^|[\s(<"'=_*~])\/\/[^\s/)>\]"']+[^\s)>\]"']*/gi;
@@ -756,6 +778,17 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 	// The assessed repos' own owner, project and repo names: a long one in a link to it is no key.
 	const names = new Set(allowed.hosts.flatMap((host) => host.replace(/^[a-z]+:/, "").split("/")));
 	const lines = text.split(/\r?\n/);
+	// Link destinations are read over the whole text (one may start on the line after `](`), as it renders.
+	const rendered = lines.map((raw) => raw.replace(/\\([!-/:-@[-`{-~])/g, "$1")).join("\n");
+	const reported = new Map<number, Set<string>>();
+	for (const { dest, at } of destinations(rendered)) {
+		if (dest.startsWith("#") || linkAllowed(dest, allowed.hosts) || CAPE_LINKS.includes(dest.replace(/[.,;:]+$/, ""))) continue;
+		const n = rendered.slice(0, at).split("\n").length;
+		const seen = reported.get(n) ?? new Set<string>();
+		if (seen.has(dest)) continue;
+		reported.set(n, seen.add(dest));
+		out.push({ line: n, why: `it links to ${dest.slice(0, 80)}, not one of the assessed repos or the hero` });
+	}
 	lines.forEach((raw, i) => {
 		const n = i + 1;
 		// Checked as it renders: markdown drops a backslash before punctuation (`https\://`, `ghp\_`, `password\=`).
@@ -780,15 +813,10 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
 		// Every markdown link destination (inline, reference or autolink) must be a link to an assessed repo, the hero or a
 		// cape hint, or an in-page anchor: browsers resolve `http:host`, `/\\host` and `\\\\host` to other hosts.
-		const reported = new Set<string>();
-		for (const dest of destinations(line)) {
-			if (dest.startsWith("#") || linkAllowed(dest, allowed.hosts) || CAPE_LINKS.includes(dest.replace(/[.,;:]+$/, "")) || reported.has(dest)) continue;
-			reported.add(dest);
-			out.push({ line: n, why: `it links to ${dest.slice(0, 80)}, not one of the assessed repos or the hero` });
-		}
+		const named = reported.get(n) ?? new Set<string>();
 		for (const m of line.matchAll(LINK)) {
 			const url = m[0].trim().replace(/^[(<]/, "");
-			if (!reported.has(url) && !linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
+			if (!named.has(url) && ![...named].some((dest) => dest.startsWith(url)) && !linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
 		}
 	});
 	return out;
@@ -804,7 +832,7 @@ export function linkAllowed(url: string, hosts: readonly string[]): boolean {
 	if (gh) return hosts.includes(`gh:${gh[1]}/${gh[2]}`.toLowerCase());
 	const ado = /^https:\/\/dev\.azure\.com\/([^/]+)\/([^/]+)\/_(?:git\/([^/#?]+)|build)/.exec(u);
 	if (ado) {
-		const [org, project, repo] = [ado[1]!, ado[2]!, ado[3]].map((x) => (x === undefined ? x : decodeURIComponent(x)));
+		const [org, project, repo] = [ado[1]!, ado[2]!, ado[3]].map((x) => (x === undefined ? x : safeDecode(x)));
 		return repo ? hosts.includes(`ado:${org}/${project}/${repo}`.toLowerCase()) : hosts.some((h) => h.startsWith(`ado:${org}/${project}/`.toLowerCase()));
 	}
 	return false;
