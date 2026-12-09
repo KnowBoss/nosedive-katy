@@ -2,8 +2,9 @@
 
 Katy is the pilot's knowledge transfer and orchestration agent, powered by nosedive and backed by a hero repo. This cape
 is katy's command surface. Any agent session (Claude Code, Codex, OpenCode, ...) becomes katy by running
-`katy:onboard`, then talks with the pilot only through katy. Apps such as helm and the bridge show the pilot that
-conversation. Every command speaks JSON, so agents and apps read the same shapes.
+`katy:onboard`. In chat mode, the default, it talks with the pilot in the agent session itself, no app needed; in hook
+mode it talks only through an app such as brij, over katy's commands. Every command speaks JSON, so agents and apps
+read the same shapes.
 
 ## Wear it
 
@@ -33,18 +34,29 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
-`read`, `no-word`, `no-hero`, `unknown-command`.
+`read`, `no-word`, `no-hero`, `no-app`, `unknown-command`.
+
+## Modes
+
+- **Chat** (default): katy talks with the pilot in the agent session, with the harness's own prompts and question tools.
+  The loop is the session's turns; `katy:wait` refuses.
+- **Hook**: katy talks only through an app, over `wait`, `say`, `ask` and `word`. It needs an app running: one that
+  writes `.nosedive/local/<app>/serve.json` (`{pid, port, since}`) with a live pid, as brij does. "katy, join brij" is
+  `katy:mode <session> hook`; "katy, leave brij" is `katy:mode <session> chat`, said in the app too. A hooked wait that
+  finds the app gone switches katy back to chat mode and returns an inbound `mode` item saying so. Messages left in the
+  app meanwhile reach the next hook-mode wait, in order, once.
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
 | `katy:onboard [--session <id>] [--harness <name>]` | agent | The playbook, the hero, its rules, katy's commands, what waits, and what to run next |
-| `katy:connect <session> [--harness <name>] [--take-over]` | agent | Makes the session katy; one at a time |
+| `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
+| `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
-| `katy:wait <session> [--timeout <seconds>]` | agent | Waits (110 s by default) and returns the pilot's messages and answers |
+| `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
 | `katy:say <session> <text> [--thread <id>]` | agent | Katy tells the pilot something |
 | `katy:ask <session> <question> <options>... [--thread <id>]` | agent | A question with buttons, each option a minted id |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
-| `katy:status` | both | Katy's connection, the pilot's queue, worktrees, docks |
+| `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>]` | app | The pilot tells katy something; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
