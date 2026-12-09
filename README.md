@@ -137,4 +137,4 @@ The session holding Katy's claim is the sole writer of the hero's brain, one git
 `nosedive katy:braindump` or ask for a braindump in Katy chat. The command acknowledges the queued request immediately.
 Katy reads it on the next wait, rewrites BRAIN.md (folding in an old `.nosedive/local/brain/` folder if there is one), and replies with its path.
 
-Tests: `npm test` (or `nosedive pass --test 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1`). Typecheck: `npm run typecheck`.
+Tests: `npm test` (or `nosedive pass --test 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1`). Typecheck: `npm run typecheck`, which needs a built nosedive-core beside this checkout (`../nosedive-core` or `../core`); in a plain clone, `npm run core-types` first clones KnowBoss/nosedive-core into `../nosedive-core` and builds it (it leaves an existing one alone). CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm run core-types`, `npm test` and `npm run typecheck`.
