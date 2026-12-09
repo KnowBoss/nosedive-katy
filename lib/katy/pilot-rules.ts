@@ -32,8 +32,10 @@ export type KatyRule = {
 	 * all be listed: every shared topic and every unreadable rule is asked anyway.
 	 */
 	guard: boolean;
-	/** The guard words the rule's text holds, anywhere (riders included), normalized. */
+	/** The guard words the rule's text (riders and marker labels included) and its heading hold, normalized. */
 	guards: string[];
+	/** Split off the rule before it (a nested item, or a continuation line with a lead): asked even with a topic of its own. */
+	split?: boolean;
 	/** Set on the rule that lost: the source whose rule wins over it. A pilot rule with anything unsettled is overridden by the hero. */
 	overriddenBy?: RuleSource;
 };
@@ -94,18 +96,27 @@ const GUARD = new RegExp(GUARD_SOURCES.join("|"), "i");
 const GUARDS = new RegExp(GUARD_SOURCES.join("|"), "gi");
 
 /** The text katy reads: NFKC-normalized, format characters (zero-width joiners, bidi marks, ...) removed. */
-export const clean = (text: string) => text.normalize("NFKC").replace(/\p{Cf}/gu, "");
+export const clean = (text: string) => text.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
+
+/** Text as guard words and topics are matched: clean, then decomposed with its combining marks dropped (pu͏sh, pùsh: push). */
+const plain = (text: string) => clean(text).normalize("NFKD").replace(/\p{M}/gu, "").normalize("NFKC");
+
+/** A word mixing Latin with Cyrillic, Greek or Armenian letters (a homoglyph, "Рushes"): read as a guard, so it's asked. */
+const MIXED = /(?:\p{Script=Latin}\S*[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}]|[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}]\S*\p{Script=Latin})/u;
 
 /** A topic's normal form: lowercase, letters and digits of any script, single spaces. */
-const normalTopic = (raw: string) => clean(raw).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const normalTopic = (raw: string) => plain(raw).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge; PRs and PR). */
 function stem(word: string): string {
 	if (word.length <= 2) return word;
 	if (word.length === 3) return /[^s]s$/.test(word) ? word.slice(0, 2) : word;
 	let w = word.replace(/ies$/, "y");
-	if (w === word) w = w.replace(/(ing|ed|es|s)$/, "");
-	if (w.length < 3) w = word.replace(/s$/, "");
+	// The longest suffix that leaves three letters: deletions, deleting and delete meet, as do approvals and approving.
+	if (w === word) for (const suffix of ["ations", "ation", "ions", "ion", "ings", "ing", "als", "al", "ed", "es", "s"]) if (w.endsWith(suffix) && w.length - suffix.length >= 3) {
+		w = w.slice(0, -suffix.length);
+		break;
+	}
 	return w.length > 3 ? w.replace(/e$/, "") : w;
 }
 
@@ -137,10 +148,15 @@ const PLAIN_LEAD = /^([^:.!?`*_~\[\]()<>\n]{1,48}):\s/;
 export function topicOf(text: string): string | null {
 	const t = clean(text);
 	const bold = BOLD_LEAD.exec(t)?.[1] ?? /^\*\*([^*\n]+?)\*\*(?!\*)/.exec(t)?.[1];
-	const plain = bold ?? PLAIN_LEAD.exec(t)?.[1];
-	if (!plain || (!bold && plain.trim().split(/\s+/).length > 6)) return null;
-	const topic = normalTopic(plain);
-	return topic || null;
+	const lead = bold ?? PLAIN_LEAD.exec(t)?.[1];
+	if (!lead || (!bold && lead.trim().split(/\s+/).length > 6)) return null;
+	const topic = normalTopic(lead);
+	return readable(topic);
+}
+
+/** A topic katy can read: one with a word that isn't a stop word ("the", "it" alone say nothing); else null. */
+function readable(topic: string | null): string | null {
+	return topic && words(topic).size ? topic : null;
 }
 
 /** Every `**X**:` or `**X:**` lead inside a rule's text, outside code (each a topic of its own), normalized. */
@@ -227,7 +243,8 @@ function fenceOpeners(lines: string[]): Set<number> {
  * stays with the rule it's in.
  */
 export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
-	const body = stripFrontmatter(clean(markdown)).replace(/<!--[\s\S]*?-->/g, "");
+	// The hero's frontmatter and comments are no rules. The pilot's are read as text, so nothing in their file hides from the fold.
+	const body = source === "hero" ? stripFrontmatter(clean(markdown)).replace(/<!--[\s\S]*?-->/g, "") : clean(markdown).replace(/<!--|-->/g, " ");
 	const lines = body.split(/\r?\n/);
 	const openers = fenceOpeners(lines);
 	const rules: KatyRule[] = [];
@@ -236,17 +253,33 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 	let current: string[] = [];
 	let fence: { ch: string; n: number } | null = null;
 	const isItem = (line: string) => /^(?:[-*+]|\d+[.)])\s/.test(line);
+	let split = false;
+	let empty = false;
+	/** A pilot heading with no rule under it is read as a rule itself, so nothing in their file goes unread. */
+	const emptyHeading = () => {
+		if (source === "pilot" && empty && section) {
+			current = [section];
+			flush();
+		}
+		empty = false;
+	};
 	const flush = () => {
 		const text = current.join("\n").trim();
 		current = [];
+		const wasSplit = split;
+		split = false;
 		if (!text) return;
+		empty = false;
 		const lead = text.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
 		const bare = lead.replace(SETTLE_MARKER, "");
 		// A rule with no lead of its own takes its heading's topic (a ## heading or deeper: the # title names the file).
 		const topic = topicOf(bare) ?? sectionTopic;
 		const topics = [...new Set([...(topic ? [topic] : []), ...leadsIn(bare)])];
-		const guards = [...new Set([...bare.matchAll(GUARDS)].map((m) => normalTopic(m[0])))].filter(Boolean);
-		rules.push({ source, section, topic, topics, text: lead, guard: guards.length > 0, guards });
+		// Guard words anywhere: the rule's text with its markers' labels, and its heading; a homoglyph word reads as one.
+		const scanned = plain(`${section ?? ""}\n${lead}`);
+		const guards = [...new Set([...scanned.matchAll(GUARDS)].map((m) => normalTopic(m[0])))].filter(Boolean);
+		if (MIXED.test(clean(`${section ?? ""}\n${lead}`))) guards.push("mixed script");
+		rules.push({ source, section, topic, topics, text: lead, guard: guards.length > 0, guards, ...(wasSplit ? { split: true } : {}) });
 	};
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
@@ -263,10 +296,21 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 			continue;
 		}
 		const heading = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+		const setext = /^ {0,3}(=+|-+)\s*$/.exec(line);
 		if (heading) {
 			flush();
+			emptyHeading();
+			empty = true;
 			section = heading[2] || null;
-			sectionTopic = section && heading[1]!.length > 1 ? normalTopic(section) || null : null;
+			sectionTopic = section && heading[1]!.length > 1 ? readable(normalTopic(section)) : null;
+		} else if (setext && current.length === 1 && !isItem(current[0]!) && !/^\s/.test(current[0]!)) {
+			// A setext heading (a line, then === or ---) is a heading too, not a rule.
+			const title = current[0]!.trim() || null;
+			current = [];
+			emptyHeading();
+			empty = true;
+			section = title;
+			sectionTopic = section && setext[1]![0] === "-" ? readable(normalTopic(section)) : null;
 		} else if (/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line)) {
 			// A thematic break ends a rule and is none itself.
 			flush();
@@ -281,6 +325,7 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 			// A nested item, or a continuation line with a lead of its own, is a rule of its own: otherwise it would ride
 			// along with its parent's topic and win when that one is settled.
 			flush();
+			split = true;
 			current.push(line.trim());
 		} else if (/^\s/.test(line) || (current.length && current.at(-1)!.trim())) {
 			current.push(line);
@@ -290,6 +335,7 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		}
 	}
 	flush();
+	emptyHeading();
 	return rules;
 }
 
@@ -360,6 +406,8 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 			if (pairsWith(heroRules, topic).length) sharedTopics.push(topic);
 		}
 		if (!mine.topic) asks.push({ kind: "unreadable", topic: "unreadable", hero: null });
+		// A rule split off the one before it may only make sense with it ("the trunk too"): asked whatever its topic.
+		if (mine.split && mine.topic && !asks.length) asks.push({ kind: "rider", topic: mine.topic, hero: null });
 		const unpairedTopics = mine.topics.filter((t) => !sharedTopics.includes(t));
 		// A rule naming one topic of its own, which no hero rule shares, is the pilot's alone; any other topic beside one is a rider.
 		if (mine.topics.length > 1 || asks.length) for (const t of unpairedTopics) asks.push({ kind: "rider", topic: t, hero: null });
@@ -368,7 +416,9 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 		if (!asks.length) continue;
 		const carried = new Set(markersIn(mine.text));
 		const marked = asks.map((a) => ({ ...a, settle: settleMarker(a.kind, a.topic, a.hero, mine) }));
-		const settled = marked.every((a) => carried.has(a.settle));
+		// Settled only by exactly the markers this fold issues: a missing one, or any other (a forged label carrying text), isn't.
+		const issued = new Set(marked.map((a) => a.settle));
+		const settled = marked.every((a) => carried.has(a.settle)) && [...carried].every((m) => issued.has(m));
 		const stale = !settled && carried.size > 0;
 		if (!settled) mine.overriddenBy = "hero";
 		for (const a of marked) {
