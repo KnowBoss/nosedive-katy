@@ -278,8 +278,10 @@ export const backupName = (file: string, at = new Date()) => `${file}.local-${at
  * state's). With no sync base (a fresh or upgraded machine) nothing here is known to be newer: the state's copy is taken
  * and this machine's, when it differs, is kept aside (`backedUp`, `<file>.local-<time>`). A context whose worktree isn't
  * here stays in the state, `unplaced`. A save runs this first, so what it records as synced is what this machine has.
+ * `known` overrides the base for the paths it names: a save that retries passes what it took from the previous tip, so
+ * that copy counts as synced, not as an edit made here.
  */
-export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = []): FilesRestored {
+export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map()): FilesRestored {
 	const out: FilesRestored = { written: [], kept: [], unplaced: [], backedUp: [] };
 	const local = gather(hero, worktrees, secrets);
 	for (const [path, text] of tip) {
@@ -291,9 +293,11 @@ export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<str
 		}
 		const mine = local.get(path);
 		if (mine === text) continue;
-		if (!force && base && base.get(path) === text) continue;
-		const changedHere = mine !== undefined && (!base || base.get(path) !== mine);
-		if (changedHere && !force && base) {
+		const hasBase = known.has(path) || base !== null;
+		const was = known.has(path) ? known.get(path) : base?.get(path);
+		if (!force && hasBase && was === text) continue;
+		const changedHere = mine !== undefined && (!hasBase || was !== mine);
+		if (changedHere && !force && hasBase) {
 			out.kept.push(path);
 			continue;
 		}

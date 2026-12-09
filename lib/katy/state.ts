@@ -338,6 +338,8 @@ export type SaveResult = {
 	pulled?: string[];
 	/** This machine's own copies kept aside (`<file>.local-<time>`) where, with no sync base, the state's copy took their place. */
 	backedUp?: string[];
+	/** Files changed both here and on the state since this machine's sync base: this machine's copy went over the state's. */
+	conflicts?: string[];
 };
 
 /**
@@ -348,6 +350,13 @@ export function pushFailure(stderr: string): "rejected" | "refused" | "offline" 
 	if (/\[rejected\]|non-fast-forward|fetch first|stale info|failed to update ref|cannot lock ref|incorrect old value/i.test(stderr)) return "rejected";
 	if (/\[remote rejected\]|denied|deny|declined|protected|forbidden|not allowed|\b403\b/i.test(stderr)) return "refused";
 	return "offline";
+}
+
+/** Why a push couldn't reach the remote, in one useful line: git's first `fatal:`/`error:` line, not its closing advice. */
+export function offlineReason(config: StateConfig, stderr: string, code: number): string {
+	const lines = stderr.split("\n").map((line) => line.trim()).filter(Boolean);
+	const cause = (lines.find((line) => /^(fatal|error|ssh):/i.test(line)) ?? lines[0] ?? `exit ${code}`).replace(/^(fatal|error):\s*/i, "");
+	return `couldn't reach ${config.remote} to push ${config.ref} (${cause}): the save is kept on this machine, and the next save carries it`;
 }
 
 export type SaveOptions = {
@@ -387,6 +396,9 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 	const trees = worktreePaths(hero, options.env);
 	const pulled: string[] = [];
 	const backedUp: string[] = [];
+	// What earlier attempts took from their tip (or found already equal to it), by path: synced, not edited here. A retry
+	// compares against these, so a copy pulled from a tip that has moved on since is never laid over the newer one.
+	const took = new Map<string, string>();
 	let error: string | undefined;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		const { tip, offline } = await fetchTip(hero.dir, config);
@@ -400,11 +412,13 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const talked = theirsText !== text && !(theirsText === undefined && merged.length === 0);
 		const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 		// Behind the tip: take what it changed since this machine's base (all that differs with no base) before merging.
-		const took = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets);
-		for (const path of took.written) if (!pulled.includes(path)) pulled.push(path);
-		backedUp.push(...took.backedUp);
+		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took);
+		for (const path of restored.written) if (!pulled.includes(path)) pulled.push(path);
+		backedUp.push(...restored.backedUp);
 		const localFiles = gather(hero, trees, secrets);
-		const next = mergeFiles(tipFiles, baseFiles ?? new Map(), localFiles, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
+		for (const [path, text] of tipFiles) if (managed(path) && localFiles.get(path) === text) took.set(path, text);
+		const conflicts = restored.kept.filter((path) => !took.has(path));
+		const next = mergeFiles(tipFiles, new Map([...(baseFiles ?? new Map()), ...took]), localFiles, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		const changes = changesFrom(tipFiles, next);
 		// The team bridge's main-checkout contexts a BRAIN.md records folded, by the tip's content: dropped; and an app's old
 		// store on the ref (its import named them), dropped by this save, once.
@@ -421,7 +435,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		}
 		const record = (commit: string | null) => writeSync(channel, config.ref, commit, { local: [...localFiles.keys()] });
 		const files = changes.map((change) => change.path).filter((path) => path !== CLAIM && !dropped.includes(path));
-		const extra = { ...(claim !== undefined ? { claim } : {}), ...(pulled.length ? { pulled } : {}), ...(backedUp.length ? { backedUp } : {}) };
+		const extra = { ...(claim !== undefined ? { claim } : {}), ...(pulled.length ? { pulled } : {}), ...(backedUp.length ? { backedUp } : {}), ...(conflicts.length ? { conflicts } : {}) };
 		if (!talked && changes.length === 0) {
 			// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
 			if (!offline) await record(tip);
@@ -438,8 +452,8 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 			await record(commit);
 			return { ...done, commit, changed: true, pushed: true };
 		}
-		error = push.stderr.trim().split("\n").pop() ?? `exit ${push.code}`;
 		const failure = pushFailure(push.stderr);
+		error = failure === "offline" ? offlineReason(config, push.stderr, push.code) : push.stderr.trim().split("\n").pop() ?? `exit ${push.code}`;
 		if (failure === "refused") {
 			// Refused for good: nothing kept locally, so commits don't pile up behind a push that will never go through.
 			return { ...done, commit: null, changed: false, pushed: false, error: push.stderr.trim() || error, refused: true };

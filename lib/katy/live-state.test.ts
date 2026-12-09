@@ -388,3 +388,61 @@ test("an offline save never becomes the sync base: the next save, after a forced
 	assert.equal(brainOf(a), "v2 written offline\n");
 	assert.match(show(remote, "katy/log.jsonl"), /from b/);
 });
+
+test("a save that retries after a rejected push never reverts the other machine's newer BRAIN.md", async () => {
+	const { remote, a, b, on } = machines();
+	writeBrain(a, "X0\n");
+	await on.a("state", { step: "save" });
+	await on.b("state", { step: "restore" });
+	writeBrain(b, "X1 from b\n");
+	await on.b("state", { step: "save" });
+	// a has something of its own to save (a message), and its brain is behind (X0, the tip has X1). While a fetches, b
+	// saves X2 on top of the tip a fetched (a reference-transaction hook stands in for b's racing save), so a's first push
+	// is rejected and it retries.
+	await on.a("tell", { text: "a's message", pilot: "dan" });
+	const flag = join(a, ".git", "raced");
+	const hook = join(a, ".git", "hooks", "reference-transaction");
+	writeFileSync(hook, `#!/bin/sh
+[ "$1" = committed ] || exit 0
+[ -e '${flag}' ] && exit 0
+while read old new ref; do
+  [ "$ref" = '${REF}' ] || continue
+  touch '${flag}'
+  unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+  R='${remote}'
+  idx=$(mktemp)
+  git -C "$R" read-tree --index-output="$idx" "$new"
+  blob=$(printf 'X2 from b\\n' | git -C "$R" hash-object -w --stdin)
+  GIT_INDEX_FILE="$idx" git -C "$R" update-index --add --cacheinfo 100644,"$blob",katy/BRAIN.md
+  tree=$(GIT_INDEX_FILE="$idx" git -C "$R" write-tree)
+  commit=$(echo "state: b raced" | git -C "$R" -c user.name=b -c user.email=b@example.com commit-tree "$tree" -p "$new")
+  git -C "$R" update-ref '${REF}' "$commit" "$new"
+  rm -f "$idx"
+done
+`, { mode: 0o755 });
+	const saved = await on.a("state", { step: "save" });
+	assert.ok(existsSync(flag), "b's save raced a's");
+	assert.equal(saved.pushed, true);
+	assert.equal(show(remote, BRAIN), "X2 from b", "a's retry kept b's newer brain");
+	assert.equal(brainOf(a), "X2 from b\n");
+	assert.match(show(remote, "katy/log.jsonl"), /a's message/);
+	assert.deepEqual(sh(remote, "log", "--format=%s", REF).split("\n").slice(0, 2).map((line) => /raced/.test(line)), [false, true], "a's commit went on top of b's");
+});
+
+test("a save reports files changed on both machines, and an offline save says why in one useful line", async () => {
+	const { remote, a, b, on } = machines();
+	writeBrain(a, "v1\n");
+	await on.a("state", { step: "save" });
+	await on.b("state", { step: "restore" });
+	writeBrain(b, "v2 from b\n");
+	await on.b("state", { step: "save" });
+	writeBrain(a, "v2 from a\n");
+	const both = await on.a("state", { step: "save" });
+	assert.deepEqual(both.conflicts, [BRAIN]);
+	assert.equal(show(remote, BRAIN), "v2 from a");
+	sh(a, "remote", "set-url", "origin", join(tmpdir(), "katy-nowhere"));
+	writeBrain(a, "v3\n");
+	const offline = await on.a("state", { step: "save" });
+	assert.equal(offline.offline, true);
+	assert.match(offline.error, /^couldn't reach origin to push refs\/nosedive\/pilot\/dan\/state \(.*katy-nowhere.*\): the save is kept on this machine/);
+});

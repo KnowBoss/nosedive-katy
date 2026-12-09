@@ -222,7 +222,9 @@ against the commit this machine last synced with (`.nosedive/local/katy/sync.jso
 this machine had and has no more (a removed worktree) is pruned unless the tip changed it; a restore writes each file the
 state changed since, keeping one changed here too unless `--force`, and keeping this machine's machine-local sections.
 A save first does what a restore does (`pulled`), so the commit it records as synced never holds a file this machine
-doesn't have. With no sync base yet (a fresh or upgraded machine), nothing here is known to be newer: a save or restore
+doesn't have; a save that retries after a rejected push counts what it pulled as synced, so it never lays that copy over
+a newer one. A file changed both here and on the state since the sync base is reported (`conflicts`): this machine's
+copy goes over the state's. With no sync base yet (a fresh or upgraded machine), nothing here is known to be newer: a save or restore
 takes the state's copy and keeps this machine's aside as `<file>.local-<time>` (`backedUp`). Only a pushed commit becomes
 the sync base: an offline save's commit stays pending, so the next save, after the fetch drops it, carries its edits
 again. A file katy can't read for any reason but its absence fails the save with `unreadable`.
