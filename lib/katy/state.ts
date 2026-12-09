@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { inThread, KatyError, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { randomUUID } from "node:crypto";
+import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, type KatyChannel, type KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 
 /**
@@ -266,9 +267,14 @@ async function listTree(main: string, tree: string): Promise<{ mode: string; typ
 }
 
 /** The conversation a state commit holds, or undefined when it has none. */
-async function readConversation(main: string, commit: string | null): Promise<string | undefined> {
+function readConversation(main: string, commit: string | null): Promise<string | undefined> {
+	return readPath(main, commit, CONVERSATION);
+}
+
+/** The file at `path` in a state commit, or undefined when it has none. */
+async function readPath(main: string, commit: string | null, path: string): Promise<string | undefined> {
 	let tree = commit;
-	const parts = CONVERSATION.split("/");
+	const parts = path.split("/");
 	for (const [at, part] of parts.entries()) {
 		if (!tree) return undefined;
 		const entry = (await listTree(main, tree)).find((each) => each.name.equals(Buffer.from(part)));
@@ -295,19 +301,45 @@ async function setBlob(main: string, tree: string | null, path: readonly string[
 	return (await ok(main, ["mktree", "-z"], Buffer.concat(lines.flatMap((line) => [line, Buffer.from([0])])))).trim();
 }
 
-/** The secrets a save redacts besides the token shapes: brij's token file, if this machine has one. */
+/**
+ * `tree` without the entry at `path` (and without any tree that leaves empty), as a new tree's sha; the same sha when
+ * there is no such entry. Like `setBlob`, every other entry is carried by its object id.
+ */
+async function dropPath(main: string, tree: string, path: readonly string[]): Promise<string> {
+	const [name, ...rest] = path as [string, ...string[]];
+	const entries = await listTree(main, tree);
+	const at = entries.findIndex((each) => each.name.equals(Buffer.from(name)));
+	if (at === -1) return tree;
+	const old = entries[at]!;
+	let lines = entries.map((each) => each.raw);
+	if (rest.length) {
+		if (old.type !== "tree") return tree;
+		const sub = await dropPath(main, old.oid, rest);
+		if (sub === old.oid) return tree;
+		const empty = (await listTree(main, sub)).length === 0;
+		lines = entries.flatMap((each, i) => (i !== at ? [each.raw] : empty ? [] : [Buffer.from(`040000 tree ${sub}\t${name}`)]));
+	} else lines = lines.filter((_, i) => i !== at);
+	return (await ok(main, ["mktree", "-z"], Buffer.concat(lines.flatMap((line) => [line, Buffer.from([0])])))).trim();
+}
+
+/** The state-ref paths an app's import said its old store kept there (`import` events' `drop`): the next save drops them. */
+function dropsOf(events: readonly KatyEvent[]): string[] {
+	return [...new Set(events.flatMap((event) => (event.kind === "import" ? event.drop ?? [] : [])))].filter((path) => path !== CONVERSATION);
+}
+
+/** The secrets a save redacts besides the token shapes: brij's token file, and the team bridge's, if this machine has them. */
 function secretsOf(hero: Hero): string[] {
 	const out: string[] = [];
-	for (const app of ["brij", "bridge"]) {
+	for (const file of [join(hero.local, "brij", "token"), join(hero.local, "bridge", "token"), join(hero.local, "bridge-token")]) {
 		try {
-			const token = readFileSync(join(hero.local, app, "token"), "utf8").trim();
+			const token = readFileSync(file, "utf8").trim();
 			if (token) out.push(token);
 		} catch { /* none */ }
 	}
 	return out;
 }
 
-export type SaveResult = { pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; error?: string; offline?: boolean; refused?: boolean };
+export type SaveResult = { pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; error?: string; offline?: boolean; refused?: boolean; dropped?: string[] };
 
 /**
  * Why a push failed: `rejected` when the remote moved on (fetch, merge again and retry), `refused` when it will keep
@@ -342,19 +374,23 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const why = guardLog(merged, theirs.events);
 		if (why) return { ...base, commit: null, changed: false, pushed: false, events: merged.length, error: why };
 		const text = logText(merged);
-		if (theirsText === text) {
+		// An app's old store on the ref (its import named them): dropped by this save, once.
+		const drops: string[] = [];
+		for (const path of dropsOf(merged)) if ((await readPath(hero.dir, tip, path)) !== undefined) drops.push(path);
+		if (theirsText === text && drops.length === 0) {
 			await writeSync(channel, config.ref, tip);
 			return { ...base, commit: tip, changed: false, pushed: !offline, events: merged.length, ...(offline ? { offline } : {}) };
 		}
 		if (!tip && merged.length === 0) return { ...base, commit: null, changed: false, pushed: true, events: 0 };
 		const blob = (await ok(hero.dir, ["hash-object", "-w", "--stdin"], text)).trim();
-		const tree = await setBlob(hero.dir, tip, CONVERSATION.split("/"), blob);
-		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})\n`)).trim();
+		let tree = await setBlob(hero.dir, tip, CONVERSATION.split("/"), blob);
+		for (const path of drops) tree = await dropPath(hero.dir, tree, path.split("/"));
+		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})${drops.length ? `; dropped ${drops.join(", ")}` : ""}\n`)).trim();
 		const push = await git(hero.dir, ["push", "-q", config.remote, `${commit}:${config.ref}`]);
 		if (push.code === 0) {
 			await ok(hero.dir, ["update-ref", config.ref, commit]);
 			await writeSync(channel, config.ref, commit);
-			return { ...base, commit, changed: true, pushed: true, events: merged.length };
+			return { ...base, commit, changed: true, pushed: true, events: merged.length, ...(drops.length ? { dropped: drops } : {}) };
 		}
 		error = push.stderr.trim().split("\n").pop() ?? `exit ${push.code}`;
 		const failure = pushFailure(push.stderr);
@@ -395,4 +431,120 @@ export async function restoreState(hero: Hero, channel: KatyChannel, config: Sta
 	});
 	await writeSync(channel, config.ref, tip);
 	return { ...base, commit: tip, written: result.changed, events: result.after, added: Math.max(0, result.after - result.before), ...(result.aside ? { aside: result.aside } : {}) };
+}
+
+// ---- an app's old conversation, imported once
+
+/** What an import may carry: what the pilot and katy said and did, never a connection or a delivery record. */
+const IMPORTED = new Set(["message", "question", "answer", "thread", "withdraw"]);
+const ACTIONS = new Set(["closed", "reopened", "deleted", "seen", "close-request"]);
+/** A state-ref path an import may name for dropping: relative, plain names, never katy's own. */
+const PATH = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
+
+function invalid(at: number, why: string): never {
+	throw new KatyError(`Event ${at + 1} of the import ${why}.`, 400, "invalid");
+}
+
+/**
+ * An import's events, checked and rebuilt field by field (anything else dropped): messages (the pilot's with `user`,
+ * katy's with `session`), questions, answers, thread actions and withdrawals, each with a uuid id and a time.
+ */
+export function cleanImported(raw: unknown): KatyEvent[] {
+	if (!Array.isArray(raw)) throw new KatyError("An import's events are a list of katy events.", 400, "invalid");
+	if (raw.length > 50_000) throw new KatyError("An import takes at most 50000 events.", 413, "invalid");
+	const id = (value: unknown, at: number, what: string) => (typeof value === "string" && ID.test(value) ? value : invalid(at, `names its ${what} by a uuid`));
+	const maybeId = (value: unknown, at: number, what: string) => (value === undefined || value === null || value === "" ? undefined : id(value, at, what));
+	const text = (value: unknown, at: number, what: string, max = MAX_TEXT) => (typeof value === "string" && value.trim() ? value.slice(0, max) : invalid(at, `has no ${what}`));
+	const who = (value: unknown, at: number, what: string) => (typeof value === "string" && value.trim() ? value.trim().slice(0, 200) : invalid(at, `names no ${what}`));
+	return raw.map((event: any, at): KatyEvent => {
+		if (!event || typeof event !== "object" || !IMPORTED.has(event.kind)) invalid(at, "is not a message, question, answer, thread action or withdrawal");
+		const when = typeof event.at === "string" && event.at.length <= 40 && !Number.isNaN(Date.parse(event.at)) ? event.at : invalid(at, "has no time");
+		const thread = maybeId(event.thread, at, "thread");
+		const t = thread ? { thread } : {};
+		if (event.kind === "message") {
+			if (event.from === "pilot") {
+				const images = Array.isArray(event.images) ? event.images.map(String).filter((name: string) => IMAGE.test(name)).slice(0, MAX_IMAGES) : [];
+				const command = event.command && typeof event.command.name === "string" && SLUG.test(event.command.name) ? { name: event.command.name, ...(typeof event.command.instruction === "string" && event.command.instruction.trim() ? { instruction: event.command.instruction.slice(0, MAX_TEXT) } : {}) } : undefined;
+				return { kind: "message", id: id(event.id, at, "id"), at: when, from: "pilot", text: text(event.text, at, "text"), ...t, user: who(event.user, at, "pilot (user)"), ...(images.length ? { images } : {}), ...(command ? { command } : {}) };
+			}
+			if (event.from === "katy") {
+				const session = typeof event.session === "string" && SESSION.test(event.session) ? event.session : invalid(at, "names no session katy spoke in");
+				const replyTo = maybeId(event.replyTo, at, "reply-to");
+				return { kind: "message", id: id(event.id, at, "id"), at: when, from: "katy", text: text(event.text, at, "text"), ...t, session, ...(typeof event.title === "string" && event.title.trim() ? { title: event.title.trim().slice(0, 120) } : {}), ...(replyTo ? { replyTo } : {}), ...(event.proposal === true ? { proposal: true as const } : {}) };
+			}
+			return invalid(at, "is a message from neither the pilot nor katy");
+		}
+		if (event.kind === "question") {
+			const options = Array.isArray(event.options) ? event.options : [];
+			if (options.length < 1 || options.length > MAX_OPTIONS) invalid(at, `has 1 to ${MAX_OPTIONS} options`);
+			const clean = options.map((option: any) => ({ id: id(option?.id, at, "option"), label: text(option?.label, at, "option label", MAX_LABEL), ...(typeof option?.hint === "string" && option.hint.trim() ? { hint: option.hint.slice(0, MAX_HINT) } : {}) }));
+			const recommended = maybeId(event.recommended, at, "recommended option");
+			if (recommended && !clean.some((option: { id: string }) => option.id === recommended)) invalid(at, "recommends none of its options");
+			const session = typeof event.session === "string" && SESSION.test(event.session) ? event.session : invalid(at, "names no session katy asked in");
+			return { kind: "question", id: id(event.id, at, "id"), at: when, text: text(event.text, at, "question"), options: clean, session, ...t, ...(recommended ? { recommended } : {}) };
+		}
+		if (event.kind === "answer") {
+			return { kind: "answer", id: id(event.id, at, "id"), at: when, question: id(event.question, at, "question"), option: id(event.option, at, "option"), user: who(event.user, at, "pilot (user)") };
+		}
+		if (event.kind === "thread") {
+			if (!ACTIONS.has(event.action)) invalid(at, "is no thread action katy knows");
+			const by = event.by === "katy" ? "katy" : event.by === "pilot" ? "pilot" : invalid(at, "says neither the pilot nor katy did it");
+			return {
+				kind: "thread", id: id(event.id, at, "id"), at: when, thread: id(event.thread, at, "thread"), action: event.action, by,
+				...(by === "pilot" ? { user: who(event.user, at, "pilot (user)") } : { session: typeof event.session === "string" && SESSION.test(event.session) ? event.session : invalid(at, "names no session") }),
+				...(typeof event.count === "number" && Number.isInteger(event.count) && event.count >= 0 ? { count: event.count } : {}),
+			};
+		}
+		const retract = maybeId(event.retract, at, "retract");
+		return { kind: "withdraw", at: when, id: id(event.id, at, "id"), ...(retract ? { retract } : {}) };
+	});
+}
+
+export type ImportResult = { source: string; added: number; kept: number; heard: number; drop: string[]; id: string | null };
+
+/**
+ * An app's old conversation, imported into katy's once (`katy:import`): `events` (checked by `cleanImported`) that the log
+ * hasn't got, by event, placed by time among katy's own (as a restore merges them); those of `heard` the old store had
+ * heard, marked heard, so no katy is handed them again; and `drop`, the old store's paths on the pilot's state ref, which
+ * the next save drops. Idempotent: an event the log has already is skipped, and an import that adds nothing writes nothing.
+ * Two machines importing the same old store (with the same ids) add each event once.
+ */
+export async function importEvents(channel: KatyChannel, source: unknown, raw: unknown, options: { heard?: readonly unknown[]; drop?: readonly unknown[]; now?: () => number } = {}): Promise<ImportResult> {
+	const name = typeof source === "string" && SLUG.test(source) ? source : null;
+	if (!name) throw new KatyError(`An import names its source in lowercase kebab (the app's old store), not ${JSON.stringify(source)}.`, 400, "invalid");
+	const events = cleanImported(raw);
+	const drop = [...new Set((options.drop ?? []).map(String).map((path) => path.trim()).filter(Boolean))];
+	for (const path of drop) if (!PATH.test(path) || path.split("/").some((part) => part === "." || part === "..") || path === CONVERSATION) throw new KatyError(`An import drops a path on the state ref, plain and relative, never katy's own: not ${JSON.stringify(path)}.`, 400, "invalid");
+	const wanted = new Set((options.heard ?? []).map(String));
+	const ids = new Set(events.flatMap((event) => ("id" in event && event.kind !== "withdraw" ? [event.id] : [])));
+	let result: ImportResult = { source: name, added: 0, kept: 0, heard: 0, drop, id: null };
+	await channel.rewrite((text) => {
+		const local = parseLog(text);
+		if (local.broken) throw new KatyError(`${join(channel.dir, "log.jsonl")} has a line that isn't JSON: run katy:restore-state first, which keeps it aside.`, 409, "broken");
+		const have = new Set(local.events.map(identity));
+		const fresh = events.filter((event) => !have.has(identity(event)));
+		const dropNew = drop.filter((path) => !dropsOf(local.events).includes(path));
+		if (fresh.length === 0 && dropNew.length === 0) {
+			result = { ...result, kept: events.length };
+			return { text, aside: false, before: local.events.length, after: local.events.length };
+		}
+		const freshIds = fresh.flatMap((event) => ("id" in event && event.kind !== "withdraw" ? [event.id] : []));
+		const heard = freshIds.filter((each) => wanted.has(each) && ids.has(each));
+		const marker: KatyEvent = { kind: "import", id: randomUUID(), at: new Date((options.now ?? Date.now)()).toISOString(), source: name, ids: freshIds, heard, ...(drop.length ? { drop } : {}) };
+		const merged = [...mergeLogs(local.events, fresh), marker];
+		result = { source: name, added: fresh.length, kept: events.length - fresh.length, heard: heard.length, drop, id: marker.id };
+		return { text: logText(merged), aside: false, before: local.events.length, after: merged.length };
+	});
+	return result;
+}
+
+export type StateFile = { pilot: string; ref: string; commit: string | null; path: string; text: string | null };
+
+/** One file at the tip of the pilot's state ref (fetched first): what an app migrating from an old store there reads. */
+export async function readStateFile(hero: Hero, config: StateConfig, path: unknown): Promise<StateFile> {
+	const name = typeof path === "string" ? path.trim() : "";
+	if (!PATH.test(name) || name.split("/").some((part) => part === "." || part === "..")) throw new KatyError(`A path on the state ref is plain and relative, not ${JSON.stringify(path)}.`, 400, "invalid");
+	const { tip } = await fetchTip(hero.dir, config);
+	const text = await readPath(hero.dir, tip, name);
+	return { pilot: config.pilot, ref: config.ref, commit: tip, path: name, text: text ?? null };
 }

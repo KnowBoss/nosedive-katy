@@ -71,6 +71,10 @@ links:
       rel: actions.feat
   - kb/01a25bb5-b80a-7704-abb5-936717abf1c5.md:
       rel: actions.feat
+  - kb/01a25bd8-9aaa-77ea-a7e8-37e0da034536.md:
+      rel: actions.feat
+  - kb/01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -90,6 +94,7 @@ links:
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an agent from katy's roster
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
+- [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
@@ -102,6 +107,7 @@ links:
 - [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Saves katy's conversation to the pilot's state ref, scrubbed and merged with what other machines saved; never forced
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
+- [State file](01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md): Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
