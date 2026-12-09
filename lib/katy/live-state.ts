@@ -142,7 +142,9 @@ export function scrubJsonl(text: string, secrets: readonly string[] = []): strin
 		}
 		out.push(JSON.stringify(walk(value)));
 	}
-	return out.length ? `${redactText(out.join("\n"), secrets)}\n` : "";
+	// Each value is redacted above (tokens and secrets too): a second pass over the serialized line could cut a JSON
+	// escape (`\"`) and leave a line that no longer parses, an event lost on the ref.
+	return out.length ? `${out.join("\n")}\n` : "";
 }
 
 /** One event of a build record, parsed, with the key the merge dedupes it by: its id, else (older events) its scrubbed form. */

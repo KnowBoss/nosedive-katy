@@ -338,6 +338,25 @@ test("a check's verdict survives the scrub; a targeted note merged in before its
 	assert.deepEqual(build.questions.map((q) => [q.key, q.text, q.state, q.by]), [["q1", "which name?", "answered", "Dan"]]);
 });
 
+test("a note or thing quoting a token header or cookie stays valid JSON on the ref and reaches the other machine", async () => {
+	for (const text of ['curl -H "x-bridge-token: abc123" http://h/x', 'cookie "bridge_t_1=abc123"', 'say "token": "abc", \\ and \\"']) {
+		const out = scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text }));
+		assert.doesNotThrow(() => JSON.parse(out), out);
+		assert.doesNotMatch(out, /abc123/);
+	}
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: 'fix the "bridge_t_1=abc123" cookie check' })).build;
+	await A("build", { step: "note", id, what: "log", text: 'checked with curl -H "x-bridge-token: abc123"' });
+	await A("state", { step: "save", reason: "test" });
+	assert.doesNotMatch(sh(remote, "show", `${REF}:katy/builds/${id}.jsonl`), /abc123/);
+	await B("state", { step: "restore" });
+	const there = (await B("build", { step: "show", id })).build;
+	assert.equal(there.log.length, 1);
+	assert.match(there.thing, /bridge_t_1=<redacted>/);
+});
+
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
 	const at = "2026-12-09T00:00:00.000Z";
 	const events: BuildEvent[] = [
