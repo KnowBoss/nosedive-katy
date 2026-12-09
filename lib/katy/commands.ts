@@ -74,6 +74,25 @@ function given(value: unknown): boolean {
 	return value !== undefined && value !== null && value !== "";
 }
 
+/**
+ * An option's hints as `label=hint`: from the CLI's `--hint:<n> <hint>` (the n-th option, from 1, bound under `hint:`),
+ * or from rpc as a list of `label=hint` or an object keyed by label or position.
+ */
+function hints(params: Params, options: readonly string[]): string[] {
+	const out: string[] = [];
+	for (const source of [params["hint:"], params.hints, params.hint]) {
+		if (Array.isArray(source)) out.push(...source.map(String));
+		else if (typeof source === "string" && source) out.push(source);
+		else if (source && typeof source === "object") {
+			for (const [key, hint] of Object.entries(source as Record<string, unknown>)) {
+				const label = /^[1-9][0-9]?$/.test(key) && !options.includes(key) ? options[Number(key) - 1] : key;
+				out.push(`${label ?? key}=${String(hint)}`);
+			}
+		}
+	}
+	return out;
+}
+
 /** An app-side thread command: `<name> <thread> --pilot <user> [--device <id>] [--via <app>]`. */
 function app(name: string, head: string, gist: string, run: (channel: KatyChannel, params: Params) => Promise<Record<string, unknown>>): Command {
 	return { name, side: "app", usage: `${head} --pilot <user> [--device <id>] [--via <app>]`, gist, run: (params, env) => run(open(env).channel, params) };
@@ -160,10 +179,11 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint <hint>]... [--recommended <label>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
-			return open(env).channel.ask(str(params, "session"), str(params, "question"), list(params, "options"), { thread: param(params, "thread"), hints: list(params, "hint"), recommended: param(params, "recommended") });
+			const options = list(params, "options");
+			return open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") });
 		},
 	},
 	{
@@ -195,10 +215,11 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--image <name>]... [--command <name>] [--instruction <text>]",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]",
 		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
-			const images = list(params, "image").concat(list(params, "images"));
+			// The CLI's --images takes one comma-separated value; rpc may send a list.
+			const images = list(params, "images").concat(list(params, "image")).flatMap((names) => names.split(",")).map((name) => name.trim()).filter(Boolean);
 			return open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction") });
 		},
 	},

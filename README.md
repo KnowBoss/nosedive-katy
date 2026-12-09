@@ -54,14 +54,14 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
 | `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` | agent | Katy tells the pilot something: in a thread, as a reply (acking it), or as a new titled thread |
-| `katy:ask <session> <question> <options>... [--thread <id>] [--hint <label>=<hint>]... [--recommended <label>]` | agent | A question with buttons, each option a minted id; marks the thread New |
+| `katy:ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]` | agent | A question with buttons, each option a minted id; marks the thread New |
 | `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
-| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--image <name>]... [--command <name>] [--instruction <text>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
+| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
 | `katy:answer <question> <option> --pilot <user> [--device <id>] [--via <app>]` | app | The pilot's word on a question |
 | `katy:withdraw <id>` | app | Takes back a message katy has not heard; once delivered, katy gets a `retract` |

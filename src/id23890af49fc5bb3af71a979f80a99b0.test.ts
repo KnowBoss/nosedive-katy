@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl, startApp } from "../lib/katy/test-hero.ts";
 import { ia904664b20c65f73bebe51bc42a7a6b8 as connect } from "./ia904664b20c65f73bebe51bc42a7a6b8.ts";
-import { ifea8d774a0315cf193d29ec33a0cea86 as tell } from "./ifea8d774a0315cf193d29ec33a0cea86.ts";
+import { i27a614706ca2511b82754911a13c64da as tell } from "./i27a614706ca2511b82754911a13c64da.ts";
 import { id23890af49fc5bb3af71a979f80a99b0 as wait } from "./id23890af49fc5bb3af71a979f80a99b0.ts";
 
 test("wait <session> [--timeout <seconds>]", async () => {
