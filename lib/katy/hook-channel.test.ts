@@ -156,6 +156,21 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "say --reply-to answers the pilot's pick in the question's thread and marks it heard (brij showed it \"sent, not heard yet\" under katy's reply)",
+		async run({ ok, wait }) {
+			const asked = await ok("ask", { session: "s1", question: "Merge #30?", options: ["Merge", "Hold"] });
+			const picked = await ok("answer", { question: asked.id, option: asked.options[0].id, ...PILOT });
+			const [got] = await wait();
+			assert.equal(got!.kind, "answer");
+			const said = await ok("say", { session: "s1", text: "Merged.", "reply-to": got!.id });
+			assert.equal(said.thread, asked.id, "in the question's thread");
+			const items = (await ok("thread")).items as Record<string, any>[];
+			assert.equal(items.find((item) => item.id === (picked.id ?? got!.id))!.status, "heard");
+			assert.equal(items.find((item) => item.id === said.id)!.replyTo, got!.id);
+			assert.deepEqual(await wait(), [], "heard: not handed over again");
+		},
+	},
+	{
 		row: "a /katy: command reaches wait with its instruction",
 		async run({ ok, wait }) {
 			await ok("tell", { text: "/katy:standup", command: "standup", instruction: "Give the standup summary", ...PILOT });

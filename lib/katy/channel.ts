@@ -301,7 +301,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 						asked.status = "answered";
 						const state = delivery.get(asked.id);
 						if (state) state.status = "heard";
-					} else if (asked && isRequest(asked)) {
+					} else if (asked && (isRequest(asked) || asked.kind === "answer")) {
+						// An app's request, or the pilot's pick of katy's options: heard, not handed over again.
 						const state = delivery.get(event.replyTo);
 						if (state) state.status = "heard";
 						setStatus(event.replyTo, "heard");
@@ -699,8 +700,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	/**
-	 * Katy says something: in `thread`, as the reply to the pilot's message or an app's request `replyTo` (in its thread;
-	 * it marks it heard, and a message answered), or as a new thread with a `title`. A reply in a thread clears a close
+	 * Katy says something: in `thread`, as the reply to the pilot's message, their answer to katy's options or an app's
+	 * request `replyTo` (in its thread; it marks it heard, and a message answered), or as a new thread with a `title`. A reply in a thread clears a close
 	 * request's checking.
 	 */
 	async function say(session: string, text: unknown, opts: { thread?: unknown; replyTo?: unknown; title?: unknown; proposal?: boolean } = {}) {
@@ -711,9 +712,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			let thread = cleanThread(opts.thread).thread;
 			let replyTo: string | undefined;
 			if (given(opts.replyTo)) {
-				replyTo = cleanId(opts.replyTo, "The message or request katy replies to");
-				const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || isRequest(item)));
-				if (!asked || !("id" in asked)) throw new KatyError(`There is no such message or request of the pilot's as ${replyTo}: to answer in its thread anyway, run katy:say again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
+				replyTo = cleanId(opts.replyTo, "The message, answer or request katy replies to");
+				const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
+				if (!asked || !("id" in asked)) throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run katy:say again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
 				const its = ("thread" in asked && asked.thread) || asked.id;
 				// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
 				if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
