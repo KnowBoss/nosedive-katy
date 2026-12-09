@@ -653,3 +653,7 @@ test("az: a project or repo name with parentheses or an apostrophe still makes a
 		t.done();
 	}
 });
+
+test("a refused link is named once per line", () => {
+	assert.equal(unsafeLines("- see [run](https\\://evil.example/x?leak=1) and [it](https://evil.example/y)", { hosts: ["gh:acme/app"] }).length, 2);
+});

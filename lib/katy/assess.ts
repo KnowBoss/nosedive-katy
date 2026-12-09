@@ -780,13 +780,15 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
 		// Every markdown link destination (inline, reference or autolink) must be a link to an assessed repo, the hero or a
 		// cape hint, or an in-page anchor: browsers resolve `http:host`, `/\\host` and `\\\\host` to other hosts.
+		const reported = new Set<string>();
 		for (const dest of destinations(line)) {
-			if (dest.startsWith("#") || linkAllowed(dest, allowed.hosts) || CAPE_LINKS.includes(dest.replace(/[.,;:]+$/, ""))) continue;
+			if (dest.startsWith("#") || linkAllowed(dest, allowed.hosts) || CAPE_LINKS.includes(dest.replace(/[.,;:]+$/, "")) || reported.has(dest)) continue;
+			reported.add(dest);
 			out.push({ line: n, why: `it links to ${dest.slice(0, 80)}, not one of the assessed repos or the hero` });
 		}
 		for (const m of line.matchAll(LINK)) {
 			const url = m[0].trim().replace(/^[(<]/, "");
-			if (!linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
+			if (!reported.has(url) && !linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
 		}
 	});
 	return out;
