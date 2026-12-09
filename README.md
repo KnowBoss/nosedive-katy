@@ -35,7 +35,8 @@ pilot's rule), the playbook, notes for its harness, the hero's rules and what to
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
 `thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
-`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
+`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`,
+`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
@@ -130,7 +131,7 @@ Each app-side command above queues an item for katy's next hook-mode `wait`, eve
 `thread` (closed, reopened, deleted by the pilot), `request` (close, find-work, find-work-approve, find-work-decline,
 push), `roster` (hired, fired), `effort` and `approval`. An item is `queued`, then `delivered` (a wait handed it over),
 then `heard` once katy acks it (`katy:ack`, or `say --reply-to` for a message, which also marks it `answered`, or a
-request, answered in its thread, katy-rpc 1.5.0, or the pilot's answer to katy's options, katy-rpc 1.7.1). One
+request, answered in its thread, katy-rpc 1.5.0, or the pilot's answer to katy's options, katy-rpc 1.8.1). One
 delivered and never acked is handed over again, `redelivered: true`, after katy reconnects. `withdraw` works until a
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
@@ -143,7 +144,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.7.0)
+## Apps: katy over JSON (katy-rpc 1.8.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -180,7 +181,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.7.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -207,6 +208,47 @@ const call = (method, params = {}) => new Promise((resolve) => {
 	katy.stdin.write(JSON.stringify({ id, method, params }) + "\n");
 });
 ```
+
+## One katy, one writer
+
+While a session holds katy's claim, katy's conversation (`.nosedive/local/katy/log.jsonl` and its threads) takes writes
+only from that session and the apps connected through `katy:rpc` (decision refuse-writes, Dan Stace, 2026-12-09: "we want
+to strongly encourage people to use a single orchestrator session for best results"). A test message from a scratch
+command run in the wrong folder would otherwise show in the pilot's apps as their own message, or read like an approval.
+
+- **Guarded**: the pilot-side writes: `tell`, `braindump`, `answer`, `withdraw`, `close --pilot`, `reopen`, `delete`,
+  `seen`, `close-request`, `find-work`, `proposal-approve`, `proposal-decline`, `push-request`, `effort-switch`, `hire`,
+  `fire`, `approval` and `import`. Katy's own commands (`connect`, `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`,
+  `propose`, `close <session>`, `retag`) already name their session, which must hold the claim (`not-connected`,
+  `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
+- **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot dan`. Such a
+  write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
+  write can't make a stale claim look live.
+- **An app** proves itself by its named rpc (`katy:rpc --app <name>`): a request over it writes while that app runs (its
+  `.nosedive/local/<name>/serve.json`, pid alive) and the rpc holds the app's slot (`.nosedive/local/katy/rpc/<name>.json`,
+  one rpc per app). An unnamed rpc is no app: it reads, and writes only as the CLI does (`KATY_SESSION`, `KATY_TOKEN`).
+  A named rpc also mints a token at start and sends it once, as `token` in its `ready` event; the app's other processes
+  (its approve hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc and
+  its app run: only its sha256 is written down, in the app's slot beside the rpc's pid.
+- **Anyone else** fails with code `not-katy` (status 403, exit 1) and nothing is written. The error names the hero's
+  folder and katy's harness, host and mode (never its session id), says a different hero was probably meant
+  (`NOSEDIVE_HERO`) and why one orchestrator works best, and never suggests taking the claim over.
+- **Under the log's lock**: the guard checks the claim again under the log's lock before each write, and `katy:connect`
+  and `katy:disconnect` change the claim under the same lock, as does every refresh of it (a command of katy's session,
+  `katy:mode`), so no write lands across a takeover and no old session's command undoes one.
+- **No claim** (no session ever connected, or katy disconnected): anyone writes, as before.
+- **Stale claims**: a claim is live while its session is in a wait, or was heard from in the last 30 minutes (any of
+  its own commands); after that it is `stale`. A session that ended without `katy:disconnect`
+  leaves its claim, so a stale claim still guards: staleness decides only how it is taken over. The pilot is never
+  locked out: their apps keep writing through their rpc, and a new session takes a stale claim with a plain
+  `katy:connect <session>` (`tookOver` names the old one), a live one only on the pilot's yes with `--take-over`.
+- The guard stands at katy's process boundary, the CLI and `katy:rpc`: code that imports katy's library is katy's own,
+  and is not checked. As before, it is no defence against a program run as the same OS account set on writing the log
+  itself; it stops accidents, not attacks.
+
+katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
+over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
+run the CLI need `KATY_TOKEN`.
 
 ## Katy's state across machines
 

@@ -463,7 +463,11 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
  * Makes katy's channel in a hero's local dir. `key`, an app's idempotency key for the one item this call writes: a
  * resend with the same key stores nothing and answers with the first item, `duplicate: true`.
  */
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown } = {}) {
+/**
+ * `gate`: run under the log's lock, before the work of each outermost locked call, so a check it makes (katy's write guard:
+ * lib/katy/guard.ts) holds for the write it guards; a claim change (connect, disconnect) takes the same lock.
+ */
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void> } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
@@ -504,7 +508,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 		}
 		try {
-			return await holding.run(new Set([...(held ?? []), lockPath]), work);
+			return await holding.run(new Set([...(held ?? []), lockPath]), async () => {
+				await options.gate?.();
+				return work();
+			});
 		} finally {
 			await rmdir(lockPath).catch(() => undefined);
 		}
@@ -583,9 +590,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return current;
 	}
 
+	/** Marks katy's session heard from now, under the log's lock like every claim change, so it never undoes a takeover. */
 	async function touch(session: string, listeningUntil?: number) {
-		const { listeningUntil: _was, ...current } = await holder(session);
-		await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) });
+		await locked(async () => {
+			const { listeningUntil: _was, ...current } = await holder(session);
+			await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) });
+		});
 	}
 
 	async function presence(): Promise<KatyPresence> {
@@ -651,8 +661,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	/** The app a hooked katy talked through stopped: back to chat mode, said in the session by the inbound this returns. */
 	async function appGone(session: string): Promise<KatyInbound> {
-		const { listeningUntil: _was, ...rest } = await holder(session);
-		await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
+		await locked(async () => {
+			const { listeningUntil: _was, ...rest } = await holder(session);
+			await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
+		});
 		const at = iso();
 		await append({ kind: "mode", at, session, mode: "chat", from: "hook", reason: "no-app" });
 		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
@@ -735,9 +747,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return found && found.state !== "deleted" ? thread : undefined;
 	}
 
+	/** Sets katy's current thread on the claim, under the log's lock like every claim change. */
 	async function setThread(session: string, thread: string | null) {
-		const { thread: _was, ...current } = await holder(session);
-		await saveClaim({ ...current, ...(thread ? { thread } : {}) });
+		await locked(async () => {
+			const { thread: _was, ...current } = await holder(session);
+			await saveClaim({ ...current, ...(thread ? { thread } : {}) });
+		});
 	}
 
 	const api = {
@@ -811,22 +826,26 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
 			const wanted = cleanMode(mode);
 			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
-			const current = await claim();
-			const live = await presence();
-			if (current && current.session !== session && live.state !== "stale" && !takeOver) {
-				throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
-			}
-			const up = wanted === "hook" ? needApp() : apps();
-			const host = options.host ?? "unknown";
-			const same = current?.session === session;
-			const was = current?.mode ?? "chat";
-			const link = mint();
-			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			// A reconnect of the same session (after a compaction) keeps the pilot's confirmed rules; any other session starts with none.
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}) });
-			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
-			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
-			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+			// Under the log's lock: a guarded write checks the claim under the same lock, so none lands across a takeover.
+			return locked(async () => {
+				const current = await claim();
+				const live = await presence();
+				if (current && current.session !== session && live.state !== "stale" && !takeOver) {
+					throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
+				}
+				const up = wanted === "hook" ? needApp() : apps();
+				const host = options.host ?? "unknown";
+				const same = current?.session === session;
+				const was = current?.mode ?? "chat";
+				const link = mint();
+				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
+				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
+				// sign-off; any other session starts with none.
+				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}) });
+				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
+				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
+				return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+			});
 		},
 
 		/**
@@ -835,17 +854,20 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 */
 		async mode(session: string, mode: unknown) {
 			const wanted = cleanMode(mode);
-			const current = await holder(session);
-			const up = wanted === "hook" ? needApp() : apps();
-			const from = current.mode ?? "chat";
-			if (from === wanted) return { mode: wanted, from, changed: false, apps: up };
-			const { listeningUntil: _was, ...rest } = current;
-			await saveClaim({ ...rest, seenAt: iso(), mode: wanted });
-			await append({ kind: "mode", at: iso(), session, mode: wanted, from });
-			if (wanted === "chat" && up.length > 0) {
-				await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
-			}
-			return { mode: wanted, from, changed: true, apps: up };
+			// Under the log's lock, like every claim change.
+			return locked(async () => {
+				const current = await holder(session);
+				const up = wanted === "hook" ? needApp() : apps();
+				const from = current.mode ?? "chat";
+				if (from === wanted) return { mode: wanted, from, changed: false, apps: up };
+				const { listeningUntil: _was, ...rest } = current;
+				await saveClaim({ ...rest, seenAt: iso(), mode: wanted });
+				await append({ kind: "mode", at: iso(), session, mode: wanted, from });
+				if (wanted === "chat" && up.length > 0) {
+					await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
+				}
+				return { mode: wanted, from, changed: true, apps: up };
+			});
 		},
 
 		/** The pilot rules the pilot confirmed in this katy session, if `session` holds katy; else none. */
@@ -894,10 +916,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return null;
 		},
 
+		/** Ends the claim, under the log's lock as connect takes it. */
 		async disconnect(session: string) {
-			await holder(session);
-			await unlink(claimPath).catch(() => undefined);
-			await append({ kind: "disconnect", at: iso(), session });
+			await locked(async () => {
+				await holder(session);
+				await unlink(claimPath).catch(() => undefined);
+				await append({ kind: "disconnect", at: iso(), session });
+			});
 		},
 
 		say,
