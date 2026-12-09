@@ -92,8 +92,35 @@ const GUARD_SOURCES = [
 	String.raw`\b(hid(e|es|ing|den)|privat\w*|confidential\w*|redact\w*|sensitive|personal|check(s|ed|ing)? with|alone|no [a-z]\w*)\b`,
 	String.raw`\b(azure|resource groups?|resources?|subscriptions?|billing|spend\w*|cost\w*)\b`,
 ];
-const GUARD = new RegExp(GUARD_SOURCES.join("|"), "i");
-const GUARDS = new RegExp(GUARD_SOURCES.join("|"), "gi");
+const GUARD = new RegExp(GUARD_SOURCES.join("|"), "iu");
+const GUARDS = new RegExp(GUARD_SOURCES.join("|"), "giu");
+
+/**
+ * Guard stems found inside any word, after the text is squashed to its letters (digits read as the letters they stand
+ * for): automerge, gitPush, auto_push, API_TOKEN, preapproved, p.u.s.h and pu5h all hold one.
+ */
+const GUARD_STEMS = ["merg", "push", "delet", "secret", "token", "credential", "password", "apikey", "approv", "publish", "permission", "privat", "confidential", "redact", "azure", "subscription", "resource", "billing", "signoff", "forcepush", "rmrf", "drop", "wipe", "destroy", "teardown", "purge"];
+const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s" };
+function stemsIn(text: string): string[] {
+	const squashed = text.toLowerCase().replace(/[013457@$]/g, (c) => LEET[c]!).replace(/[^\p{L}]+/gu, "");
+	return GUARD_STEMS.filter((stem) => squashed.includes(stem));
+}
+
+/** Scripts a letter in a word may come from; a word with letters from two of them (a homoglyph) is read as a guard. */
+const SCRIPTS = ["Latin", "Cyrillic", "Greek", "Armenian", "Lisu", "Cherokee", "Coptic", "Georgian", "Glagolitic", "Runic", "Ogham", "Vai", "Bamum", "Tifinagh"].map((name) => new RegExp(`\\p{Script=${name}}`, "u"));
+/** Letters that look like plain Latin ones: IPA, phonetic and Latin extension blocks, small capitals, dotless i and j, fullwidth forms. */
+const LOOKALIKE = /[\u0131\u0237\u0250-\u02AF\u1D00-\u1DBF\u2C60-\u2C7F\uA720-\uA7FF\uAB30-\uAB6F\uFF00-\uFFEF]/u;
+function suspicious(text: string): boolean {
+	if (LOOKALIKE.test(text)) return true;
+	return [...text.matchAll(/[\p{L}\p{M}]+/gu)].some((m) => [...m[0]].reduce((seen, ch) => {
+		const i = SCRIPTS.findIndex((re) => re.test(ch));
+		if (i >= 0) seen.add(i);
+		return seen;
+	}, new Set<number>()).size > 1);
+}
+
+/** Characters a file can hide text in: format and default-ignorable ones (zero-width, bidi marks, tag characters). */
+const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
 
 /** The text katy reads: NFKC-normalized, format characters (zero-width joiners, bidi marks, ...) removed. */
 export const clean = (text: string) => text.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "");
@@ -101,8 +128,7 @@ export const clean = (text: string) => text.normalize("NFKC").replace(/[\p{Cf}\p
 /** Text as guard words and topics are matched: clean, then decomposed with its combining marks dropped (pu͏sh, pùsh: push). */
 const plain = (text: string) => clean(text).normalize("NFKD").replace(/\p{M}/gu, "").normalize("NFKC");
 
-/** A word mixing Latin with Cyrillic, Greek or Armenian letters (a homoglyph, "Рushes"): read as a guard, so it's asked. */
-const MIXED = /(?:\p{Script=Latin}\S*[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}]|[\p{Script=Cyrillic}\p{Script=Greek}\p{Script=Armenian}]\S*\p{Script=Latin})/u;
+
 
 /** A topic's normal form: lowercase, letters and digits of any script, single spaces. */
 const normalTopic = (raw: string) => plain(raw).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -111,10 +137,12 @@ const normalTopic = (raw: string) => plain(raw).toLowerCase().replace(/[^\p{L}\p
 function stem(word: string): string {
 	if (word.length <= 2) return word;
 	if (word.length === 3) return /[^s]s$/.test(word) ? word.slice(0, 2) : word;
-	let w = word.replace(/ies$/, "y");
+	let w = word.replace(/ie[sd]$/, "y");
 	// The longest suffix that leaves three letters: deletions, deleting and delete meet, as do approvals and approving.
 	if (w === word) for (const suffix of ["ations", "ation", "ions", "ion", "ings", "ing", "als", "al", "ed", "es", "s"]) if (w.endsWith(suffix) && w.length - suffix.length >= 3) {
 		w = w.slice(0, -suffix.length);
+		// A doubled last consonant (committ, plann) is one.
+		if (/([b-df-hj-np-tv-z])\1$/.test(w) && !/(ll|ss|zz|ff)$/.test(w)) w = w.slice(0, -1);
 		break;
 	}
 	return w.length > 3 ? w.replace(/e$/, "") : w;
@@ -173,11 +201,12 @@ export function leadsIn(text: string): string[] {
 export function outsideCode(text: string): string {
 	const blank = (s: string) => s.replace(/[^\n]/g, " ");
 	const lines = text.split("\n");
+	const original = [...lines];
 	let fence: { ch: string; n: number } | null = null;
 	let indented = false;
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]!;
-		const prevBlank = i === 0 || !text.split("\n")[i - 1]!.trim();
+		const prevBlank = i === 0 || !original[i - 1]!.trim();
 		if (fence) {
 			const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
 			if (close && close[1]![0] === fence.ch && close[1]!.length >= fence.n) fence = null;
@@ -245,7 +274,8 @@ function fenceOpeners(lines: string[]): Set<number> {
 export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 	// The hero's frontmatter and comments are no rules. The pilot's are read as text, so nothing in their file hides from the fold.
 	const body = source === "hero" ? stripFrontmatter(clean(markdown)).replace(/<!--[\s\S]*?-->/g, "") : clean(markdown).replace(/<!--|-->/g, " ");
-	const lines = body.split(/\r?\n/);
+	// Lone CRs are line ends too (CommonMark), so nothing hides on a line the fold reads as one.
+	const lines = body.split(/\r\n|\r|\n/);
 	const openers = fenceOpeners(lines);
 	const rules: KatyRule[] = [];
 	let section: string | null = null;
@@ -278,7 +308,8 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		// Guard words anywhere: the rule's text with its markers' labels, and its heading; a homoglyph word reads as one.
 		const scanned = plain(`${section ?? ""}\n${lead}`);
 		const guards = [...new Set([...scanned.matchAll(GUARDS)].map((m) => normalTopic(m[0])))].filter(Boolean);
-		if (MIXED.test(clean(`${section ?? ""}\n${lead}`))) guards.push("mixed script");
+		for (const stem of stemsIn(scanned)) if (!guards.some((g) => g.replace(/\s/g, "").includes(stem) || stem.includes(g.replace(/\s/g, "")))) guards.push(`${stem}*`);
+		if (suspicious(clean(`${section ?? ""}\n${lead}`))) guards.push("lookalike letters");
 		rules.push({ source, section, topic, topics, text: lead, guard: guards.length > 0, guards, ...(wasSplit ? { split: true } : {}) });
 	};
 	for (let i = 0; i < lines.length; i++) {
@@ -351,17 +382,30 @@ const SETTLE_MARKER = /\s*\(settles hero: [^@()\n]*@[0-9a-f]{8}\)/g;
 
 /** A pilot rule's text without its settle markers: what a marker pins of it. */
 export function pilotCore(text: string): string {
-	return text.replace(SETTLE_MARKER, "");
+	// Only markers outside code come off: one written inside code is the rule's text, and so pinned.
+	const outside = outsideCode(text);
+	let out = "";
+	let at = 0;
+	for (const m of outside.matchAll(SETTLE_MARKER)) {
+		out += text.slice(at, m.index);
+		at = m.index! + m[0].length;
+	}
+	return out + text.slice(at);
 }
 
-/** What a conflict's marker pins on the hero side: the hero rule's text, else the conflict's kind and topic. */
-function heroSide(kind: ConflictKind, topic: string, hero: KatyRule | null): string {
-	return kind === "shared" ? `hero:${collapse(hero!.text)}` : `${kind}:${topic}`;
+/**
+ * What a conflict's marker pins on the hero side: the hero rule's text (and heading) for a shared topic; else the kind,
+ * the topic and every hero rule, so a rule added to the hero since asks again.
+ */
+function heroSide(kind: ConflictKind, topic: string, hero: KatyRule | null, heroRules: KatyRule[]): string {
+	const one = (rule: KatyRule) => `${collapse(rule.section ?? "")}\n${collapse(rule.text)}`;
+	return kind === "shared" ? `hero:${one(hero!)}` : `${kind}:${topic}\n${heroRules.map(one).join("\n")}`;
 }
 
-/** The marker that settles a conflict: its topic, and a hash pinning both sides (`hero`'s text or the kind, and the pilot rule's text). */
-export function settleMarker(kind: ConflictKind, topic: string, hero: KatyRule | null, pilot: KatyRule): string {
-	const hash = createHash("sha256").update(`${heroSide(kind, topic, hero)}\n${collapse(pilotCore(pilot.text))}`).digest("hex").slice(0, 8);
+/** The marker that settles a conflict: its topic, and a hash pinning both sides (the hero's, and the pilot rule's heading and text without its markers). */
+export function settleMarker(kind: ConflictKind, topic: string, hero: KatyRule | null, pilot: KatyRule, heroRules: KatyRule[] = hero ? [hero] : []): string {
+	const mine = `${collapse(pilot.section ?? "")}\n${collapse(pilotCore(pilot.text))}`;
+	const hash = createHash("sha256").update(`${heroSide(kind, topic, hero, heroRules)}\n${mine}`).digest("hex").slice(0, 8);
 	return `(settles hero: ${topic}@${hash})`;
 }
 
@@ -393,29 +437,40 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const pilotRules = pilot ? parseRules(pilot, "pilot") : [];
 	const conflicts: RuleConflict[] = [];
 	if (!heroRules.length) return { files, rules: [...heroRules, ...pilotRules], conflicts };
+	// Text the pilot's file hides (tag characters, zero-width or bidi marks) is read by no fold but shown raw: nothing of
+	// theirs is in force until it's gone. No marker settles this.
+	if (pilot && HIDDEN.test(pilot.normalize("NFKC"))) {
+		for (const mine of pilotRules) mine.overriddenBy = "hero";
+		conflicts.push({ kind: "unreadable", topic: "hidden characters", hero: null, pilot, wins: "hero", unresolved: true, settle: "", why: "the pilot's KATY.md holds invisible characters (format, zero-width, bidi or tag characters), which can hide text: none of their rules is in force until they remove them; no marker settles this" });
+		return { files, rules: [...heroRules, ...pilotRules], conflicts };
+	}
 	for (const mine of pilotRules) {
 		const asks: { kind: ConflictKind; topic: string; hero: KatyRule | null }[] = [];
 		const paired = new Set<KatyRule>();
 		const sharedTopics: string[] = [];
-		for (const topic of mine.topics) {
-			const theirs = pairsWith(heroRules, topic).filter((rule) => !paired.has(rule));
-			for (const rule of theirs) {
-				paired.add(rule);
-				asks.push({ kind: "shared", topic, hero: rule });
-			}
-			if (pairsWith(heroRules, topic).length) sharedTopics.push(topic);
-		}
+		const pair = (topic: string, rule: KatyRule) => {
+			if (paired.has(rule)) return;
+			paired.add(rule);
+			asks.push({ kind: "shared", topic, hero: rule });
+			if (!sharedTopics.includes(topic)) sharedTopics.push(topic);
+		};
+		for (const topic of mine.topics) for (const rule of pairsWith(heroRules, topic)) pair(topic, rule);
+		// A hero topic named anywhere in the pilot rule or its heading, not only in a lead, pairs too.
+		const mineWords = words(normalTopic(`${mine.section ?? ""} ${pilotCore(mine.text)}`));
+		for (const rule of heroRules) for (const t of rule.topics) if ([...words(t)].some((w) => mineWords.has(w))) pair(t, rule);
 		if (!mine.topic) asks.push({ kind: "unreadable", topic: "unreadable", hero: null });
 		// A rule split off the one before it may only make sense with it ("the trunk too"): asked whatever its topic.
 		if (mine.split && mine.topic && !asks.length) asks.push({ kind: "rider", topic: mine.topic, hero: null });
 		const unpairedTopics = mine.topics.filter((t) => !sharedTopics.includes(t));
 		// A rule naming one topic of its own, which no hero rule shares, is the pilot's alone; any other topic beside one is a rider.
 		if (mine.topics.length > 1 || asks.length) for (const t of unpairedTopics) asks.push({ kind: "rider", topic: t, hero: null });
-		const uncovered = mine.guards.filter((g) => !sharedTopics.some((t) => topicsMatch(t, g)));
+		// A guard word is covered only by a shared hero rule that is itself a guard holding it; else it is asked on its own.
+		const heroGuards = [...paired].filter((rule) => rule.guard).flatMap((rule) => rule.guards);
+		const uncovered = mine.guards.filter((g) => !heroGuards.some((h) => topicsMatch(h.replace(/\*$/, ""), g.replace(/\*$/, ""))));
 		if (uncovered.length) asks.push({ kind: "guard", topic: "guard", hero: null });
 		if (!asks.length) continue;
 		const carried = new Set(markersIn(mine.text));
-		const marked = asks.map((a) => ({ ...a, settle: settleMarker(a.kind, a.topic, a.hero, mine) }));
+		const marked = asks.map((a) => ({ ...a, settle: settleMarker(a.kind, a.topic, a.hero, mine, heroRules) }));
 		// Settled only by exactly the markers this fold issues: a missing one, or any other (a forged label carrying text), isn't.
 		const issued = new Set(marked.map((a) => a.settle));
 		const settled = marked.every((a) => carried.has(a.settle)) && [...carried].every((m) => issued.has(m));
