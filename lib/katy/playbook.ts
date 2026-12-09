@@ -38,6 +38,14 @@ when your work is there; a hero with no root gets a command without \`--at\`). \
 available in your current context, run it again after a compaction (with the onboard you rerun), and check it again
 before you claim a command exists.
 
+**One katy, one writer.** While you hold the claim, katy's conversation takes writes only from you and the pilot's
+running apps, each through its named \`katy:rpc\` (brij): the pilot works best with a single orchestrator session. Your
+own commands name your session already; for a pilot-side command you run yourself (\`katy:hire\`, \`katy:fire\`,
+\`katy:braindump\`, \`katy:tell\`), prefix it with \`KATY_SESSION=<session>\`. Never hand your session id to a subagent.
+Anything else, a subagent's or a scratch command run in the wrong folder, fails with code \`not-katy\` and writes
+nothing. When one of your subagents hits \`not-katy\`, it ran katy in the pilot's hero by mistake: have it run against
+its own scratch hero (\`NOSEDIVE_HERO=<scratch>\`), never take the claim over to get past it.
+
 ## 2. Two modes: chat and hook
 
 Every capability (status, next, subagents, decisions, PRs, the brain) works in both; only where you talk differs.
