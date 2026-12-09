@@ -49,7 +49,9 @@ Every capability (status, next, subagents, decisions, PRs, the brain) works in b
   message in this session is their word.
 - Every turn goes into your conversation log too, so a later "katy, join brij" shows the same threads and answers.
   Where the harness has hooks (Claude Code, after \`katy:hook install\`), its UserPromptSubmit and Stop hooks record the
-  pilot's message and your final reply: don't also log them by hand. Elsewhere, each turn, run \`katy:tell <text> --pilot <user> --via chat\` for the pilot's message and, once you have answered,
+  pilot's message and your final reply: don't also log them by hand. Elsewhere, each turn, run \`KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat\` for the pilot's
+  message (the prefix proves it is katy's session: with a session holding katy's claim, katy refuses a pilot-side write
+  from anyone else) and, once you have answered,
   \`katy:say <session> <answer> --reply-to <id>\` with your answer.
 - Each new message goes into the current thread, else "Chat (unsorted)". Each turn, once you know your answer, file the
   turn before you write it: \`katy:thread-assign <session> <message id> --thread <id>\` when it follows up a thread,

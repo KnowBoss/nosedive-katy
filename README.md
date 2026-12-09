@@ -338,7 +338,7 @@ shows the same threads and answers, and they save to the state ref like any othe
 - A new message goes into the claim's current thread, else "Chat (unsorted)". Each turn, katy files it before its final
   answer with `katy:thread-assign` (`--thread <id>`, or `--new --title <title> --feat <feat>`: the thread takes the feat's
   effort, else the current one). The filed thread becomes the current one, and a switch to hook mode keeps it.
-- Other harnesses: the playbook has katy log each turn itself, `katy:tell <text> --pilot <user> --via chat` and
+- Other harnesses: the playbook has katy log each turn itself, `KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat` and
   `katy:say <session> <answer> --reply-to <id>`.
 
 ## Where katy keeps things

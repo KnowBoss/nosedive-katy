@@ -211,7 +211,7 @@ test("the playbook tells chat-mode katy to file each turn before its answer, and
 	for (const text of [PLAYBOOK, String((await runCommand("onboard", { session: "s1", harness: "codex" }, { cwd: makeHero() })).playbook)]) {
 		assert.match(text, /file the\s+turn before you write it: `katy:thread-assign <session> <message id> --thread <id>`/);
 		assert.match(text, /end the turn with your answer: the Stop hook\s+logs your last text as the reply/);
-		assert.match(text, /`katy:tell <text> --pilot <user> --via chat`/);
+		assert.match(text, /`KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat`/);
 		assert.match(text, /`katy:say <session> <answer> --reply-to <id>`/);
 		assert.match(text, /Chat \(unsorted\)/);
 	}
