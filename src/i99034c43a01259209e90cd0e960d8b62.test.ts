@@ -76,3 +76,30 @@ test("hook session-start reports a pre-compact save that failed", async () => {
 		delete process.env.KATY_STATE_PILOT;
 	}
 });
+
+test("hook session-start never repeats an old pre-compact failure", async () => {
+	const hero = makeHero();
+	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
+	writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain\n");
+	const start = async () => (await runHook(sessionStart, hero, JSON.stringify({ session_id: "s1", source: "compact" }))).join("\n");
+	process.env.KATY_STATE_PILOT = "dan";
+	try {
+		await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+		const log = join(hero, ".nosedive", "local", "katy", "log.jsonl");
+		const good = readFileSync(log, "utf8");
+		writeFileSync(log, `${good}not json\n`);
+		await runHook(preCompact, hero, input("s1"));
+		writeFileSync(log, good);
+		assert.match(await start(), /pre-compact save failed/i);
+		// Reported once: the same session starting again isn't told again.
+		assert.doesNotMatch(await start(), /failed/i);
+		// A failure, then a pre-compact that stops early (no pilot known now): the old failure isn't reported for it.
+		writeFileSync(log, `${good}not json\n`);
+		await runHook(preCompact, hero, input("s1"));
+		writeFileSync(log, good);
+	} finally {
+		delete process.env.KATY_STATE_PILOT;
+	}
+	await runHook(preCompact, hero, input("s1"));
+	assert.doesNotMatch(await start(), /failed/i);
+});

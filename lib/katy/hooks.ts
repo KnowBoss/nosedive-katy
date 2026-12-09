@@ -24,7 +24,7 @@ export function hookInput(text: string): { session: string | null; source: strin
 }
 
 /** How the last pre-compact save went, kept in katy's folder so the session-start after the compaction can say so. */
-export type PreCompactRecord = { at: string; session: string; ok: boolean; offline?: boolean; why?: string };
+export type PreCompactRecord = { at: string; session: string; ok: boolean; offline?: boolean; why?: string; skipped?: string; reported?: string };
 const recordFile = (channel: KatyChannel) => join(channel.dir, "pre-compact.json");
 
 function writeRecord(channel: KatyChannel, record: PreCompactRecord) {
@@ -53,13 +53,15 @@ export async function preCompact(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	if (!input.session) return { event: "pre-compact", saved: false, printed: null, why: "no-session" };
 	if ((await claimedSession(hero, channel, env)) !== input.session) return { event: "pre-compact", saved: false, printed: null, why: "not-katy" };
 	let config;
+	const at = new Date().toISOString();
+	const session = input.session;
 	try {
 		config = await stateConfig(hero, env);
 	} catch {
+		// Nothing to save to; recorded all the same, so session-start never reports an older failure for this compaction.
+		writeRecord(channel, { at, session, ok: true, skipped: "no-pilot" });
 		return { event: "pre-compact", saved: false, printed: null, why: "no-pilot" };
 	}
-	const at = new Date().toISOString();
-	const session = input.session;
 	try {
 		const result = await saveState(hero, channel, config, "pre-compact", { env });
 		if (result.error && !result.commit) {
@@ -113,7 +115,10 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const brain = existsSync(path) ? readFileSync(path, "utf8") : null;
 	// The last pre-compact save's record, when it was this session's and failed or stayed local.
 	const last = lastPreCompact(channel);
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, last?.session === input.session ? last : null) };
+	const report = last && last.session === input.session && !last.reported ? last : null;
+	// Reported once: a later start of this session, with no pre-compact run since, isn't told again.
+	if (report && (!report.ok || report.offline)) writeRecord(channel, { ...report, reported: new Date().toISOString() });
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report) };
 }
 
 // ---- installing them

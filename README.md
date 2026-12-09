@@ -285,7 +285,8 @@ A harness that compacts a long conversation would leave katy without its context
   How the save went is kept in `.nosedive/local/katy/pre-compact.json`.
 - `katy:hook session-start`: after a compaction, reads the hook's JSON on stdin (`session_id`, `source`) and, only for
   the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md, saying so
-  when that session's pre-compact save failed (or stayed on this machine) and to run `katy:state save`. Any other
+  when that session's last pre-compact save failed (or stayed on this machine) and to run `katy:state save`, once: a
+  later start isn't told again, and a pre-compact that had nothing to save (no pilot) replaces an older failure. Any other
   session gets nothing. Katy's claim must name the harness's own session id for this to match: in Claude Code, connect
   with `$CLAUDE_CODE_SESSION_ID` (onboard's `harness.session` says so).
 
