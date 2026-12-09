@@ -19,13 +19,18 @@ const sh = (dir: string, ...args: string[]) => {
 /** Two clones of one hero (two machines) sharing a bare remote, the pilot named by env. */
 function machines() {
 	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
-	sh(remote, "init", "-q", "--bare");
+	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
 	const b = mkdtempSync(join(tmpdir(), "katy-hero-b-"));
 	const cloned = spawnSync("git", ["clone", "-q", remote, b], { encoding: "utf8" });
 	assert.equal(cloned.status, 0, cloned.stderr);
+	// Each machine has a git identity (a CI runner has none) for the commits these tests make themselves.
+	for (const dir of [a, b]) {
+		sh(dir, "config", "user.email", "pilot@example.com");
+		sh(dir, "config", "user.name", "Pilot");
+	}
 	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
 	const run = (dir: string) => (name: string, params: Record<string, unknown> = {}) => runCommand(name, params, { cwd: dir, env });
 	return { remote, a, b, on: { a: run(a), b: run(b) }, env };
@@ -325,4 +330,26 @@ test("a push the remote refuses for good is reported as refused, not offline, an
 	assert.equal(pushFailure("remote: error: GH006: Protected branch update failed"), "refused");
 	assert.equal(pushFailure("fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com"), "offline");
 	assert.equal(pushFailure("ssh: connect to host github.com port 22: Network is unreachable\nfatal: Could not read from remote repository."), "offline");
+});
+
+test("a machine with no git identity still saves: the state commit is made as the pilot", async () => {
+	const { remote, a, on } = machines();
+	const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+	process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+	process.env.GIT_CONFIG_NOSYSTEM = "1";
+	try {
+		sh(a, "config", "user.useConfigOnly", "true");
+		sh(a, "config", "--unset", "user.email");
+		sh(a, "config", "--unset", "user.name");
+		assert.notEqual(spawnSync("git", ["-C", a, "var", "GIT_COMMITTER_IDENT"]).status, 0, "no identity here");
+		await on.a("tell", { text: "from a bare machine", pilot: "dan" });
+		const result = await on.a("save-state", { reason: "test" });
+		assert.deepEqual([result.changed, result.pushed], [true, true]);
+		assert.equal(sh(remote, "log", "-1", "--format=%an <%ae>", "refs/nosedive/pilot/dan/state"), "dan <dan@katy.invalid>");
+	} finally {
+		for (const [key, value] of [["GIT_CONFIG_GLOBAL", saved.global], ["GIT_CONFIG_NOSYSTEM", saved.nosystem]] as const) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	}
 });

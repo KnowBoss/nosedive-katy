@@ -80,6 +80,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:agents` | both | The roster: each name idle or busy in a worktree, with its feat, dive and last activity |
 | `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>]` / `katy:agent <name> --done` | agent | Gives a name a worktree before katy starts that subagent; releases it on its final report |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
+| `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
+| `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
 | `katy:save-state [--reason <reason>]` | both | Saves the conversation to the pilot's state ref, merged, never forced |
 | `katy:restore-state` | both | Merges the state ref's conversation into this machine's |
@@ -106,7 +108,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.1.0)
+## Apps: katy over JSON (katy-rpc 1.2.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -191,6 +193,12 @@ katy:
 ```
 
 Code can plug in its own `PilotResolver` (`lib/katy/state.ts`).
+
+An app moving its own old conversation into katy's does it once with `katy:import` (rpc `import`, katy-rpc 1.1.0):
+its events, by id (deterministic ids, so two machines importing the same old store add each event once), placed by time,
+the ones its old store had heard marked heard; and with `drop`, its old store's paths on the state ref, which the next
+`katy:save-state` drops (`dropped` in its answer). `katy:state-file <path>` reads one such file at the ref's tip. brij
+migrates team-nosedive's bridge chat (`bridge-chat.json`, and the older `chat/messages.json`) this way.
 
 ## Where katy keeps things
 

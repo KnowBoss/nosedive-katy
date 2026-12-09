@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { KatyError, type KatyChannel } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { restoreState, saveState, stateConfig } from "./state.ts";
+import { importEvents, readStateFile, restoreState, saveState, stateConfig } from "./state.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { queue, status } from "./status.ts";
@@ -387,6 +387,40 @@ export const COMMANDS: Command[] = [
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			return restoreState(hero, channel, await stateConfig(hero, env.env ?? process.env));
+		},
+	},
+	{
+		name: "import", side: "app", usage: "import <source> --events <file> [--heard <ids>] [--drop <paths>]",
+		gist: "An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths",
+		async run(params, env) {
+			// rpc sends the events, heard ids and paths as lists; the CLI reads the events from a file (a JSON list, or JSON
+			// lines) and takes comma-separated ids and paths.
+			let events = param(params, "events");
+			if (typeof events === "string") {
+				const file = isAbsolute(events) ? events : resolve(env.cwd, events);
+				let text: string;
+				try {
+					text = readFileSync(file, "utf8");
+				} catch {
+					throw new KatyError(`There is no events file ${file}.`, 404, "missing");
+				}
+				try {
+					events = text.trim().startsWith("[") ? JSON.parse(text) : text.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+				} catch {
+					throw new KatyError(`${file} is neither a JSON list of events nor JSON lines.`, 400, "invalid");
+				}
+			}
+			const csv = (name: string) => list(params, name).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+			const { channel } = open(env);
+			return importEvents(channel, str(params, "source"), events, { heard: csv("heard"), drop: csv("drop"), ...(env.now ? { now: env.now } : {}) });
+		},
+	},
+	{
+		name: "state-file", side: "app", usage: "state-file <path>",
+		gist: "Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads",
+		async run(params, env) {
+			const { hero } = open(env);
+			return readStateFile(hero, await stateConfig(hero, env.env ?? process.env), str(params, "path"));
 		},
 	},
 ];
