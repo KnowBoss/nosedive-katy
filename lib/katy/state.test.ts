@@ -46,7 +46,7 @@ test("save-state then restore-state on another machine carries the conversation;
 	assert.match(stateLog(remote), /from machine a/);
 	await on.b("tell", { text: "from machine b", pilot: "dan" });
 	const restored = await on.b("restore-state");
-	assert.deepEqual([restored.written, restored.added], [true, 1]);
+	assert.deepEqual([restored.written, restored.added], [true, 2], "a's message and its thread's tag");
 	assert.match(log(b), /from machine a[^]*from machine b|from machine b[^]*from machine a/);
 	await on.b("save-state");
 	await on.a("restore-state");
@@ -293,7 +293,7 @@ test("a conversation past 64 KB full of multi-byte characters saves and restores
 	const textsOf = (text: string) => parseLog(text).events.flatMap((event) => event.kind === "message" ? [event.text] : []);
 	assert.deepEqual(textsOf(saved), texts);
 	const restored = await on.b("restore-state");
-	assert.equal(restored.added, texts.length);
+	assert.equal(restored.added, texts.length * 2, "each message and its thread's tag");
 	assert.deepEqual(textsOf(log(b)), texts);
 	assert.ok(!log(b).includes("�"));
 	// A save over it, with nothing new, finds the two the same: no commit.

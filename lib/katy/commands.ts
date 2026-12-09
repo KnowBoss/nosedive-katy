@@ -76,10 +76,8 @@ async function tagThread(env: Env, params: Params, result: Record<string, unknow
 	if (!thread || result.duplicate) return result;
 	const { hero, channel } = open(env);
 	const given = effortParam(params);
-	const current = given === undefined || given === null ? await currentEffortName(hero.dir) : undefined;
-	const effort = given !== undefined ? given : current!;
-	// A main the call named while the checkout is in an effort is recorded, so katy's own first reply keeps it in main.
-	const tag = await channel.tag(thread, effort, { by, ifUntagged: true, explicit: given === null && current !== null }).catch(() => null);
+	const effort = given !== undefined ? given : await currentEffortName(hero.dir);
+	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
 	return { ...result, ...(tag ? { effort: tag.effort } : {}) };
 }
 
@@ -267,14 +265,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
 			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
@@ -311,7 +309,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]",
 		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.

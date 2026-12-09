@@ -682,10 +682,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		/**
 		 * Tags a thread with its effort (null: main): idempotent, a `tag` event only when it changes. `ifUntagged` tags a
-		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one); `explicit`
-		 * records a main the caller named, which an untagged thread otherwise leaves unwritten.
+		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one). Its first
+		 * tag is always written, main included, so a later effort switch can't move an untagged thread out of main.
 		 */
-		async tag(thread: unknown, effort: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean; explicit?: boolean }) {
+		async tag(thread: unknown, effort: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean }) {
 			const name = cleanId(thread, "A thread");
 			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or main).`, 400, "invalid");
 			if (o.session) await holder(o.session);
@@ -695,10 +695,6 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				const tagged = folded.tagged.has(name);
 				if ((tagged && o.ifUntagged) || (tagged && found.effort === effort)) return { thread: name, effort: found.effort, changed: false };
-				// Untagged is main already: a thread starting in main mode writes nothing. An explicit main (the caller named it, as
-				// brij's picker on main does, while the checkout is in an effort) is written, so a later ifUntagged tag (katy's
-				// first say or ask there, with the current effort) doesn't move the thread out of main.
-				if (!tagged && effort === null && o.ifUntagged && !o.explicit) return { thread: name, effort: null, changed: false };
 				const event: KatyEvent = { kind: "tag", id: mint(), at: iso(), thread: name, effort, by: o.by, ...(o.session ? { session: o.session } : {}), ...(o.feat ? { feat: o.feat } : {}) };
 				await appendNow(event);
 				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };

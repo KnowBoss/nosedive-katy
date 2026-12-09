@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ia904664b20c65f73bebe51bc42a7a6b8 as connect } from "./ia904664b20c65f73bebe51bc42a7a6b8.ts";
-import { i4a08032b8a795109b83814b52479833b as ask } from "./i4a08032b8a795109b83814b52479833b.ts";
+import { i10834816ac9250ea9cd5d2418e57c0d8 as ask } from "./i10834816ac9250ea9cd5d2418e57c0d8.ts";
 
-test("ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]", async () => {
+test("ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]", async () => {
 	const hero = makeHero();
 	await runImpl(connect, hero, { session: "s1" });
 	const asked = await runImpl(ask, hero, { session: "s1", question: "Merge PR 12?", options: ["Merge", "Hold"] });
