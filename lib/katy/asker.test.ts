@@ -70,3 +70,11 @@ test("asker: an unknown one: a subagent where no roster name works, another sess
 	await runCommand("disconnect", { session: "5c1f0a2b-katy" }, { cwd: hero });
 	assert.deepEqual([(await ask(hero, { cwd: hero, session: "5c1f0a2b-katy" })).kind, (await ask(hero, { cwd: hero, session: "5c1f0a2b-katy" })).katy], ["session", null], "no katy connected: just a session");
 });
+
+test("a session's short id is the hex after a harness prefix, else its first 8 characters", async () => {
+	const { shortSession } = await import("./asker.ts");
+	assert.equal(shortSession("claude-code-5c1f0a2b"), "5c1f0a2b");
+	assert.equal(shortSession("codex-9e2d4410"), "9e2d4410");
+	assert.equal(shortSession("5c1f0a2b-1111-4222-8333-444455556666"), "5c1f0a2b");
+	assert.equal(shortSession("5c1f0a2b-katy"), "5c1f0a2b");
+});

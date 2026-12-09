@@ -59,6 +59,12 @@ export function heroWorktreeOf(hero: Pick<Hero, "dir">, dir: string): string | n
 	return null;
 }
 
+/**
+ * A session's short id for a card: the hex after a harness prefix (`claude-code-5c1f0a2b`, as the skill makes them),
+ * else its first 8 characters (a uuid's first group).
+ */
+export const shortSession = (session: string) => /^[a-z][a-z-]*-([0-9a-f]{8,})$/.exec(session)?.[1]?.slice(0, 8) ?? session.slice(0, 8);
+
 /** A kb doc by id: its name and path, from the first checkout that has it. */
 export function docRef(id: string, checkouts: (string | null)[]): DocRef & { feat: string | null } {
 	for (const dir of checkouts) {
@@ -98,9 +104,9 @@ export function asker(hero: Hero, presence: KatyPresence, input: { cwd: string; 
 	const session = input.session?.trim() || "";
 	const agentId = input.agentId?.trim() || "";
 	const ofKaty = Boolean(katy && session && session === katy.session);
-	const katyLong = katy ? `KATY (${katy.harness} session ${katy.session.slice(0, 8)})` : "KATY";
-	const owner = ofKaty ? "KATY" : session ? `session ${session.slice(0, 8)}` : "KATY";
-	const ownerLong = ofKaty ? katyLong : session ? `session ${session.slice(0, 8)}` : katyLong;
+	const katyLong = katy ? `KATY (${katy.harness} session ${shortSession(katy.session)})` : "KATY";
+	const owner = ofKaty ? "KATY" : session ? `session ${shortSession(session)}` : "KATY";
+	const ownerLong = ofKaty ? katyLong : session ? `session ${shortSession(session)}` : katyLong;
 	const what = agentId ? `a ${input.agentType?.trim() || "general-purpose"} subagent (${agentId.slice(0, 8)}) of ${ownerLong}` : session ? ownerLong : `a subagent of ${ownerLong}`;
 	let name: string;
 	let long: string;
