@@ -197,7 +197,15 @@ const ROWS: Row[] = [
 			assert.equal((items as Record<string, any>[]).find((item) => item.id === said.id)!.replyTo, request!.id);
 			assert.equal((threads as Record<string, any>[]).find((one) => one.id === told.thread)!.checking, false);
 			assert.deepEqual(await wait(), []);
-			assert.equal((await call("say", { session: "s1", text: "?", "reply-to": "01a25c1f-0000-7000-8000-000000000000" })).code, "missing");
+			const gone = await call("say", { session: "s1", text: "?", "reply-to": "01a25c1f-0000-7000-8000-000000000000" });
+			assert.equal(gone.code, "missing");
+			assert.match(gone.error ?? "", /--thread <thread id> alone/, "the refusal says how to retry");
+			// A reply to the request in one thread, sent with --thread naming another: refused, nothing written.
+			const before = (await ok("thread")).items.length;
+			const mixed = await call("say", { session: "s1", text: "on it", "reply-to": request!.id, thread: told.thread });
+			assert.equal(mixed.code, "thread-mismatch");
+			assert.equal((await ok("thread")).items.length, before);
+			assert.equal((await ok("say", { session: "s1", text: "on it, still", "reply-to": request!.id, thread: asked.thread })).thread, asked.thread, "the same thread is fine");
 		},
 	},
 	{

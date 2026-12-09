@@ -34,6 +34,7 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
+`thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
 `read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 

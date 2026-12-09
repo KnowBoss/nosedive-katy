@@ -654,8 +654,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (given(opts.replyTo)) {
 				replyTo = cleanId(opts.replyTo, "The message or request katy replies to");
 				const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || isRequest(item)));
-				if (!asked || !("id" in asked)) throw new KatyError("There is no such message or request of the pilot's.", 404, "missing");
-				thread ??= ("thread" in asked && asked.thread) || asked.id;
+				if (!asked || !("id" in asked)) throw new KatyError(`There is no such message or request of the pilot's as ${replyTo}: to answer in its thread anyway, run katy:say again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
+				const its = ("thread" in asked && asked.thread) || asked.id;
+				// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
+				if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
+				thread = its;
 			}
 			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the thread it answers (--thread <id>).", 400, "invalid");
