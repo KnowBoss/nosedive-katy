@@ -39,6 +39,12 @@ nothing to the pilot but what the harness forces (a permission prompt).
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message.
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
+- \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
+  you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
+  close the thread with \`katy:close\` if it is done, else say why not in it; \`find-work\`: reply with \`katy:propose\` in
+  its thread and start nothing before \`find-work-approve\`; \`push\`), \`roster\`, \`effort\` and \`approval\` (follow up
+  a deny). Ack each item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a
+  message as it answers it), or a reconnect hands it over again, \`redelivered\`.
 
 **Switching**: "katy, join brij" is \`katy:mode <session> hook\`; "katy, leave brij" is \`katy:mode <session> chat\`, which
 says so in the app. Hook mode with no app running fails with code \`no-app\`: tell the pilot how to start brij (the

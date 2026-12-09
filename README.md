@@ -34,7 +34,7 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
-`read`, `no-word`, `no-hero`, `no-app`, `unknown-command`.
+`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `unknown-command`.
 
 ## Modes
 
@@ -53,19 +53,44 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
-| `katy:say <session> <text> [--thread <id>]` | agent | Katy tells the pilot something |
-| `katy:ask <session> <question> <options>... [--thread <id>]` | agent | A question with buttons, each option a minted id |
+| `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` | agent | Katy tells the pilot something: in a thread, as a reply (acking it), or as a new titled thread |
+| `katy:ask <session> <question> <options>... [--thread <id>] [--hint <label>=<hint>]... [--recommended <label>]` | agent | A question with buttons, each option a minted id; marks the thread New |
+| `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
+| `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
+| `katy:close <session> <thread>` | agent | Katy closes a thread it is done with |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
-| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>]` | app | The pilot tells katy something; it waits even while katy is disconnected |
+| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--image <name>]... [--command <name>] [--instruction <text>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
 | `katy:answer <question> <option> --pilot <user> [--device <id>] [--via <app>]` | app | The pilot's word on a question |
-| `katy:withdraw <id>` | app | Takes back an unread message |
+| `katy:withdraw <id>` | app | Takes back a message katy has not heard; once delivered, katy gets a `retract` |
+| `katy:close <thread> --pilot <user>` | app | The pilot's Close anyway; katy hears it |
+| `katy:reopen <thread> --pilot <user>` | app | Reopens a closed thread; katy hears it |
+| `katy:delete <thread> --pilot <user>` | app | Deletes a closed thread: a tombstone, none of its text or images |
+| `katy:seen <thread> --pilot <user>` | app | Clears a thread's New mark |
+| `katy:close-request <thread> --pilot <user>` | app | Asks katy to close a thread if it is done (checking until katy answers) |
+| `katy:find-work <agent> <category> --pilot <user> [--hint] [--effort] [--hero-pr]` | app | Asks katy to find work for an idle agent, in a thread of its own |
+| `katy:proposal-approve <thread> --pilot <user>` / `proposal-decline` | app | The pilot's word on katy's proposal in a find-work thread |
+| `katy:push-request --pilot <user> [--effort] [--branch]` | app | Asks katy to push the effort's branch |
+| `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main) |
+| `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | app | Roster changes for katy |
+| `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:rpc` | app | All of the above as JSON lines over stdio, with change events |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
 for 30 minutes).
+
+## Hook mode: what an app sends and katy hears
+
+Each app-side command above queues an item for katy's next hook-mode `wait`, even while no katy is connected, and
+`wait` hands them over in order: `message` (with `thread`, `images` as absolute paths, `command`), `answer`, `retract`,
+`thread` (closed, reopened, deleted by the pilot), `request` (close, find-work, find-work-approve, find-work-decline,
+push), `roster` (hired, fired), `effort` and `approval`. An item is `queued`, then `delivered` (a wait handed it over),
+then `heard` once katy acks it (`katy:ack`, or `say --reply-to` for a message, which also marks it `answered`). One
+delivered and never acked is handed over again, `redelivered: true`, after katy reconnects. `withdraw` works until a
+message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
+Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
 
 ## Apps: katy over JSON
 

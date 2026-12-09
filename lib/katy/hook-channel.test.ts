@@ -1,0 +1,424 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { serveRpc } from "./rpc.ts";
+import { makeHero, startApp } from "./test-hero.ts";
+
+/**
+ * brij's "Hook mode" table, row by row: the app side drives katy's channel and the agent side reads it (and back), once
+ * through `katy:rpc` and once through the CLI (`lib/katy/cli-main.ts`, what `nosedive katy:<command>` runs).
+ */
+type Reply = { ok: boolean; result: Record<string, any>; code?: string; error?: string };
+type Call = (method: string, params?: Record<string, unknown>) => Promise<Reply>;
+type Transport = { name: string; open(hero: string): Promise<{ call: Call; close(): Promise<void> }> };
+
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+const cli: Transport = {
+	name: "cli",
+	async open(hero) {
+		const call: Call = async (method, params = {}) => {
+			const res = spawnSync(process.execPath, [join(repo, "lib", "katy", "cli-main.ts"), method, JSON.stringify(params)], { cwd: hero, encoding: "utf8", env: { ...process.env, NOSEDIVE_HERO: "" } });
+			const { ok, code, error, status: _status, ...result } = JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "{}");
+			assert.equal(res.status, ok ? 0 : 1, "a failure exits 1");
+			return { ok, result, ...(code ? { code, error } : {}) };
+		};
+		return { call, close: async () => undefined };
+	},
+};
+
+const rpc: Transport = {
+	name: "rpc",
+	async open(hero) {
+		const input = new PassThrough();
+		const output = new PassThrough();
+		const waiting = new Map<number, (reply: Reply) => void>();
+		let buffer = "";
+		output.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const parts = buffer.split("\n");
+			buffer = parts.pop()!;
+			for (const part of parts) {
+				if (!part) continue;
+				const line = JSON.parse(part);
+				if (typeof line.id === "number" && waiting.has(line.id)) {
+					waiting.get(line.id)!({ ok: line.ok, result: line.result ?? {}, ...(line.code ? { code: line.code, error: line.error } : {}) });
+					waiting.delete(line.id);
+				}
+			}
+		});
+		const hold = setInterval(() => undefined, 1_000);
+		const done = serveRpc(input, output, { cwd: hero });
+		let next = 0;
+		const call: Call = (method, params = {}) => new Promise((resolve) => {
+			const id = ++next;
+			waiting.set(id, resolve);
+			input.write(JSON.stringify({ id, method, params }) + "\n");
+		});
+		return {
+			call,
+			async close() {
+				input.end();
+				await done;
+				clearInterval(hold);
+			},
+		};
+	},
+};
+
+const PILOT = { pilot: "dan", via: "brij" };
+
+/** A hero with brij up and katy (s1) connected in hook mode. */
+async function hooked(transport: Transport) {
+	const hero = makeHero();
+	startApp(hero);
+	const { call, close } = await transport.open(hero);
+	const connected = await call("connect", { session: "s1", harness: "codex", mode: "hook" });
+	assert.equal(connected.ok, true, connected.error);
+	const wait = async () => {
+		const reply = await call("wait", { session: "s1", timeout: 1 });
+		assert.equal(reply.ok, true, reply.error);
+		return reply.result.inbound as Record<string, any>[];
+	};
+	const ok = async (method: string, params: Record<string, unknown> = {}) => {
+		const reply = await call(method, params);
+		assert.equal(reply.ok, true, `${method}: ${reply.error}`);
+		return reply.result;
+	};
+	return { hero, call, close, wait, ok };
+}
+
+type Row = { row: string; run(t: Awaited<ReturnType<typeof hooked>>): Promise<void> };
+
+const ROWS: Row[] = [
+	{
+		row: "katy:status names the running brij and its link",
+		async run({ ok }) {
+			const status = await ok("status");
+			assert.equal(status.apps[0].name, "brij");
+			assert.equal(status.apps[0].url, "http://127.0.0.1:47123/");
+			assert.equal(status.katy.mode, "hook");
+		},
+	},
+	{
+		row: "a message, with its thread, reaches wait",
+		async run({ ok, wait }) {
+			const first = await ok("tell", { text: "start my day", ...PILOT });
+			const reply = await ok("tell", { text: "and the PR", thread: first.thread, ...PILOT });
+			const got = await wait();
+			assert.deepEqual(got.map((item) => [item.kind, item.text, item.thread ?? null]), [["message", "start my day", null], ["message", "and the PR", first.thread]]);
+			assert.equal(got[1]!.id, reply.id);
+		},
+	},
+	{
+		row: "images reach wait as absolute paths",
+		async run({ hero, ok, wait, call }) {
+			const images = join(hero, ".nosedive", "local", "katy", "images");
+			mkdirSync(images, { recursive: true });
+			writeFileSync(join(images, "shot-1.png"), "png");
+			await ok("tell", { text: "look", images: ["shot-1.png"], ...PILOT });
+			const [got] = await wait();
+			assert.deepEqual(got!.images, [join(images, "shot-1.png")]);
+			assert.equal((await call("tell", { text: "x", images: ["../etc.png"], ...PILOT })).code, "invalid");
+			assert.equal((await call("tell", { text: "x", images: ["gone.png"], ...PILOT })).code, "missing");
+		},
+	},
+	{
+		row: "an item delivered and never acked comes again, redelivered, after a reconnect",
+		async run({ ok, wait }) {
+			const told = await ok("tell", { text: "did you see this?", ...PILOT });
+			assert.equal((await wait())[0]!.redelivered, undefined);
+			assert.deepEqual(await wait(), [], "not again on the same connection");
+			await ok("connect", { session: "s1", harness: "codex", mode: "hook" });
+			const again = await wait();
+			assert.deepEqual(again.map((item) => [item.id, item.redelivered]), [[told.id, true]]);
+			await ok("ack", { session: "s1", ids: [told.id] });
+			await ok("connect", { session: "s1", harness: "codex", mode: "hook" });
+			assert.deepEqual(await wait(), [], "acked: never again");
+		},
+	},
+	{
+		row: "an answer reaches wait, and word checks it",
+		async run({ ok, wait, call }) {
+			const asked = await ok("ask", { session: "s1", question: "Ship it?", options: ["Yes", "No"] });
+			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word");
+			await ok("answer", { question: asked.id, option: asked.options[0].id, ...PILOT });
+			const [got] = await wait();
+			assert.deepEqual([got!.kind, got!.label, got!.questionText, got!.thread], ["answer", "Yes", "Ship it?", asked.id]);
+			assert.equal((await ok("word", { option: asked.options[0].id })).word.label, "Yes");
+			const thread = await ok("thread");
+			const question = thread.items.find((item: { id: string }) => item.id === asked.id);
+			assert.deepEqual([question.answer, typeof question.answeredAt], [asked.options[0].id, "string"]);
+		},
+	},
+	{
+		row: "a /katy: command reaches wait with its instruction",
+		async run({ ok, wait }) {
+			await ok("tell", { text: "/katy:standup", command: "standup", instruction: "Give the standup summary", ...PILOT });
+			const [got] = await wait();
+			assert.deepEqual(got!.command, { name: "standup", instruction: "Give the standup summary" });
+		},
+	},
+	{
+		row: "ack marks items heard; say --reply-to implies it and answers in the message's thread",
+		async run({ ok, wait }) {
+			const a = await ok("tell", { text: "one", ...PILOT });
+			const b = await ok("tell", { text: "two", ...PILOT });
+			await wait();
+			assert.deepEqual(await ok("ack", { session: "s1", ids: [a.id, "nope"] }), { heard: [a.id], unknown: ["nope"] });
+			const said = await ok("say", { session: "s1", text: "on it", "reply-to": b.id });
+			assert.equal(said.thread, b.id);
+			const items = (await ok("thread")).items as Record<string, any>[];
+			assert.deepEqual(items.filter((item) => item.from === "pilot").map((item) => item.status), ["heard", "answered"]);
+			assert.equal(items.find((item) => item.id === said.id)!.replyTo, b.id);
+		},
+	},
+	{
+		row: "say --thread answers in a thread; say --title starts one",
+		async run({ ok }) {
+			const told = await ok("tell", { text: "hi", ...PILOT });
+			const inThread = await ok("say", { session: "s1", text: "hello", thread: told.thread });
+			assert.equal(inThread.thread, told.thread);
+			const note = await ok("say", { session: "s1", text: "Nightly build is green.", title: "Nightly" });
+			assert.equal(note.thread, note.id);
+			const threads = (await ok("thread")).threads as Record<string, any>[];
+			assert.equal(threads.find((thread) => thread.id === note.id)!.title, "Nightly");
+		},
+	},
+	{
+		row: "ask --hint --recommended carries hints and the recommended option, and marks the thread New until seen",
+		async run({ ok, call }) {
+			const asked = await ok("ask", { session: "s1", question: "Which?", options: ["A", "B"], hint: ["A=the safe one", "B=the fast one"], recommended: "A" });
+			assert.deepEqual(asked.options.map((option: { label: string; hint: string }) => [option.label, option.hint]), [["A", "the safe one"], ["B", "the fast one"]]);
+			assert.equal(asked.recommended, asked.options[0].id);
+			const thread = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === asked.thread));
+			assert.equal((await thread()).new, true);
+			await ok("seen", { thread: asked.thread, ...PILOT });
+			assert.equal((await thread()).new, false);
+			assert.equal((await call("ask", { session: "s1", question: "?", options: ["A"], recommended: "Z" })).code, "invalid");
+			assert.equal((await call("ask", { session: "s1", question: "?", options: ["A"], hint: ["Z=no"] })).code, "invalid");
+		},
+	},
+	{
+		row: "a closed thread's question reopens it",
+		async run({ ok }) {
+			const told = await ok("tell", { text: "topic", ...PILOT });
+			await ok("close", { session: "s1", thread: told.thread });
+			await ok("ask", { session: "s1", question: "One more thing?", options: ["Yes"], thread: told.thread });
+			const thread = (await ok("thread")).threads.find((one: { id: string }) => one.id === told.thread);
+			assert.deepEqual([thread.state, thread.new], ["open", true]);
+		},
+	},
+	{
+		row: "propose puts katy's proposal in a thread",
+		async run({ ok, call }) {
+			const told = await ok("tell", { text: "find me something", ...PILOT });
+			const proposed = await ok("propose", { session: "s1", text: "Fix the flaky test", thread: told.thread });
+			const item = (await ok("thread")).items.find((one: { id: string }) => one.id === proposed.id);
+			assert.equal(item.proposal, true);
+			assert.equal((await call("propose", { session: "s1", text: "x" })).code, "invalid");
+		},
+	},
+	{
+		row: "withdraw before delivery: katy never sees it; after: retract; once heard: read",
+		async run({ ok, wait, call }) {
+			const a = await ok("tell", { text: "oops", ...PILOT });
+			assert.equal((await ok("withdraw", { id: a.id })).retracted, false);
+			assert.deepEqual(await wait(), []);
+			const b = await ok("tell", { text: "hmm", ...PILOT });
+			await wait();
+			assert.equal((await ok("withdraw", { id: b.id })).retracted, true);
+			const [retract] = await wait();
+			assert.deepEqual([retract!.kind, retract!.message], ["retract", b.id]);
+			const c = await ok("tell", { text: "keep", ...PILOT });
+			await wait();
+			await ok("ack", { session: "s1", ids: [c.id] });
+			assert.equal((await call("withdraw", { id: c.id })).code, "read");
+			const statuses = (await ok("thread")).items.filter((item: { from?: string }) => item.from === "pilot").map((item: { status: string }) => item.status);
+			assert.deepEqual(statuses, ["withdrawn", "retracted", "heard"]);
+		},
+	},
+	{
+		row: "the pilot's close, reopen and delete reach wait as thread items",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "topic", ...PILOT });
+			await wait();
+			assert.equal((await call("delete", { thread: told.thread, ...PILOT })).code, "invalid", "only a closed thread is deleted");
+			assert.equal((await call("reopen", { thread: told.thread, ...PILOT })).code, "invalid", "only a closed thread reopens");
+			await ok("close", { thread: told.thread, ...PILOT });
+			await ok("reopen", { thread: told.thread, ...PILOT });
+			assert.deepEqual((await wait()).map((item) => [item.kind, item.thread, item.action]), [["thread", told.thread, "closed"], ["thread", told.thread, "reopened"]]);
+			await ok("close", { thread: told.thread, ...PILOT });
+			await ok("delete", { thread: told.thread, ...PILOT });
+			// The tombstone stands for everything the thread held, a close katy had not heard yet included.
+			assert.deepEqual((await wait()).map((item) => [item.kind, item.thread, item.action]), [["thread", told.thread, "deleted"]]);
+		},
+	},
+	{
+		row: "katy:close closes a thread; katy hears nothing back",
+		async run({ ok, wait }) {
+			const told = await ok("tell", { text: "done?", ...PILOT });
+			await wait();
+			await ok("close", { session: "s1", thread: told.thread });
+			const thread = (await ok("thread")).threads.find((one: { id: string }) => one.id === told.thread);
+			assert.equal(thread.state, "resolved");
+			assert.deepEqual(await wait(), []);
+		},
+	},
+	{
+		row: "a close request reaches wait; katy's reply in the thread clears checking; asking again is idempotent",
+		async run({ ok, wait }) {
+			const told = await ok("tell", { text: "topic", ...PILOT });
+			await wait();
+			const asked = await ok("close-request", { thread: told.thread, ...PILOT });
+			assert.equal((await ok("close-request", { thread: told.thread, ...PILOT })).already, true);
+			const checking = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === told.thread).checking);
+			assert.equal(await checking(), true);
+			const got = await wait();
+			assert.deepEqual(got.map((item) => [item.kind, item.action, item.thread, item.id]), [["request", "close", told.thread, asked.id]]);
+			await ok("say", { session: "s1", text: "Not yet: the PR is open.", thread: told.thread });
+			assert.equal(await checking(), false);
+		},
+	},
+	{
+		row: "find work, then approve or decline katy's proposal, reach wait as requests",
+		async run({ ok, wait, call }) {
+			const asked = await ok("find-work", { agent: "ada-stone", category: "tidy", hint: "small", effort: "brij", "hero-pr": "https://x/pr/1", ...PILOT });
+			assert.equal(asked.thread, asked.id);
+			const [request] = await wait();
+			assert.deepEqual([request!.kind, request!.action, request!.agent, request!.category, request!.hint, request!.effort, request!.heroPr, request!.thread], ["request", "find-work", "ada-stone", "tidy", "small", "brij", "https://x/pr/1", asked.thread]);
+			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === asked.thread).title, "Find work for ada-stone: tidy");
+			assert.equal((await call("proposal-approve", { thread: asked.thread, ...PILOT })).code, "missing", "nothing to approve before katy proposes");
+			await ok("propose", { session: "s1", text: "Drop the dead helpers", thread: asked.thread });
+			await ok("proposal-approve", { thread: asked.thread, ...PILOT });
+			await ok("proposal-decline", { thread: asked.thread, ...PILOT });
+			const got = await wait();
+			assert.deepEqual(got.map((item) => [item.action, item.agent, item.thread]), [["find-work-approve", "ada-stone", asked.thread], ["find-work-decline", "ada-stone", asked.thread]]);
+			assert.equal((await call("find-work", { agent: "Not A Name", category: "tidy", ...PILOT })).code, "invalid");
+		},
+	},
+	{
+		row: "a push request reaches wait",
+		async run({ ok, wait }) {
+			const asked = await ok("push-request", { effort: "brij", branch: "nosedive/pilot/dan", ...PILOT });
+			const [got] = await wait();
+			assert.deepEqual([got!.kind, got!.action, got!.effort, got!.branch, got!.thread], ["request", "push", "brij", "nosedive/pilot/dan", asked.thread]);
+		},
+	},
+	{
+		row: "hire and fire reach wait as roster items",
+		async run({ ok, wait, call }) {
+			const named = await ok("hire", { name: "wren-oak", ...PILOT });
+			const made = await ok("hire", PILOT);
+			assert.match(made.name, /^[a-z]+-[a-z]+$/);
+			await ok("fire", { name: "wren-oak", ...PILOT });
+			const got = await wait();
+			assert.deepEqual(got.map((item) => [item.kind, item.hired ?? null, item.fired ?? null]), [["roster", named.name, null], ["roster", made.name, null], ["roster", null, "wren-oak"]]);
+			assert.equal((await call("fire", { name: "nobody", ...PILOT })).code, "invalid");
+		},
+	},
+	{
+		row: "an effort switch reaches wait",
+		async run({ ok, wait }) {
+			await ok("effort-switch", { to: "main", from: "brij", branch: "main", ...PILOT });
+			const [got] = await wait();
+			assert.deepEqual([got!.kind, got!.from, got!.to, got!.branch], ["effort", "brij", "main", "main"]);
+		},
+	},
+	{
+		row: "an approval's outcome reaches wait",
+		async run({ ok, wait, call }) {
+			await ok("approval", { approval: "card-7", outcome: "deny", command: "git push origin main", via: "brij" });
+			const [got] = await wait();
+			assert.deepEqual([got!.kind, got!.approval, got!.outcome, got!.command], ["approval", "card-7", "deny", "git push origin main"]);
+			assert.equal((await call("approval", { approval: "card-8", outcome: "maybe", command: "x" })).code, "invalid");
+		},
+	},
+];
+
+for (const transport of [rpc, cli]) {
+	for (const { row, run } of ROWS) {
+		test(`hook channel (${transport.name}): ${row}`, async () => {
+			const context = await hooked(transport);
+			try {
+				await run(context);
+			} finally {
+				await context.close();
+			}
+		});
+	}
+
+	test(`hook channel (${transport.name}): items queued with no katy connected come once, in order, on the next hook-mode wait`, async () => {
+		const hero = makeHero();
+		startApp(hero);
+		const { call, close } = await transport.open(hero);
+		try {
+			const a = await call("tell", { text: "first", ...PILOT });
+			const b = await call("find-work", { agent: "ada-stone", category: "tidy", ...PILOT });
+			const c = await call("hire", { name: "kit-moss", ...PILOT });
+			const d = await call("tell", { text: "last", ...PILOT });
+			await call("connect", { session: "s1", mode: "hook" });
+			const got = (await call("wait", { session: "s1", timeout: 0 })).result.inbound as { id: string }[];
+			assert.deepEqual(got.map(({ id }) => id), [a.result.id, b.result.id, c.result.id, d.result.id]);
+			assert.deepEqual((await call("wait", { session: "s1", timeout: 0 })).result.inbound, []);
+		} finally {
+			await close();
+		}
+	});
+
+	test(`hook channel (${transport.name}): a deleted thread leaves a tombstone and none of its text or images`, async () => {
+		const hero = makeHero();
+		startApp(hero);
+		const images = join(hero, ".nosedive", "local", "katy", "images");
+		mkdirSync(images, { recursive: true });
+		writeFileSync(join(images, "secret.png"), "png");
+		const { call, close } = await transport.open(hero);
+		try {
+			await call("connect", { session: "s1", mode: "hook" });
+			const told = (await call("tell", { text: "the launch code is swordfish", images: ["secret.png"], ...PILOT })).result;
+			const asked = (await call("ask", { session: "s1", question: "Rotate swordfish?", options: ["Rotate it"], thread: told.thread })).result;
+			await call("answer", { question: asked.id, option: asked.options[0].id, ...PILOT });
+			await call("say", { session: "s1", text: "Rotated swordfish.", thread: told.thread });
+			const other = (await call("tell", { text: "keep me", ...PILOT })).result;
+			await call("close", { session: "s1", thread: told.thread });
+			const deleted = await call("delete", { thread: told.thread, ...PILOT });
+			assert.equal(deleted.ok, true, deleted.error);
+			assert.equal(deleted.result.images, 1);
+			const log = readFileSync(join(hero, ".nosedive", "local", "katy", "log.jsonl"), "utf8");
+			assert.ok(!/swordfish|Rotate it/.test(log), "no text of the thread is left");
+			assert.ok(log.includes("keep me"));
+			assert.equal(existsSync(join(images, "secret.png")), false);
+			const thread = (await call("thread")).result;
+			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, new: false, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
+			assert.ok(thread.threads.some((one: { id: string }) => one.id === other.thread));
+			assert.equal((await call("delete", { thread: told.thread, ...PILOT })).code, "invalid");
+			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word", "a deleted thread's word is gone too");
+		} finally {
+			await close();
+		}
+	});
+
+	test(`hook channel (${transport.name}): word succeeds only for a pick recorded through an app`, async () => {
+		const hero = makeHero();
+		startApp(hero);
+		const { call, close } = await transport.open(hero);
+		try {
+			await call("connect", { session: "s1", mode: "hook" });
+			const asked = (await call("ask", { session: "s1", question: "Merge?", options: ["Merge", "Wait"] })).result;
+			// Text that names the option is no word.
+			await call("tell", { text: `I choose ${asked.options[0].id}`, ...PILOT });
+			await call("say", { session: "s1", text: `answer ${asked.options[0].id}` });
+			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word");
+			await call("answer", { question: asked.id, option: asked.options[1].id, ...PILOT });
+			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word");
+			assert.equal((await call("word", { option: asked.options[1].id })).result.word.label, "Wait");
+			assert.equal((await call("answer", { question: asked.id, option: asked.options[0].id, ...PILOT })).code, "answered");
+		} finally {
+			await close();
+		}
+	});
+}

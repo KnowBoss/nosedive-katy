@@ -6,10 +6,10 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's say command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `say <session> <text> [--thread <id>]` matched.
+ * @param args What `say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function i66186f586c565b7d87b287e67bf44d86(args: Args, ctx: Ctx): Promise<void> {
+export async function i74f3672a213f5d5c8f84641009d3a3e5(args: Args, ctx: Ctx): Promise<void> {
 	return cli("say", args, ctx);
 }

@@ -37,23 +37,68 @@ links:
       rel: actions.feat
   - kb/01a25b9b-5ee7-774d-8841-19fa8193cf34.md:
       rel: actions.feat
+  - kb/01a25ba1-e4c5-7c53-96d6-e0db69aaf865.md:
+      rel: actions.feat
+  - kb/01a25ba1-e796-73aa-b881-38f06f38204f.md:
+      rel: actions.feat
+  - kb/01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md:
+      rel: actions.feat
+  - kb/01a25ba1-ed4d-7187-86d9-09d16b08e720.md:
+      rel: actions.feat
+  - kb/01a25ba1-f031-7f64-af89-0549b4bd1310.md:
+      rel: actions.feat
+  - kb/01a25ba1-f310-7b19-9eba-8b261d77a33d.md:
+      rel: actions.feat
+  - kb/01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md:
+      rel: actions.feat
+  - kb/01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md:
+      rel: actions.feat
+  - kb/01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md:
+      rel: actions.feat
+  - kb/01a25ba1-fea5-788b-bb80-138cfc71eac7.md:
+      rel: actions.feat
+  - kb/01a25ba2-0195-7428-8575-07a62d10b39d.md:
+      rel: actions.feat
+  - kb/01a25ba2-046f-764f-8874-15db5616b99b.md:
+      rel: actions.feat
+  - kb/01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md:
+      rel: actions.feat
+  - kb/01a25ba2-0a6a-7aa9-91ad-e768316fa194.md:
+      rel: actions.feat
+  - kb/01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md:
+      rel: actions.feat
 ---
 
 # katy
 
 ## Actions
 
+- [Ack](01a25ba1-e4c5-7c53-96d6-e0db69aaf865.md): Katy marks the pilot's items heard, so they are not delivered again
 - [Answer](01a25325-d418-78b3-aff5-703059fe6efb.md): The pilot's word: picks one option of katy's open question
+- [Approval](01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md): An app records the outcome of an approval card, so katy can follow up a deny
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
+- [Close](01a25ba1-e796-73aa-b881-38f06f38204f.md): Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears
+- [Close request](01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md): The pilot asks katy to close a thread if it is done; katy hears the request
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
+- [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
+- [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main
+- [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
+- [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an agent from katy's roster
+- [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
+- [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
+- [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread
+- [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline
+- [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
+- [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
+- [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
-- [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not read yet
+- [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
 - [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not
