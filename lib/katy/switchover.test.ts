@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { createEffort, readMarker, switchingFile } from "./efforts.ts";
+import { createEffort, readMarker, setMeta, switchingFile } from "./efforts.ts";
 import { serveRpc } from "./rpc.ts";
 import { HERO_KEY } from "./switchover.ts";
 import { commit, HERO_ID, sh, team } from "./test-team.ts";
@@ -122,10 +122,14 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 		await createEffort(a, "alpha");
 		sh(b.main, "fetch", "-q", "origin");
 		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
-		commit(b.main, "more");
+		// Another machine records the effort's PR: the switch fetches it, and the ready message names it.
+		const doc = sh(b.main, "ls-files", "efforts/alpha");
+		commit(b.main, "its PR", { [doc]: setMeta(readFileSync(join(b.main, doc), "utf8"), "hero-pr", "9") });
 		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
 		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
-		assert.equal(r.state, "ready");
+		assert.deepEqual([r.state, r.heroPr], ["ready", 9]);
+		const said = (await items(a.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
+		assert.match(said[1]!, /\(recording to `nosedive\/effort\/alpha`, PR #9\)/);
 		assert.ok((r.did as string[]).some((d) => /Fast-forwarded `alpha` by 1 commit\./.test(d)), JSON.stringify(r.did));
 		assert.equal(sh(a.main, "rev-parse", "alpha"), sh(b.main, "rev-parse", "alpha"));
 		// Diverged: a's own commit, and b's new one.

@@ -193,12 +193,14 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 			if (saved?.error) fix.push(`Your state saved locally only (${saved.error}): the next save carries it.`);
 			else did.push("Saved your state (claim, brains and worktree contexts).");
 		}
-		// 8. The effort's worktrees, for katy's session to brief and start difits for.
-		const worktrees = effort ? await worktreesOf(main, effort.branch) : [];
+		// 8. The effort as the switched branch has it (the fetch may have brought its PR), and its worktrees, for katy's
+		// session to brief and start difits for.
+		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
+		const worktrees = now ? await worktreesOf(main, now.branch) : [];
 		// 9. Last, the marker: the `effort` event, and the app, follow now.
-		writeMarker(main, effort ? effort.name : null, branch);
+		writeMarker(main, now ? now.name : null, branch);
 		const config = await configOf(main, branch);
-		return { state: "ready", to, from, branch, heroPr: effort?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, effort, config, did, fix, worktrees) };
+		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
 	} catch (error) {
 		const f = error instanceof Failed ? error : new Failed((error as Error).message, "failed");
 		const config = await configOf(main, branch).catch(() => ({}));
