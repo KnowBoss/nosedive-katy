@@ -1,0 +1,34 @@
+name: Bug
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The command or page, and what it did. Paste output as text, with any secret removed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What it should have done.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: The fewest steps that show it.
+      placeholder: |
+        1. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `nosedive --help --more` for this cape, or the commit you run.
+    validations:
+      required: true

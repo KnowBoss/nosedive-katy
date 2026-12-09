@@ -1,0 +1,28 @@
+# Contributing to nosedive-katy
+
+Thanks for helping. Every change starts as an issue that holds its spec, and arrives as a pull request that implements it.
+
+## 1. Open an issue with the spec
+
+Use the **Spec** issue form:
+
+- **Problem**: what hurts today, for whom, and why it matters.
+- **Spec**: the solution, short and bullet-first.
+- **Done when**: checks a reviewer can run to see it works.
+
+The issue is the spec's home: edit it as the design changes, so it always says what the pull request does. For something broken, use the **Bug** form instead.
+
+## 2. Open a pull request that implements it
+
+- Publish it (not a draft), so CI runs, and say `Closes #<issue>` in its description.
+- Keep it to the issue's spec; a second idea gets its own issue.
+- CI must pass before it is reviewed.
+- Sign off every commit (`git commit -s`), which certifies the [Developer Certificate of Origin](https://developercertificate.org): you wrote the change or have the right to submit it under this repo's license. A pull request with a commit not signed off is not reviewed.
+
+## 3. Review
+
+The nosedive team triages issues periodically and reviews those that have a published pull request; an issue with none waits. Questions and requests for changes come on the issue or the pull request. An accepted change is tracked on the team's side and merged here; one we decline is closed with the reason.
+
+## Security
+
+Never put a token, key or password in an issue, a pull request or a commit.
