@@ -60,6 +60,7 @@ export async function status(hero: Hero, channel: KatyChannel) {
 	return {
 		hero: { id: hero.id, name: hero.name, title: hero.title, dir: hero.dir, branch, dirty: git(hero.dir, "status", "--porcelain").out.length > 0 },
 		katy: await channel.presence(),
+		apps: channel.apps(),
 		queue: queue(items),
 		worktrees: worktrees(hero),
 		docks: docks(hero),

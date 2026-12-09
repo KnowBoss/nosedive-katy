@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 
 /** Windows refuses to rename over (or read) a file another process has open for a moment: retry those briefly. */
 const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -34,14 +35,22 @@ const MAX_LABEL = 80;
 const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Who holds katy: the agent session that connected last, in which harness, on which host. */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number };
+/**
+ * How katy talks to the pilot: `chat` (the default) in the agent session itself, with no app; `hook` only through an app
+ * such as brij, over katy's commands (wait, say, ask, word).
+ */
+export type KatyMode = "chat" | "hook";
+export const MODES: readonly KatyMode[] = ["chat", "hook"];
+
+/** Who holds katy: the agent session that connected last, in which harness, on which host, in which mode (chat when absent). */
+export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode };
 export type KatyOption = { id: string; label: string };
 /** Who spoke for the pilot: the app's own name for the signed-in user, and the device they used. */
 export type Pilot = { user: string; device?: string; via?: string };
 
 export type KatyEvent =
-	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string }
+	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string; mode?: KatyMode }
+	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; device?: string; via?: string }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string }
@@ -56,18 +65,20 @@ export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; thread?: string; answer?: string }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: "queued" | "read" }
-	| { kind: "connect"; at: string; session: string; harness: string }
+	| { kind: "connect"; at: string; session: string; harness: string; mode: KatyMode }
+	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string };
 
 /** What a waiting katy is handed: the pilot's messages, and the pilot's word on its questions. */
 export type KatyInbound =
 	| { kind: "message"; id: string; at: string; text: string; thread?: string }
-	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string };
+	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string }
+	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string };
 
 /** katy's connection as an app shows it: connected, and if so listening (in a wait) or busy (working). */
 export type KatyPresence =
 	| { state: "disconnected" }
-	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string };
+	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string; mode: KatyMode };
 
 export class KatyError extends Error {
 	readonly status: number;
@@ -112,7 +123,8 @@ function fold(events: readonly KatyEvent[]): KatyItem[] {
 			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", ...(question.thread ? { thread: question.thread } : {}) };
 			items.push(item);
 			byId.set(event.id, item);
-		} else if (event.kind === "connect") items.push({ kind: "connect", at: event.at, session: event.session, harness: event.harness });
+		} else if (event.kind === "connect") items.push({ kind: "connect", at: event.at, session: event.session, harness: event.harness, mode: event.mode ?? "chat" });
+		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
 		else items.push({ kind: "disconnect", at: event.at, session: event.session });
 	}
 	return items;
@@ -137,13 +149,27 @@ function cleanPilot(pilot: Pilot): Pilot {
 	return { user, ...(pilot.device ? { device: String(pilot.device).slice(0, 200) } : {}), ...(pilot.via ? { via: String(pilot.via).slice(0, 40) } : {}) };
 }
 
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string } = {}) {
+function cleanMode(value: unknown): KatyMode {
+	if (value === undefined || value === null || value === "") return "chat";
+	if (value === "chat" || value === "hook") return value;
+	throw new KatyError(`A mode is chat or hook, not ${JSON.stringify(value)}.`, 400, "invalid");
+}
+
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[] } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
 	const now = options.now ?? Date.now;
 	const mint = options.mint ?? randomUUID;
 	const iso = () => new Date(now()).toISOString();
+	const apps = options.apps ?? (() => runningApps(localDir));
+
+	/** Hook mode needs an app to talk through: refused with `no-app`, saying how to start brij, when none runs. */
+	function needApp(): RunningApp[] {
+		const up = apps();
+		if (up.length === 0) throw new KatyError(`No app is running for hook mode (${DEFAULT_APP} is the usual one). ${START_HINT}`, 409, "no-app");
+		return up;
+	}
 
 	async function append(event: KatyEvent) {
 		await mkdir(dir, { recursive: true });
@@ -212,7 +238,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		if (!current) return { state: "disconnected" };
 		const at = now();
 		const state = current.listeningUntil && current.listeningUntil > at ? "listening" : at - Date.parse(current.seenAt) > STALE_AFTER ? "stale" : "busy";
-		return { state, session: current.session, harness: current.harness, host: current.host, connectedAt: current.connectedAt, seenAt: current.seenAt };
+		return { state, session: current.session, harness: current.harness, host: current.host, connectedAt: current.connectedAt, seenAt: current.seenAt, mode: current.mode ?? "chat" };
 	}
 
 	async function take(session: string, listeningUntil?: number): Promise<KatyInbound[]> {
@@ -233,9 +259,19 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		});
 	}
 
+	/** The app a hooked katy talked through stopped: back to chat mode, said in the session by the inbound this returns. */
+	async function appGone(session: string): Promise<KatyInbound> {
+		const { listeningUntil: _was, ...rest } = await holder(session);
+		await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
+		const at = iso();
+		await append({ kind: "mode", at, session, mode: "chat", from: "hook", reason: "no-app" });
+		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
+	}
+
 	return {
 		dir,
 		claim,
+		apps,
 		presence,
 		async items(limit = 200): Promise<KatyItem[]> {
 			return fold(await events()).slice(-limit);
@@ -245,20 +281,43 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * Makes `session` katy. One session at a time: a different one already connected (and not stale) is refused unless
 		 * `takeOver`, so two harnesses never answer the pilot at once. Reconnecting the same session is a no-op.
 		 */
-		async connect(session: string, harness: string, takeOver = false) {
+		async connect(session: string, harness: string, takeOver = false, mode?: unknown) {
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
+			const wanted = cleanMode(mode);
 			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
 			const current = await claim();
 			const live = await presence();
 			if (current && current.session !== session && live.state !== "stale" && !takeOver) {
 				throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
 			}
+			const up = wanted === "hook" ? needApp() : apps();
 			const host = options.host ?? "unknown";
 			const same = current?.session === session;
+			const was = current?.mode ?? "chat";
 			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso() });
-			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, ...(current ? { tookOver: current.session } : {}) });
-			return { session, harness: clean, host, tookOver: current && !same ? current.session : null, reconnected: same };
+			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted });
+			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, ...(current ? { tookOver: current.session } : {}) });
+			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
+			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+		},
+
+		/**
+		 * Switches the connected session between chat and hook mode without reconnecting. Hook mode needs a running app
+		 * (`no-app` otherwise). Leaving hook mode says so in the app, while one is up, so the pilot knows where katy went.
+		 */
+		async mode(session: string, mode: unknown) {
+			const wanted = cleanMode(mode);
+			const current = await holder(session);
+			const up = wanted === "hook" ? needApp() : apps();
+			const from = current.mode ?? "chat";
+			if (from === wanted) return { mode: wanted, from, changed: false, apps: up };
+			const { listeningUntil: _was, ...rest } = current;
+			await saveClaim({ ...rest, seenAt: iso(), mode: wanted });
+			await append({ kind: "mode", at: iso(), session, mode: wanted, from });
+			if (wanted === "chat" && up.length > 0) {
+				await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
+			}
+			return { mode: wanted, from, changed: true, apps: up };
 		},
 
 		async disconnect(session: string) {
@@ -325,6 +384,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/** Waits up to `timeoutMs` for the pilot, saying it is listening meanwhile. Resolves [] when nothing came. */
 		async wait(session: string, timeoutMs: number, signal?: AbortSignal): Promise<KatyInbound[]> {
+			const current = await holder(session);
+			if ((current.mode ?? "chat") !== "hook") {
+				throw new KatyError("Katy is in chat mode: the session's own turns are the loop, so there is nothing to wait on. Talk with the pilot in the session, or join an app first (katy:mode <session> hook).", 409, "invalid");
+			}
 			const deadline = now() + timeoutMs;
 			await mkdir(dir, { recursive: true });
 			let wake: () => void = () => {};
@@ -337,6 +400,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				let renewAt = 0;
 				for (;;) {
 					if (now() >= renewAt) {
+						if (apps().length === 0) return [await appGone(session)];
 						await touch(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
 						renewAt = now() + LISTEN_RENEW;
 					}

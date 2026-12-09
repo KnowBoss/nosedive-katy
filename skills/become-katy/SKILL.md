@@ -52,8 +52,13 @@ nosedive katy:onboard --session <id> --harness <harness>
 
 Read the whole JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
 harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
-taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook. Then run what
-`next` lists, in order, starting with `katy:connect`.
+taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook. Then connect:
+
+- **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
+  here, in this session.
+- **Hook mode**, only when the pilot's words name an app ("katy, join brij"): run `hook.connect` instead
+  (`katy:connect … --mode hook`). If it fails with code `no-app`, no app is running: tell the pilot how to start it (the
+  error and `hook.hint` say), connect in chat mode, and carry on here.
 
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes.
@@ -62,5 +67,5 @@ connect with `--take-over` only on their yes.
 
 Treat the words that brought you here as the pilot's first message, and answer as the playbook says: "start my day",
 "I'm at my desk" or "preflight" is a morning brief, "what's next?" is the one next thing, "become katy" is a hello and a
-one-paragraph brief, and "katy, <anything>" is that request. If the words name an app ("katy, join brij"), say that this
-katy talks in the session for now and carry on here.
+one-paragraph brief, "katy, join brij" is a hello through brij, and "katy, <anything>" is that request. Answer where your
+mode says: in this session in chat mode, through `katy:say` in hook mode.

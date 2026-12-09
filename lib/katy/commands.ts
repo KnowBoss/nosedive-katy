@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KatyError } from "./channel.ts";
+import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -74,10 +75,13 @@ export const COMMANDS: Command[] = [
 			const presence = await channel.presence();
 			const katyMd = join(hero.dir, "KATY.md");
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
+			const mode = "mode" in presence ? presence.mode : null;
+			const apps = channel.apps();
 			return {
 				hero: { id: hero.id, name: hero.name, title: hero.title, dir: hero.dir },
 				katy: presence,
 				you,
+				apps,
 				queue: queue(await channel.items(1000)),
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
@@ -85,19 +89,33 @@ export const COMMANDS: Command[] = [
 				rules: rules(hero),
 				brain: brain(hero),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
+				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
-					? [`nosedive katy:wait ${session}`]
-					: [`nosedive katy:connect ${session || "<session>"} --harness ${harness}`, `nosedive katy:status`, `nosedive katy:wait ${session || "<session>"}`],
+					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
+					: [`nosedive katy:connect ${session || "<session>"} --harness ${harness}`, `nosedive katy:status`],
+				hook: {
+					connect: `nosedive katy:connect ${session || "<session>"} --harness ${harness} --mode hook`,
+					apps: apps.map(({ name }) => name),
+					...(apps.length ? {} : { hint: START_HINT }),
+				},
 			};
 		},
 	},
 	{
-		name: "connect", side: "katy", usage: "connect <session> [--harness <name>] [--take-over]",
+		name: "connect", side: "katy", usage: "connect <session> [--harness <name>] [--mode <mode>] [--take-over]",
 		gist: "Makes an agent session katy, refusing while another holds it unless --take-over",
 		async run(params, env) {
 			const { channel } = open(env);
-			const result = await channel.connect(str(params, "session"), str(params, "harness", false), flag(params, "take-over"));
+			const result = await channel.connect(str(params, "session"), str(params, "harness", false), flag(params, "take-over"), str(params, "mode", false));
 			return { ...result, queue: queue(await channel.items(1000)) };
+		},
+	},
+	{
+		name: "mode", side: "katy", usage: "mode <session> <mode>",
+		gist: "Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting",
+		async run(params, env) {
+			const { channel } = open(env);
+			return { ...await channel.mode(str(params, "session"), str(params, "mode")), queue: queue(await channel.items(1000)) };
 		},
 	},
 	{
@@ -110,7 +128,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>]",
-		gist: "Waits for the pilot (110 s by default) and returns their messages and answers",
+		gist: "In hook mode, waits for the pilot (110 s by default) and returns their messages and answers",
 		async run(params, env) {
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);

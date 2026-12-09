@@ -89,3 +89,29 @@ test("outside a hero katy's commands refuse with no-hero and write nothing", () 
 	assert.equal(res.json.code, "no-hero");
 	assert.equal(existsSync(join(plain, ".nosedive")), false);
 });
+
+test("become-katy connects in chat mode by default, in hook mode for words naming an app, and falls back on no-app", () => {
+	const text = skill("become-katy");
+	assert.match(text, /\*\*Chat mode\*\* \(the default\)/);
+	assert.match(text, /katy, join brij/);
+	assert.match(text, /--mode hook/);
+	assert.match(text, /`no-app`[^]*connect in chat mode/);
+});
+
+test("the playbook describes both modes and switching", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.match(PLAYBOOK, /\*\*Chat mode\*\* \(the default\)/);
+	assert.match(PLAYBOOK, /There is no \\`katy:wait\\` in chat mode|There is no `katy:wait` in chat mode/);
+	assert.match(PLAYBOOK, /\*\*Hook mode\*\*/);
+	assert.match(PLAYBOOK, /katy:mode <session> hook/);
+	assert.match(PLAYBOOK, /katy:mode <session> chat/);
+	assert.match(PLAYBOOK, /no-app/);
+});
+
+test("onboard in a hero with brij up offers the hook-mode connect; with none, the hint to start it", () => {
+	const hero = makeHero();
+	const none = katy(hero, "onboard", { session: "s1", harness: "codex" }).json;
+	assert.equal(none.hook.connect, "nosedive katy:connect s1 --harness codex --mode hook");
+	assert.match(none.hook.hint, /brij:serve/);
+	assert.deepEqual(none.next, ["nosedive katy:connect s1 --harness codex", "nosedive katy:status"]);
+});
