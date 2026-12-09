@@ -15,6 +15,16 @@ import { commit, HERO_ID, sh, team } from "./test-team.ts";
 
 type Item = { kind: string; from?: string; text?: string; thread?: string; title?: string; data?: Record<string, string> };
 const items = async (cwd: string) => (await runCommand("thread", {}, { cwd })) as { items: Item[]; threads: { id: string; title?: string; effort: string | null }[] };
+/** effort-switch from a shell: a failed switch is ok:false (exit 1), its outcome in `details`; this gives the outcome. */
+const failedSwitch = (params: Record<string, unknown>, env: { cwd: string }) =>
+	runCommand("effort-switch", params, env).then(
+		(r) => assert.fail(`expected a failed switch, got ${JSON.stringify(r).slice(0, 300)}`),
+		(e: { code?: string; details?: Record<string, any> }) => {
+			assert.ok(e.details, `a refusal before the switch: ${e.code}`);
+			assert.equal(e.details.code, e.code);
+			return e.details as Record<string, any>;
+		},
+	);
 const config = (dir: string, key: string) => {
 	try {
 		return sh(dir, "config", "--get", key);
@@ -68,7 +78,7 @@ test("a dirty tree fails the switch, listing the files; nothing moves, nothing i
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code], ["failed", "dirty"]);
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		assert.equal(readMarker(o.main), null);
@@ -90,7 +100,7 @@ test("a checkout whose nosedive.hero names another hero is refused, unchanged", 
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		sh(o.main, "config", HERO_KEY, "01a25000-0000-7000-8000-00000000beef");
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code, sh(o.main, "branch", "--show-current"), config(o.main, HERO_KEY)], ["failed", "hero-mismatch", "main", "01a25000-0000-7000-8000-00000000beef"]);
 	} finally {
 		t.done();
@@ -263,7 +273,7 @@ test("nosedive.hero that can't be set stops the switch before the checkout moves
 		// A held config lock: git config fails, as on a locked or read-only .git/config.
 		const lock = join(sh(o.main, "rev-parse", "--path-format=absolute", "--git-common-dir"), "config.lock");
 		writeFileSync(lock, "");
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code], ["failed", "config"]);
 		assert.equal(sh(o.main, "branch", "--show-current"), "main", "the checkout didn't move");
 		assert.equal(readMarker(o.main), null);

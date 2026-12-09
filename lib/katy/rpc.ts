@@ -7,6 +7,7 @@ import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
+import { reapSwitch } from "./switchover.ts";
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -87,6 +88,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		token = mintToken();
 		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
+	const releaseSlot = () => {
+		if (!lock) return;
+		try {
+			if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
+		} catch { /* gone */ }
+	};
 	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
 	});
@@ -111,11 +118,41 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		parentWatch.unref();
 	}
 	const pending = new Set<Promise<unknown>>();
-	// What a command runs on after its answer (the effort switchover): its events go out as it goes; stdin ending waits for it.
+	// What a command runs on after its answer (the effort switchover): its events go out as it goes; stdin ending waits for
+	// it, and so does a SIGTERM, SIGINT or SIGHUP (brij stopping kills its rpc after 2 s): the switch finishes on its own,
+	// then the signal takes effect. Only a SIGKILL cuts it short, and then the next katy (an rpc, effort-switch or
+	// katy:status) says so in its thread (reapSwitch).
+	const deferred = new Set<Promise<unknown>>();
+	let signalled: NodeJS.Signals | null = null;
+	const SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+	const onSignal = (signal: NodeJS.Signals) => {
+		signalled = signal;
+	};
+	// Shielded from the request's arrival (before its first event) until its switch is done.
+	let shields = 0;
+	const shield = () => {
+		if (shields++ === 0) for (const signal of SIGNALS) process.on(signal, onSignal);
+		let off = false;
+		return () => {
+			if (off) return;
+			off = true;
+			if (--shields) return;
+			for (const signal of SIGNALS) process.off(signal, onSignal);
+			if (signalled) process.kill(process.pid, signalled);
+		};
+	};
 	const served: Env = { ...env, emit: (event) => write(event), defer: (job) => {
-		const held = job.catch(() => undefined).finally(() => pending.delete(held));
+		const unshield = shield();
+		const held: Promise<unknown> = job.catch(() => undefined).finally(() => {
+			pending.delete(held);
+			deferred.delete(held);
+			unshield();
+		});
 		pending.add(held);
+		deferred.add(held);
 	} };
+	// A switch an earlier katy:rpc died in the middle of: said in its thread now.
+	void reapSwitch(hero, channel).catch(() => undefined);
 	try {
 		for await (const line of lines) {
 			if (!line.trim()) continue;
@@ -133,22 +170,25 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
+			const unshield = request?.method === "effort-switch" ? shield() : () => undefined;
 			const job = (typeof request?.method === "string"
 				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
-				.finally(() => pending.delete(job));
+				.finally(() => {
+					pending.delete(job);
+					unshield();
+				});
 			pending.add(job);
 		}
+		// Requests first (their writes may need this rpc's app slot), then the slot goes, then the switches run on.
+		await Promise.allSettled([...pending].filter((p) => !deferred.has(p)));
+		releaseSlot();
 		await Promise.allSettled(pending);
 	} finally {
 		if (parentWatch) clearInterval(parentWatch);
 		unwatch();
-		if (lock) {
-			try {
-				if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
-			} catch { /* gone */ }
-		}
+		releaseSlot();
 	}
 	return {};
 }

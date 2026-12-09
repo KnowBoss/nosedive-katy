@@ -9,16 +9,17 @@ import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
+import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
-import { planSwitch, prepareSwitch, standBy } from "./switchover.ts";
+import { logSwitchIssue, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, takeSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 
 /**
@@ -362,7 +363,10 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff };
+			// A switch whose rpc died mid-way is said in its thread now; what a switch couldn't write is shown here once.
+			const reaped = await reapSwitch(hero, heroChannel(hero, env.now)).catch(() => null);
+			const switchIssues = takeSwitchIssues(hero.dir);
+			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { reapedSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -742,9 +746,14 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		o = { main: hero.dir, pilot: "" };
 	}
 	const plan = await planSwitch(o, to);
+	// The switch's own scripted writes (stand-by, ready or failed, the session's outcome): katy's, under the switch's lock,
+	// so the write guard (checked for this request already, above and on the request item) never drops them mid-switch.
+	const scripted = heroChannel(hero, env.now);
+	// A switch whose katy:rpc died mid-way: say so in its thread (and switch the checkout back) before taking the lock.
+	await reapSwitch(hero, scripted);
 	let held: ReturnType<typeof takeSwitching>;
 	try {
-		held = takeSwitching(hero.dir, plan.to);
+		held = takeSwitching(hero.dir, plan.to, { fromBranch: await headBranch(hero.dir), fromHead: await out1(hero.dir, ["rev-parse", "HEAD"]), fromEffort: plan.from });
 	} catch (error) {
 		if ((error as { code?: unknown }).code !== "switching") throw error;
 		throw new KatyError((error as Error).message, 409, "switching");
@@ -757,27 +766,39 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		const thread = asked.thread!;
 		held.record(thread);
 		await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
-		await channel.note(standBy(plan.to), thread);
+		await scripted.note(standBy(plan.to), thread);
 		const head = { thread, to: plan.to, from: plan.from };
 		env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
 		const state = await stateOf(hero, env);
+		// Never silent: a scripted write that fails is logged and shown on the next katy:status.
+		const say = async (what: string, write: () => Promise<unknown>) => {
+			if (!held.ours()) return logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: "the switch's lock was no longer its own" });
+			try {
+				await write();
+			} catch (error) {
+				logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: (error as Error).message });
+			}
+		};
 		const job = prepareSwitch(hero, plan, {
-			...(state ? { save: (reason: string) => saveState(hero, channel, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
+			gitTimeoutMs: switchGitTimeout({}, vars),
+			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
 		}).then(async (outcome) => {
-			await channel.note(outcome.text, thread).catch(() => undefined);
-			await channel.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }).catch(() => undefined);
+			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
+			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
 			held.release();
 			env.emit?.({ event: "effort-switch", ...head, state: outcome.state, ...(outcome.branch ? { branch: outcome.branch } : {}), ...(outcome.error ? { error: outcome.error, code: outcome.code } : {}) });
 			const { text: _text, ...rest } = outcome;
-			return rest;
+			return { ...asked, ...rest };
 		}).finally(() => held.release());
+		deferred = true;
 		if (env.defer) {
-			deferred = true;
 			env.defer(job);
 			return { ...asked, ...head, state: "preparing" };
 		}
-		deferred = true;
-		return { ...asked, ...(await job) };
+		// From a shell: the outcome, and a failure is ok:false (exit 1), its outcome in `details`.
+		const done = await job;
+		if (done.state === "failed") throw new KatyRefusal(`can't switch to ${plan.to}: ${String(done.error ?? "the switchover failed")} (its thread says what to do)`, done, typeof done.code === "string" ? done.code : "failed");
+		return done;
 	} finally {
 		if (!deferred) held.release();
 	}

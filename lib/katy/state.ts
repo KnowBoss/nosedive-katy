@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { gitDeadline } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, managed, mergeFiles, missing, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
 
@@ -49,7 +50,18 @@ export function gitBytes(dir: string, args: string[], input?: string | Buffer): 
 		let failed = "";
 		child.stdout!.on("data", (data: Buffer) => out.push(data));
 		child.stderr!.on("data", (data: Buffer) => err.push(data));
-		const finish = (code: number) => done({ code, out: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") + failed });
+		let settled = false;
+		const finish = (code: number) => {
+			if (settled) return;
+			settled = true;
+			disarm();
+			done({ code, out: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") + failed });
+		};
+		// Inside the effort switchover, a deadline: a stalled push or fetch fails instead of holding the switch.
+		const disarm = gitDeadline(child, (why) => {
+			failed = `${failed}${failed ? "\n" : ""}${why}`;
+			finish(-1);
+		});
 		child.on("error", (error) => {
 			failed = error.message;
 			finish(-1);

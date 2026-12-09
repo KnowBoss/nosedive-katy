@@ -204,7 +204,10 @@ export async function localBranchOf(main: string, e: Effort): Promise<string | n
  */
 export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
 export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
-	const branch = await headBranch(o.main);
+	// While a switch is in flight HEAD may already be on the target: until the marker says ready, what apps read (efforts,
+	// the PR, find work) stays where the switch started.
+	const inFlight = readSwitching(o.main);
+	const branch = inFlight && inFlight.fromBranch !== undefined ? inFlight.fromBranch : await headBranch(o.main);
 	if (!branch) return { mode: "none", branch };
 	const target = branchOfRef((await recordTargets(o.main)).get(branch));
 	const list = efforts ?? (await readEfforts(o));
@@ -448,13 +451,31 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
 };
 
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number } };
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+
+/** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
+export class SwitchBlocked extends Error {
+	readonly code: string;
+	readonly files: string[];
+	constructor(message: string, code: string, files: string[] = []) {
+		super(message);
+		this.code = code;
+		this.files = files;
+	}
+}
+
+/** The files git names as "would be overwritten" in a refused checkout or merge, at most 20. */
+export function overwritten(stderr: string): string[] {
+	const at = stderr.search(/would be overwritten by (?:checkout|merge)/);
+	if (at < 0) return [];
+	return stderr.slice(at).split("\n").slice(1).filter((l) => /^\s+\S/.test(l)).map((l) => l.trim()).slice(0, 20);
+}
 
 // ---- the switch in flight (goal katy-effort-switchover)
 
 /** Where a switch in flight is recorded, machine-local: one at a time per hero, and the watcher keeps quiet meanwhile. */
 export const switchingFile = (main: string) => join(main, ".nosedive", "local", "katy", "switching.json");
-export type Switching = { pid: number; to: string; since: string; thread?: string };
+export type Switching = { pid: number; to: string; since: string; thread?: string; fromBranch?: string | null; fromHead?: string | null; fromEffort?: string | null };
 
 const pidAlive = (pid: number) => {
 	try {
@@ -494,8 +515,8 @@ function staged(file: string, text: string): string {
  * the stale one is removed, a fresh one someone else took meanwhile is put back. Returns the release (idempotent): it
  * removes the record only while it is still this one.
  */
-export function takeSwitching(main: string, to: string): { release: () => void; record: (thread: string) => void } {
-	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString() };
+export function takeSwitching(main: string, to: string, from: { fromBranch?: string | null; fromHead?: string | null; fromEffort?: string | null } = {}): { release: () => void; record: (thread: string) => void; ours: () => boolean } {
+	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString(), ...from };
 	const file = switchingFile(main);
 	mkdirSync(dirname(file), { recursive: true });
 	const busy = (held: Switching) => Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
@@ -536,13 +557,16 @@ export function takeSwitching(main: string, to: string): { release: () => void; 
 			return false;
 		}
 	};
+	let thread: string | undefined;
 	return {
 		release: () => {
 			if (ours()) rmSync(file, { force: true });
 		},
-		record: (thread) => {
+		record: (t) => {
+			thread = t;
 			if (ours()) renameSync(staged(file, `${JSON.stringify({ ...mine, thread })}\n`), file);
 		},
+		ours,
 	};
 }
 
@@ -580,11 +604,17 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	if (effort) branch = await localBranchOf(o.main, effort);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
 	if (branch && (await headBranch(o.main)) === branch) {
+		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
+		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
 		if (mark) writeMarker(o.main, to, branch);
-		return { from, to, branch, switched: false, ...(opts.forward ? await forward(o.main, branch) : {}) };
+		return { from, to, branch, switched: false, ...ahead };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
+	// A branch strictly behind its upstream moves its ref first (never HEAD's), so the one checkout below lands on the
+	// tip, and git refuses it whole, before anything moves, when untracked files are in the way.
+	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
+	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
 		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
@@ -602,24 +632,58 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		await setRecordTarget(o.main, local, remoteBranch, effort && head && head !== trunk ? await isSplit(o.main, head) : null);
 		branch = local;
 	}
-	await must(o.main, ["switch", "-q", branch]);
+	const moved = await git(o.main, ["switch", "-q", branch]);
+	if (moved.code !== 0) {
+		const files = overwritten(moved.stderr);
+		if (files.length) throw new SwitchBlocked(`can't switch to ${name}: untracked files here would be overwritten by \`${branch}\``, "untracked", files);
+		throw new Error(`can't switch to ${name}: git switch ${branch}: ${moved.stderr.trim().split("\n").filter(Boolean).pop() ?? `exit ${moved.code}`}`);
+	}
 	if (mark) writeMarker(o.main, to, branch);
-	return { from, to, branch, switched: true, ...(opts.forward ? await forward(o.main, branch) : {}) };
+	return { from, to, branch, switched: true, ...ahead };
+}
+
+/** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */
+async function against(main: string, branch: string): Promise<{ ahead: number; behind: number; upstream: string } | null> {
+	if (await isSplit(main, branch)) return null;
+	const upstream = await out1(main, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`]);
+	const counts = upstream ? await out1(main, ["rev-list", "--left-right", "--count", `refs/heads/${branch}...${upstream}`]) : null;
+	if (!upstream || !counts) return null;
+	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
+	return { ahead, behind, upstream };
 }
 
 /**
- * Fast-forwards the checked-out branch to its upstream when it is strictly behind (never when it has commits of its
- * own: then it says by how much they diverged). A split home's upstream is the trunk, not its record target: left alone.
+ * Fast-forwards a branch that isn't checked out to its upstream when strictly behind: its ref only (`update-ref` with
+ * the old value, so a concurrent change fails it), never a diverged one (then it says by how much).
  */
-async function forward(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number } }> {
-	if (await isSplit(main, branch)) return {};
-	const counts = await out1(main, ["rev-list", "--left-right", "--count", `${branch}...${branch}@{upstream}`]);
-	if (!counts) return {};
-	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
-	if (!behind) return {};
-	if (ahead) return { diverged: { ahead, behind } };
-	await must(main, ["merge", "-q", "--ff-only", `${branch}@{upstream}`]);
-	return { forwarded: behind };
+async function forwardRef(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number } }> {
+	const a = await against(main, branch);
+	if (!a || !a.behind) return {};
+	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
+	const old = await must(main, ["rev-parse", `refs/heads/${branch}`]);
+	await must(main, ["update-ref", "-m", "katy: fast-forward before the effort switch", `refs/heads/${branch}`, a.upstream, old]);
+	return { forwarded: a.behind };
+}
+
+/**
+ * Fast-forwards the checked-out branch to its upstream when strictly behind (never when it has commits of its own: then
+ * it says by how much they diverged). `blocked` (why the checkout can't move) or a merge git refuses (untracked files in
+ * the way) leaves it where it is, behind, saying why.
+ */
+async function forward(main: string, branch: string, blocked: string | null = null): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } }> {
+	const a = await against(main, branch);
+	if (!a || !a.behind) return {};
+	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
+	if (blocked) {
+		const files = /uncommitted/.test(blocked) ? (await git(main, ["status", "--porcelain", "--untracked-files=no"])).stdout.split("\n").filter(Boolean).map((l) => l.slice(3)).slice(0, 20) : [];
+		return { behind: { count: a.behind, why: files.length ? `uncommitted changes in ${files.map((f) => `\`${f}\``).join(", ")}` : blocked.replace(/^\S+ (?:has|is) /, "") } };
+	}
+	const merged = await git(main, ["merge", "-q", "--ff-only", a.upstream]);
+	if (merged.code !== 0) {
+		const files = overwritten(merged.stderr);
+		return { behind: { count: a.behind, why: files.length ? `untracked files would be overwritten: ${files.map((f) => `\`${f}\``).join(", ")}` : merged.stderr.trim().split("\n").filter(Boolean).pop() ?? "git merge --ff-only failed" } };
+	}
+	return { forwarded: a.behind };
 }
 
 // ---- handover and retiring

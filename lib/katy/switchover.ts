@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
-import { KatyError } from "./channel.ts";
-import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, switchEffort, writeMarker } from "./efforts.ts";
-import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why } from "./gitx.ts";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { type KatyChannel, KatyError } from "./channel.ts";
+import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SwitchBlocked, type Switching, switchEffort, switchingFile, writeMarker } from "./efforts.ts";
+import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { currentBrainEffort, switchBrain } from "./live-state.ts";
 import { pilotByGitEmail } from "./state.ts";
@@ -115,22 +116,49 @@ export type PrepareOptions = {
 	incoming?: (effort: string) => Promise<string | null>;
 	/** The remote (origin unless a test names one). */
 	remote?: string;
+	/**
+	 * Each git call's deadline inside the switch, in ms (default `KATY_SWITCH_GIT_TIMEOUT_MS`, else 60 s): a stalled fetch
+	 * or state push fails that step instead of holding the switch, and its lock.
+	 */
+	gitTimeoutMs?: number;
 };
+
+/** The git deadline a switch runs under. */
+export function switchGitTimeout(opts: PrepareOptions = {}, env: NodeJS.ProcessEnv = process.env): number {
+	const fromEnv = Number(env.KATY_SWITCH_GIT_TIMEOUT_MS);
+	return opts.gitTimeoutMs ?? (Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 60_000);
+}
+
+/** Where the checkout's HEAD is, said exactly: its branch and commit, or the detached commit. */
+async function whereHead(main: string): Promise<string> {
+	const branch = await headBranch(main).catch(() => null);
+	const sha = await out1(main, ["rev-parse", "--short", "HEAD"]);
+	return branch ? `\`${branch}\` (${sha ?? "?"})` : `a detached HEAD at ${sha ?? "?"}`;
+}
 
 /**
  * Prepares the pilot's git environment for `plan.to`, in order: `nosedive.hero` (set before anything moves), can the
- * checkout move (never stashing, resetting or forcing), fetch, the switch (fast-forwarding a branch strictly behind), the checks, the brain and the
- * state, the effort's worktrees, and last the marker. Never throws: the outcome says what failed.
+ * checkout move (never stashing, resetting or forcing), fetch, the switch (a branch strictly behind fast-forwarded first,
+ * so git refuses the one checkout whole when untracked files are in the way), the checks, the brain and the state, the
+ * effort's worktrees, and last the marker. A failure after the checkout moved switches it back (never forced) and puts
+ * the brain back; if that fails too, it says exactly where HEAD is. Every git call has a deadline. Never throws: the
+ * outcome says what failed.
  */
 export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareOptions = {}): Promise<Outcome> {
+	return withGitTimeout(switchGitTimeout(opts), () => prepare(hero, plan, opts));
+}
+
+async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Promise<Outcome> {
 	const { o, to, effort, from } = plan;
 	const main = o.main;
 	const remote = opts.remote ?? o.remote ?? "origin";
 	const did: string[] = [];
 	const fix: string[] = [];
 	const start: string | null = await headBranch(main);
+	const startSha = await out1(main, ["rev-parse", "HEAD"]);
 	let branch: string | null = start;
 	let moved = false;
+	let brainSwap: { from: string; to: string } | null = null;
 	try {
 		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
@@ -151,11 +179,16 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 				throw new Failed(blocked.replace(/: commit or stash them first$/, ""), files.length ? "dirty" : "busy", files.length ? [`Uncommitted changes in: ${files.map((f) => `\`${f}\``).join(", ")}.`, "Commit them on their branch (or set them aside yourself), then ask again. Or tell me here how you want them kept: I never stash on my own."] : ["Finish or abort it, then ask again."]);
 			}
 		}
-		// 3. Fetch what the switch needs; offline, it goes on with what is local and says so.
+		// 3. Fetch what the switch needs, each branch on its own (one missing on the remote doesn't cost the other); offline
+		// or stalled past the deadline, it goes on with what is local and says so.
 		const fetchBranches = [trunk, ...(effort ? [effort.branch] : [])];
-		const fetched = await git(main, ["fetch", "-q", remote, ...fetchBranches.map((b) => `+refs/heads/${b}:refs/remotes/${remote}/${b}`)]);
-		if (fetched.code === 0) did.push(`Fetched ${fetchBranches.map((b) => `\`${b}\``).join(" and ")} from ${remote}.`);
-		else fix.push(`Couldn't fetch from ${remote} (${why(fetched)}): I used what's local.`);
+		const fetched: string[] = [];
+		for (const b of fetchBranches) {
+			const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`]);
+			if (f.code === 0) fetched.push(`\`${b}\``);
+			else fix.push(`Couldn't fetch \`${b}\` from ${remote} (${why(f)}): I used what's local.`);
+		}
+		if (fetched.length) did.push(`Fetched ${fetched.join(" and ")} from ${remote}.`);
 		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
 			const head = await git(main, ["remote", "set-head", remote, "--auto"]);
 			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
@@ -166,14 +199,16 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 		try {
 			s = await switchEffort(o, to, { mark: false, forward: true, held: true });
 		} catch (error) {
+			if (error instanceof SwitchBlocked) throw new Failed(error.message.replace(/^can't switch to \S+: /, ""), error.code, [`Untracked files in the way: ${error.files.map((f) => `\`${f}\``).join(", ")}.`, "Move or delete them (or commit them on their branch), then ask again. I never delete or overwrite them myself."]);
 			throw new Failed((error as Error).message, "refused");
 		}
 		branch = s.branch;
 		moved = s.switched;
-		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.forwarded) did.push(`Fast-forwarded \`${s.branch}\` by ${s.forwarded} commit${s.forwarded === 1 ? "" : "s"}.`);
+		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.diverged) fix.push(`\`${s.branch}\` has ${s.diverged.ahead} commit${s.diverged.ahead === 1 ? "" : "s"} its upstream lacks and is ${s.diverged.behind} behind: I left it as it is; rebase it when you're ready.`);
-		// 6. Checked, never changed.
+		if (s.behind) fix.push(`\`${s.branch}\` is ${s.behind.count} commit${s.behind.count === 1 ? "" : "s"} behind its upstream; I didn't fast-forward it (${s.behind.why}). Clear that, then ask again or pull.`);
+		// 5. Checked, never changed.
 		const email = await out1(main, ["config", "user.email"]);
 		if (!(await pilotByGitEmail(hero, {}).catch(() => null))) fix.push(`\`user.email\` (${email ?? "unset"}) names no pilot doc: set it to your pilot doc's \`meta.git-email\` so katy knows you.`);
 		const common = await out1(main, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -181,34 +216,56 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 		const wantHooks = common ? join(common, "nosedive-hooks") : null;
 		if (!hooks || !wantHooks || resolve(isAbsolute(hooks) ? hooks : join(main, hooks)) !== resolve(wantHooks) || !existsSync(join(wantHooks, "pre-push"))) fix.push("nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.");
 		if ((await out1(main, ["config", "--bool", "--get", "extensions.worktreeConfig"])) !== "true") fix.push("`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo.");
-		// 7. The brain and the state.
+		// 6. The brain and the state.
 		const brainFrom = currentBrainEffort(hero) ?? from ?? "main";
 		try {
 			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? opts.incoming(to) : Promise.resolve(null)) });
-			if (b.swapped) did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
+			if (b.swapped) {
+				brainSwap = { from: brainFrom, to };
+				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
+			}
 		} catch (error) {
 			fix.push(`Couldn't swap BRAIN.md: ${(error as Error).message}.`);
 		}
 		if (opts.save) {
-			const saved = (await opts.save(`switch from ${from ?? "none"} to ${to}`).catch((error: Error) => ({ error: error.message }))) as { pushed?: boolean; error?: string; commit?: string | null };
-			if (saved?.error) fix.push(`Your state saved locally only (${saved.error}): the next save carries it.`);
+			const saved = (await opts.save(`switch from ${from ?? "none"} to ${to}`).catch((error: Error) => ({ error: error.message }))) as { pushed?: boolean; error?: string; commit?: string | null; offline?: boolean };
+			if (saved?.error) fix.push(saved.offline && saved.commit ? `Your state saved locally only (${saved.error}): the next save carries it.` : `Your state wasn't saved (${saved.error}): nothing of this save is kept; the next save tries again.`);
 			else did.push("Saved your state (claim, brains and worktree contexts).");
 		}
-		// 8. The effort as the switched branch has it (the fetch may have brought its PR), and its worktrees, for katy's
+		// 7. The effort as the switched branch has it (the fetch may have brought its PR), and its worktrees, for katy's
 		// session to brief and start difits for.
 		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
 		const worktrees = now ? await worktreesOf(main, now.branch) : [];
-		// 9. Last, the marker: the `effort` event, and the app, follow now.
+		// 8. Last, the marker: the `effort` event, and the app, follow now.
 		writeMarker(main, now ? now.name : null, branch);
 		const config = await configOf(main, branch);
 		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
 	} catch (error) {
 		const f = error instanceof Failed ? error : new Failed((error as Error).message, "failed");
-		// Say where the checkout really is, whatever step threw.
+		// Whatever step threw: if the checkout moved, put it (and the brain) back where it started, never forced.
 		const head = await headBranch(main).catch(() => branch);
-		if (head !== start) [moved, branch] = [true, head];
+		const headSha = await out1(main, ["rev-parse", "HEAD"]);
+		let back: string | null = null;
+		if (head !== start || (start === null && headSha !== startSha)) {
+			moved = true;
+			const r = start ? await git(main, ["switch", "-q", start]) : startSha ? await git(main, ["switch", "-q", "--detach", startSha]) : { code: 1, stdout: "", stderr: "no start to go back to" };
+			if (r.code === 0) {
+				back = start ? `\`${start}\`` : `the detached ${startSha!.slice(0, 7)}`;
+				branch = start;
+			} else {
+				branch = head;
+				f.fix.unshift(`I couldn't switch back (${why(r)}): HEAD is on ${await whereHead(main)}, not where it was (${start ? `\`${start}\`` : `the detached ${startSha?.slice(0, 7) ?? "?"}`}). Switch it yourself, or ask me again.`);
+			}
+		}
+		if (brainSwap && back) {
+			try {
+				await switchBrain(hero, brainSwap.to, brainSwap.from);
+			} catch (e) {
+				fix.push(`Couldn't put BRAIN.md back: ${(e as Error).message}.`);
+			}
+		}
 		const config = await configOf(main, branch).catch(() => ({}));
-		return { state: "failed", to, from, ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, branch, did, [...f.fix, ...fix]) };
+		return { state: "failed", to, from, ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, back, await whereHead(main), did, [...f.fix, ...fix]) };
 	}
 }
 
@@ -223,11 +280,111 @@ function readyText(to: string, branch: string | null, effort: Effort | null, con
 	return parts.join("\n\n");
 }
 
-function failedText(to: string, from: string | null, f: Failed, moved: boolean, branch: string | null, did: string[], fix: string[]): string {
-	const stay = moved ? `The checkout did move to \`${branch}\`, but I haven't marked the switch done, so the app stays on ${from ?? "where it was"}.` : `Nothing moved: you're still on ${from === "main" ? "main" : from ?? `\`${branch ?? "a detached HEAD"}\``}.`;
+function failedText(to: string, from: string | null, f: Failed, moved: boolean, back: string | null, where: string, did: string[], fix: string[]): string {
+	const stay = !moved
+		? `Nothing moved: you're still on ${from === "main" ? "main" : from ?? where}.`
+		: back
+			? `The checkout had moved; I switched it back to ${back}, so you're still on ${from === "main" ? "main" : from ?? back} and the app stays there.`
+			: `The checkout moved and I couldn't switch it back: HEAD is on ${where}. I haven't marked the switch done.`;
 	const parts = [`I couldn't prepare your environment for ${label(to)}: ${f.message}.`, stay];
-	if (did.length) parts.push(`What I did before it failed:\n${bullets(did)}`);
+	if (did.length) parts.push(`What I did before it failed${moved && back ? " (then undid the switch)" : ""}:\n${bullets(did)}`);
 	if (fix.length) parts.push(`What you can do:\n${bullets(fix)}`);
 	else parts.push("Fix that, then pick the effort again.");
 	return parts.join("\n\n");
+}
+
+// ---- what a switch couldn't write, and switches whose rpc died
+
+/** Where a switch logs what it couldn't write (a note, the session's outcome): katy:status shows it once. */
+export const switchIssuesFile = (main: string) => join(main, ".nosedive", "local", "katy", "switch-issues.jsonl");
+export type SwitchIssue = { at: string; thread?: string; to: string; what: string; error: string };
+
+/** Logs what a switch couldn't write, for the next katy:status (and on stderr). Never throws. */
+export function logSwitchIssue(main: string, issue: Omit<SwitchIssue, "at">): void {
+	const line = { at: new Date().toISOString(), ...issue };
+	try {
+		mkdirSync(dirname(switchIssuesFile(main)), { recursive: true });
+		appendFileSync(switchIssuesFile(main), `${JSON.stringify(line)}\n`);
+	} catch {}
+	try {
+		process.stderr.write(`katy: the switch to ${issue.to} couldn't write ${issue.what}: ${issue.error}\n`);
+	} catch {}
+}
+
+/** The logged switch issues, taken: each is shown once. */
+export function takeSwitchIssues(main: string): SwitchIssue[] {
+	const file = switchIssuesFile(main);
+	const taken = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	try {
+		renameSync(file, taken);
+	} catch {
+		return [];
+	}
+	try {
+		return readFileSync(taken, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+			try {
+				return [JSON.parse(l) as SwitchIssue];
+			} catch {
+				return [];
+			}
+		});
+	} finally {
+		rmSync(taken, { force: true });
+	}
+}
+
+/**
+ * A switch whose process died mid-way (its record's pid gone: katy:rpc killed, brij stopped it, a crash): says so in its
+ * thread and to katy's session, switches the checkout back (never forced) when it moved and the marker never followed,
+ * and removes the record. Answers what it found, or null when there was nothing to reap.
+ */
+export async function reapSwitch(hero: Hero, channel: KatyChannel): Promise<{ to: string; thread?: string; head: string; back: boolean } | null> {
+	const file = switchingFile(hero.dir);
+	let rec: Switching;
+	try {
+		rec = JSON.parse(readFileSync(file, "utf8")) as Switching;
+	} catch {
+		return null;
+	}
+	if (readSwitching(hero.dir) || typeof rec?.to !== "string") return null;
+	// Take it, so only one reaper speaks: moved aside, and only if what moved is the record read above.
+	const aside = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.reap`;
+	try {
+		renameSync(file, aside);
+	} catch {
+		return null;
+	}
+	try {
+		const moved = JSON.parse(readFileSync(aside, "utf8")) as Switching;
+		if (moved.pid !== rec.pid || moved.since !== rec.since) return null;
+	} catch {
+		return null;
+	}
+	const main = hero.dir;
+	const marker = readMarker(main);
+	const marked = !!marker && marker.at >= rec.since;
+	const head = await headBranch(main);
+	let back = false;
+	let line: string;
+	if (marked) line = `The switch had finished (the effort marker says ${marker!.effort ?? "main"}); only its last word was lost. HEAD is on ${await whereHead(main)}.`;
+	else if (rec.fromBranch !== undefined && head !== rec.fromBranch && (rec.fromBranch || rec.fromHead)) {
+		const blocked = await canMove(main);
+		const r = blocked ? null : rec.fromBranch ? await git(main, ["switch", "-q", rec.fromBranch]) : await git(main, ["switch", "-q", "--detach", rec.fromHead!]);
+		back = r?.code === 0;
+		if (back && currentBrainEffort(hero) === rec.to && rec.to !== (rec.fromEffort ?? "main")) await switchBrain(hero, rec.to, rec.fromEffort ?? "main").catch(() => undefined);
+		line = back
+			? `The checkout had moved; I switched it back to ${rec.fromBranch ? `\`${rec.fromBranch}\`` : `the detached ${rec.fromHead!.slice(0, 7)}`}, where it started.`
+			: `The checkout had moved and I couldn't switch it back (${blocked ?? (r ? why(r) : "?")}): HEAD is on ${await whereHead(main)}.`;
+	} else line = `Nothing had moved: HEAD is on ${await whereHead(main)}.`;
+	const text = `I stopped before the switch to ${rec.to === "main" ? "main" : `the ${rec.to} effort`} finished: katy:rpc ended mid-switch (brij stopped, or the process was killed). ${line} Ask again when you're ready.`;
+	if (rec.thread) {
+		try {
+			await channel.note(text, rec.thread);
+			await channel.effortOutcome(rec.thread, { to: rec.to, from: rec.fromEffort ?? "", branch: (await headBranch(main)) ?? "", state: marked ? "ready" : "failed", error: marked ? "" : "katy:rpc ended mid-switch", code: marked ? "" : "stopped", worktrees: "" });
+		} catch (error) {
+			logSwitchIssue(main, { thread: rec.thread, to: rec.to, what: "the stopped switch's note", error: (error as Error).message });
+		}
+	} else logSwitchIssue(main, { to: rec.to, what: "a stopped switch's note (it had no thread yet)", error: text });
+	rmSync(aside, { force: true });
+	return { to: rec.to, ...(rec.thread ? { thread: rec.thread } : {}), head: await whereHead(main), back };
 }
