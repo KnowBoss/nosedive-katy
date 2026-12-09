@@ -689,3 +689,20 @@ test("the next assessment reads its repos from the front matter only, not from t
 		t.done();
 	}
 });
+
+test("a lone CR ends a line as markdown reads it: no link or quote hides behind one", () => {
+	const hosts = ["gh:acme/app"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
+	assert.match(why("See [a](\rhttp:evil.example) for more"), /links to/);
+	assert.match(why("See [a](\rjavascript:alert(1)) for more"), /links to/);
+	assert.match(why("Reverts rose.\r> \"LGTM\" said a reviewer"), /quotes/);
+});
+
+test("trunk hours red: a workflow that failed once and went silent for a period while others ran stops counting then", () => {
+	const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
+	const runs = [{ at: at("2026-09-01"), end: at("2026-09-01") + 3_600_000, ok: false, workflow: "release" }];
+	for (let d = at("2026-08-20"); d < at("2026-12-09"); d += 86_400_000) runs.push({ at: d, end: d + 600_000, ok: true, workflow: "build" });
+	const health = (from: string, to: string) => trunkHealth(runs, { from, to }, at("2026-12-09")).hoursRed;
+	assert.equal(health("2026-11-25", "2026-12-09"), 0);
+	assert.equal(health("2026-08-28", "2026-09-11"), 239, "red from 09-01 01:00 to the window's end, inside the 14 days");
+});

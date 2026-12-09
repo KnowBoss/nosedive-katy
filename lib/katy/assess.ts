@@ -388,7 +388,10 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 			// path-filtered job, while others run) runs on until now.
 			const last = list[list.length - 1]!;
 			const after = green ? null : all.find((n) => n.workflow !== r.workflow && n.at > last.end && !all.some((o) => o.workflow === n.workflow && o.at <= last.end));
-			const stop = green ? green.end : after ? after.at : end;
+			// One that went silent for a whole period while the trunk kept running (disabled, deleted, or a path-filtered
+			// job) isn't known to be red past that: its spell ends EVERY_DAYS after its last run.
+			const silent = !green && !after && all.some((n) => n.workflow !== r.workflow && n.at > last.end + EVERY_DAYS * DAY) ? last.end + EVERY_DAYS * DAY : null;
+			const stop = green ? green.end : after ? after.at : silent ?? end;
 			reds.push([Math.max(r.end, start), Math.min(stop, end)]);
 		}
 	}
@@ -777,7 +780,9 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 	if (text.length > MAX_WRITEUP) out.push({ line: 0, why: `it is ${text.length} characters, over ${MAX_WRITEUP}: keep findings short` });
 	// The assessed repos' own owner, project and repo names: a long one in a link to it is no key.
 	const names = new Set(allowed.hosts.flatMap((host) => host.replace(/^[a-z]+:/, "").split("/")));
-	const lines = text.split(/\r?\n/);
+	// A lone CR ends a line too, as markdown reads it: every check sees the lines as they render.
+	text = text.replace(/\r\n?/g, "\n");
+	const lines = text.split("\n");
 	// Link destinations are read over the whole text (one may start on the line after `](`), as it renders.
 	const rendered = lines.map((raw) => raw.replace(/\\([!-/:-@[-`{-~])/g, "$1")).join("\n");
 	const reported = new Map<number, Set<string>>();
@@ -913,7 +918,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		if (links.length) body.push("", `This period: ${links.join("; ")}.`);
 		for (const note of r.notes) body.push("", `- ${note}`);
 	}
-	if (p.katy) body.push("", "### Pilot corrections of katy (hero-wide, from katy's log)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows));
+	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows));
 	body.push("", "## Unread", "", ...(unread.length ? unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
 	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
 }
