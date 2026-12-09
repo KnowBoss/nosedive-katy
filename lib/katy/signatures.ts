@@ -54,7 +54,18 @@ async function remoteTip(dir: string, remote: string, ref: string): Promise<stri
 	return tip;
 }
 
-export type SignatureResult = { ref: string; commit: string | null; pushed: boolean; error?: string };
+export type SignatureResult = { ref: string; commit: string | null; pushed: boolean; error?: string; rewritten?: boolean };
+
+/** Replays commits (oldest first) onto `parent`, tree and message kept: this machine's sign-offs the remote hasn't got yet. */
+async function replay(dir: string, commits: string[], parent: string | null, env: Record<string, string>): Promise<string | null> {
+	let tip = parent;
+	for (const commit of commits) {
+		const tree = await must(dir, ["rev-parse", `${commit}^{tree}`]);
+		const message = (await git(dir, ["log", "-1", "--format=%B", commit])).stdout;
+		tip = await must(dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], message, env);
+	}
+	return tip;
+}
 
 /**
  * Appends a sign-off to the pilot's signatures ref and pushes it, fast-forward only: on a rejected push it fetches,
@@ -65,16 +76,34 @@ export async function recordSignature(dir: string, remote: string, signoff: Katy
 	const tree = await treeOf(dir, signoff);
 	const message = `signoff ${signoff.digest}: ${signoff.pilot}, session ${signoff.session}, ${signoff.at}\n\n${signoff.trailer}\n`;
 	let error = "";
+	const env = identity(signoff.pilot);
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const theirs = await remoteTip(dir, remote, ref);
 		const mine = (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null;
-		// The chain grows from the remote's tip; offline, from this machine's.
-		const parent = theirs === undefined ? mine : theirs;
-		const commit = await must(dir, ["commit-tree", tree, ...(parent ? ["-p", parent] : [])], message, identity(signoff.pilot));
+		if (theirs === undefined) {
+			// Offline: the chain grows on this machine's ref, pushed with the next sign-off.
+			const commit = await must(dir, ["commit-tree", tree, ...(mine ? ["-p", mine] : [])], message, env);
+			await must(dir, ["update-ref", ref, commit]);
+			return { ref, commit, pushed: false, error: `the hero's ${remote} can't be reached: the signature stays on the local ref, pushed with the next one` };
+		}
+		// Append-only: the remote's chain must still hold every sign-off this machine pushed before. One it lost (a forced
+		// rewrite) is reported, and nothing is pushed over it.
+		const pushed = mine ? (await git(dir, ["for-each-ref", "--format=%(objectname)", `${ref}-pushed`])).stdout.trim() || null : null;
+		if (pushed && theirs && (await git(dir, ["merge-base", "--is-ancestor", pushed, theirs])).code !== 0) {
+			const commit = await must(dir, ["commit-tree", tree, ...(mine ? ["-p", mine] : [])], message, env);
+			await must(dir, ["update-ref", ref, commit]);
+			return { ref, commit, pushed: false, rewritten: true, error: `the remote's ${ref} no longer holds sign-offs pushed from here (${pushed.slice(0, 12)}): it was rewritten; the signature stays on the local ref, and nothing is pushed over it` };
+		}
+		// This machine's sign-offs the remote hasn't got (made offline) are replayed onto its tip first, so none is lost.
+		const local = mine ? (await git(dir, ["rev-list", "--reverse", mine, ...(theirs ? [`^${theirs}`] : [])])).stdout.split("\n").filter(Boolean) : [];
+		const base = await replay(dir, local, theirs, env);
+		const commit = await must(dir, ["commit-tree", tree, ...(base ? ["-p", base] : [])], message, env);
 		await must(dir, ["update-ref", ref, commit]);
-		if (theirs === undefined) return { ref, commit, pushed: false, error: `the hero's ${remote} can't be reached: the signature stays on the local ref` };
 		const push = await git(dir, ["push", "-q", remote, `${commit}:${ref}`]);
-		if (push.code === 0) return { ref, commit, pushed: true };
+		if (push.code === 0) {
+			await must(dir, ["update-ref", `${ref}-pushed`, commit]);
+			return { ref, commit, pushed: true };
+		}
 		error = why(push);
 	}
 	return { ref, commit: (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null, pushed: false, error: `the push was rejected twice: ${error}` };
@@ -102,7 +131,8 @@ export async function verifySignature(dir: string, remote: string, pilot: string
 				for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);
 			}
 			const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules });
-			return { commit, signoff: record, rules, recomputed, verified: recomputed === digest && record.digest === digest };
+			// It proves the record hashes to its digest, on this pilot's ref; not who wrote it (anyone who can push to origin can).
+			return { commit, signoff: record, rules, recomputed, verified: recomputed === digest && record.digest === digest && record.pilot === pilot };
 		}
 	}
 	return null;

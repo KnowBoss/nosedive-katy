@@ -450,7 +450,7 @@ export const COMMANDS: Command[] = [
 			if (!signoff && !found) throw new KatyError(`No sign-off ${digest} here: not in katy's conversation, nor on the pilot's signatures ref.`, 404, "missing");
 			return {
 				signoff: signoff ?? { ...found!.signoff, rules: found!.rules },
-				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified } : null,
+				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified } : { commit: null, verified: false, why: "not on the pilot's signatures ref (here or on the hero's origin): nothing proves it" },
 			};
 		},
 	},

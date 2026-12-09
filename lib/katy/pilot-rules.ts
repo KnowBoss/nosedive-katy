@@ -41,6 +41,8 @@ export type RuleConflict = {
 	ask: "own" | "together";
 	/** The pilot rule's topic, `rule` when it has none, `hidden characters` for the file. */
 	topic: string;
+	/** The heading the pilot rule sits under, shown with it when katy asks (a `#` title too): it is part of what they confirm. */
+	section: string | null;
 	/** The hero and core rules katy cites when it asks: those its words or heading touch, and the guards when it holds guard words. */
 	hero: string[];
 	pilot: string;
@@ -77,7 +79,7 @@ const GUARD = new RegExp(
 const clean = (text: string) => text.normalize("NFKC");
 
 /** Characters a file can hide text in: format and default-ignorable ones (zero-width, bidi marks, tag characters). */
-const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]|[^\P{Cc}\t\n\r]/u;
 
 /** A topic's normal form: lowercase, letters and digits of any script, single spaces. */
 const normalTopic = (raw: string) => clean(raw).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -203,12 +205,13 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 const collapse = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 
 /**
- * A pilot rule's id for this fold: a hash of it (heading and text) and of the hero's rules, so the pilot's word on it
- * holds only while neither changes. It names a rule; it proves nothing, and nothing in a file can confirm one.
+ * A pilot rule's id for this fold: a hash of it (heading and text), of the pilot's whole file byte for byte and of the
+ * hero's rules, so the pilot's word on it holds only while none of them changes: moving a rule, editing its neighbours or
+ * its whitespace asks again. It names a rule; it proves nothing, and nothing in a file can confirm one.
  */
-export function ruleId(pilot: KatyRule, heroRules: KatyRule[]): string {
+export function ruleId(pilot: KatyRule, heroRules: KatyRule[], pilotFile = ""): string {
 	const one = (rule: KatyRule) => `${collapse(rule.section ?? "")}\n${collapse(rule.text)}`;
-	return createHash("sha256").update(`${heroRules.map(one).join("\n")}\n--\n${one(pilot)}`).digest("hex").slice(0, 16);
+	return createHash("sha256").update(`${heroRules.map(one).join("\n")}\n--\n${pilotFile}\n--\n${one(pilot)}`).digest("hex").slice(0, 16);
 }
 
 /** The hero and core rules a pilot rule's words or heading touch, and every guard among them when it holds guard words. */
@@ -236,14 +239,14 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const done = () => ({ files, rules: [...heroRules, ...pilotRules], conflicts });
 	if (pilot && HIDDEN.test(clean(pilot))) {
 		for (const mine of pilotRules) mine.overriddenBy = "hero";
-		conflicts.push({ id: "", ask: "own", topic: "hidden characters", hero: [], pilot, wins: "hero", unresolved: true, why: "the pilot's KATY.md holds invisible characters (format, zero-width, bidi or tag characters), which can hide text: none of their rules is in force until they remove them; this can't be confirmed" });
+		conflicts.push({ id: "", ask: "own", topic: "hidden characters", section: null, hero: [], pilot, wins: "hero", unresolved: true, why: "the pilot's KATY.md holds invisible characters (format, zero-width, bidi, tag or control characters), which can hide text: none of their rules is in force until they remove them; this can't be confirmed" });
 		return done();
 	}
 	const yes = new Set(confirmed);
 	for (const mine of pilotRules) {
 		const theirs = cited(mine, [...coreRules, ...heroRules]);
 		const own = theirs.length > 0 || !mine.topic || mine.guard || rider(mine.text);
-		const id = ruleId(mine, heroRules);
+		const id = ruleId(mine, heroRules, pilot ?? "");
 		const settled = yes.has(id);
 		const guarded = theirs.some((rule) => rule.guard);
 		if (!settled) mine.overriddenBy = "hero";
@@ -252,6 +255,7 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 			id,
 			ask: own ? "own" : "together",
 			topic: mine.topic ?? "rule",
+			section: mine.section,
 			hero: theirs.map((rule) => rule.text),
 			pilot: mine.text,
 			wins: settled && !guarded ? "pilot" : "hero",

@@ -837,7 +837,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/** A sign-off by its digest, from the conversation (this machine's, merged with the state ref's); else null. */
 		async signoffByDigest(digest: string): Promise<KatySignoff | null> {
-			for (const event of (await events()).reverse()) if (event.kind === "signoff" && event.digest === digest) {
+			// Only a record that hashes to the digest it claims: one rewritten in the log (or merged in from the state ref) isn't it.
+			for (const event of await events()) if (event.kind === "signoff" && event.digest === digest && signoffDigest(event) === digest) {
 				const { kind: _kind, ...signoff } = event;
 				return signoff;
 			}

@@ -108,8 +108,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   \`ask\` own on its own, citing the hero and core rules it touches, and the rest (\`ask\` together) in one question.
   Record their yes with \`katy:rules <session> <ids>...\`; if the hero's rule should hold instead, drop or narrow
   theirs. The pilot's word lasts for this katy session only, kept with the claim, never in a file: a compaction's
-  re-onboard of the same session keeps them; a new session asks again, and so does a rule (theirs or the hero's)
-  edited since. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
+  re-onboard of the same session keeps them; a new session asks again, and so does any edit to their file or the
+  hero's rules (every rule in their file is asked again). Show each rule with its heading (\`section\`), a \`#\` title too. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
   set, with a digest over the whole record, their signature for the session (onboard's and \`katy:status\`'s
   \`signoff\`), kept for audit on their signatures ref (\`refs/nosedive/pilot/<pilot>/signatures\` on the hero's origin,
   with the rule texts that prove it: anyone who can read the origin can read them). Whatever you do on their standing
