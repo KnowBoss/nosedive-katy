@@ -33,15 +33,15 @@ export const LISTEN_RENEW = 10_000;
 export const STALE_AFTER = 30 * 60_000;
 /** A lock older than this was left by a process that died holding it. */
 const LOCK_STALE = 10_000;
-const MAX_TEXT = 16_384;
-const MAX_OPTIONS = 8;
-const MAX_LABEL = 80;
-const MAX_HINT = 200;
-const MAX_IMAGES = 8;
-const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(png|jpe?g|gif|webp)$/i;
-const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const MAX_TEXT = 16_384;
+export const MAX_OPTIONS = 8;
+export const MAX_LABEL = 80;
+export const MAX_HINT = 200;
+export const MAX_IMAGES = 8;
+export const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(png|jpe?g|gif|webp)$/i;
+export const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const AGENT = /^[a-z]+-[a-z]+$/;
 
 /**
@@ -84,7 +84,12 @@ export type KatyEvent =
 	/** The pilot took a message back; if katy had it already, `retract` is the id of the item that tells katy so. */
 	| { kind: "withdraw"; at: string; id: string; retract?: string }
 	| ({ kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; session?: string; count?: number } & Who)
-	| ({ kind: "signal"; id: string; at: string; type: SignalType; data: Record<string, string>; thread?: string; title?: string } & Who);
+	| ({ kind: "signal"; id: string; at: string; type: SignalType; data: Record<string, string>; thread?: string; title?: string } & Who)
+	/**
+	 * An app imported its old conversation (`katy:import`): which events, which of them the old store had heard (so they
+	 * are not handed to katy again), and the state-ref paths of the old store the next save drops.
+	 */
+	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] };
 
 /** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
 export type Delivery = "queued" | "delivered" | "heard";
@@ -288,6 +293,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 			const item: KatyItem = { kind: event.type, id: event.id, at: event.at, data: event.data, status: "queued", ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}) };
 			items.push(item);
 			forKaty(item);
+		} else if (event.kind === "import") {
+			for (const id of event.heard ?? []) {
+				const state = delivery.get(id);
+				if (!state) continue;
+				state.status = "heard";
+				setStatus(id, "heard");
+			}
 		} else if (event.kind === "connect") items.push({ kind: "connect", at: event.at, session: event.session, harness: event.harness, mode: event.mode ?? "chat" });
 		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
 		else if (event.kind === "disconnect") items.push({ kind: "disconnect", at: event.at, session: event.session });
