@@ -163,3 +163,12 @@ test("become-katy: in hook mode each command but the wait runs on its own in the
 	assert.match(text, /In hook mode the pilot reads only the app/);
 	assert.match(text, /run `katy:wait` alone in the background; then end the turn with no text in this session/);
 });
+
+test("become-katy names taught, pilotRules and katyRules, asks about every pilot rule at each start, and cites the sign-off", () => {
+	const text = skill("become-katy");
+	for (const field of ["`taught`", "`pilotRules`", "`katyRules`"]) assert.ok(text.includes(field), field);
+	assert.match(text, /Work by `katyRules`, not the raw files; the core rules rank above both/);
+	assert.match(text, /At every katy start, ask the pilot about their\s+rules before acting under any of them/);
+	assert.match(text, /a compaction's re-onboard\s+of the same session keeps their word, a new session asks again/);
+	assert.match(text, /cite it \(pilot and digest\) whenever you act on their rules/);
+});
