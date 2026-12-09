@@ -41,3 +41,21 @@ export function startApp(hero: string, name = "brij", port = 47123): string {
 	writeFileSync(file, JSON.stringify({ pid: process.pid, port, since: new Date().toISOString() }));
 	return file;
 }
+
+/** A hero with brij up and katy (s1) connected in hook mode, and shortcuts the action tests share. */
+export async function hookedHero() {
+	const { runCommand } = await import("./commands.ts");
+	const hero = makeHero();
+	startApp(hero);
+	const cwd = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	const thread = async (id: string) => ((await runCommand("thread", {}, cwd)).threads as { id: string; state: string; new: boolean; checking: boolean }[]).find((one) => one.id === id)!;
+	return {
+		hero,
+		/** The pilot says `text` in a new thread: its id. */
+		tell: async (text: string) => (await runCommand("tell", { text, pilot: "dan", via: "brij" }, cwd)).thread as string,
+		wait: async () => (await runCommand("wait", { session: "s1", timeout: 0 }, cwd)).inbound as Record<string, any>[],
+		thread,
+		state: async (id: string) => (await thread(id)).state,
+	};
+}

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
-import { appendFile, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { existsSync, watch, type FSWatcher } from "node:fs";
+import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 
@@ -19,21 +19,29 @@ export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25
 }
 
 /**
- * Katy's channel with the pilot: an append-only log in the hero's `.nosedive/local/katy/`, written by the session that
- * is katy (connect, wait, say, ask) and by the apps the pilot talks through (helm, the bridge: tell, answer, withdraw).
- * Everything needs only the hero's folder. The log's order decides every race: a pilot's message is read or withdrawn
- * by whichever comes first.
+ * Katy's channel with the pilot, the one conversation every app shows: an append-only log in the hero's
+ * `.nosedive/local/katy/`, written by the session that is katy (connect, wait, say, ask, ack, close, propose) and by the
+ * apps the pilot talks through (brij, helm: tell, answer, withdraw, the thread actions and requests). Everything needs
+ * only the hero's folder. Writes take a lock, so the log's order decides every race: a pilot's message is heard or
+ * withdrawn by whichever comes first. Deleting a thread rewrites the log without it.
  */
 export const KATY_DIR = "katy";
 /** A waiting katy renews its claim to be listening this often; a lapsed claim means it is busy, or gone. */
 export const LISTEN_RENEW = 10_000;
 /** A connected katy that has not been heard from for this long is shown as gone. */
 export const STALE_AFTER = 30 * 60_000;
+/** A lock older than this was left by a process that died holding it. */
+const LOCK_STALE = 10_000;
 const MAX_TEXT = 16_384;
 const MAX_OPTIONS = 8;
 const MAX_LABEL = 80;
+const MAX_HINT = 200;
+const MAX_IMAGES = 8;
 const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(png|jpe?g|gif|webp)$/i;
+const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AGENT = /^[a-z]+-[a-z]+$/;
 
 /**
  * How katy talks to the pilot: `chat` (the default) in the agent session itself, with no app; `hook` only through an app
@@ -42,38 +50,68 @@ const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export type KatyMode = "chat" | "hook";
 export const MODES: readonly KatyMode[] = ["chat", "hook"];
 
-/** Who holds katy: the agent session that connected last, in which harness, on which host, in which mode (chat when absent). */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode };
-export type KatyOption = { id: string; label: string };
+/**
+ * Who holds katy: the agent session that connected last, in which harness, on which host, in which mode (chat when
+ * absent). `link` is new on every connect, reconnects included: what a wait handed over and katy never acked is handed
+ * over again, `redelivered`, on the next link.
+ */
+export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string };
+export type KatyOption = { id: string; label: string; hint?: string };
 /** Who spoke for the pilot: the app's own name for the signed-in user, and the device they used. */
 export type Pilot = { user: string; device?: string; via?: string };
+/** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
+export type KatyCommand = { name: string; instruction?: string };
+/** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
+export type SignalType = "request" | "roster" | "effort" | "approval";
+export type ThreadAction = "closed" | "reopened" | "deleted" | "seen" | "close-request";
+
+type Who = { user?: string; device?: string; via?: string };
 
 export type KatyEvent =
-	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string; mode?: KatyMode }
+	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
-	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; device?: string; via?: string }
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; thread?: string; session: string }
-	| { kind: "answer"; id: string; at: string; question: string; option: string; user: string; device?: string; via?: string }
-	| { kind: "read"; at: string; ids: string[] }
-	| { kind: "withdraw"; at: string; id: string };
+	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; session: string }
+	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
+	/** A wait handed these over (delivered), on this link. */
+	| { kind: "read"; at: string; ids: string[]; link?: string }
+	/** Katy took these in (heard). */
+	| { kind: "ack"; at: string; ids: string[]; session: string }
+	/** The pilot took a message back; if katy had it already, `retract` is the id of the item that tells katy so. */
+	| { kind: "withdraw"; at: string; id: string; retract?: string }
+	| ({ kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; session?: string; count?: number } & Who)
+	| ({ kind: "signal"; id: string; at: string; type: SignalType; data: Record<string, string>; thread?: string; title?: string } & Who);
 
-/** What an app shows the pilot: the log folded into items, each pilot item queued, read or withdrawn. */
+/** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
+export type Delivery = "queued" | "delivered" | "heard";
+
+/** What an app shows the pilot: the log folded into items, each item for katy with its delivery status. */
 export type KatyItem =
-	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: "queued" | "read" | "withdrawn" }
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; thread?: string; answer?: string }
-	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: "queued" | "read" }
+	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; answer?: string; answeredAt?: string }
+	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
+	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
+	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
+	| { kind: SignalType; id: string; at: string; thread?: string; title?: string; data: Record<string, string>; status: Delivery }
 	| { kind: "connect"; at: string; session: string; harness: string; mode: KatyMode }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string };
 
-/** What a waiting katy is handed: the pilot's messages, and the pilot's word on its questions. */
-export type KatyInbound =
-	| { kind: "message"; id: string; at: string; text: string; thread?: string }
+/** A thread as an app lists it: open, resolved (closed) or deleted (a tombstone), whether katy is checking a close request, and New. */
+export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string };
+
+/** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
+export type KatyInbound = { redelivered?: true } & (
+	| { kind: "message"; id: string; at: string; text: string; thread?: string; images?: string[]; command?: KatyCommand }
 	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string }
-	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string };
+	| { kind: "retract"; id: string; at: string; message: string; thread?: string }
+	| { kind: "thread"; id: string; at: string; thread: string; action: "closed" | "reopened" | "deleted" }
+	| ({ kind: "request" | "roster" | "effort" | "approval"; id: string; at: string; thread?: string } & Record<string, string | boolean | undefined>)
+	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string }
+);
 
 /** katy's connection as an app shows it: connected, and if so listening (in a wait) or busy (working). */
 export type KatyPresence =
@@ -91,43 +129,172 @@ export class KatyError extends Error {
 	}
 }
 
-function fold(events: readonly KatyEvent[]): KatyItem[] {
+/** Thread actions the pilot takes that katy hears; `seen` is the pilot's alone. */
+const HEARD_ACTIONS = new Set<ThreadAction>(["closed", "reopened", "deleted", "close-request"]);
+
+type Folded = {
+	items: KatyItem[];
+	threads: Map<string, KatyThread>;
+	/** Each item for katy: where it is, on which link it was last delivered, and whether it ever was. */
+	delivery: Map<string, { status: Delivery; link?: string; delivered: boolean }>;
+};
+
+function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
 	const questions = new Map<string, Extract<KatyItem, { kind: "question" }>>();
+	const threads = new Map<string, KatyThread>();
+	const delivery: Folded["delivery"] = new Map();
+
+	const touchThread = (id: string | undefined, at: string, title?: string) => {
+		if (!id) return undefined;
+		let thread = threads.get(id);
+		if (!thread) {
+			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, ...(title ? { title } : {}) };
+			threads.set(id, thread);
+		}
+		thread.updatedAt = at;
+		return thread;
+	};
+	const forKaty = (item: KatyItem & { id: string }) => {
+		byId.set(item.id, item);
+		delivery.set(item.id, { status: "queued", delivered: false });
+	};
+	const setStatus = (id: string, status: Delivery) => {
+		const item = byId.get(id) as { status?: string } | undefined;
+		if (item && (item.status === "queued" || item.status === "delivered" || item.status === "heard")) item.status = status;
+	};
+
 	for (const event of events) {
 		if (event.kind === "read") {
 			for (const id of event.ids) {
-				const item = byId.get(id);
-				if (item && "status" in item && item.status === "queued") item.status = "read";
+				const state = delivery.get(id);
+				if (!state || state.status === "heard") continue;
+				// A read from before links existed is taken as heard: those items are not handed over again.
+				if (!event.link) {
+					state.status = "heard";
+					setStatus(id, "heard");
+					continue;
+				}
+				state.status = "delivered";
+				state.delivered = true;
+				state.link = event.link;
+				setStatus(id, "delivered");
+			}
+		} else if (event.kind === "ack") {
+			for (const id of event.ids) {
+				const state = delivery.get(id);
+				if (!state) continue;
+				state.status = "heard";
+				setStatus(id, "heard");
 			}
 		} else if (event.kind === "withdraw") {
 			const item = byId.get(event.id);
-			if (item?.kind === "message" && item.from === "pilot" && item.status === "queued") item.status = "withdrawn";
+			if (item?.kind !== "message" || item.from !== "pilot") continue;
+			if (item.status === "queued") {
+				item.status = "withdrawn";
+				delivery.delete(item.id);
+			} else if (item.status === "delivered" && event.retract) {
+				item.status = "retracted";
+				delivery.delete(item.id);
+				const retract: KatyItem = { kind: "retract", id: event.retract, at: event.at, message: item.id, status: "queued", ...(item.thread ? { thread: item.thread } : {}) };
+				items.push(retract);
+				forKaty(retract);
+			}
 		} else if (event.kind === "message") {
-			const thread = event.thread ? { thread: event.thread } : {};
-			const item: KatyItem = event.from === "pilot"
-				? { kind: "message", id: event.id, at: event.at, from: "pilot", text: event.text, status: "queued", ...thread }
-				: { kind: "message", id: event.id, at: event.at, from: "katy", text: event.text, ...thread };
-			items.push(item);
-			byId.set(event.id, item);
+			if (event.from === "pilot") {
+				const thread = touchThread(event.thread ?? event.id, event.at);
+				if (thread) {
+					if (thread.state === "resolved") thread.state = "open";
+					thread.new = false;
+				}
+				const item: KatyItem = {
+					kind: "message", id: event.id, at: event.at, from: "pilot", text: event.text, status: "queued",
+					...(event.thread ? { thread: event.thread } : {}),
+					...(event.images?.length ? { images: event.images } : {}),
+					...(event.command ? { command: event.command } : {}),
+				};
+				items.push(item);
+				forKaty(item);
+			} else {
+				const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
+				if (thread) thread.checking = false;
+				const item: KatyItem = {
+					kind: "message", id: event.id, at: event.at, from: "katy", text: event.text,
+					...(event.thread ? { thread: event.thread } : {}),
+					...(event.title ? { title: event.title } : {}),
+					...(event.replyTo ? { replyTo: event.replyTo } : {}),
+					...(event.proposal ? { proposal: true as const } : {}),
+				};
+				items.push(item);
+				byId.set(event.id, item);
+				if (event.replyTo) {
+					const asked = byId.get(event.replyTo);
+					if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {
+						asked.status = "answered";
+						const state = delivery.get(asked.id);
+						if (state) state.status = "heard";
+					}
+				}
+			}
 		} else if (event.kind === "question") {
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.thread ? { thread: event.thread } : {}) };
+			const thread = touchThread(event.thread ?? event.id, event.at);
+			if (thread) {
+				thread.new = true;
+				if (thread.state === "resolved") thread.state = "open";
+			}
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}) };
 			items.push(item);
 			questions.set(event.id, item);
+			byId.set(event.id, item);
 		} else if (event.kind === "answer") {
 			const question = questions.get(event.question);
 			const option = question?.options.find(({ id }) => id === event.option);
 			if (!question || !option || question.answer) continue;
 			question.answer = option.id;
-			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", ...(question.thread ? { thread: question.thread } : {}) };
+			question.answeredAt = event.at;
+			const thread = threads.get(question.thread ?? question.id);
+			if (thread) {
+				thread.new = false;
+				thread.updatedAt = event.at;
+			}
+			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", thread: question.thread ?? question.id };
 			items.push(item);
-			byId.set(event.id, item);
+			forKaty(item);
+		} else if (event.kind === "thread") {
+			const thread = touchThread(event.thread, event.at);
+			if (!thread) continue;
+			if (event.action === "closed") {
+				thread.state = "resolved";
+				thread.checking = false;
+			} else if (event.action === "reopened") thread.state = "open";
+			else if (event.action === "deleted") {
+				thread.state = "deleted";
+				thread.checking = false;
+				thread.new = false;
+				delete thread.title;
+			} else if (event.action === "seen") thread.new = false;
+			else if (event.action === "close-request") thread.checking = true;
+			const heard = event.by === "pilot" && HEARD_ACTIONS.has(event.action);
+			const item: KatyItem = { kind: "thread", id: event.id, at: event.at, thread: event.thread, action: event.action, by: event.by, ...(event.count !== undefined ? { count: event.count } : {}), ...(heard ? { status: "queued" as const } : {}) };
+			items.push(item);
+			if (heard) forKaty(item);
+			else byId.set(event.id, item);
+		} else if (event.kind === "signal") {
+			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
+			if (thread && thread.state === "resolved") thread.state = "open";
+			const item: KatyItem = { kind: event.type, id: event.id, at: event.at, data: event.data, status: "queued", ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}) };
+			items.push(item);
+			forKaty(item);
 		} else if (event.kind === "connect") items.push({ kind: "connect", at: event.at, session: event.session, harness: event.harness, mode: event.mode ?? "chat" });
 		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
-		else items.push({ kind: "disconnect", at: event.at, session: event.session });
+		else if (event.kind === "disconnect") items.push({ kind: "disconnect", at: event.at, session: event.session });
 	}
-	return items;
+	return { items, threads, delivery };
+}
+
+function given(value: unknown): boolean {
+	return value !== undefined && value !== null && value !== "";
 }
 
 function cleanText(value: unknown, what: string): string {
@@ -137,10 +304,21 @@ function cleanText(value: unknown, what: string): string {
 	return text;
 }
 
+function cleanId(value: unknown, what: string): string {
+	if (typeof value !== "string" || !ID.test(value)) throw new KatyError(`${what} is named by its id.`, 400, "invalid");
+	return value;
+}
+
 function cleanThread(value: unknown): { thread?: string } {
-	if (value === undefined || value === null || value === "") return {};
+	if (!given(value)) return {};
 	if (typeof value !== "string" || !ID.test(value)) throw new KatyError("A thread is named by the id of the message that started it.", 400, "invalid");
 	return { thread: value };
+}
+
+function cleanShort(value: unknown, what: string, max = 200): string {
+	const text = typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
+	if (!text) throw new KatyError(`Give ${what}.`, 400, "invalid");
+	return text.slice(0, max);
 }
 
 function cleanPilot(pilot: Pilot): Pilot {
@@ -150,15 +328,26 @@ function cleanPilot(pilot: Pilot): Pilot {
 }
 
 function cleanMode(value: unknown): KatyMode {
-	if (value === undefined || value === null || value === "") return "chat";
+	if (!given(value)) return "chat";
 	if (value === "chat" || value === "hook") return value;
 	throw new KatyError(`A mode is chat or hook, not ${JSON.stringify(value)}.`, 400, "invalid");
 }
+
+function extras(values: Record<string, unknown>, max = 300): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [key, value] of Object.entries(values)) if (typeof value === "string" && value.trim()) out[key] = value.trim().slice(0, max);
+	return out;
+}
+
+const FIRST = ["ada", "ben", "cleo", "dara", "eli", "fern", "gus", "hana", "ivo", "jun", "kit", "lena", "milo", "nia", "otto", "pia", "rex", "sol", "tess", "uma", "vic", "wren", "yara", "zed"];
+const LAST = ["ash", "brook", "cole", "drake", "ember", "frost", "gale", "hale", "irons", "jett", "knox", "lark", "moss", "north", "oak", "pike", "quill", "reed", "stone", "thorn", "vale", "west", "york", "zane"];
 
 export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[] } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
+	const lockPath = join(dir, "log.lock");
+	const imagesDir = join(dir, "images");
 	const now = options.now ?? Date.now;
 	const mint = options.mint ?? randomUUID;
 	const iso = () => new Date(now()).toISOString();
@@ -171,15 +360,41 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return up;
 	}
 
-	async function append(event: KatyEvent) {
+	/** Runs `work` holding the log's lock (a directory, made atomically), so a rewrite never loses an append. */
+	async function locked<T>(work: () => Promise<T>): Promise<T> {
 		await mkdir(dir, { recursive: true });
-		await appendFile(logPath, JSON.stringify(event) + "\n", { mode: 0o600 });
+		const deadline = Date.now() + 10_000;
+		for (let attempt = 0; ; attempt++) {
+			try {
+				await mkdir(lockPath);
+				break;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+				const held = await stat(lockPath).then(({ mtimeMs }) => Date.now() - mtimeMs, () => 0);
+				if (held > LOCK_STALE) await rmdir(lockPath).catch(() => undefined);
+				else if (Date.now() > deadline) throw new KatyError("Katy's log is locked by another process; try again.", 503, "busy");
+				else await new Promise((resolve) => setTimeout(resolve, Math.min(50, 5 + attempt * 5)));
+			}
+		}
+		try {
+			return await work();
+		} finally {
+			await rmdir(lockPath).catch(() => undefined);
+		}
+	}
+
+	async function appendNow(...list: KatyEvent[]) {
+		await appendFile(logPath, list.map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
+	}
+
+	async function append(...list: KatyEvent[]) {
+		await locked(() => appendNow(...list));
 	}
 
 	async function events(): Promise<KatyEvent[]> {
 		let text: string;
 		try {
-			text = await readFile(logPath, "utf8");
+			text = await retryBusy(() => readFile(logPath, "utf8"));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 			throw error;
@@ -241,21 +456,55 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return { state, session: current.session, harness: current.harness, host: current.host, connectedAt: current.connectedAt, seenAt: current.seenAt, mode: current.mode ?? "chat" };
 	}
 
+	/** What katy is to be handed on `link`: everything queued, and what was delivered on an earlier link and never acked. */
+	function due(folded: Folded, link: string): string[] {
+		const out: string[] = [];
+		for (const [id, state] of folded.delivery) {
+			if (state.status === "queued" || (state.status === "delivered" && state.link !== link)) out.push(id);
+		}
+		return out;
+	}
+
+	function inbound(folded: Folded, ids: readonly string[], redelivered: ReadonlySet<string>): KatyInbound[] {
+		const wanted = new Set(ids);
+		const questions = new Map(folded.items.flatMap((item) => item.kind === "question" ? [[item.id, item.text] as const] : []));
+		return folded.items.flatMap((item): KatyInbound[] => {
+			const id = (item as { id?: string }).id;
+			if (!id || !wanted.has(id)) return [];
+			const again = redelivered.has(id) ? { redelivered: true as const } : {};
+			const thread = "thread" in item && item.thread ? { thread: item.thread } : {};
+			if (item.kind === "message" && item.from === "pilot") {
+				return [{
+					kind: "message", id, at: item.at, text: item.text, ...thread, ...again,
+					...(item.images?.length ? { images: item.images.map((name) => join(imagesDir, name)) } : {}),
+					...(item.command ? { command: item.command } : {}),
+				}];
+			}
+			if (item.kind === "answer") return [{ kind: "answer", id, at: item.at, question: item.question, questionText: questions.get(item.question) ?? "", option: item.option, label: item.label, ...thread, ...again }];
+			if (item.kind === "retract") return [{ kind: "retract", id, at: item.at, message: item.message, ...thread, ...again }];
+			if (item.kind === "thread") {
+				if (item.action === "close-request") return [{ kind: "request", id, at: item.at, action: "close", thread: item.thread, ...again }];
+				if (item.action === "seen") return [];
+				return [{ kind: "thread", id, at: item.at, thread: item.thread, action: item.action, ...again }];
+			}
+			if (item.kind === "request" || item.kind === "roster" || item.kind === "effort" || item.kind === "approval") {
+				return [{ ...item.data, kind: item.kind, id, at: item.at, ...thread, ...again } as KatyInbound];
+			}
+			return [];
+		});
+	}
+
 	async function take(session: string, listeningUntil?: number): Promise<KatyInbound[]> {
 		await touch(session, listeningUntil);
-		const before = fold(await events());
-		const queued = before.flatMap((item) => "status" in item && item.status === "queued" ? [item.id] : []);
-		if (queued.length === 0) return [];
-		await append({ kind: "read", at: iso(), ids: queued });
-		const items = fold(await events());
-		const questions = new Map(items.flatMap((item) => item.kind === "question" ? [[item.id, item.text] as const] : []));
-		const ids = new Set(queued);
-		return items.flatMap((item): KatyInbound[] => {
-			if (!ids.has((item as { id?: string }).id ?? "")) return [];
-			const thread = "thread" in item && item.thread ? { thread: item.thread } : {};
-			if (item.kind === "message" && item.from === "pilot" && item.status === "read") return [{ kind: "message", id: item.id, at: item.at, text: item.text, ...thread }];
-			if (item.kind === "answer") return [{ kind: "answer", id: item.id, at: item.at, question: item.question, questionText: questions.get(item.question) ?? "", option: item.option, label: item.label, ...thread }];
-			return [];
+		return locked(async () => {
+			const current = await holder(session);
+			const link = current.link ?? current.connectedAt;
+			const before = fold(await events());
+			const ids = due(before, link);
+			if (ids.length === 0) return [];
+			const again = new Set(ids.filter((id) => before.delivery.get(id)?.delivered));
+			await appendNow({ kind: "read", at: iso(), ids, link });
+			return inbound(fold(await events()), ids, again);
 		});
 	}
 
@@ -268,18 +517,93 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
 	}
 
+	async function threadOf(id: string): Promise<{ folded: Folded; thread: KatyThread }> {
+		const folded = fold(await events());
+		const thread = folded.threads.get(id);
+		if (!thread) throw new KatyError("There is no such thread.", 404, "missing");
+		return { folded, thread };
+	}
+
+	/** A thread action the pilot takes, through an app. */
+	async function pilotThread(id: unknown, action: ThreadAction, pilot: Pilot, check?: (thread: KatyThread) => void) {
+		const who = cleanPilot(pilot);
+		const name = cleanId(id, "A thread");
+		return locked(async () => {
+			const { thread } = await threadOf(name);
+			if (thread.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+			check?.(thread);
+			const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action, by: "pilot", ...who };
+			await appendNow(event);
+			return { id: event.id, thread: name, action, at: event.at };
+		});
+	}
+
+	/** Something an app asks of katy besides a message, queued for katy's next hook-mode wait. A title starts its own thread. */
+	async function signal(type: SignalType, data: Record<string, string>, pilot: Pilot | undefined, where: { thread?: string; title?: string } = {}) {
+		const who = pilot ? cleanPilot(pilot) : {};
+		const id = mint();
+		const thread = where.title !== undefined && !where.thread ? id : where.thread;
+		const event: KatyEvent = { kind: "signal", id, at: iso(), type, data, ...(thread ? { thread } : {}), ...(where.title ? { title: where.title } : {}), ...who };
+		await append(event);
+		return { id, at: event.at, ...(thread ? { thread } : {}) };
+	}
+
+	function cleanImages(value: unknown): string[] {
+		const names = (Array.isArray(value) ? value : given(value) ? [value] : []).map((name) => String(name).trim());
+		if (names.length > MAX_IMAGES) throw new KatyError(`A message carries at most ${MAX_IMAGES} images.`, 400, "invalid");
+		for (const name of names) {
+			if (!IMAGE.test(name)) throw new KatyError(`An image is named by its file in ${imagesDir} (png, jpeg, gif or webp), not ${JSON.stringify(name)}.`, 400, "invalid");
+			if (!existsSync(join(imagesDir, name))) throw new KatyError(`There is no image ${name} in ${imagesDir}: the app puts it there first.`, 404, "missing");
+		}
+		return names;
+	}
+
+	/**
+	 * Katy says something: in `thread`, as the reply to the pilot's message `replyTo` (in its thread; it marks it heard
+	 * and answered), or as a new thread with a `title`. A reply in a thread clears a close request's checking.
+	 */
+	async function say(session: string, text: unknown, opts: { thread?: unknown; replyTo?: unknown; title?: unknown; proposal?: boolean } = {}) {
+		await touch(session);
+		const body = cleanText(text, "a message");
+		const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
+		return locked(async () => {
+			let thread = cleanThread(opts.thread).thread;
+			let replyTo: string | undefined;
+			if (given(opts.replyTo)) {
+				replyTo = cleanId(opts.replyTo, "The message katy replies to");
+				const asked = fold(await events()).items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === replyTo);
+				if (asked?.kind !== "message") throw new KatyError("There is no such message of the pilot's.", 404, "missing");
+				thread ??= asked.thread ?? asked.id;
+			}
+			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
+			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the thread it answers (--thread <id>).", 400, "invalid");
+			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}) };
+			await appendNow(event);
+			return { id: event.id, at: event.at, thread: thread ?? event.id };
+		});
+	}
+
 	return {
 		dir,
+		imagesDir,
 		claim,
-		apps,
 		presence,
+		apps,
 		async items(limit = 200): Promise<KatyItem[]> {
-			return fold(await events()).slice(-limit);
+			return fold(await events()).items.slice(-limit);
+		},
+		async threads(): Promise<KatyThread[]> {
+			return [...fold(await events()).threads.values()];
+		},
+		/** A stamp that changes whenever the log does, for watchers. */
+		async stamp(): Promise<string> {
+			return stat(logPath).then(({ size, mtimeMs }) => `${size}:${mtimeMs}`, () => "0");
 		},
 
 		/**
 		 * Makes `session` katy. One session at a time: a different one already connected (and not stale) is refused unless
-		 * `takeOver`, so two harnesses never answer the pilot at once. Reconnecting the same session is a no-op.
+		 * `takeOver`, so two harnesses never answer the pilot at once. Reconnecting the same session keeps its claim but
+		 * starts a new link, so what it was handed and never acked comes again.
 		 */
 		async connect(session: string, harness: string, takeOver = false, mode?: unknown) {
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
@@ -294,9 +618,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const host = options.host ?? "unknown";
 			const same = current?.session === session;
 			const was = current?.mode ?? "chat";
+			const link = mint();
 			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted });
-			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, ...(current ? { tookOver: current.session } : {}) });
+			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link });
+			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
 		},
@@ -326,68 +651,241 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			await append({ kind: "disconnect", at: iso(), session });
 		},
 
-		async say(session: string, text: unknown, thread?: unknown) {
-			await touch(session);
-			const event = { kind: "message", id: mint(), at: iso(), from: "katy", text: cleanText(text, "a message"), session, ...cleanThread(thread) } as const;
-			await append(event);
-			return { id: event.id, at: event.at };
-		},
+		say,
 
-		/** Asks the pilot a question whose options are buttons, each with an id minted for it alone. */
-		async ask(session: string, text: unknown, labels: readonly unknown[], thread?: unknown) {
+		/** A proposal: a katy message in a thread that the pilot can approve or decline. */
+		propose: (session: string, text: unknown, thread: unknown) => say(session, text, { thread, proposal: true }),
+
+		/**
+		 * Asks the pilot a question whose options are buttons, each with an id minted for it alone, with optional hints
+		 * (`label=hint`) and one recommended label. It marks its thread New and reopens it if closed.
+		 */
+		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; hints?: readonly unknown[]; recommended?: unknown } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
 			const clean = labels.map((label) => typeof label === "string" ? label.trim() : "");
 			if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
 			if (clean.some((label) => !label || label.length > MAX_LABEL)) throw new KatyError(`Each option is a short label of at most ${MAX_LABEL} characters.`, 400, "invalid");
 			if (new Set(clean).size !== clean.length) throw new KatyError("Each option needs a label of its own.", 400, "invalid");
-			const event = { kind: "question", id: mint(), at: iso(), text: question, options: clean.map((label) => ({ id: mint(), label })), session, ...cleanThread(thread) } as const;
+			const hints = new Map<string, string>();
+			for (const raw of opts.hints ?? []) {
+				const entry = String(raw);
+				const at = entry.indexOf("=");
+				const label = at > 0 ? entry.slice(0, at).trim() : "";
+				const hint = at > 0 ? entry.slice(at + 1).trim() : "";
+				if (!clean.includes(label) || !hint) throw new KatyError(`A hint is <label>=<hint>, for one of the options: ${JSON.stringify(entry)} is not.`, 400, "invalid");
+				hints.set(label, hint.slice(0, MAX_HINT));
+			}
+			const recommended = given(opts.recommended) ? String(opts.recommended).trim() : undefined;
+			if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
+			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
+			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
+			const event = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...cleanThread(opts.thread), ...(pick ? { recommended: pick } : {}) } as const;
 			await append(event);
-			return { id: event.id, at: event.at, options: event.options };
+			return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: event.thread ?? event.id };
 		},
 
-		/** The pilot's message, queued for katy's next wait. It is queued even with no katy connected: katy reads it on connecting. */
-		async tell(text: unknown, pilot: Pilot, thread?: unknown) {
+		/** Katy marks items heard: they are not handed over again. Ids katy has no item for are listed, not refused. */
+		async ack(session: string, ids: readonly unknown[]) {
+			await touch(session);
+			const wanted = ids.map(String).filter(Boolean);
+			if (wanted.length === 0) throw new KatyError("Name the items katy heard.", 400, "invalid");
+			return locked(async () => {
+				const folded = fold(await events());
+				const known = wanted.filter((id) => folded.delivery.has(id));
+				if (known.length) await appendNow({ kind: "ack", at: iso(), ids: known, session });
+				return { heard: known, unknown: wanted.filter((id) => !folded.delivery.has(id)) };
+			});
+		},
+
+		/** Katy closes a thread it is done with; a close request it was checking is settled. */
+		async closeByKaty(session: string, thread: unknown) {
+			await touch(session);
+			const name = cleanId(thread, "A thread");
+			return locked(async () => {
+				const { thread: found } = await threadOf(name);
+				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "closed", by: "katy", session };
+				await appendNow(event);
+				return { id: event.id, thread: name, action: "closed", at: event.at };
+			});
+		},
+
+		/** The pilot's Close anyway, Reopen and Seen, through an app. */
+		closeByPilot: (thread: unknown, pilot: Pilot) => pilotThread(thread, "closed", pilot),
+		reopen: (thread: unknown, pilot: Pilot) => pilotThread(thread, "reopened", pilot, (found) => {
+			if (found.state !== "resolved") throw new KatyError("Only a closed thread reopens.", 409, "invalid");
+		}),
+		seen: (thread: unknown, pilot: Pilot) => pilotThread(thread, "seen", pilot),
+
+		/** Asks katy to close the thread if it is done; idempotent while katy is checking. */
+		async closeRequest(thread: unknown, pilot: Pilot) {
+			const name = cleanId(thread, "A thread");
+			const { folded, thread: found } = await threadOf(name);
+			if (found.checking) {
+				const pending = [...folded.items].reverse().find((item) => item.kind === "thread" && item.thread === name && item.action === "close-request");
+				return { id: pending && "id" in pending ? pending.id : null, thread: name, action: "close-request", already: true };
+			}
+			return pilotThread(name, "close-request", pilot, (current) => {
+				if (current.state !== "open") throw new KatyError("Only an open thread can be asked to close.", 409, "invalid");
+			});
+		},
+
+		/**
+		 * Deletes a closed thread: the log is rewritten without anything in it, a tombstone (`thread`, action deleted, and
+		 * how many events it held) takes its place, katy hears it, and its images are deleted.
+		 */
+		async deleteThread(thread: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
-			const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: cleanText(text, "a message"), ...cleanThread(thread), ...who } as const;
-			await append(event);
-			return { id: event.id, at: event.at };
+			const name = cleanId(thread, "A thread");
+			const images: string[] = [];
+			const result = await locked(async () => {
+				const all = await events();
+				const { items, threads } = fold(all);
+				const found = threads.get(name);
+				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
+				if (found.state === "deleted") throw new KatyError("This thread was deleted already.", 409, "invalid");
+				if (found.state !== "resolved") throw new KatyError("Only a closed thread can be deleted: close it first.", 409, "invalid");
+				const inThread = new Set<string>([name]);
+				for (const item of items) {
+					const id = (item as { id?: string }).id;
+					if (id && "thread" in item && item.thread === name) inThread.add(id);
+					if (item.kind === "message" && item.from === "pilot" && inThread.has(item.id)) images.push(...(item.images ?? []));
+				}
+				const kept = all.filter((event) => {
+					if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return !(inThread.has(event.id) || event.thread === name);
+					if (event.kind === "answer") return !inThread.has(event.question) && !inThread.has(event.id);
+					if (event.kind === "thread") return event.thread !== name;
+					if (event.kind === "withdraw") return !inThread.has(event.id);
+					return true;
+				});
+				const tombstone: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "deleted", by: "pilot", count: all.length - kept.length, ...who };
+				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
+				await writeFile(temp, [...kept, tombstone].map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
+				try {
+					await retryBusy(() => rename(temp, logPath));
+				} catch (error) {
+					await unlink(temp).catch(() => undefined);
+					throw error;
+				}
+				return { id: tombstone.id, thread: name, action: "deleted", at: tombstone.at, removed: tombstone.count };
+			});
+			await Promise.all(images.map((image) => unlink(join(imagesDir, image)).catch(() => undefined)));
+			return { ...result, images: images.length };
 		},
 
-		/** Withdraws a queued message of the pilot's: true unless katy read it first. */
+		/** The pilot's message, queued for katy's next hook-mode wait, even with no katy connected. */
+		async tell(text: unknown, pilot: Pilot, opts: { thread?: unknown; images?: unknown; command?: unknown; instruction?: unknown } = {}) {
+			const who = cleanPilot(pilot);
+			const images = cleanImages(opts.images);
+			let command: KatyCommand | undefined;
+			if (given(opts.command)) {
+				const name = String(opts.command).trim().replace(/^\/?katy:/, "");
+				if (!SLUG.test(name)) throw new KatyError(`A command is named like /katy:<name>, not ${JSON.stringify(opts.command)}.`, 400, "invalid");
+				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? opts.instruction.trim().slice(0, MAX_TEXT) : undefined;
+				command = { name, ...(instruction ? { instruction } : {}) };
+			}
+			const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: cleanText(text, "a message"), ...cleanThread(opts.thread), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) } as const;
+			await append(event);
+			return { id: event.id, at: event.at, thread: event.thread ?? event.id };
+		},
+
+		/**
+		 * Takes back a message of the pilot's until katy has heard it. Not yet delivered, it is withdrawn and katy never
+		 * sees it; delivered, it is retracted and katy's next wait hands over a `retract` saying so. Heard, it fails with `read`.
+		 */
 		async withdraw(id: unknown) {
 			if (typeof id !== "string") throw new KatyError("Name the message to withdraw.", 400, "invalid");
-			const pilots = (item: KatyItem | undefined) => item?.kind === "message" && item.from === "pilot" && item.id === id ? item : undefined;
-			const before = fold(await events()).map(pilots).find(Boolean);
-			if (!before) throw new KatyError("There is no such message.", 404, "missing");
-			if (before.status === "queued") await append({ kind: "withdraw", at: iso(), id });
-			const withdrawn = fold(await events()).map(pilots).find(Boolean)?.status === "withdrawn";
-			if (!withdrawn) throw new KatyError("Katy has already read this message.", 409, "read");
-			return { withdrawn };
+			return locked(async () => {
+				const before = fold(await events()).items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === id);
+				if (before?.kind !== "message" || before.from !== "pilot") throw new KatyError("There is no such message.", 404, "missing");
+				if (before.status === "withdrawn" || before.status === "retracted") return { withdrawn: true, retracted: before.status === "retracted" };
+				if (before.status !== "queued" && before.status !== "delivered") throw new KatyError("Katy has already heard this message.", 409, "read");
+				await appendNow({ kind: "withdraw", at: iso(), id, ...(before.status === "delivered" ? { retract: mint() } : {}) });
+				return { withdrawn: true, retracted: before.status === "delivered" };
+			});
 		},
 
-		/** The pilot's word: one of an open question's options, recorded with who chose it. */
+		/** The pilot's word: one of an open question's options, recorded on the question with who chose it and when. */
 		async answer(question: unknown, option: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
-			const asked = fold(await events()).find((item) => item.kind === "question" && item.id === question);
-			if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
-			if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
-			const chosen = asked.options.find(({ id }) => id === option);
-			if (!chosen) throw new KatyError("That is not one of the question's options.", 400, "invalid");
-			await append({ kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who });
-			const after = fold(await events()).find((item) => item.kind === "question" && item.id === asked.id);
-			if (after?.kind !== "question" || after.answer !== chosen.id) throw new KatyError("This question is already answered.", 409, "answered");
-			return { question: asked.id, option: chosen.id, label: chosen.label };
+			return locked(async () => {
+				const asked = fold(await events()).items.find((item) => item.kind === "question" && item.id === question);
+				if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
+				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
+				const chosen = asked.options.find(({ id }) => id === option);
+				if (!chosen) throw new KatyError("That is not one of the question's options.", 400, "invalid");
+				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who };
+				await appendNow(event);
+				return { id: event.id, question: asked.id, option: chosen.id, label: chosen.label, at: event.at };
+			});
+		},
+
+		/** The pilot asks katy to find work for an idle agent: a thread of its own, "Find work for <agent>: <category>". */
+		async findWork(agent: unknown, category: unknown, pilot: Pilot, extra: { hint?: unknown; effort?: unknown; heroPr?: unknown } = {}) {
+			const who = cleanShort(agent, "the agent (a first-last roster name)", 64);
+			if (!AGENT.test(who)) throw new KatyError(`An agent is a first-last roster name, not ${JSON.stringify(agent)}.`, 400, "invalid");
+			const kind = cleanShort(category, "a category", 64);
+			return signal("request", { action: "find-work", agent: who, category: kind, ...extras(extra) }, pilot, { title: `Find work for ${who}: ${kind}` });
+		},
+
+		/** The pilot approves or declines katy's proposal in a find-work thread. */
+		async proposal(thread: unknown, verdict: "approve" | "decline", pilot: Pilot) {
+			const name = cleanId(thread, "A thread");
+			const { folded } = await threadOf(name);
+			const start = folded.items.find((item) => item.kind === "request" && item.id === name && item.data.action === "find-work");
+			const proposed = folded.items.some((item) => item.kind === "message" && item.from === "katy" && item.thread === name && item.proposal);
+			if (start?.kind !== "request" || !proposed) throw new KatyError("There is no proposal of katy's in this thread to approve or decline.", 404, "missing");
+			const { agent = "", category = "", effort, heroPr } = start.data;
+			return signal("request", { action: `find-work-${verdict}`, agent, category, ...(effort ? { effort } : {}), ...(heroPr ? { heroPr } : {}) }, pilot, { thread: name });
+		},
+
+		/** The pilot asks katy to push the effort's branch: a thread of its own. */
+		pushRequest: (pilot: Pilot, extra: { effort?: unknown; branch?: unknown } = {}) => {
+			const data: Record<string, string> = { action: "push", ...extras(extra, 200) };
+			return signal("request", data, pilot, { title: `Push${data.effort ? ` ${data.effort}` : ""}` });
+		},
+
+		/** The pilot asks katy to switch effort (or to main). */
+		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown } = {}) =>
+			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot),
+
+		/** The pilot hires an agent: a first-last name, made up when not given. Katy's roster follows it. */
+		async hire(pilot: Pilot, name?: unknown) {
+			let hired = typeof name === "string" ? name.trim().toLowerCase() : "";
+			if (hired && !AGENT.test(hired)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+			if (!hired) {
+				const taken = new Set(fold(await events()).items.flatMap((item) => item.kind === "roster" && item.data.hired ? [item.data.hired] : []));
+				for (let tries = 0; tries < 50 && (!hired || taken.has(hired)); tries++) {
+					hired = `${FIRST[Math.floor(Math.random() * FIRST.length)]}-${LAST[Math.floor(Math.random() * LAST.length)]}`;
+				}
+			}
+			return { ...(await signal("roster", { hired }, pilot)), name: hired };
+		},
+
+		/** The pilot fires an agent from the roster. */
+		async fire(name: unknown, pilot: Pilot) {
+			const fired = cleanShort(name, "the agent to fire", 64).toLowerCase();
+			if (!AGENT.test(fired)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+			return { ...(await signal("roster", { fired }, pilot)), name: fired };
+		},
+
+		/** An app records an approval card's outcome, so katy can follow up a deny. */
+		approval(approval: unknown, outcome: unknown, command: unknown, pilot?: Pilot) {
+			const verdict = cleanShort(outcome, "the outcome", 20);
+			if (!["allow", "deny", "ask", "timeout"].includes(verdict)) throw new KatyError(`An approval's outcome is allow, deny, ask or timeout, not ${JSON.stringify(outcome)}.`, 400, "invalid");
+			return signal("approval", { approval: cleanShort(approval, "the approval's id", 120), outcome: verdict, command: cleanShort(command, "the command it was for", 2000) }, pilot?.user ? pilot : undefined);
 		},
 
 		take,
 
-		/** Waits up to `timeoutMs` for the pilot, saying it is listening meanwhile. Resolves [] when nothing came. */
-		async wait(session: string, timeoutMs: number, signal?: AbortSignal): Promise<KatyInbound[]> {
+		/** In hook mode, waits up to `timeoutMs` for the pilot, saying it is listening meanwhile. Resolves [] when nothing came. */
+		async wait(session: string, timeoutMs: number, abort?: AbortSignal): Promise<KatyInbound[]> {
 			const current = await holder(session);
 			if ((current.mode ?? "chat") !== "hook") {
 				throw new KatyError("Katy is in chat mode: the session's own turns are the loop, so there is nothing to wait on. Talk with the pilot in the session, or join an app first (katy:mode <session> hook).", 409, "invalid");
 			}
+			const link = current.link ?? current.connectedAt;
 			const deadline = now() + timeoutMs;
 			await mkdir(dir, { recursive: true });
 			let wake: () => void = () => {};
@@ -404,19 +902,18 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 						await touch(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
 						renewAt = now() + LISTEN_RENEW;
 					}
-					const items = fold(await events());
-					if (items.some((item) => "status" in item && item.status === "queued")) {
+					if (due(fold(await events()), link).length > 0) {
 						const got = await take(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
 						if (got.length > 0) return got;
 					}
-					if (now() >= deadline || signal?.aborted) return [];
+					if (now() >= deadline || abort?.aborted) return [];
 					await new Promise<void>((resolve) => {
 						const timer = setTimeout(resolve, Math.min(1_000, Math.max(0, deadline - now())));
 						wake = () => {
 							clearTimeout(timer);
 							resolve();
 						};
-						signal?.addEventListener("abort", wake, { once: true });
+						abort?.addEventListener("abort", wake, { once: true });
 					});
 				}
 			} finally {
@@ -425,9 +922,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 		},
 
-		/** The pilot's word on `option`, if they chose it: what katy asked, what the option meant, who and when. */
+		/** The pilot's word on `option`, if they chose it through an app: what katy asked, what the option meant, who and when. */
 		async word(option: unknown) {
-			const items = fold(await events());
+			const { items } = fold(await events());
 			const answer = items.find((item) => item.kind === "answer" && item.option === option);
 			if (answer?.kind !== "answer") return undefined;
 			const question = items.find((item) => item.kind === "question" && item.id === answer.question);
@@ -439,8 +936,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 export type KatyChannel = ReturnType<typeof createKatyChannel>;
 
 /**
- * Calls `onChange` when what an app shows changes: the log grows, katy connects or disconnects, or starts or stops
- * listening. A waiting katy renews its claim every few seconds, which alone changes nothing an app shows.
+ * Calls `onChange` when what an app shows changes: the log grows or is rewritten, katy connects or disconnects, starts
+ * or stops listening, or changes mode. A waiting katy renews its claim every few seconds, which alone changes nothing.
  */
 export async function watchKatyChannel(channel: KatyChannel, onChange: () => void): Promise<() => void> {
 	await mkdir(channel.dir, { recursive: true });
@@ -449,8 +946,8 @@ export async function watchKatyChannel(channel: KatyChannel, onChange: () => voi
 	const check = (): Promise<void> => {
 		if (running) return Promise.resolve();
 		running = true;
-		return Promise.all([channel.presence(), stat(join(channel.dir, "log.jsonl")).then(({ size }) => size, () => 0)]).then(([presence, size]) => {
-			const signature = JSON.stringify([size, presence.state, "session" in presence ? presence.session : null]);
+		return Promise.all([channel.presence(), channel.stamp()]).then(([presence, stamp]) => {
+			const signature = JSON.stringify([stamp, presence.state, "session" in presence ? presence.session : null, "mode" in presence ? presence.mode : null]);
 			if (last !== undefined && signature !== last) onChange();
 			last = signature;
 		}).catch(() => undefined).finally(() => { running = false; });

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { KatyError } from "./channel.ts";
+import { KatyError, type KatyChannel } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
@@ -21,8 +21,14 @@ export type Command = { name: string; usage: string; side: Side; gist: string; r
 /** A wait shorter than a shell's usual two-minute limit on one command, so any harness can run it as is. */
 export const WAIT_DEFAULT = 110;
 
+/** A param by its CLI name (`reply-to`) or as nosedive binds it (`replyTo`). */
+function param(params: Params, name: string): unknown {
+	const camel = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+	return params[name] ?? params[camel];
+}
+
 function str(params: Params, name: string, required = true): string {
-	const value = params[name];
+	const value = param(params, name);
 	if (Array.isArray(value)) return value.join(" ");
 	if (typeof value === "string" && value.trim()) return value;
 	if (typeof value === "number") return String(value);
@@ -31,7 +37,7 @@ function str(params: Params, name: string, required = true): string {
 }
 
 function list(params: Params, name: string): string[] {
-	const value = params[name];
+	const value = param(params, name);
 	if (Array.isArray(value)) return value.map(String);
 	if (typeof value === "string" && value) return [value];
 	return [];
@@ -62,6 +68,34 @@ function rules(hero: Hero): string[] {
 function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean; oldContext: boolean } {
 	const path = join(hero.local, "BRAIN.md");
 	return { path, exists: existsSync(path), oldFolder: existsSync(join(hero.local, "brain")), oldContext: existsSync(join(hero.local, "CONTEXT.md")) };
+}
+
+function given(value: unknown): boolean {
+	return value !== undefined && value !== null && value !== "";
+}
+
+/**
+ * An option's hints as `label=hint`: from the CLI's `--hint:<n> <hint>` (the n-th option, from 1, bound under `hint:`),
+ * or from rpc as a list of `label=hint` or an object keyed by label or position.
+ */
+function hints(params: Params, options: readonly string[]): string[] {
+	const out: string[] = [];
+	for (const source of [params["hint:"], params.hints, params.hint]) {
+		if (Array.isArray(source)) out.push(...source.map(String));
+		else if (typeof source === "string" && source) out.push(source);
+		else if (source && typeof source === "object") {
+			for (const [key, hint] of Object.entries(source as Record<string, unknown>)) {
+				const label = /^[1-9][0-9]?$/.test(key) && !options.includes(key) ? options[Number(key) - 1] : key;
+				out.push(`${label ?? key}=${String(hint)}`);
+			}
+		}
+	}
+	return out;
+}
+
+/** An app-side thread command: `<name> <thread> --pilot <user> [--device <id>] [--via <app>]`. */
+function app(name: string, head: string, gist: string, run: (channel: KatyChannel, params: Params) => Promise<Record<string, unknown>>): Command {
+	return { name, side: "app", usage: `${head} --pilot <user> [--device <id>] [--via <app>]`, gist, run: (params, env) => run(open(env).channel, params) };
 }
 
 export const COMMANDS: Command[] = [
@@ -138,17 +172,18 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>]",
-		gist: "Katy tells the pilot something (markdown), optionally inside a thread",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]",
+		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
-			return open(env).channel.say(str(params, "session"), str(params, "text"), params.thread);
+			return open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") });
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>]",
-		gist: "Katy asks the pilot a question with buttons; each option gets a minted id",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
-			return open(env).channel.ask(str(params, "session"), str(params, "question"), list(params, "options"), params.thread);
+			const options = list(params, "options");
+			return open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") });
 		},
 	},
 	{
@@ -176,14 +211,16 @@ export const COMMANDS: Command[] = [
 			const { channel } = open(env);
 			const limit = params.limit === undefined || params.limit === "" ? 200 : Number(params.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new KatyError("--limit takes 1 to 5000.", 400, "invalid");
-			return { katy: await channel.presence(), items: await channel.items(limit) };
+			return { katy: await channel.presence(), threads: await channel.threads(), items: await channel.items(limit) };
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>]",
-		gist: "The pilot tells katy something; it waits for katy's next wait, even while katy is disconnected",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]",
+		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
-			return open(env).channel.tell(str(params, "text"), pilot(params), params.thread);
+			// The CLI's --images takes one comma-separated value; rpc may send a list.
+			const images = list(params, "images").concat(list(params, "image")).flatMap((names) => names.split(",")).map((name) => name.trim()).filter(Boolean);
+			return open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction") });
 		},
 	},
 	{
@@ -203,9 +240,81 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "withdraw", side: "app", usage: "withdraw <id>",
-		gist: "Takes back a message of the pilot's that katy has not read yet",
+		gist: "Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract",
 		async run(params, env) {
 			return open(env).channel.withdraw(str(params, "id"));
+		},
+	},
+	{
+		name: "ack", side: "katy", usage: "ack <session> <ids>...",
+		gist: "Katy marks the pilot's items heard, so they are not delivered again",
+		async run(params, env) {
+			return open(env).channel.ack(str(params, "session"), list(params, "ids").concat(list(params, "id")));
+		},
+	},
+	{
+		name: "propose", side: "katy", usage: "propose <session> <text> --thread <id>",
+		gist: "Katy proposes work in a thread, for the pilot to approve or decline",
+		async run(params, env) {
+			return open(env).channel.propose(str(params, "session"), str(params, "text"), param(params, "thread"));
+		},
+	},
+	{
+		name: "close", side: "both", usage: "close <session> <thread> | close <thread> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears",
+		async run(params, env) {
+			const { channel } = open(env);
+			if (given(param(params, "pilot"))) return channel.closeByPilot(str(params, "thread"), pilot(params));
+			return channel.closeByKaty(str(params, "session"), str(params, "thread"));
+		},
+	},
+	app("reopen", "reopen <thread>", "The pilot reopens a closed thread; katy hears it", (channel, params) => channel.reopen(str(params, "thread"), pilot(params))),
+	app("delete", "delete <thread>", "The pilot deletes a closed thread: a tombstone stays, none of its text or images", (channel, params) => channel.deleteThread(str(params, "thread"), pilot(params))),
+	app("seen", "seen <thread>", "The pilot has seen a thread: clears its New mark", (channel, params) => channel.seen(str(params, "thread"), pilot(params))),
+	app("close-request", "close-request <thread>", "The pilot asks katy to close a thread if it is done; katy hears the request", (channel, params) => channel.closeRequest(str(params, "thread"), pilot(params))),
+	{
+		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to find work of a category for an idle agent, in a thread of its own",
+		async run(params, env) {
+			return open(env).channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") });
+		},
+	},
+	app("proposal-approve", "proposal-approve <thread>", "The pilot approves katy's proposal in a find-work thread", (channel, params) => channel.proposal(str(params, "thread"), "approve", pilot(params))),
+	app("proposal-decline", "proposal-decline <thread>", "The pilot declines katy's proposal in a find-work thread", (channel, params) => channel.proposal(str(params, "thread"), "decline", pilot(params))),
+	{
+		name: "push-request", side: "app", usage: "push-request --pilot <user> [--effort <name>] [--branch <branch>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to push the effort's branch, in a thread of its own",
+		async run(params, env) {
+			return open(env).channel.pushRequest(pilot(params), { effort: param(params, "effort"), branch: param(params, "branch") });
+		},
+	},
+	{
+		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to switch to another effort, or main",
+		async run(params, env) {
+			return open(env).channel.effortSwitch(str(params, "to"), pilot(params), { from: param(params, "from"), branch: param(params, "branch") });
+		},
+	},
+	{
+		name: "hire", side: "app", usage: "hire --pilot <user> [--name <name>] [--device <id>] [--via <app>]",
+		gist: "The pilot hires an agent for katy's roster, a first-last name",
+		async run(params, env) {
+			return open(env).channel.hire(pilot(params), param(params, "name"));
+		},
+	},
+	{
+		name: "fire", side: "app", usage: "fire <name> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "The pilot fires an agent from katy's roster",
+		async run(params, env) {
+			return open(env).channel.fire(str(params, "name"), pilot(params));
+		},
+	},
+	{
+		name: "approval", side: "app", usage: "approval <approval> <outcome> --command <command> [--pilot <user>] [--via <app>]",
+		gist: "An app records the outcome of an approval card, so katy can follow up a deny",
+		async run(params, env) {
+			const who = str(params, "pilot", false);
+			return open(env).channel.approval(str(params, "approval"), str(params, "outcome"), str(params, "command"), who ? pilot(params) : undefined);
 		},
 	},
 ];
