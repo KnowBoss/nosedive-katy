@@ -59,9 +59,11 @@ files you must read: they win over the playbook. Your own rules come in three fi
 - `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
   `conflicts` where a pilot rule and a hero rule share a topic.
 
-Work by `katyRules`, not the raw files. A conflict marked `unresolved` keeps the hero's rule in force: ask the pilot (one
-question) which should hold before working by any part of theirs. Any shared topic is theirs to settle, whatever the
-rules say; record the answer with the conflict's `settle` marker (the playbook says how). Then connect:
+Work by `katyRules`, not the raw files. A conflict marked `unresolved` keeps the hero's rules in force and the pilot's
+rule out of it: ask the pilot (one question per rule) before working by any part of theirs. Any shared topic is theirs to
+settle, whatever the rules say, and so is any rule of theirs you can't read a topic from or that holds guard words;
+record the answer with every `settle` marker the rule's conflicts carry (the playbook says how). A marker pins both
+rules' texts: an edit to either asks again. Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.

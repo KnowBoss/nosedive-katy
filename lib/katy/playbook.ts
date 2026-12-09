@@ -81,14 +81,16 @@ heads-down and for how long. Reply to every message, even if only "on it".
   (committed, hero-level, for every pilot), \`pilotRules\` is the pilot's \`.nosedive/local/KATY.md\` (gitignored,
   this machine's, this pilot's only), and \`katyRules\` is the two as one ordered set, the hero's first, each rule tagged
   with its \`source\`. On onboard, and again after a compaction, read the hero's KATY.md, then the pilot's, and work by
-  \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only. Where one shares a topic with a
-  hero rule, whatever either says, the hero's stays in force until the pilot settles it: no reading of the words decides
-  for them. \`katyRules.conflicts\` lists each pair with which wins and why; one marked \`unresolved\` is the pilot's to
-  settle: work by the hero's rule and ask them, once, which should hold. Record the answer in their
-  \`.nosedive/local/KATY.md\`: if theirs holds, append the conflict's \`settle\` marker to their rule (the next fold
-  marks it settled; a reworded hero rule asks again); if the hero's holds, drop or narrow their rule. A marker settles
-  only the topic it names, as written (never in a code span), and every \`**X**:\` lead in a rule pairs on its own, so
-  write one topic per rule. A settled pilot rule may tighten, never loosen a hero rule's safety guard (never, don't,
+  \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only, and fail closed: where one shares
+  a topic with a hero rule, whatever either says, the hero's stays in force until the pilot settles it: no reading of the
+  words decides for them; and one you can't read a topic from (no lead, a sentence, an italic or dash lead), or holding
+  guard words none of its shared topics covers, or naming a second topic, isn't in force until they settle it either.
+  \`katyRules.conflicts\` lists each with its \`kind\` (shared, unreadable, guard, rider), which wins and why; one marked
+  \`unresolved\` is the pilot's to settle: work by the hero's rules and ask them, once, about that rule. Record the
+  answer in their \`.nosedive/local/KATY.md\`: if theirs holds, append every \`settle\` marker that rule's conflicts
+  carry (the next fold marks it settled); if the hero's holds, drop or narrow their rule. A marker pins both rules' texts,
+  so an edit to either asks again; it settles only the topic it names, as written (never in code), and the rule only once
+  it carries all of its markers. Write one topic per rule. A settled pilot rule may tighten, never loosen a hero rule's safety guard (never, don't,
   must, needs the pilot's word, sign-off, wait for, without, permission, approvals, merges, pushes, lands, force pushes,
   secrets, deleting, hiding, private or confidential, redacting, "no <thing>", check with, alone, Azure resources).
   Judge any clash the topics miss the same way, in any language: ask rather than pick the pilot's.

@@ -154,5 +154,6 @@ test("become-katy names taught, pilotRules and katyRules, works by katyRules and
 	const text = skill("become-katy");
 	for (const field of ["`taught`", "`pilotRules`", "`katyRules`"]) assert.ok(text.includes(field), field);
 	assert.match(text, /Work by `katyRules`, not the raw files/);
-	assert.match(text, /marked `unresolved` keeps the hero's rule in force: ask the pilot/);
+	assert.match(text, /marked `unresolved` keeps the hero's rules in force and the pilot's\s+rule out of it: ask the pilot/);
+	assert.match(text, /A marker pins both\s+rules' texts: an edit to either asks again/);
 });
