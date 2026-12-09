@@ -61,7 +61,8 @@ taught katy before, and `rules` lists the hero's own files you must read: they w
   error and `hook.hint` say), connect in chat mode, and carry on here.
 
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
-connect with `--take-over` only on their yes.
+connect with `--take-over` only on their yes. One session is katy at a time, and only it (and apps such as brij) writes
+the conversation: a pilot-side command from anywhere else fails with code `not-katy`, by design.
 
 ## 4. Act on what the pilot said
 

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "node:test";
 import type { Args, Ctx } from "nosedive-core";
+import { hashToken, mintToken } from "./guard.ts";
+import { findHero } from "./hero.ts";
 
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];
@@ -38,15 +40,48 @@ export function makeHero(): string {
 	return dir;
 }
 
-/** Runs a usage impl in `cwd` and parses the one JSON line it prints. */
-export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, args: Args = {}) {
+/**
+ * A token as a running named katy:rpc issues one, recorded in `hero` with this process's pid: what an app's other
+ * processes pass as KATY_TOKEN, so the CLI takes their conversation writes while a session holds katy's claim.
+ */
+export function appToken(hero: string, app = "test-app"): string {
+	const dir = join(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }).local, "katy", "rpc");
+	mkdirSync(dir, { recursive: true });
+	const token = mintToken();
+	writeFileSync(join(dir, `${app}.json`), JSON.stringify({ pid: process.pid, app, since: new Date().toISOString(), tokenHash: hashToken(token) }));
+	return token;
+}
+
+/**
+ * Runs a usage impl in `cwd` and parses the one JSON line it prints. It runs as an app (KATY_TOKEN, from `appToken`)
+ * unless `env` says who runs it (KATY_SESSION, KATY_TOKEN; undefined unsets one).
+ */
+export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, args: Args = {}, env?: Record<string, string | undefined>) {
 	const out: string[] = [];
 	const ctx = { cwd, out: (text: string) => void out.push(text), err: () => undefined, stdin: async () => "", capes: [] } as Ctx;
 	let failed = false;
+	let as = env;
+	if (!as) {
+		try {
+			as = { KATY_SESSION: undefined, KATY_TOKEN: appToken(cwd) };
+		} catch {
+			as = { KATY_SESSION: undefined, KATY_TOKEN: undefined };
+		}
+	}
+	const was = Object.fromEntries(Object.keys(as).map((name) => [name, process.env[name]]));
+	const set = (values: Record<string, string | undefined>) => {
+		for (const [name, value] of Object.entries(values)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	set(as);
 	try {
 		await impl(args, ctx);
 	} catch {
 		failed = true;
+	} finally {
+		set(was);
 	}
 	if (out.length !== 1) throw new Error(`expected one line, got ${JSON.stringify(out)}`);
 	return { json: JSON.parse(out[0]!) as Record<string, any>, failed };

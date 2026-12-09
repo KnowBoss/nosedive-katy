@@ -13,6 +13,7 @@ import { assign, assignments, ensureRoster, fire, hire, release, rosterView } fr
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
+import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -20,8 +21,12 @@ import { asker } from "./asker.ts";
  * object; it throws a KatyError (or any error) to fail.
  */
 export type Params = Record<string, unknown>;
-/** `key`: an app's idempotency key for the item this call writes (rpc `params.key`). */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch };
+/**
+ * `key`: an app's idempotency key for the item this call writes (rpc `params.key`). `writer`: who the call came from, as
+ * the CLI and `katy:rpc` state it; a guarded write from neither katy's session nor an app's rpc is refused while a session
+ * holds katy's claim (lib/katy/guard.ts). In-process callers leave it out.
+ */
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -588,5 +593,9 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
+	if (env.writer && GUARDED.has(name)) {
+		const { hero, channel } = open(env);
+		await guardWrite(name, params, env.writer, hero, channel);
+	}
 	return { ok: true, ...await command.run(params, params.key === undefined ? env : { ...env, key: params.key }) };
 }

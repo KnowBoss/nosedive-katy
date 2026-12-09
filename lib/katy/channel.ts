@@ -674,6 +674,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		claim,
 		presence,
 		apps,
+		/** Marks katy's session heard from now (its seenAt), as each of its own commands does. */
+		heard: (session: string) => touch(session),
 		async items(limit = 200): Promise<KatyItem[]> {
 			return fold(await events()).items.slice(-limit);
 		},

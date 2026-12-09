@@ -35,7 +35,8 @@ harness, the hero's rules and what to run next.
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
 `thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
-`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
+`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`,
+`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
@@ -137,7 +138,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.5.0)
+## Apps: katy over JSON (katy-rpc 1.6.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -201,6 +202,39 @@ const call = (method, params = {}) => new Promise((resolve) => {
 	katy.stdin.write(JSON.stringify({ id, method, params }) + "\n");
 });
 ```
+
+## One katy, one writer
+
+While a session holds katy's claim, katy's conversation (`.nosedive/local/katy/log.jsonl` and its threads) takes writes
+only from that session and the apps connected through `katy:rpc` (decision refuse-writes, Dan Stace, 2026-12-09: "we want
+to strongly encourage people to use a single orchestrator session for best results"). A test message from a scratch
+command run in the wrong folder would otherwise show in the pilot's apps as their own message, or read like an approval.
+
+- **Guarded**: the pilot-side writes: `tell`, `braindump`, `answer`, `withdraw`, `close --pilot`, `reopen`, `delete`,
+  `seen`, `close-request`, `find-work`, `proposal-approve`, `proposal-decline`, `push-request`, `effort-switch`, `hire`,
+  `fire`, `approval` and `import`. Katy's own commands (`connect`, `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`,
+  `propose`, `close <session>`, `retag`) already name their session, which must hold the claim (`not-connected`,
+  `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
+- **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot dan`. Such a
+  write counts as hearing from the session (its `seenAt`).
+- **An app** proves itself by its rpc: every request over its own `katy:rpc` is the app's. A named rpc (`--app <name>`)
+  also mints a token at start and sends it once, as `token` in its `ready` event; the app's other processes (its approve
+  hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc runs: only its
+  sha256 is written down, in `.nosedive/local/katy/rpc/<app>.json` beside the rpc's pid.
+- **Anyone else** fails with code `not-katy` (status 403, exit 1) and nothing is written. The error names the hero's
+  folder and who holds katy, and says why one orchestrator works best, so a command run in the wrong hero is plain.
+- **No claim** (no session ever connected, or katy disconnected): anyone writes, as before.
+- **Stale claims**: a claim is live while its session is in a wait, or was heard from in the last 30 minutes (any of
+  its commands, or a guarded write it makes); after that it is `stale`. A session that ended without `katy:disconnect`
+  leaves its claim, so a stale claim still guards: staleness decides only how it is taken over. The pilot is never
+  locked out: their apps keep writing through their rpc, and a new session takes a stale claim with a plain
+  `katy:connect <session>` (`tookOver` names the old one), a live one only on the pilot's yes with `--take-over`.
+- The guard stands at katy's process boundary, the CLI and `katy:rpc`: code that imports katy's library is katy's own,
+  and is not checked. As before, it is no defence against a program run as the same OS account set on writing the log
+  itself; it stops accidents, not attacks.
+
+katy-rpc 1.6.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
+over its rpc; only its other processes that run the CLI need `KATY_TOKEN`.
 
 ## Katy's state across machines
 
