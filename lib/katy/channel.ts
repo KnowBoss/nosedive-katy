@@ -57,7 +57,14 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  * absent). `link` is new on every connect, reconnects included: what a wait handed over and katy never acked is handed
  * over again, `redelivered`, on the next link.
  */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string };
+export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; thread?: string };
+
+/**
+ * The thread a chat-mode message sits in until katy files it (`thread-assign`): one fixed id, shown as "Chat (unsorted)",
+ * listed only while it holds something.
+ */
+export const UNSORTED_THREAD = "00000000-0000-4000-8000-000000000c4a";
+export const UNSORTED_TITLE = "Chat (unsorted)";
 export type KatyOption = { id: string; label: string; hint?: string };
 /** Who spoke for the pilot: the app's own name for the signed-in user, and the device they used. */
 export type Pilot = { user: string; device?: string; via?: string };
@@ -75,7 +82,7 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; session: string }
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -92,7 +99,9 @@ export type KatyEvent =
 	 */
 	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] }
 	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
-	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string };
+	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string }
+	/** Katy filed these items (a chat message and the replies that answer it) into `thread`; a `title` names a thread it starts. */
+	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string };
 
 /** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
 export type Delivery = "queued" | "delivered" | "heard";
@@ -111,7 +120,7 @@ export type KatyItem =
 	| { kind: "disconnect"; at: string; session: string };
 
 /** A thread as an app lists it: open, resolved (closed) or deleted (a tombstone), whether katy is checking a close request, and New. */
-export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string; effort: string | null };
+export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
 export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
@@ -126,7 +135,7 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 /** katy's connection as an app shows it: connected, and if so listening (in a wait) or busy (working). */
 export type KatyPresence =
 	| { state: "disconnected" }
-	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string; mode: KatyMode };
+	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string; mode: KatyMode; thread?: string };
 
 export class KatyError extends Error {
 	readonly status: number;
@@ -168,7 +177,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 		if (!id) return undefined;
 		let thread = threads.get(id);
 		if (!thread) {
-			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, effort: null, ...(title ? { title } : {}) };
+			const named = id === UNSORTED_THREAD ? UNSORTED_TITLE : title;
+			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, effort: null, ...(named ? { title: named } : {}) };
 			threads.set(id, thread);
 		}
 		thread.updatedAt = at;
@@ -184,9 +194,20 @@ function fold(events: readonly KatyEvent[]): Folded {
 	};
 
 	const tags = new Map<string, string | null>();
+	const feats = new Map<string, string>();
 	for (const event of events) {
 		if (event.kind === "tag") {
 			tags.set(event.thread, event.effort);
+			if (event.feat) feats.set(event.thread, event.feat);
+			continue;
+		}
+		if (event.kind === "assign") {
+			const thread = touchThread(event.thread, event.at);
+			if (thread && event.title && thread.state !== "deleted") thread.title = event.title;
+			for (const id of event.ids) {
+				const item = byId.get(id) as { thread?: string } | undefined;
+				if (item) item.thread = event.thread;
+			}
 			continue;
 		}
 		if (event.kind === "read") {
@@ -328,6 +349,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 		const thread = threads.get(id);
 		if (thread) thread.effort = effort;
 	}
+	for (const [id, feat] of feats) {
+		const thread = threads.get(id);
+		if (thread) thread.feat = feat;
+	}
+	// The unsorted chat thread is listed only while something is in it.
+	if (threads.has(UNSORTED_THREAD) && !items.some((item) => "thread" in item && item.thread === UNSORTED_THREAD)) threads.delete(UNSORTED_THREAD);
 	return { items, threads, delivery, tagged: new Set(tags.keys()) };
 }
 
@@ -386,13 +413,22 @@ const holding = new AsyncLocalStorage<Set<string>>();
 
 /** The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. */
 export function inThread(events: readonly KatyEvent[], thread: string): (event: KatyEvent) => boolean {
+	// Where katy filed an item last (`assign`), which wins over the thread it was written in.
+	const moved = new Map<string, string>();
+	for (const event of events) if (event.kind === "assign") for (const id of event.ids) moved.set(id, event.thread);
+	const where = (event: { id: string; thread?: string }) => moved.get(event.id) ?? event.thread;
 	const ids = new Set<string>([thread]);
 	for (const event of events) {
-		if ((event.kind === "message" || event.kind === "question" || event.kind === "signal" || event.kind === "thread") && event.thread === thread) ids.add(event.id);
+		if ((event.kind === "message" || event.kind === "question" || event.kind === "signal" || event.kind === "thread") && where(event) === thread) ids.add(event.id);
 	}
 	return (event) => {
-		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return ids.has(event.id) || event.thread === thread;
+		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") {
+			// A message that started this thread but was filed elsewhere is no longer in it.
+			if (moved.has(event.id) && moved.get(event.id) !== thread) return false;
+			return ids.has(event.id) || where(event) === thread;
+		}
 		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
+		if (event.kind === "assign") return event.thread === thread;
 		if (event.kind === "thread" || event.kind === "tag") return event.thread === thread;
 		if (event.kind === "withdraw") return ids.has(event.id);
 		return false;
@@ -533,7 +569,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		if (!current) return { state: "disconnected" };
 		const at = now();
 		const state = current.listeningUntil && current.listeningUntil > at ? "listening" : at - Date.parse(current.seenAt) > STALE_AFTER ? "stale" : "busy";
-		return { state, session: current.session, harness: current.harness, host: current.host, connectedAt: current.connectedAt, seenAt: current.seenAt, mode: current.mode ?? "chat" };
+		return { state, session: current.session, harness: current.harness, host: current.host, connectedAt: current.connectedAt, seenAt: current.seenAt, mode: current.mode ?? "chat", ...(current.thread ? { thread: current.thread } : {}) };
 	}
 
 	/** What katy is to be handed on `link`: everything queued, and what was delivered on an earlier link and never acked. */
@@ -668,6 +704,18 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		});
 	}
 
+	/** The current thread when it is still there to file into (not deleted), else undefined. */
+	function liveThread(folded: Folded, thread: string | undefined): string | undefined {
+		if (!thread) return undefined;
+		const found = folded.threads.get(thread);
+		return found && found.state !== "deleted" ? thread : undefined;
+	}
+
+	async function setThread(session: string, thread: string | null) {
+		const { thread: _was, ...current } = await holder(session);
+		await saveClaim({ ...current, ...(thread ? { thread } : {}) });
+	}
+
 	const api = {
 		dir,
 		imagesDir,
@@ -750,7 +798,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const was = current?.mode ?? "chat";
 			const link = mint();
 			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link });
+			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}) });
 			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
@@ -782,6 +830,76 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		say,
+
+		/**
+		 * A chat-mode turn's pilot message, as a harness hook records it (goal katy-chat-mode-threads): stored as `tell`
+		 * stores one, `via: chat`, in the claim's current thread (else "Chat (unsorted)"), and heard at once, so no wait
+		 * hands it over. `key` makes it once: a replayed hook finds the first and stores nothing.
+		 */
+		async chatMessage(session: string, text: string, user: string, key: string) {
+			return locked(async () => {
+				const current = await holder(session);
+				const all = await events();
+				const first = all.find((event) => (event as { key?: string }).key === key);
+				if (first && "id" in first) return { id: first.id, thread: (first as { thread?: string }).thread ?? first.id, duplicate: true as const };
+				const thread = liveThread(fold(all), current.thread) ?? UNSORTED_THREAD;
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "pilot", text: cleanText(text, "a message"), thread, user, via: "chat", key };
+				await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session });
+				return { id: event.id, thread, duplicate: false as const };
+			});
+		},
+
+		/**
+		 * A chat-mode turn's final reply, as a harness hook records it: a katy message with the session's harness as `via`,
+		 * answering the turn's pilot message (`replyTo`, in its thread) when there is one, else in the current thread. Once per `key`.
+		 */
+		async chatReply(session: string, text: string, key: string, replyTo?: string) {
+			return locked(async () => {
+				const current = await holder(session);
+				const all = await events();
+				const first = all.find((event) => (event as { key?: string }).key === key);
+				if (first && "id" in first) return { id: first.id, thread: (first as { thread?: string }).thread ?? first.id, duplicate: true as const };
+				const folded = fold(all);
+				const asked = replyTo ? folded.items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === replyTo) : undefined;
+				const thread = (asked && "thread" in asked && asked.thread) || liveThread(folded, current.thread) || UNSORTED_THREAD;
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: cleanText(text, "a reply"), thread, session, via: current.harness, key, ...(asked && "id" in asked ? { replyTo: asked.id } : {}) };
+				await appendNow(event);
+				return { id: event.id, thread, duplicate: false as const };
+			});
+		},
+
+		/**
+		 * Katy files a pilot message, and katy's replies that answer it, into `thread`, or starts a thread with it (`title`:
+		 * the thread is named by the message's id). The claim's current thread becomes that thread, so the hooks file the
+		 * next chat message there. Writing nothing when everything is there already.
+		 */
+		async assign(session: string, message: unknown, where: { thread?: unknown; title?: unknown }) {
+			const id = cleanId(message, "The message to file");
+			const title = given(where.title) ? cleanShort(where.title, "a title", 120) : undefined;
+			if (!title && !given(where.thread)) throw new KatyError("Name the thread (--thread <id>), or start one (--new --title <title>).", 400, "invalid");
+			if (title && given(where.thread)) throw new KatyError("Give --thread to file it in a thread, or --new --title to start one: not both.", 400, "invalid");
+			const result = await locked(async () => {
+				await holder(session);
+				const folded = fold(await events());
+				const item = folded.items.find((each) => each.kind === "message" && each.from === "pilot" && each.id === id);
+				if (!item || item.kind !== "message") throw new KatyError(`There is no pilot message ${id}.`, 404, "missing");
+				const thread = title ? id : cleanId(where.thread, "A thread");
+				if (!title) {
+					const target = folded.threads.get(thread);
+					if (!target) throw new KatyError("There is no such thread.", 404, "missing");
+					if (target.state === "deleted") throw new KatyError("That thread was deleted.", 409, "invalid");
+				}
+				const ids = [id, ...folded.items.flatMap((each) => each.kind === "message" && each.from === "katy" && each.replyTo === id ? [each.id] : [])];
+				const already = ids.every((each) => folded.items.some((one) => "id" in one && one.id === each && "thread" in one && one.thread === thread)) && (!title || folded.threads.get(thread)?.title === title);
+				if (!already) await appendNow({ kind: "assign", id: mint(), at: iso(), ids, thread, session, ...(title ? { title } : {}) });
+				return { message: id, thread, moved: ids, changed: !already, ...(title ? { title } : {}) };
+			});
+			await setThread(session, result.thread);
+			return result;
+		},
+
+		/** The claim's current thread: where the hooks file the next chat message. */
+		setThread: (session: string, thread: string | null) => setThread(session, thread),
 
 		/** A proposal: a katy message in a thread that the pilot can approve or decline. */
 		propose: (session: string, text: unknown, thread: unknown) => say(session, text, { thread, proposal: true }),
@@ -905,7 +1023,18 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? opts.instruction.trim().slice(0, MAX_TEXT) : undefined;
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
-			const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: cleanText(text, "a message"), ...cleanThread(opts.thread), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) } as const;
+			const body = cleanText(text, "a message");
+			// The no-hooks fallback of a chat-mode katy (`--via chat`): filed and heard as the harness hooks file theirs.
+			const current = who.via === "chat" ? await claim() : null;
+			if (current && (current.mode ?? "chat") === "chat") {
+				return locked(async () => {
+					const thread = cleanThread(opts.thread).thread ?? liveThread(fold(await events()), current.thread) ?? UNSORTED_THREAD;
+					const event: KatyEvent = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, thread, ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) };
+					await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session: current.session });
+					return { id: event.id, at: event.at, thread };
+				});
+			}
+			const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, ...cleanThread(opts.thread), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) } as const;
 			await append(event);
 			return { id: event.id, at: event.at, thread: event.thread ?? event.id };
 		},

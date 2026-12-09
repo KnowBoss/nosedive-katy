@@ -91,6 +91,8 @@ links:
       rel: actions.feat
   - .nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md:
       rel: kinds.feat
+  - kb/01a25c6a-e260-7ef4-84b7-1416bfb57b79.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -112,7 +114,7 @@ links:
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
-- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings
+- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings
 - [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
@@ -134,6 +136,7 @@ links:
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
+- [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
 - [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not
