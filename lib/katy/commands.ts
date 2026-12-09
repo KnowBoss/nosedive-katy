@@ -102,11 +102,11 @@ function shellQuote(value: string): string {
  * Katy can't load core's YAML parse at run time, so this reads only those forms, and only quids come out of it.
  */
 export function primaryRoot(config: string): string | undefined {
-	const id = /^id:[ \t]*(["']?)([^\s"'#]+)\1[ \t]*(?:#.*)?$/m.exec(config)?.[2]?.toLowerCase();
-	const block = /^roots:[ \t]*(\[[^\]]*\])?[ \t]*(?:#.*)?(?:\r?\n|$)((?:(?:[ \t]*-|[ \t]+|[ \t]*#|[ \t]*\r?$).*(?:\r?\n|$))*)/m.exec(config);
-	const body = block?.[1] ?? block?.[2] ?? "";
+	const id = /^(["']?)id\1[ \t]*:[ \t]*(["']?)([^\s"'#]+)\2[ \t]*(?:#.*)?\r?$/m.exec(config)?.[3]?.toLowerCase();
+	const block = /^(["']?)roots\1[ \t]*:[ \t]*(\[[^\]]*\])?[ \t]*(?:#.*)?(?:\r?\n|$)((?:(?:[ \t]*-|[ \t]+|[ \t]*#|[ \t]*\r?$).*(?:\r?\n|$))*)/m.exec(config);
+	const body = block?.[2] ?? block?.[3] ?? "";
 	const roots = body.split(/\r?\n|,/).filter((line) => !/^\s*#/.test(line))
-		.flatMap((line) => /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md\b/i.exec(line)?.[1]?.toLowerCase() ?? []);
+		.flatMap((line) => /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md(?=["']?[ \t]*(?:[,\]}#]|$))/i.exec(line)?.[1]?.toLowerCase() ?? []);
 	const root = roots.find((quid) => quid === id) ?? roots[0];
 	return root && QUID.test(root) ? root : undefined;
 }

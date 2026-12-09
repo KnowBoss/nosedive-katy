@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { primaryRoot } from "../lib/katy/commands.ts";
 import { CORE_RULES } from "../lib/katy/core-rules.ts";
 import { PLAYBOOK } from "../lib/katy/playbook.ts";
 import { makeHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
@@ -64,7 +65,8 @@ test("onboard hands every session katy's core rules, first, whatever the hero", 
 	const keys = Object.keys(json);
 	assert.ok(keys.indexOf("coreRules") < keys.indexOf("playbook"), "the core rules come before the playbook");
 	const leads = [...CORE_RULES.matchAll(/^- \*\*([^*]+)\*\*:/gm)].map((match) => match[1]);
-	assert.deepEqual(leads, ["Be honest", "Deliver safely", "Avoid footguns", "Take responsibility", "Learn from mistakes", "Record decisions"]);
+	assert.deepEqual(leads, ["Zerostar: AI, always-improve", "Be honest", "Deliver safely", "Avoid footguns", "Take responsibility", "Learn from mistakes", "Record decisions"]);
+	assert.ok(CORE_RULES.startsWith("- **Zerostar: AI, always-improve**: every piece of work also improves your own tooling: when something was slow, manual, fragile or wrong, fix it in the cape that owns it (a PR under the pilot's merge rules), not only in this session.\n"), "Zerostar comes first, above the six it frames");
 	assert.match(CORE_RULES, /A proven break \(a failing gate or test, a failed build, a conflict, a reproduced error\) can't be accepted, only fixed or shown wrong\./);
 	assert.match(CORE_RULES, /learn and remember how to avoid it in future; every pilot should benefit\.\n/);
 	assert.match(CORE_RULES, /- \*\*Record decisions\*\*: when a pilot makes an architectural decision, record it in the knowledge base, attributable to them\.\n$/);
@@ -156,4 +158,9 @@ test("help.root is the root core picks: the id's root whether the id is quoted o
 	assert.equal(await root(`id: ${id}\nroots:\n  # kb/${other}.md was the old root\n\n  - capes/x/kb/${other}.md\n  - { root: kb/${id}.md, capes: own }\nworkspace: ./workspace\n`), id);
 	assert.equal(await root(`id: "01a25325-0000-7000-8000-0000000000cc"\nroots:\n- kb/${other}.md\n- kb/${id}.md\n`), other);
 	assert.equal(await root(`id: ${id}\nworkspace: ./workspace\n`), null);
+	// Spellings katy's own hero lookup doesn't take, but core does: the root is still core's.
+	assert.equal(primaryRoot(`id : ${id}\nroots:\n  - kb/${other}.md\n  - kb/${id}.md\n`), id);
+	assert.equal(primaryRoot(`"id": ${id}\n"roots":\n  - kb/${other}.md\n  - kb/${id}.md\n`), id);
+	assert.equal(primaryRoot(`id: ${id}\r\nroots:\r\n  - kb/${other}.md\r\n  - kb/${id}.md\r\n`), id);
+	assert.equal(primaryRoot(`id: 01a25325-0000-7000-8000-0000000000cc\nroots:\n  - x/${id}.md.d/${other}.md\n`), other);
 });

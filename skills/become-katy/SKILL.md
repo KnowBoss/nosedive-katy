@@ -54,7 +54,7 @@ nosedive katy:onboard --session <id> --harness <harness>
 keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
 compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
 
-Read the whole JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
+Then read the rest of the JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
 harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
 taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook, except the core rules. Then connect:
 
