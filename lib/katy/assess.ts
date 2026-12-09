@@ -69,8 +69,51 @@ export type PrRecord = {
 };
 export type RunRecord = { at: number; end: number; ok: boolean | null; workflow: string };
 export type PrRun = { key: string; at: number; failed: boolean };
-export type RepoData = { trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[] };
-export type Read = { ok: true; data: RepoData } | { ok: false; why: string };
+export type RepoData = {
+	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
+	/** When a run list hit its cap: the oldest run it still holds. A window starting before it reads n/a, not a short count. */
+	trunkRunsFrom?: number | null; prRunsFrom?: number | null;
+};
+export type Read = { ok: true; data: RepoData } | { ok: false; why: string; code: Unread };
+
+/**
+ * Why a repo went unread, as a fixed code: the report says only the code's fixed text (never an origin, a URL or a CLI's
+ * own message, which could hold anything); the pull's `why` keeps the detail for katy.
+ */
+export const UNREAD = {
+	"no-doc": "no repo doc of the hero has that name or id",
+	"doc-gone": "its repo doc is gone",
+	"no-origin": "its repo doc names no origin",
+	"other-host": "its origin is neither GitHub nor Azure DevOps",
+	"gh-missing": "the gh CLI isn't installed: install it, then run gh auth login",
+	"gh-logged-out": "gh isn't logged in: run gh auth login",
+	"gh-timeout": "gh timed out",
+	"gh-failed": "gh couldn't read it (no access, no such repo, or a gh error): run katy:assess to see gh's message",
+	"gh-output": "gh printed something that isn't JSON",
+	"az-missing": "the az CLI isn't installed: install it, then az extension add -n azure-devops",
+	"az-logged-out": "az isn't logged in: run az login (and az extension add -n azure-devops)",
+	"az-timeout": "az timed out",
+	"az-failed": "az couldn't read it (no access, no such repo, or an az error): run katy:assess to see az's message",
+	"az-output": "az printed something that isn't JSON",
+} as const;
+export type Unread = keyof typeof UNREAD;
+/** Codes that say nothing about a repo of the hero: left out of the report, never carried to the next assessment. */
+const NOT_A_REPO: readonly Unread[] = ["no-doc"];
+/** Codes whose repo the next assessment drops from its list rather than trying again. */
+const DROPPED: readonly Unread[] = ["no-doc", "doc-gone"];
+
+/** A failed CLI call's code, read from katy:pr's hint (not installed, logged out, timed out, or anything else). */
+function cliCode(name: "gh" | "az", r: { code: number | string; stderr: string }): Unread {
+	const hint = cliHint(name, r);
+	if (hint.startsWith(`the ${name} CLI isn't installed`)) return `${name}-missing`;
+	if (hint.startsWith(`${name} isn't logged in`)) return `${name}-logged-out`;
+	if (hint.startsWith(`${name} timed out`)) return `${name}-timeout`;
+	return `${name}-failed`;
+}
+const failed = (name: "gh" | "az", r: { code: number | string; stderr: string }): Read => ({ ok: false, why: cliHint(name, r), code: cliCode(name, r) });
+
+/** The cut a run list hit at its cap: the oldest run it holds, or null when it wasn't capped. */
+const cutAt = (raw: unknown[], cap: number, at: (run: any) => number) => (raw.length >= cap ? Math.min(...raw.map(at).filter(Number.isFinite)) : null);
 
 /** A repo the hero names in `.nosedive/repos/`: what assess reads. */
 export type RepoDoc = { id: string; name: string; origin: string | null; trunk: string | null; path: string };
@@ -105,20 +148,20 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 		name: "gh",
 		async read(repo, since) {
 			const o = parseOrigin(repo.origin);
-			if (o?.host !== "github") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't a GitHub repo` };
+			if (o?.host !== "github") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't a GitHub repo`, code: "other-host" };
 			const slug = `${o.owner}/${o.repo}`;
 			const notes: string[] = [];
 			let trunk = repo.trunk;
 			if (!trunk) {
 				const r = await call(run, "gh", ["repo", "view", slug, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"]);
-				if (r.code !== 0) return { ok: false, why: cliHint("gh", r) };
+				if (r.code !== 0) return failed("gh", r);
 				trunk = r.stdout.trim() || "main";
 			}
 			const after = day(since);
 			const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:>=${after}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments"]);
-			if (list.code !== 0) return { ok: false, why: cliHint("gh", list) };
+			if (list.code !== 0) return failed("gh", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
-			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON" };
+			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
 			if (raw.length >= 1000) notes.push("gh lists 1000 merged PRs at most: the oldest are cut");
 			const prs: PrRecord[] = raw.flatMap((p) => {
 				const merged = time(p.mergedAt);
@@ -135,21 +178,26 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 					runKey: String(p.headRefName ?? ""),
 				}];
 			});
-			const runs = async (args: string[]) => {
+			const cuts: (number | null)[] = [];
+			const runs = async (args: string[], what: string) => {
 				const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", `>=${after}`, "--limit", "1000", "--json", "conclusion,createdAt,updatedAt,workflowName,headBranch,status"]);
 				if (r.code !== 0) {
-					notes.push(`gh run list failed (${cliHint("gh", r)})`);
+					notes.push(`gh run list failed for ${what} (${UNREAD[cliCode("gh", r)]}): its numbers are n/a`);
+					cuts.push(null);
 					return null;
 				}
 				const v = parseJson<Record<string, any>[]>(r.stdout);
+				const cut = Array.isArray(v) ? cutAt(v, 1000, (x) => time(x.createdAt)) : null;
+				if (cut !== null) notes.push(`gh lists 1000 ${what} at most: those before ${day(cut)} are cut, so a window starting before then reads n/a`);
+				cuts.push(cut);
 				return Array.isArray(v) ? v : null;
 			};
 			const verdict = (c: unknown): boolean | null => (c === "success" ? true : c === "failure" || c === "timed_out" || c === "startup_failure" ? false : null);
-			const trunkRaw = await runs(["--branch", trunk, "--event", "push"]);
+			const trunkRaw = await runs(["--branch", trunk, "--event", "push"], "trunk CI runs");
 			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
-			const prRaw = await runs(["--event", "pull_request"]);
+			const prRaw = await runs(["--event", "pull_request"], "PR CI runs");
 			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null } };
 		},
 	};
 }
@@ -179,7 +227,7 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 		name: "az",
 		async read(repo, since) {
 			const o = parseOrigin(repo.origin);
-			if (o?.host !== "ado") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't an Azure DevOps repo` };
+			if (o?.host !== "ado") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't an Azure DevOps repo`, code: "other-host" };
 			const org = `https://dev.azure.com/${o.org}`;
 			const base = ["--organization", org, "--project", o.project];
 			const web = (id: string) => `https://dev.azure.com/${encodeURIComponent(o.org)}/${encodeURIComponent(o.project)}/_git/${encodeURIComponent(o.repo)}/pullrequest/${id}`;
@@ -187,13 +235,13 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			let trunk = repo.trunk;
 			if (!trunk) {
 				const r = await call(run, "az", ["repos", "show", ...base, "--repository", o.repo, "--query", "defaultBranch", "-o", "tsv"]);
-				if (r.code !== 0) return { ok: false, why: cliHint("az", r) };
+				if (r.code !== 0) return failed("az", r);
 				trunk = r.stdout.trim().replace(/^refs\/heads\//, "") || "main";
 			}
 			const list = await call(run, "az", ["repos", "pr", "list", ...base, "--repository", o.repo, "--status", "completed", "--target-branch", trunk, "--top", "1000", "-o", "json"]);
-			if (list.code !== 0) return { ok: false, why: cliHint("az", list) };
+			if (list.code !== 0) return failed("az", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
-			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON" };
+			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
 			if (raw.length >= 1000) notes.push("az lists 1000 completed PRs at most: the oldest are cut");
 			const recent = raw.filter((p) => time(p.closedDate) >= since);
 			const threads = async (id: string): Promise<ThreadCounts | null> => {
@@ -236,32 +284,39 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 				};
 			});
 			const mine = (b: Record<string, any>) => String(b.repository?.name ?? "").toLowerCase() === o.repo.toLowerCase() || String(b.repository?.id ?? "") === o.repo;
-			const runs = async (args: string[]) => {
+			// The list is the project's, capped at 1000 before it is filtered to this repo: when it hits the cap, the windows
+			// before its oldest run read n/a, not a short count (a busier sibling repo can push all of this one's out).
+			const cuts: (number | null)[] = [];
+			const runs = async (args: string[], what: string) => {
 				const r = await call(run, "az", ["pipelines", "runs", "list", ...base, ...args, "--top", "1000", "-o", "json"]);
 				if (r.code !== 0) {
-					notes.push(`az pipelines runs list failed (${cliHint("az", r)})`);
+					notes.push(`az pipelines runs list failed for ${what} (${UNREAD[cliCode("az", r)]}): its numbers are n/a`);
+					cuts.push(null);
 					return null;
 				}
 				const v = parseJson<Record<string, any>[]>(r.stdout);
+				const cut = Array.isArray(v) ? cutAt(v, 1000, (b) => time(b.finishTime ?? b.queueTime)) : null;
+				if (cut !== null) notes.push(`az lists 1000 of the project's pipeline runs at most, across its repos: ${what} before ${day(cut)} are cut, so a window starting before then reads n/a`);
+				cuts.push(cut);
 				return Array.isArray(v) ? v.filter(mine).filter((b) => time(b.finishTime ?? b.queueTime) >= since) : null;
 			};
 			const verdict = (result: unknown): boolean | null => (result === "succeeded" ? true : result === "failed" || result === "partiallySucceeded" ? false : null);
-			const trunkRaw = await runs(["--branch", `refs/heads/${trunk}`]);
+			const trunkRaw = await runs(["--branch", `refs/heads/${trunk}`], "trunk CI runs");
 			const trunkRuns = trunkRaw?.filter((b) => b.reason !== "pullRequest" && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
-			const prRaw = await runs(["--reason", "pullRequest"]);
+			const prRaw = await runs(["--reason", "pullRequest"], "PR CI runs");
 			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null } };
 		},
 	};
 }
 
-/** The source for a repo's origin, or why there is none. */
-export function sourceFor(origin: string | null, sources: { gh: QualitySource; az: QualitySource }): QualitySource | string {
+/** The source for a repo's origin, or why there is none (a code; `why` with the origin, for katy only). */
+export function sourceFor(origin: string | null, sources: { gh: QualitySource; az: QualitySource }): QualitySource | { why: string; code: Unread } {
 	const o: Origin | null = parseOrigin(origin);
-	if (!origin) return "its repo doc names no origin";
+	if (!origin) return { why: UNREAD["no-origin"], code: "no-origin" };
 	if (o?.host === "github") return sources.gh;
 	if (o?.host === "ado") return sources.az;
-	return `origin ${origin} is neither GitHub nor Azure DevOps`;
+	return { why: `origin ${origin} is neither GitHub nor Azure DevOps`, code: "other-host" };
 }
 
 // ---- metrics
@@ -344,7 +399,9 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	const follow = followUps(data.prs, within);
 	const rounds = within.flatMap((p) => (p.rounds === null ? [] : [p.rounds]));
 	const comments = within.flatMap((p) => (p.comments === null ? [] : [p.comments]));
-	const caught = data.prRuns ? within.filter((p) => data.prRuns!.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged)).length : null;
+	const cut = (from: number | null | undefined) => typeof from === "number" && atDay(span.from) < from;
+	const prRuns = cut(data.prRunsFrom) ? null : data.prRuns;
+	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged)).length : null;
 	const plans = within.flatMap((p) => {
 		const start = planned.get(p.branch);
 		return start !== undefined && start <= p.merged ? [(p.merged - start) / HOUR] : [];
@@ -352,7 +409,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	return {
 		metrics: {
 			merged: within.length, reverts: reverts.length, fixes: within.filter(isFix).length, followUpFixes: follow ? follow.length : null,
-			...trunkHealth(data.trunkRuns, span),
+			...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span),
 			reviewRounds: mean(rounds), reviewerComments: mean(comments), checkCatches: caught,
 			openToMerge: median(within.flatMap((p) => (Number.isFinite(p.created) ? [(p.merged - p.created) / HOUR] : []))),
 			planToMerge: median(plans), planned: plans.length,
@@ -377,9 +434,9 @@ export function katyMetrics(logText: string, span: Span): KatyMetrics {
 		if (e.kind === "message" && e.from === "pilot") m.pilotMessages++;
 		else if (e.kind === "question") m.questions++;
 		else if (e.kind === "answer") {
+			// Katy logs `recommended` as the recommended option's id (katy:ask): the pilot overruled it by picking another.
 			const q = questions.get(e.question);
-			const label = q?.options.find((o) => o.id === e.option)?.label;
-			if (q?.recommended && label !== undefined && label !== q.recommended) m.overruled++;
+			if (q?.recommended && q.options.some((o) => o.id === e.option) && e.option !== q.recommended) m.overruled++;
 		} else if (e.kind === "signal" && e.type === "approval" && e.data.outcome === "deny") m.denied++;
 		else if (e.kind === "signal" && e.type === "request" && e.data.action === "find-work-decline") m.declined++;
 		else if (e.kind === "withdraw" && e.retract) m.retracted++;
@@ -464,7 +521,9 @@ async function newestOn(heroDir: string, refs: readonly string[]): Promise<Newes
 			if (best && best.assessed >= assessed) continue;
 			// The repos it assessed, then those it couldn't read: the next assessment tries them all again.
 			const assessedRepos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
-			const unreadRepos = [...text.matchAll(/^ {4}- repo: "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			// Those it couldn't read, but for those whose repo doc was gone: they are dropped, not tried again.
+			const gone = DROPPED.map((code) => UNREAD[code]);
+			const unreadRepos = [...text.matchAll(/^ {4}- repo: "?([^"\r\n]+?)"?[ \t]*\r?\n {6}why: "?([^"\r\n]*?)"?[ \t]*$/gm)].filter((m) => !gone.includes(m[2]! as never)).map((m) => m[1]!);
 			const repos = [...new Set([...assessedRepos, ...unreadRepos])];
 			best = { id: top(text, "id") ?? "", path, assessed, repos, until: metaValue(text, "meta.baseline.until"), ref };
 		}
@@ -511,11 +570,13 @@ export type RepoResult = {
 	links: { reverts: string[]; followUpFixes: string[] };
 	notes: string[];
 };
+/** A repo the pull couldn't read: `code` is what the report says; `why`, the detail, is for katy only. */
+export type UnreadRepo = { repo: string; why: string; code: Unread };
 export type Pull = {
 	assessed: string; every: number; baseline: { from: string; until: string }; windows: Span[]; period: Span;
-	repos: RepoResult[]; unread: { repo: string; why: string }[];
+	repos: RepoResult[]; unread: UnreadRepo[];
 	katy: { baseline: KatyMetrics; windows: KatyMetrics[] } | null;
-	/** Origins (normalized) the write-up may link to: the assessed repos'. */
+	/** Origins (normalized) the write-up may link to: the assessed repos' and the hero's own. */
 	hosts: string[];
 };
 
@@ -532,19 +593,20 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 	const sources = opts.sources ?? { gh: ghSource(opts.run), az: azSource(opts.run, join(dir, "cache")) };
 	const newest = await newestAssessment(hero.dir).catch(() => null);
 	const all = repoDocs(hero.dir);
-	const unread: { repo: string; why: string }[] = [];
+	const ownUrl = await out1(hero.dir, ["config", "--get", "remote.origin.url"]);
+	const own = norm(ownUrl);
+	const unread: UnreadRepo[] = [];
 	let chosen: RepoDoc[];
 	if (opts.repos?.length) {
 		chosen = [];
 		for (const want of opts.repos) {
 			const hit = all.find((r) => r.name === want || r.id === want);
 			if (hit) chosen.push(hit);
-			else unread.push({ repo: want, why: "no repo doc of the hero has that name or id" });
+			else unread.push({ repo: want, why: UNREAD["no-doc"], code: "no-doc" });
 		}
 	} else if (newest?.repos.length) {
-		chosen = newest.repos.flatMap((name) => all.find((r) => r.name === name) ?? (unread.push({ repo: name, why: "its repo doc is gone" }), []));
+		chosen = newest.repos.flatMap((name) => all.find((r) => r.name === name) ?? (unread.push({ repo: name, why: UNREAD["doc-gone"], code: "doc-gone" }), []));
 	} else {
-		const own = norm(await out1(hero.dir, ["config", "--get", "remote.origin.url"]));
 		const capes = capeRepos(hero.dir);
 		chosen = all.filter((r) => r.origin && norm(r.origin) !== own && !capes.has(r.id));
 	}
@@ -559,13 +621,13 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 	const hosts = new Set<string>();
 	for (const repo of chosen) {
 		const source = sourceFor(repo.origin, sources);
-		if (typeof source === "string") {
-			unread.push({ repo: repo.name, why: source });
+		if (!("read" in source)) {
+			unread.push({ repo: repo.name, ...source });
 			continue;
 		}
 		const read = await source.read(repo, since);
 		if (!read.ok) {
-			unread.push({ repo: repo.name, why: read.why });
+			unread.push({ repo: repo.name, why: read.why, code: read.code });
 			continue;
 		}
 		hosts.add(norm(repo.origin));
@@ -583,7 +645,7 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 	} catch { /* no log here */ }
 	const result: Pull = {
 		assessed: day(now), every: EVERY_DAYS, baseline: { from: baseline.from, until }, windows, period: windows[windows.length - 1] ?? { from: until, to: day(now) },
-		repos, unread, katy, hosts: [...hosts],
+		repos, unread, katy, hosts: [...hosts, ...(parseOrigin(ownUrl) && !hosts.has(own) ? [own] : [])],
 	};
 	mkdirSync(dir, { recursive: true });
 	const draft = join(dir, `${result.assessed}.json`);
@@ -621,13 +683,19 @@ const decoded = (line: string) => {
 /** The cape's own hint links, which a report may hold in its Unread section: katy:pr's "install gh" hint. */
 export const CAPE_LINKS: readonly string[] = ["https://cli.github.com"];
 
+/**
+ * Anything a markdown renderer may turn into a link: a URL of any scheme in any case (`HTTPS://`, `ftp://`), a bare
+ * `www.` host, and a scheme-relative `//host` in a link target or at a word's start.
+ */
+const LINK = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)>\]]+|\bwww\.[^\s)>\]]+|(?:^|[\s(<])\/\/[^\s/)>\]]+[^\s)>\]]*/gi;
+
 export type Unsafe = { line: number; why: string };
 
 /**
  * Why a write-up can't go in a report anyone may see, line by line: a secret-like string (or one katy redacts), an email
  * address, a code block, a block quote, a link to anywhere but the assessed repos (and the cape's own hint links), or too long.
  */
-export function unsafeLines(text: string, allowed: { hosts: readonly string[]; secrets?: readonly string[] }): Unsafe[] {
+export function unsafeLines(text: string, allowed: { hosts: readonly string[]; secrets?: readonly string[]; long?: boolean }): Unsafe[] {
 	const out: Unsafe[] = [];
 	if (text.length > MAX_WRITEUP) out.push({ line: 0, why: `it is ${text.length} characters, over ${MAX_WRITEUP}: keep findings short` });
 	const lines = text.split(/\r?\n/);
@@ -639,17 +707,18 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		const seen = new Set<string>();
 		for (const form of [line, decoded(line)]) {
 			for (const [re, what] of SECRET) {
-				if (seen.has(what) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
+				if (seen.has(what) || (what === LONG && allowed.long === false) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
 				seen.add(what);
 				out.push({ line: n, why: `it looks like ${what}` });
 			}
 		}
-		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && line.includes(secret)) out.push({ line: n, why: "it holds a secret katy redacts" });
+		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && (line.includes(secret) || decoded(line).includes(secret))) out.push({ line: n, why: "it holds a secret katy redacts" });
 		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
 		if (/^\s*(?:```|~~~)/.test(line) || /^(?: {4}|\t)\S/.test(line)) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
 		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
-		for (const m of line.matchAll(/\b(?:https?|ssh):\/\/[^\s)>\]]+/g)) {
-			if (!linkAllowed(m[0], allowed.hosts) && !CAPE_LINKS.includes(m[0].replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${m[0].slice(0, 80)}, not one of the assessed repos` });
+		for (const m of line.matchAll(LINK)) {
+			const url = m[0].trim().replace(/^[(<]/, "");
+			if (!linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
 		}
 	});
 	return out;
@@ -657,7 +726,8 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 
 /** A URL to one of the assessed repos (by normalized origin): their PRs, runs, commits. */
 export function linkAllowed(url: string, hosts: readonly string[]): boolean {
-	const u = url.replace(/[.,;:]+$/, "");
+	// Scheme and host in any case are the same place: `HTTPS://GitHub.com/...` is GitHub's.
+	const u = url.replace(/[.,;:]+$/, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, (head) => head.toLowerCase());
 	const gh = /^https:\/\/github\.com\/([^/]+)\/([^/#?]+)/.exec(u);
 	if (gh) return hosts.includes(`gh:${gh[1]}/${gh[2]}`.toLowerCase());
 	const ado = /^https:\/\/dev\.azure\.com\/([^/]+)\/([^/]+)\/_(?:git\/([^/#?]+)|build)/.exec(u);
@@ -715,6 +785,8 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 	const name = `quality-${p.assessed}`;
 	const repos = p.repos.map((r) => r.repo);
 	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
+	// Unread repos by their code's fixed text only; a name no repo doc has is no repo of the hero's, so it is left out.
+	const unread = p.unread.filter((u) => !NOT_A_REPO.includes(u.code)).map((u) => ({ repo: u.repo, why: (u.code && UNREAD[u.code]) || "it couldn't be read" }));
 	const gist = `Quality assessment ${p.period.from}..${p.period.to} of ${repos.length ? repos.join(", ") : "no readable repo"}: ${merged} merged PR${merged === 1 ? "" : "s"} this period against the pre-katy baseline ${p.baseline.from}..${p.baseline.until}`;
 	const fm = [
 		"---", "kind: katy:assessment", `id: ${ids.id}`, `name: ${name}`, `gist: ${JSON.stringify(gist)}`, "meta:",
@@ -722,7 +794,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		"  period:", `    from: "${p.period.from}"`, `    to: "${p.period.to}"`,
 		"  baseline:", `    from: "${p.baseline.from}"`, `    until: "${p.baseline.until}"`,
 		...(repos.length ? ["  repos:", ...repos.map((r) => `    - ${JSON.stringify(r)}`)] : ["  repos: []"]),
-		...(p.unread.length ? ["  unread:", ...p.unread.flatMap((u) => [`    - repo: ${JSON.stringify(u.repo)}`, `      why: ${JSON.stringify(u.why)}`])] : []),
+		...(unread.length ? ["  unread:", ...unread.flatMap((u) => [`    - repo: ${JSON.stringify(u.repo)}`, `      why: ${JSON.stringify(u.why)}`])] : []),
 		...(ids.heroRoot ? ["links:", `  - ${ids.heroRoot}:`, "      rel: assesses"] : []),
 		"---",
 	];
@@ -742,7 +814,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		for (const note of r.notes) body.push("", `- ${note}`);
 	}
 	if (p.katy) body.push("", "### Pilot corrections of katy (hero-wide, from katy's log)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows));
-	body.push("", "## Unread", "", ...(p.unread.length ? p.unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
+	body.push("", "## Unread", "", ...(unread.length ? unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
 	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
 }
 
@@ -802,7 +874,8 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	const id = uuid7(now);
 	const doc = renderReport(p, writeUp, { id, heroRoot: heroRoot(hero.dir) });
 	// The rendered doc holds the cape's own text and links too: checked as a whole, so nothing slips in through a repo name.
-	const whole = unsafeLines(doc.text.replace(/^---[\s\S]*?\n---\n/, ""), { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) }).filter((b) => b.line && !/characters/.test(b.why));
+	// The length check was the write-up's (above): the cape's own rendering (a long repo name in a heading) is spared it.
+	const whole = unsafeLines(doc.text.replace(/^---[\s\S]*?\n---\n/, ""), { hosts: p.hosts, long: false, ...(opts.secrets ? { secrets: opts.secrets } : {}) }).filter((b) => b.line && !/characters/.test(b.why));
 	if (whole.length) throw Object.assign(new KatyError(`The report can't be written: ${whole.map((b) => `line ${b.line}: ${b.why}`).join("; ")}.`, 400, "unsafe"), { details: { lines: whole } });
 	const trunk = await trunkOf(hero.dir);
 	const already = (found: Newest, commit: string | null, retried: boolean): WriteResult => ({ id: found.id, path: found.path, name: `quality-${found.assessed}`, trunk, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });

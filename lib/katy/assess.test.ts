@@ -178,14 +178,17 @@ test("katy's own log: the pilot overruling a recommendation, denying an approval
 	const at = "2026-12-01T00:00:00Z";
 	const log = [
 		{ kind: "message", id: "m1", at, from: "pilot", text: "hi", user: "dan" },
-		{ kind: "question", id: "q1", at, text: "Which?", options: [{ id: "o1", label: "A" }, { id: "o2", label: "B" }], recommended: "A", session: "s" },
+		{ kind: "question", id: "q1", at, text: "Which?", options: [{ id: "o1", label: "A" }, { id: "o2", label: "B" }], recommended: "o1", session: "s" },
+		// Katy logs `recommended` as the option's id: the pilot taking it is no overrule.
+		{ kind: "question", id: "q2", at, text: "Which again?", options: [{ id: "o3", label: "C" }, { id: "o4", label: "D" }], recommended: "o3", session: "s" },
+		{ kind: "answer", id: "a2", at, question: "q2", option: "o3", user: "dan" },
 		{ kind: "answer", id: "a1", at, question: "q1", option: "o2", user: "dan" },
 		{ kind: "signal", id: "g1", at, type: "approval", data: { approval: "x", outcome: "deny", command: "git push" } },
 		{ kind: "signal", id: "g2", at, type: "request", data: { action: "find-work-decline" } },
 		{ kind: "withdraw", at, id: "m1", retract: "r1" },
 		{ kind: "message", id: "m0", at: "2026-01-01T00:00:00Z", from: "pilot", text: "old", user: "dan" },
 	].map((e) => JSON.stringify(e)).join("\n");
-	assert.deepEqual(katyMetrics(log, { from: "2026-11-26", to: "2026-12-10" }), { pilotMessages: 1, questions: 1, overruled: 1, denied: 1, declined: 1, retracted: 1, mootCatches: null });
+	assert.deepEqual(katyMetrics(log, { from: "2026-11-26", to: "2026-12-10" }), { pilotMessages: 1, questions: 2, overruled: 1, denied: 1, declined: 1, retracted: 1, mootCatches: null });
 });
 
 test("what a write-up may say: no secrets, emails, code, quotes or links outside the assessed repos", () => {
@@ -208,7 +211,7 @@ function pulled(): Pull {
 	return {
 		assessed: "2026-12-09", every: 14, baseline: { from: "2026-08-13", until: "2026-11-11" }, windows: [{ from: "2026-11-26", to: "2026-12-10" }], period: { from: "2026-11-26", to: "2026-12-10" },
 		repos: [{ repo: "app", id: "x", provider: "gh", trunk: "main", baseline: { merged: 1, reverts: 0, fixes: 0, followUpFixes: 0, trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null, reviewRounds: 2, reviewerComments: 2, checkCatches: 0, openToMerge: 48, planToMerge: null, planned: 0 }, windows: [{ merged: 3, reverts: 1, fixes: 1, followUpFixes: 1, trunkRuns: 4, trunkFailed: 2, redSpells: 1, hoursRed: 6, reviewRounds: 0, reviewerComments: 0, checkCatches: 1, openToMerge: 24, planToMerge: 48, planned: 1 }], links: { reverts: ["https://github.com/acme/app/pull/9"], followUpFixes: [] }, notes: [] }],
-		unread: [{ repo: "svc", why: "az isn't logged in: run az login (and az extension add -n azure-devops)" }], katy: null, hosts: ["gh:acme/app"],
+		unread: [{ repo: "svc", why: "az isn't logged in: run az login (and az extension add -n azure-devops)", code: "az-logged-out" }], katy: null, hosts: ["gh:acme/app"],
 	};
 }
 
@@ -362,7 +365,7 @@ test("--write takes a report whose unread repo says to install gh (the cape's ow
 		assert.match(p.unread[0]!.why, /https:\/\/cli\.github\.com/);
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
 		assert.equal(w.pushed, true);
-		assert.match(sh(t.remote, "show", `main:${w.path}`), /^- web: the gh CLI isn't installed: install it \(https:\/\/cli\.github\.com\)/m);
+		assert.match(sh(t.remote, "show", `main:${w.path}`), /^- web: the gh CLI isn't installed: install it, then run gh auth login$/m);
 		// Only the cape's own hint links: any other link outside the assessed repos is still refused.
 		assert.match(unsafeLines("see https://cli.github.com.evil.example/x", { hosts: p.hosts }).map((u) => u.why).join(" "), /links to/);
 	} finally {
@@ -428,4 +431,81 @@ test("az: the thread cache stays under its dir whatever the origin's parts say",
 	const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)).map((f) => `${e.name}/${f}`) : [e.name]));
 	assert.deepEqual(files(cache), ["az/org/_.._/_.._/41.json"]);
 	assert.equal(existsSync(join(base, "41.json")) || existsSync(join(cache, "41.json")), false);
+});
+
+test("an unreadable repo never makes the report unwritable: the report says a fixed reason, never an origin, URL or CLI message", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const main = t.machines[0]!.main;
+		repos(main, [
+			{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" },
+			{ id: "01a25000-0000-7000-8000-0000000000c1", name: "web", origin: "https://github.com/acme/web.git", trunk: "main" },
+			{ id: "01a25000-0000-7000-8000-0000000000d1", name: "tools", origin: "git@gitlab.com:acme/tools.git" },
+			{ id: "01a25000-0000-7000-8000-0000000000d2", name: "docs", origin: "https://gitlab.com/acme/docs.git" },
+			{ id: "01a25000-0000-7000-8000-0000000000e1", name: "acuity-engineering-workflow-tools-services", origin: "https://github.com/acme/acuity-engineering-workflow-tools-services.git", trunk: "main" },
+		]);
+		const hero = findHero(main);
+		const long = "acme/acuity-engineering-workflow-tools-services";
+		const run = fake([
+			...ghRules(),
+			[["gh", "pr", "list", "acme/web"], { code: 1, stderr: "HTTP 404: Not Found (https://api.github.com/repos/acme/web/pulls), ask admin@acme.example" }],
+			[["gh", "pr", "list", long], { stdout: [] }],
+			[["gh", "run", "list", long], { stdout: [] }],
+		]);
+		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", run });
+		assert.deepEqual(p.unread.map((u) => [u.repo, u.code]).sort(), [["docs", "other-host"], ["tools", "other-host"], ["web", "gh-failed"]]);
+		assert.match(p.unread.find((u) => u.repo === "web")!.why, /api\.github\.com/, "the pull keeps the detail for katy");
+		const w = await writeReport(hero, "- Fine: see [the plan](https://github.com/acme/hero/blob/main/kb/plan.md), the hero's own.", { now: NOW });
+		assert.equal(w.pushed, true);
+		const doc = sh(t.remote, "show", `main:${w.path}`);
+		assert.match(doc, /^- tools: its origin is neither GitHub nor Azure DevOps$/m);
+		assert.match(doc, /^- web: gh couldn't read it/m);
+		assert.match(doc, /^### acuity-engineering-workflow-tools-services \(gh, main\)$/m, "a 40+ character repo name in a heading is the cape's, not a secret");
+		for (const leak of ["gitlab.com", "api.github.com", "admin@"]) assert.equal(doc.includes(leak), false, leak);
+	} finally {
+		t.done();
+	}
+});
+
+test("a mistyped --repos name is left out of the report and the next assessment; a gone repo doc isn't tried again", async () => {
+	const t = team(1);
+	try {
+		const main = t.machines[0]!.main;
+		repos(main, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+		const hero = findHero(main);
+		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", repos: ["app", "ap@p.example"], run: fake(ghRules()) });
+		assert.deepEqual(p.unread.map((u) => u.code), ["no-doc"]);
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.equal(sh(t.remote, "show", `main:${w.path}`).includes("ap@p"), false);
+		assert.deepEqual((await newestAssessment(main))?.repos, ["app"]);
+		// A report that lists a gone repo doc: the next pull drops it rather than listing it unread for good.
+		const gone = renderReport({ ...pulled(), assessed: "2026-12-10", unread: [{ repo: "old", why: "its repo doc is gone", code: "doc-gone" }, { repo: "svc", why: "x", code: "az-logged-out" }] }, "- Fine.", { id: "01a25000-0000-7000-8000-000000000777", heroRoot: null });
+		commit(main, "report", { [gone.path]: gone.text });
+		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"]);
+	} finally {
+		t.done();
+	}
+});
+
+test("links: any scheme in any case, www. and //host are refused; the assessed repos and the hero's own pass in any case", () => {
+	const hosts = ["gh:acme/app", "gh:acme/hero"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
+	for (const bad of ["see HTTPS://evil.example/x", "[x](Https://evil.example/track?u=1)", "see www.evil.example/x", "[x](//evil.example/x)", "see ftp://evil.example/x", "see <//evil.example/x>"]) assert.match(why(bad), /links to/, bad);
+	assert.deepEqual(unsafeLines("- [#9](HTTPS://GitHub.com/acme/app/pull/9) and [kb](https://github.com/acme/hero/blob/main/kb/x.md); a/b // c", { hosts }), []);
+});
+
+test("a run list at its cap: the windows before its oldest run read n/a, with a note, not a short count", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "app", origin: "https://dev.azure.com/org/Proj/_git/app", trunk: "main" }]);
+	// 1000 runs of a busier sibling repo in the last three weeks push this repo's baseline runs out of the project-wide list.
+	const busy = Array.from({ length: 1000 }, (_, i) => ({ status: "completed", result: "succeeded", reason: "individualCI", sourceBranch: "refs/heads/main", startTime: new Date(NOW - i * 1_800_000).toISOString(), finishTime: new Date(NOW - i * 1_800_000).toISOString(), definition: { name: "ci" }, repository: { name: "busy" } }));
+	const run = fake([
+		[["az", "repos", "pr", "list"], { stdout: [] }],
+		[["az", "pipelines", "runs", "list"], { stdout: busy }],
+	]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
+	const app = p.repos[0]!;
+	assert.deepEqual([app.baseline.trunkRuns, app.baseline.hoursRed, app.baseline.checkCatches], [null, null, null]);
+	assert.equal(app.windows[app.windows.length - 1]!.trunkRuns, 0, "the window inside the list still counts");
+	assert.ok(app.notes.some((n) => /1000 of the project's pipeline runs at most/.test(n)), app.notes.join("; "));
 });
