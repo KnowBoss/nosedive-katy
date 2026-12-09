@@ -567,3 +567,38 @@ test("--write finds this period's report though another machine's pull, a day la
 		t.done();
 	}
 });
+
+test("the checks read the write-up as it renders: backslash escapes don't hide a link, token, password or email; an autolink to an assessed repo passes", () => {
+	const hosts = ["gh:acme/app"];
+	const why = (text: string) => unsafeLines(text, { hosts, secrets: ["s3cr3t-brij-token"] }).map((u) => u.why).join(" ");
+	assert.match(why("- see [run](https\\://evil.example/x?leak=1)"), /links to/);
+	assert.match(why("- see [run](https:\\/\\/evil.example/x)"), /links to/);
+	assert.match(why("[ref]: https\\://evil.example"), /links to/);
+	assert.match(why("- ghp\\_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"), /GitHub token/);
+	assert.match(why("- password\\=hunter2"), /credential assignment/);
+	assert.match(why("- mail dan\\@example.com"), /email/);
+	assert.match(why("- the token s3cr3t\\-brij\\-token"), /redacts/);
+	assert.deepEqual(unsafeLines("- see <https://github.com/acme/app/pull/3>", { hosts }), []);
+	assert.match(why("- see <https://evil.example/x>"), /links to/);
+});
+
+test("trunk CI: a spell still red counts hours until now, not to the window's end; the baseline has no plan-to-merge", async () => {
+	const now = Date.parse("2026-12-09T06:00:00Z");
+	const runs = [
+		{ at: Date.parse("2026-12-09T03:00:00Z"), end: Date.parse("2026-12-09T04:00:00Z"), ok: true, workflow: "ci" },
+		{ at: Date.parse("2026-12-09T04:30:00Z"), end: Date.parse("2026-12-09T05:00:00Z"), ok: false, workflow: "ci" },
+	];
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	mkdirSync(join(hero, "kb"), { recursive: true });
+	writeFileSync(join(hero, "kb", "dive.md"), "---\nkind: dive\nid: x\nscopes:\n  - 01a25000-0000-7000-8000-0000000000a1:\n      work-branch: features/old\n---\n");
+	spawnSync("git", ["-C", hero, "add", "-A"]);
+	spawnSync("git", ["-C", hero, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dive"], { env: { ...process.env, GIT_COMMITTER_DATE: "2026-08-30T10:00:00Z", GIT_AUTHOR_DATE: "2026-08-30T10:00:00Z" } });
+	const prs = [{ number: 3, url: "", title: "old", headRefName: "features/old", createdAt: iso("2026-09-01"), mergedAt: iso("2026-09-03"), author: { login: "a" }, files: [], reviews: [], comments: [] }];
+	const raw = runs.map((r) => ({ conclusion: r.ok ? "success" : "failure", createdAt: new Date(r.at).toISOString(), updatedAt: new Date(r.end).toISOString(), workflowName: r.workflow, headBranch: "main", status: "completed" }));
+	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: prs }], [["gh", "run", "list", "acme/app", "push"], { stdout: raw }], [["gh", "run", "list", "acme/app", "pull_request"], { stdout: [] }]]);
+	const p = await pull(findHero(hero), { now, baselineUntil: "2026-11-01", run });
+	const app = p.repos[0]!;
+	assert.equal(app.windows[app.windows.length - 1]!.hoursRed, 1, "05:00 to now, 06:00");
+	assert.deepEqual([app.baseline.merged, app.baseline.planToMerge, app.baseline.planned], [1, null, 0]);
+});

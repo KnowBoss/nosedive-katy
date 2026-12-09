@@ -359,9 +359,11 @@ export function followUps(all: readonly PrRecord[], within: readonly PrRecord[])
  * red spell (from its first failed run's end until a green run's end, or on) clipped to the window, so a trunk already
  * red going into the window counts its red hours there too.
  */
-export function trunkHealth(runs: readonly RunRecord[] | null, span: Span) {
+export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now = Infinity) {
 	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
-	const [start, end] = range(span);
+	// A spell still red is counted until now, not to the window's end (the newest window ends tomorrow).
+	const [start, spanEnd] = range(span);
+	const end = Math.min(spanEnd, now);
 	const within = runs.filter((r) => inSpan(span, r.at));
 	const byFlow = new Map<string, RunRecord[]>();
 	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
@@ -398,7 +400,7 @@ export async function plannedBranches(heroDir: string): Promise<Map<string, numb
 	return out;
 }
 
-export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<string, number>): { metrics: Metrics; links: { reverts: string[]; followUpFixes: string[] } } {
+export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<string, number>, now = Infinity): { metrics: Metrics; links: { reverts: string[]; followUpFixes: string[] } } {
 	const within = data.prs.filter((p) => inSpan(span, p.merged));
 	const reverts = within.filter(isRevert);
 	const follow = followUps(data.prs, within);
@@ -409,7 +411,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	if (cut(data.prsFrom)) {
 		// The PR list was cut after this window began: every PR number reads n/a, not a short count.
 		return {
-			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
+			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span, now), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
 			links: { reverts: [], followUpFixes: [] },
 		};
 	}
@@ -421,7 +423,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	return {
 		metrics: {
 			merged: within.length, reverts: reverts.length, fixes: within.filter(isFix).length, followUpFixes: follow ? follow.length : null,
-			...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span),
+			...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span, now),
 			reviewRounds: mean(rounds), reviewerComments: mean(comments), checkCatches: caught,
 			openToMerge: median(within.flatMap((p) => (Number.isFinite(p.created) ? [(p.merged - p.created) / HOUR] : []))),
 			planToMerge: median(plans), planned: plans.length,
@@ -643,10 +645,11 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 			continue;
 		}
 		hosts.add(norm(repo.origin));
-		const per = windows.map((w) => metricsOf(read.data, w, planned));
+		const per = windows.map((w) => metricsOf(read.data, w, planned, now));
 		repos.push({
 			repo: repo.name, id: repo.id, provider: source.name, trunk: read.data.trunk,
-			baseline: metricsOf(read.data, baseline, planned).metrics, windows: per.map((p) => p.metrics),
+			// Plan to merge is katy-era only: the baseline gets no dives' plans (a hero's dives may predate katy).
+			baseline: metricsOf(read.data, baseline, new Map(), now).metrics, windows: per.map((p) => p.metrics),
 			links: per[per.length - 1]?.links ?? { reverts: [], followUpFixes: [] }, notes: read.data.notes,
 		});
 	}
@@ -711,13 +714,15 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 	const out: Unsafe[] = [];
 	if (text.length > MAX_WRITEUP) out.push({ line: 0, why: `it is ${text.length} characters, over ${MAX_WRITEUP}: keep findings short` });
 	const lines = text.split(/\r?\n/);
-	lines.forEach((line, i) => {
+	lines.forEach((raw, i) => {
 		const n = i + 1;
+		// Checked as it renders: markdown drops a backslash before punctuation (`https\://`, `ghp\_`, `password\=`).
+		const line = raw.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 		// The secret checks read the whole line, links included (a token in a URL's path or query is still a token), and its
 		// percent-decoded form. Only a commit's 40- or 64-hex sha in a link to an assessed repo is spared the length check.
 		const shas = line.replace(/\bhttps:\/\/[^\s)>\]]+/g, (url) => (linkAllowed(url, allowed.hosts) ? url.replace(/\/commits?\/(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9A-Za-z])/g, "/commit/sha") : url));
 		const seen = new Set<string>();
-		for (const form of [line, decoded(line)]) {
+		for (const form of [raw, line, decoded(line)]) {
 			for (const [re, what] of SECRET) {
 				if (seen.has(what) || (what === LONG && allowed.long === false) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
 				seen.add(what);
@@ -729,7 +734,7 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		if (/^\s*(?:```|~~~)/.test(line) || (/^(?: {4}|\t)\S/.test(line) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line))) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
 		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
 		// Raw HTML can link or load anything (`<a href>`, `<img src>`, entity-encoded schemes): findings are markdown only.
-		if (/<\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
+		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
 		for (const m of line.matchAll(LINK)) {
 			const url = m[0].trim().replace(/^[(<]/, "");
 			if (!linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
