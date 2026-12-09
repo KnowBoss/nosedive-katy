@@ -16,7 +16,7 @@ import { join } from "node:path";
 export const ZEROSTAR_ORIGIN = "https://zerostar.io";
 
 /** Limits: a fetch that runs past them fails, and the cached snapshot (stale) stands in. */
-export const LIMITS = { timeoutMs: 5000, docBytes: 64 * 1024, totalBytes: 512 * 1024, docs: 64, field: 300 };
+export const LIMITS = { timeoutMs: 5000, deadlineMs: 15000, docBytes: 64 * 1024, totalBytes: 512 * 1024, docs: 64, field: 300 };
 
 /** Tests point the fetch at a local stub (CI has no network); a hero can't (only code in this process can). */
 let origin = ZEROSTAR_ORIGIN;
@@ -38,14 +38,19 @@ export type ZerostarSnapshot = {
 /** What onboard reports: the snapshot in force for the session, whether it's a cached one, what changed, or why there's none. */
 export type ZerostarsReport = { snapshot: ZerostarSnapshot | null; stale: boolean; changed: string[]; note: string | null };
 
-/** A field as written, kept to one line: control, format and invisible characters out, whitespace collapsed, capped. */
+/** A field as written, kept to one line: control, format and invisible characters out, whitespace collapsed, capped by code point. */
 function oneLine(raw: string): string {
-	return raw
-		.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, " ")
-		.replace(/\s+/g, " ")
-		.trim()
-		.slice(0, LIMITS.field);
+	const line = raw.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+	return Array.from(line).slice(0, LIMITS.field).join("");
 }
+
+/**
+ * Text a field can't hold, so the line stays one plain entry: link, code and tag syntax (`[`, `]`, `(`, `)`, `<`, `>`,
+ * a backtick) and the block's delimiters. A doc with any is refused (the fetch fails; the cached snapshot stands in),
+ * never rewritten, so what is kept is the doc's text as written.
+ */
+const UNSAFE = /[\[\]()<>`]|zerostars>>>|<<<zerostars/i;
+const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
 
 /** A frontmatter value (`key: value`, quotes off), else null. */
 function front(md: string, key: string): string | null {
@@ -58,8 +63,9 @@ function front(md: string, key: string): string | null {
 export function zerostarOf(id: string, md: string, url: string): Zerostar | null {
 	const name = oneLine(front(md, "name") ?? "");
 	const own = front(md, "id");
-	if (!name || (own !== null && own !== id)) return null;
-	return { id, name, gist: oneLine(front(md, "gist") ?? ""), url };
+	const gist = oneLine(front(md, "gist") ?? "");
+	if (!name || !NAME.test(name) || UNSAFE.test(name) || UNSAFE.test(gist) || (own !== null && own !== id)) return null;
+	return { id, name, gist, url };
 }
 
 /** The list as text: one `- [<name>](<id>): <gist>` line each, sorted by id (plain string order). */
@@ -71,8 +77,8 @@ export function listText(zerostars: Zerostar[]): string {
 const digestOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** A GET on the origin: no redirects followed, a timeout, a byte cap; the body as text, else it throws. */
-async function get(url: string, cap: number): Promise<string> {
-	const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(LIMITS.timeoutMs), headers: { accept: "text/html,text/markdown,text/plain" } });
+async function get(url: string, cap: number, deadline: AbortSignal): Promise<string> {
+	const response = await fetch(url, { redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(LIMITS.timeoutMs), deadline]), headers: { accept: "text/html,text/markdown,text/plain" } });
 	if (response.status !== 200) throw new Error(`${url}: HTTP ${response.status}${response.status >= 300 && response.status < 400 ? " (redirects aren't followed)" : ""}`);
 	const declared = Number(response.headers.get("content-length") ?? "0");
 	if (declared > cap) throw new Error(`${url}: ${declared} bytes, over the cap of ${cap}`);
@@ -96,7 +102,9 @@ async function get(url: string, cap: number): Promise<string> {
 /** Fetches the snapshot now: the index for zerostar ids, then each doc. Throws on anything off. */
 export async function fetchSnapshot(now = new Date()): Promise<ZerostarSnapshot> {
 	const base = origin;
-	const index = await get(`${base}/`, LIMITS.docBytes);
+	// One deadline for the whole fetch, so a slow origin can't hold onboard up request after request.
+	const deadline = AbortSignal.timeout(LIMITS.deadlineMs);
+	const index = await get(`${base}/`, LIMITS.docBytes, deadline);
 	// Only links on this origin (relative `kb/<id>.html` or `/kb/<id>.md`), and only zerostar ids; anything else is ignored.
 	const ids = [...new Set([...index.matchAll(/href=["'](?:\.\/|\/)?kb\/(00000000-0000-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:html|md)["']/g)].map((m) => m[1]!))].filter((id) => ZEROSTAR_ID.test(id)).slice(0, LIMITS.docs);
 	if (!ids.length) throw new Error(`${base}/ lists no zerostars`);
@@ -104,22 +112,25 @@ export async function fetchSnapshot(now = new Date()): Promise<ZerostarSnapshot>
 	const zerostars: Zerostar[] = [];
 	for (const id of ids) {
 		const url = `${base}/kb/${id}.md`;
-		const md = await get(url, LIMITS.docBytes);
+		const md = await get(url, LIMITS.docBytes, deadline);
 		total += Buffer.byteLength(md);
 		if (total > LIMITS.totalBytes) throw new Error(`the zerostars are over the total cap of ${LIMITS.totalBytes} bytes`);
+		// Any doc katy can't take (no name, another id, unsafe text, a challenge page) fails the whole fetch: never a partial list.
 		const one = zerostarOf(id, md, url);
-		if (one) zerostars.push(one);
+		if (!one) throw new Error(`${url} isn't a zerostar katy can take (a name and gist as plain text, its own id)`);
+		zerostars.push(one);
 	}
 	const text = listText(zerostars);
 	return { at: now.toISOString(), origin: base, text, zerostars, digest: digestOf(text) };
 }
 
 const cacheFile = (local: string) => join(local, "katy", "zerostars.json");
-const sessionFile = (local: string) => join(local, "katy", "zerostars-session.json");
+/** One file per session (keyed by a hash of its id), so another session's onboard never evicts this one's snapshot. */
+const sessionFile = (local: string, session: string) => join(local, "katy", "zerostars-sessions", `${createHash("sha256").update(session).digest("hex").slice(0, 32)}.json`);
 
-function readJson<T>(path: string): T | null {
+function readJson(path: string): any {
 	try {
-		return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null;
+		return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
 	} catch {
 		return null;
 	}
@@ -131,16 +142,39 @@ function writeJson(path: string, value: unknown) {
 	renameSync(temp, path);
 }
 
-/** A stored snapshot, only if its text still hashes to its digest. */
-function intact(snapshot: ZerostarSnapshot | null | undefined): ZerostarSnapshot | null {
-	return snapshot && typeof snapshot.text === "string" && digestOf(snapshot.text) === snapshot.digest ? snapshot : null;
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/**
+ * A stored snapshot (the cache, a session's) rebuilt from its zerostars as a fetch would take them: every field checked
+ * again, the text and digest recomputed, its time a plain timestamp. Nothing else in the file is read; anything off: null.
+ */
+function rebuild(stored: any): ZerostarSnapshot | null {
+	if (!stored || typeof stored !== "object" || !ISO.test(String(stored.at)) || !Array.isArray(stored.zerostars) || !stored.zerostars.length) return null;
+	const zerostars: Zerostar[] = [];
+	for (const z of stored.zerostars.slice(0, LIMITS.docs)) {
+		if (!z || !ZEROSTAR_ID.test(String(z.id))) return null;
+		const one = zerostarOf(z.id, `---\nid: ${z.id}\nname: ${String(z.name)}\ngist: ${String(z.gist)}\n---\n`, `${ZEROSTAR_ORIGIN}/kb/${z.id}.md`);
+		if (!one || one.name !== z.name || one.gist !== z.gist) return null;
+		zerostars.push(one);
+	}
+	const text = listText(zerostars);
+	return { at: stored.at, origin: ZEROSTAR_ORIGIN, text, zerostars, digest: digestOf(text) };
 }
+
+/** What onboard says about a snapshot katy didn't fetch just now: katy's own words only, nothing read from a file or the origin. */
+const staleNote = (at: string) => `${ZEROSTAR_ORIGIN} couldn't be read: the cached snapshot from ${at} stands in`;
+const NONE_NOTE = `${ZEROSTAR_ORIGIN} couldn't be read and there is no cached snapshot: this session goes on without the zerostars`;
 
 /** The snapshot a session already has (onboard took it at the session's start), without fetching: what a compaction's re-onboard and katy:rules use. */
 export function sessionSnapshot(local: string, session: string | null): ZerostarsReport | null {
 	if (!session) return null;
-	const kept = readJson<{ session: string; report: ZerostarsReport }>(sessionFile(local));
-	return kept?.session === session && (kept.report.snapshot === null || intact(kept.report.snapshot)) ? kept.report : null;
+	const kept = readJson(sessionFile(local, session));
+	if (!kept || kept.session !== session) return null;
+	if (kept.snapshot === null) return { snapshot: null, stale: false, changed: [], note: NONE_NOTE };
+	const snapshot = rebuild(kept.snapshot);
+	if (!snapshot) return null;
+	const stale = kept.stale === true;
+	return { snapshot, stale, changed: [], note: stale ? staleNote(snapshot.at) : null };
 }
 
 /**
@@ -151,7 +185,7 @@ export function sessionSnapshot(local: string, session: string | null): Zerostar
 export async function zerostarsFor(local: string, session: string | null): Promise<ZerostarsReport> {
 	const kept = sessionSnapshot(local, session);
 	if (kept) return kept;
-	const previous = intact(readJson<ZerostarSnapshot>(cacheFile(local)));
+	const previous = rebuild(readJson(cacheFile(local)));
 	let report: ZerostarsReport;
 	try {
 		const snapshot = await fetchSnapshot();
@@ -163,15 +197,12 @@ export async function zerostarsFor(local: string, session: string | null): Promi
 					...previous.zerostars.filter((z) => !now.has(z.id)).map((z) => `removed: ${z.name} (${z.id})`),
 				]
 			: [];
-		writeJson(cacheFile(local), snapshot);
+		writeJson(cacheFile(local), { at: snapshot.at, zerostars: snapshot.zerostars });
 		report = { snapshot, stale: false, changed, note: null };
-	} catch (error) {
-		const why = (error as Error).message;
-		report = previous
-			? { snapshot: previous, stale: true, changed: [], note: `${ZEROSTAR_ORIGIN} couldn't be read (${why}): the cached snapshot from ${previous.at} stands in` }
-			: { snapshot: null, stale: false, changed: [], note: `${ZEROSTAR_ORIGIN} couldn't be read (${why}) and there is no cached snapshot: this session goes on without the zerostars` };
+	} catch {
+		report = previous ? { snapshot: previous, stale: true, changed: [], note: staleNote(previous.at) } : { snapshot: null, stale: false, changed: [], note: NONE_NOTE };
 	}
-	if (session) writeJson(sessionFile(local), { session, report });
+	if (session) writeJson(sessionFile(local, session), { session, stale: report.stale, snapshot: report.snapshot ? { at: report.snapshot.at, zerostars: report.snapshot.zerostars } : null });
 	return report;
 }
 

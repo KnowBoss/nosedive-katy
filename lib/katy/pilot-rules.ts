@@ -295,7 +295,7 @@ export function resolvedSet(folded: KatyRules, core: string | null, zerostars: s
 		hero: folded.rules.filter((rule) => rule.source === "hero").map((rule) => collapse(rule.text)),
 		pilot: folded.rules.filter((rule) => rule.source === "pilot").map((rule) => `${collapse(rule.section ?? "")}\n${collapse(rule.text)}`),
 		// The session's zerostars snapshot, byte for byte: core rules, never asked one by one, but signed with the rest.
-		zerostars: zerostars ? [zerostars] : [],
+		zerostars: zerostars !== null ? [zerostars] : [],
 	};
 	return { ...set, digest: createHash("sha256").update(JSON.stringify(set)).digest("hex").slice(0, 16) };
 }
