@@ -1,0 +1,817 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { KatyError } from "./channel.ts";
+import { uuid7 } from "./efforts.ts";
+import { git, out1, trunkOf, why } from "./gitx.ts";
+import type { Hero } from "./hero.ts";
+import { editTree } from "./live-state.ts";
+import { cliHint, parseOrigin, runCmd, type Origin, type Runner } from "./pr.ts";
+import { parseLog, pushFailure } from "./state.ts";
+
+// Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
+// improves the hero's implementation repos, against a pre-katy baseline from their own history. The pull is a script, no
+// model: merged PRs, trunk CI and PR CI through gh or az (as katy:pr picks them by origin), the hero's git and katy's own
+// log. What it keeps, prints and commits is counts, rates, trends and links to the repos' own PRs: titles, bodies,
+// comments, file paths, authors and branch names are read in memory to classify, then dropped. `--write` commits katy's
+// report as one doc, alone, on the hero's trunk, built on origin's tip with git plumbing (the pilot's checkout untouched),
+// never forced.
+
+export const EVERY_DAYS = 14;
+export const BASELINE_DAYS = 90;
+/** The katy-era windows a report shows, newest last. */
+export const MAX_WINDOWS = 6;
+/** The longest write-up `--write` takes. */
+export const MAX_WRITEUP = 6000;
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+/** A draft older than this is pulled again before writing. */
+const DRAFT_TTL = 2 * DAY;
+
+export const ASSESSMENT_KIND = /^kind:\s*(?:katy:)?assessment\s*$/m;
+
+// ---- dates
+
+const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const atDay = (text: string) => Date.parse(`${text}T00:00:00Z`);
+const isDay = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(atDay(text));
+
+export type Span = { from: string; to: string };
+/** `[from, to)` as ms. */
+const range = (span: Span) => [atDay(span.from), atDay(span.to)] as const;
+const inSpan = (span: Span, at: number) => {
+	const [a, b] = range(span);
+	return at >= a && at < b;
+};
+
+/**
+ * The katy-era windows: 14 days each, ending tomorrow (so today counts), back to the baseline's end; the oldest is cut at
+ * it, and left out when that leaves it under 7 days. At most MAX_WINDOWS, oldest first.
+ */
+export function windowsFor(until: string, now: number): Span[] {
+	const end = atDay(day(now)) + DAY;
+	const start = atDay(until);
+	const out: Span[] = [];
+	for (let to = end; to > start && out.length < MAX_WINDOWS; to -= EVERY_DAYS * DAY) {
+		const from = Math.max(start, to - EVERY_DAYS * DAY);
+		// A stub under 7 days at the baseline's end says too little: it is left out, unless it is all there is.
+		if (to - from < 7 * DAY && out.length) break;
+		out.unshift({ from: day(from), to: day(to) });
+	}
+	return out;
+}
+
+// ---- what a provider reads
+
+/** One merged PR, in memory only: `title`, `branch`, `files` and `author` classify it and are never kept. */
+export type PrRecord = {
+	id: string; url: string; created: number; merged: number; title: string; branch: string; author: string;
+	files: string[] | null; rounds: number | null; comments: number | null;
+	/** What its PR CI runs are keyed by: gh's head branch, az's PR id. */
+	runKey: string;
+};
+export type RunRecord = { at: number; end: number; ok: boolean | null; workflow: string };
+export type PrRun = { key: string; at: number; failed: boolean };
+export type RepoData = { trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[] };
+export type Read = { ok: true; data: RepoData } | { ok: false; why: string };
+
+/** A repo the hero names in `.nosedive/repos/`: what assess reads. */
+export type RepoDoc = { id: string; name: string; origin: string | null; trunk: string | null; path: string };
+
+export interface QualitySource {
+	readonly name: "gh" | "az";
+	read(repo: RepoDoc, since: number): Promise<Read>;
+}
+
+function parseJson<T>(text: string): T | undefined {
+	try {
+		return JSON.parse(text || "null") as T;
+	} catch {
+		return undefined;
+	}
+}
+
+async function call(run: Runner, cmd: string, args: string[]) {
+	try {
+		return await run(cmd, args);
+	} catch (e) {
+		return { code: 1 as number | string, stdout: "", stderr: (e as Error).message };
+	}
+}
+
+const BOT = /\[bot\]$|^github-actions$|^dependabot|^renovate/i;
+const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) : NaN);
+
+/** gh, for a GitHub repo: one call each for merged PRs (with files, reviews and comments), trunk runs and PR runs. */
+export function ghSource(run: Runner = runCmd): QualitySource {
+	return {
+		name: "gh",
+		async read(repo, since) {
+			const o = parseOrigin(repo.origin);
+			if (o?.host !== "github") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't a GitHub repo` };
+			const slug = `${o.owner}/${o.repo}`;
+			const notes: string[] = [];
+			let trunk = repo.trunk;
+			if (!trunk) {
+				const r = await call(run, "gh", ["repo", "view", slug, "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"]);
+				if (r.code !== 0) return { ok: false, why: cliHint("gh", r) };
+				trunk = r.stdout.trim() || "main";
+			}
+			const after = day(since);
+			const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:>=${after}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments"]);
+			if (list.code !== 0) return { ok: false, why: cliHint("gh", list) };
+			const raw = parseJson<Record<string, any>[]>(list.stdout);
+			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON" };
+			if (raw.length >= 1000) notes.push("gh lists 1000 merged PRs at most: the oldest are cut");
+			const prs: PrRecord[] = raw.flatMap((p) => {
+				const merged = time(p.mergedAt);
+				if (!Number.isFinite(merged)) return [];
+				const author = String(p.author?.login ?? "");
+				const others = (who: unknown) => { const login = String((who as { login?: string })?.login ?? ""); return login !== author && !BOT.test(login); };
+				const reviews: Record<string, any>[] = Array.isArray(p.reviews) ? p.reviews : [];
+				const comments: Record<string, any>[] = Array.isArray(p.comments) ? p.comments : [];
+				return [{
+					id: String(p.number), url: String(p.url ?? ""), created: time(p.createdAt), merged, title: String(p.title ?? ""), branch: String(p.headRefName ?? ""), author,
+					files: Array.isArray(p.files) ? p.files.map((f: { path?: string }) => String(f.path ?? "")).filter(Boolean) : null,
+					rounds: reviews.filter((r) => r.state === "CHANGES_REQUESTED" && others(r.author)).length,
+					comments: comments.filter((c) => others(c.author)).length + reviews.filter((r) => others(r.author) && String(r.body ?? "").trim()).length,
+					runKey: String(p.headRefName ?? ""),
+				}];
+			});
+			const runs = async (args: string[]) => {
+				const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", `>=${after}`, "--limit", "1000", "--json", "conclusion,createdAt,updatedAt,workflowName,headBranch,status"]);
+				if (r.code !== 0) {
+					notes.push(`gh run list failed (${cliHint("gh", r)})`);
+					return null;
+				}
+				const v = parseJson<Record<string, any>[]>(r.stdout);
+				return Array.isArray(v) ? v : null;
+			};
+			const verdict = (c: unknown): boolean | null => (c === "success" ? true : c === "failure" || c === "timed_out" || c === "startup_failure" ? false : null);
+			const trunkRaw = await runs(["--branch", trunk, "--event", "push"]);
+			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
+			const prRaw = await runs(["--event", "pull_request"]);
+			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false })) ?? null;
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes } };
+		},
+	};
+}
+
+/** The result of one Azure DevOps PR's threads: review rounds and others' comments, counts only (kept in the cache). */
+type ThreadCounts = { rounds: number; comments: number };
+
+/**
+ * az, for an Azure DevOps repo: completed PRs, then each one's threads (`az devops invoke`, cached by PR, counts only),
+ * and the project's pipeline runs of this repo on the trunk and for PRs.
+ */
+export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource {
+	return {
+		name: "az",
+		async read(repo, since) {
+			const o = parseOrigin(repo.origin);
+			if (o?.host !== "ado") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't an Azure DevOps repo` };
+			const org = `https://dev.azure.com/${o.org}`;
+			const base = ["--organization", org, "--project", o.project];
+			const web = (id: string) => `https://dev.azure.com/${encodeURIComponent(o.org)}/${encodeURIComponent(o.project)}/_git/${encodeURIComponent(o.repo)}/pullrequest/${id}`;
+			const notes: string[] = [];
+			let trunk = repo.trunk;
+			if (!trunk) {
+				const r = await call(run, "az", ["repos", "show", ...base, "--repository", o.repo, "--query", "defaultBranch", "-o", "tsv"]);
+				if (r.code !== 0) return { ok: false, why: cliHint("az", r) };
+				trunk = r.stdout.trim().replace(/^refs\/heads\//, "") || "main";
+			}
+			const list = await call(run, "az", ["repos", "pr", "list", ...base, "--repository", o.repo, "--status", "completed", "--target-branch", trunk, "--top", "1000", "-o", "json"]);
+			if (list.code !== 0) return { ok: false, why: cliHint("az", list) };
+			const raw = parseJson<Record<string, any>[]>(list.stdout);
+			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON" };
+			if (raw.length >= 1000) notes.push("az lists 1000 completed PRs at most: the oldest are cut");
+			const recent = raw.filter((p) => time(p.closedDate) >= since);
+			const threads = async (id: string): Promise<ThreadCounts | null> => {
+				const file = cacheDir ? join(cacheDir, "az", o.org, o.project, o.repo, `${id}.json`) : null;
+				if (file && existsSync(file)) {
+					const hit = parseJson<ThreadCounts>(readFileSync(file, "utf8"));
+					if (hit && typeof hit.rounds === "number" && typeof hit.comments === "number") return hit;
+				}
+				const r = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "pullRequestThreads", "--route-parameters", `project=${o.project}`, `repositoryId=${o.repo}`, `pullRequestId=${id}`, "--api-version", "7.1", "-o", "json"]);
+				if (r.code !== 0) return null;
+				const v = parseJson<{ value?: Record<string, any>[] }>(r.stdout);
+				if (!v || !Array.isArray(v.value)) return null;
+				const author = recent.find((p) => String(p.pullRequestId) === id)?.createdBy?.id;
+				let rounds = 0;
+				let comments = 0;
+				for (const t of v.value) {
+					const props = t.properties ?? {};
+					if (props.CodeReviewThreadType?.$value === "VoteUpdate" && ["-5", "-10"].includes(String(props.CodeReviewVoteResult?.$value ?? ""))) rounds++;
+					for (const c of Array.isArray(t.comments) ? t.comments : []) if (c.commentType === "text" && c.author?.id && c.author.id !== author && !BOT.test(String(c.author?.uniqueName ?? ""))) comments++;
+				}
+				const counts = { rounds, comments };
+				if (file) {
+					mkdirSync(dirname(file), { recursive: true });
+					writeFileSync(file, JSON.stringify(counts));
+				}
+				return counts;
+			};
+			const counted = new Map<string, ThreadCounts | null>();
+			const ids = recent.map((p) => String(p.pullRequestId));
+			for (let i = 0; i < ids.length; i += 6) await Promise.all(ids.slice(i, i + 6).map(async (id) => counted.set(id, await threads(id))));
+			const missed = [...counted.values()].filter((c) => c === null).length;
+			if (missed) notes.push(`az couldn't read the threads of ${missed} PR${missed === 1 ? "" : "s"}: their review rounds and comments are left out`);
+			const prs: PrRecord[] = recent.map((p) => {
+				const id = String(p.pullRequestId);
+				const c = counted.get(id) ?? null;
+				return {
+					id, url: web(id), created: time(p.creationDate), merged: time(p.closedDate), title: String(p.title ?? ""),
+					branch: String(p.sourceRefName ?? "").replace(/^refs\/heads\//, ""), author: String(p.createdBy?.uniqueName ?? ""),
+					files: null, rounds: c?.rounds ?? null, comments: c?.comments ?? null, runKey: id,
+				};
+			});
+			const mine = (b: Record<string, any>) => String(b.repository?.name ?? "").toLowerCase() === o.repo.toLowerCase() || String(b.repository?.id ?? "") === o.repo;
+			const runs = async (args: string[]) => {
+				const r = await call(run, "az", ["pipelines", "runs", "list", ...base, ...args, "--top", "1000", "-o", "json"]);
+				if (r.code !== 0) {
+					notes.push(`az pipelines runs list failed (${cliHint("az", r)})`);
+					return null;
+				}
+				const v = parseJson<Record<string, any>[]>(r.stdout);
+				return Array.isArray(v) ? v.filter(mine).filter((b) => time(b.finishTime ?? b.queueTime) >= since) : null;
+			};
+			const verdict = (result: unknown): boolean | null => (result === "succeeded" ? true : result === "failed" || result === "partiallySucceeded" ? false : null);
+			const trunkRaw = await runs(["--branch", `refs/heads/${trunk}`]);
+			const trunkRuns = trunkRaw?.filter((b) => b.reason !== "pullRequest" && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
+			const prRaw = await runs(["--reason", "pullRequest"]);
+			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes } };
+		},
+	};
+}
+
+/** The source for a repo's origin, or why there is none. */
+export function sourceFor(origin: string | null, sources: { gh: QualitySource; az: QualitySource }): QualitySource | string {
+	const o: Origin | null = parseOrigin(origin);
+	if (!origin) return "its repo doc names no origin";
+	if (o?.host === "github") return sources.gh;
+	if (o?.host === "ado") return sources.az;
+	return `origin ${origin} is neither GitHub nor Azure DevOps`;
+}
+
+// ---- metrics
+
+export type Metrics = {
+	merged: number; reverts: number; fixes: number; followUpFixes: number | null;
+	trunkRuns: number | null; trunkFailed: number | null; redSpells: number | null; hoursRed: number | null;
+	reviewRounds: number | null; reviewerComments: number | null; checkCatches: number | null;
+	openToMerge: number | null; planToMerge: number | null; planned: number;
+};
+
+export const REVERT = /^(?:revert\b|\[revert\])/i;
+export const FIX = /^(?:(?:hot|bug)?fix(?:es|ed)?\b|\[(?:hot|bug)?fix\])/i;
+const FIX_BRANCH = /^(?:(?:hot|bug)?fix(?:es)?)[/_-]/i;
+const isRevert = (p: PrRecord) => REVERT.test(p.title.trim()) || /^revert-/i.test(p.branch);
+const isFix = (p: PrRecord) => !isRevert(p) && (FIX.test(p.title.trim()) || FIX_BRANCH.test(p.branch));
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const mean = (xs: number[]) => (xs.length ? round1(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+function median(xs: number[]): number | null {
+	if (!xs.length) return null;
+	const s = [...xs].sort((a, b) => a - b);
+	const m = s.length >> 1;
+	return round1(s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2);
+}
+
+/** PRs that are follow-up fixes: a fix touching a file another PR merged in the 14 days before it touched. Null without files. */
+export function followUps(all: readonly PrRecord[], within: readonly PrRecord[]): PrRecord[] | null {
+	if (within.some((p) => p.files === null) || all.some((p) => p.files === null)) return null;
+	return within.filter((fix) => isFix(fix) && all.some((p) => p !== fix && p.merged < fix.merged && p.merged >= fix.merged - EVERY_DAYS * DAY && p.files!.some((f) => fix.files!.includes(f))));
+}
+
+/** A window's trunk CI: runs, failures, the times a workflow went green to red, and the hours it stayed red (until green again or the window's end). */
+export function trunkHealth(runs: readonly RunRecord[] | null, span: Span) {
+	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
+	const [, end] = range(span);
+	const within = runs.filter((r) => inSpan(span, r.at));
+	const byFlow = new Map<string, RunRecord[]>();
+	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
+	let spells = 0;
+	let red = 0;
+	for (const list of byFlow.values()) {
+		for (let i = 0; i < list.length; i++) {
+			const r = list[i]!;
+			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !inSpan(span, r.at)) continue;
+			spells++;
+			const green = list.slice(i + 1).find((n) => n.ok === true);
+			red += (Math.min(green ? green.end : end, end) - r.end) / HOUR;
+		}
+	}
+	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(Math.max(0, red)) };
+}
+
+/** The hero's dives' work branches, each with when the hero first named it (`work-branch`), from HEAD's history. */
+export async function plannedBranches(heroDir: string): Promise<Map<string, number>> {
+	const out = new Map<string, number>();
+	const r = await git(heroDir, ["log", "--format=%x00%ct", "-G", "work-branch", "-p", "--no-color", "--no-ext-diff", "HEAD", "--", "*.md"]);
+	if (r.code !== 0) return out;
+	let at = 0;
+	for (const line of r.stdout.split("\n")) {
+		if (line.startsWith("\0")) {
+			at = Number(line.slice(1)) * 1000;
+			continue;
+		}
+		const m = /^\+.*work-branch[:=]\s*"?([^\s"]+)"?/.exec(line);
+		if (!m) continue;
+		const prev = out.get(m[1]!);
+		if (prev === undefined || at < prev) out.set(m[1]!, at);
+	}
+	return out;
+}
+
+export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<string, number>): { metrics: Metrics; links: { reverts: string[]; followUpFixes: string[] } } {
+	const within = data.prs.filter((p) => inSpan(span, p.merged));
+	const reverts = within.filter(isRevert);
+	const follow = followUps(data.prs, within);
+	const rounds = within.flatMap((p) => (p.rounds === null ? [] : [p.rounds]));
+	const comments = within.flatMap((p) => (p.comments === null ? [] : [p.comments]));
+	const caught = data.prRuns ? within.filter((p) => data.prRuns!.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged)).length : null;
+	const plans = within.flatMap((p) => {
+		const start = planned.get(p.branch);
+		return start !== undefined && start <= p.merged ? [(p.merged - start) / HOUR] : [];
+	});
+	return {
+		metrics: {
+			merged: within.length, reverts: reverts.length, fixes: within.filter(isFix).length, followUpFixes: follow ? follow.length : null,
+			...trunkHealth(data.trunkRuns, span),
+			reviewRounds: mean(rounds), reviewerComments: mean(comments), checkCatches: caught,
+			openToMerge: median(within.flatMap((p) => (Number.isFinite(p.created) ? [(p.merged - p.created) / HOUR] : []))),
+			planToMerge: median(plans), planned: plans.length,
+		},
+		links: { reverts: reverts.map((p) => p.url).filter(Boolean), followUpFixes: (follow ?? []).map((p) => p.url).filter(Boolean) },
+	};
+}
+
+// ---- katy's own log
+
+export type KatyMetrics = { pilotMessages: number; questions: number; overruled: number; denied: number; declined: number; retracted: number; mootCatches: null };
+
+/** What katy's conversation log holds about the pilot correcting katy, per span. */
+export function katyMetrics(logText: string, span: Span): KatyMetrics {
+	const { events } = parseLog(logText);
+	const inside = (at: string) => inSpan(span, Date.parse(at));
+	const questions = new Map<string, { recommended?: string; options: { id: string; label: string }[] }>();
+	for (const e of events) if (e.kind === "question") questions.set(e.id, { ...(e.recommended ? { recommended: e.recommended } : {}), options: e.options });
+	const m: KatyMetrics = { pilotMessages: 0, questions: 0, overruled: 0, denied: 0, declined: 0, retracted: 0, mootCatches: null };
+	for (const e of events) {
+		if (!("at" in e) || !inside(e.at)) continue;
+		if (e.kind === "message" && e.from === "pilot") m.pilotMessages++;
+		else if (e.kind === "question") m.questions++;
+		else if (e.kind === "answer") {
+			const q = questions.get(e.question);
+			const label = q?.options.find((o) => o.id === e.option)?.label;
+			if (q?.recommended && label !== undefined && label !== q.recommended) m.overruled++;
+		} else if (e.kind === "signal" && e.type === "approval" && e.data.outcome === "deny") m.denied++;
+		else if (e.kind === "signal" && e.type === "request" && e.data.action === "find-work-decline") m.declined++;
+		else if (e.kind === "withdraw" && e.retract) m.retracted++;
+	}
+	return m;
+}
+
+// ---- the hero's repos, baseline and newest assessment
+
+/** The value of `key` in a doc's front matter `meta:` block (one level deep, or two with a dotted key). */
+function metaValue(text: string, path: string): string | null {
+	const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+	const parts = path.split(".");
+	let block = head;
+	let indent = "";
+	for (const part of parts.slice(0, -1)) {
+		const m = new RegExp(`^${indent}${part}:\\s*\\r?\\n((?:${indent}[ \\t]+.*(?:\\r?\\n|$))*)`, "m").exec(block);
+		if (!m) return null;
+		block = m[1]!;
+		indent = /^([ \t]*)/.exec(block)?.[1] ?? "";
+	}
+	const last = parts[parts.length - 1]!;
+	const v = new RegExp(`^${indent}${last}:[ \\t]*(.*)$`, "m").exec(block)?.[1]?.trim();
+	return v ? v.replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1") : null;
+}
+
+const top = (text: string, key: string) => new RegExp(`^${key}:\\s*(.*)$`, "m").exec(/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "")?.[1]?.trim().replace(/^"(.*)"$/, "$1") ?? null;
+
+/** Every repo doc of the hero. */
+export function repoDocs(heroDir: string): RepoDoc[] {
+	const dir = join(heroDir, ".nosedive", "repos");
+	let files: string[] = [];
+	try {
+		files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+	} catch {
+		return [];
+	}
+	return files.flatMap((file) => {
+		const text = readFileSync(join(dir, file), "utf8");
+		const id = top(text, "id");
+		const name = top(text, "name");
+		if (!id || !name) return [];
+		return [{ id, name, origin: metaValue(text, "meta.remotes.origin"), trunk: metaValue(text, "meta.trunk"), path: `.nosedive/repos/${file}` }];
+	}).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The repo docs of capes the hero wears (built here), so the default list leaves them out. */
+function capeRepos(heroDir: string): Set<string> {
+	try {
+		const list = JSON.parse(readFileSync(join(heroDir, ".nosedive", "capes", "manifest.json"), "utf8")) as { repo?: string }[];
+		return new Set(list.map((c) => String(c.repo ?? "")).filter(Boolean));
+	} catch {
+		return new Set();
+	}
+}
+
+const norm = (url: string | null | undefined) => {
+	const o = parseOrigin(url);
+	if (!o) return (url ?? "").trim().replace(/\.git$/, "").toLowerCase();
+	return o.host === "ado" ? `ado:${o.org}/${o.project}/${o.repo}`.toLowerCase() : `gh:${o.owner}/${o.repo}`.toLowerCase();
+};
+
+export type Newest = { id: string; path: string; assessed: string; repos: string[]; until: string | null; ref: string };
+
+/** The newest `katy:assessment` doc on the trunk's fetched tip and on HEAD, by `meta.assessed`; null with none. */
+export async function newestAssessment(heroDir: string, trunk?: string): Promise<Newest | null> {
+	const t = trunk ?? (await trunkOf(heroDir));
+	let best: Newest | null = null;
+	for (const ref of [`refs/remotes/origin/${t}`, "HEAD"]) {
+		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code !== 0) continue;
+		const r = await git(heroDir, ["grep", "-l", "-E", "^kind:[[:space:]]*(katy:)?assessment[[:space:]]*$", ref, "--", "kb"]);
+		for (const hit of r.stdout.split("\n").filter(Boolean)) {
+			const path = hit.slice(ref.length + 1);
+			const text = (await git(heroDir, ["show", `${ref}:${path}`])).stdout;
+			const assessed = metaValue(text, "meta.assessed");
+			if (!assessed || !isDay(assessed)) continue;
+			if (best && best.assessed >= assessed) continue;
+			const repos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			best = { id: top(text, "id") ?? "", path, assessed, repos, until: metaValue(text, "meta.baseline.until"), ref };
+		}
+	}
+	return best;
+}
+
+export type DueItem = { kind: "assessment"; due: boolean; every: number; last: { id: string; path: string; assessed: string } | null; ageDays: number | null; run: string; write: string };
+
+/** Whether the quality assessment is due: none yet, or the newest is EVERY_DAYS old. Reads git only: no fetch, no network. */
+export async function assessmentDue(heroDir: string, now = Date.now()): Promise<DueItem> {
+	let last: Newest | null = null;
+	try {
+		last = await newestAssessment(heroDir);
+	} catch {
+		last = null;
+	}
+	const age = last ? Math.floor((atDay(day(now)) - atDay(last.assessed)) / DAY) : null;
+	return {
+		kind: "assessment", due: age === null || age >= EVERY_DAYS, every: EVERY_DAYS,
+		last: last ? { id: last.id, path: last.path, assessed: last.assessed } : null, ageDays: age,
+		run: "nosedive katy:assess", write: "nosedive katy:assess --write <file>",
+	};
+}
+
+/** The day katy came to the hero: the first commit of its `katy` repo doc, else of KATY.md; null with neither. */
+export async function katySince(heroDir: string): Promise<string | null> {
+	const katy = repoDocs(heroDir).find((r) => r.name === "katy");
+	for (const path of [katy?.path, "KATY.md"]) {
+		if (!path) continue;
+		const out = await out1(heroDir, ["log", "--diff-filter=A", "--format=%cs", "--reverse", "HEAD", "--", path]);
+		const first = out?.split("\n")[0]?.trim();
+		if (first && isDay(first)) return first;
+	}
+	return null;
+}
+
+// ---- the pull
+
+export type RepoResult = {
+	repo: string; id: string; provider: "gh" | "az"; trunk: string;
+	baseline: Metrics; windows: Metrics[];
+	/** This period's (the newest window's) reverts and follow-up fixes: links to the repo's own PRs. */
+	links: { reverts: string[]; followUpFixes: string[] };
+	notes: string[];
+};
+export type Pull = {
+	assessed: string; every: number; baseline: { from: string; until: string }; windows: Span[]; period: Span;
+	repos: RepoResult[]; unread: { repo: string; why: string }[];
+	katy: { baseline: KatyMetrics; windows: KatyMetrics[] } | null;
+	/** Origins (normalized) the write-up may link to: the assessed repos'. */
+	hosts: string[];
+};
+
+export type PullOpts = { now?: number; repos?: string[]; baselineUntil?: string; sources?: { gh: QualitySource; az: QualitySource }; run?: Runner };
+
+export function draftDir(hero: Hero) {
+	return join(hero.local, "katy", "assess");
+}
+
+/** Runs the pull: every repo read (or listed as unread), each window's metrics, kept as the draft `--write` renders. */
+export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { draft: string }> {
+	const now = opts.now ?? Date.now();
+	const dir = draftDir(hero);
+	const sources = opts.sources ?? { gh: ghSource(opts.run), az: azSource(opts.run, join(dir, "cache")) };
+	const newest = await newestAssessment(hero.dir).catch(() => null);
+	const all = repoDocs(hero.dir);
+	const unread: { repo: string; why: string }[] = [];
+	let chosen: RepoDoc[];
+	if (opts.repos?.length) {
+		chosen = [];
+		for (const want of opts.repos) {
+			const hit = all.find((r) => r.name === want || r.id === want);
+			if (hit) chosen.push(hit);
+			else unread.push({ repo: want, why: "no repo doc of the hero has that name or id" });
+		}
+	} else if (newest?.repos.length) {
+		chosen = newest.repos.flatMap((name) => all.find((r) => r.name === name) ?? (unread.push({ repo: name, why: "its repo doc is gone" }), []));
+	} else {
+		const own = norm(await out1(hero.dir, ["config", "--get", "remote.origin.url"]));
+		const capes = capeRepos(hero.dir);
+		chosen = all.filter((r) => r.origin && norm(r.origin) !== own && !capes.has(r.id));
+	}
+	const until = opts.baselineUntil ?? newest?.until ?? (await katySince(hero.dir));
+	if (!until || !isDay(until)) throw new KatyError("katy can't tell when it came to this hero (no katy repo doc or KATY.md in its history): give --baseline-until <YYYY-MM-DD>, the day pilots began relying on katy.", 400, "invalid");
+	if (atDay(until) > now) throw new KatyError(`--baseline-until ${until} is in the future.`, 400, "invalid");
+	const baseline: Span = { from: day(atDay(until) - BASELINE_DAYS * DAY), to: until };
+	const windows = windowsFor(until, now);
+	const since = atDay(baseline.from) - EVERY_DAYS * DAY;
+	const planned = await plannedBranches(hero.dir);
+	const repos: RepoResult[] = [];
+	const hosts = new Set<string>();
+	for (const repo of chosen) {
+		const source = sourceFor(repo.origin, sources);
+		if (typeof source === "string") {
+			unread.push({ repo: repo.name, why: source });
+			continue;
+		}
+		const read = await source.read(repo, since);
+		if (!read.ok) {
+			unread.push({ repo: repo.name, why: read.why });
+			continue;
+		}
+		hosts.add(norm(repo.origin));
+		const per = windows.map((w) => metricsOf(read.data, w, planned));
+		repos.push({
+			repo: repo.name, id: repo.id, provider: source.name, trunk: read.data.trunk,
+			baseline: metricsOf(read.data, baseline, planned).metrics, windows: per.map((p) => p.metrics),
+			links: per[per.length - 1]?.links ?? { reverts: [], followUpFixes: [] }, notes: read.data.notes,
+		});
+	}
+	let katy: Pull["katy"] = null;
+	try {
+		const text = readFileSync(join(hero.local, "katy", "log.jsonl"), "utf8");
+		katy = { baseline: katyMetrics(text, baseline), windows: windows.map((w) => katyMetrics(text, w)) };
+	} catch { /* no log here */ }
+	const result: Pull = {
+		assessed: day(now), every: EVERY_DAYS, baseline: { from: baseline.from, until }, windows, period: windows[windows.length - 1] ?? { from: until, to: day(now) },
+		repos, unread, katy, hosts: [...hosts],
+	};
+	mkdirSync(dir, { recursive: true });
+	const draft = join(dir, `${result.assessed}.json`);
+	writeFileSync(draft, JSON.stringify(result, null, "\t") + "\n");
+	writeFileSync(join(dir, "latest.json"), JSON.stringify({ draft, at: now }) + "\n");
+	return { ...result, draft };
+}
+
+// ---- what the report may say
+
+/** Patterns no report may hold: keys, tokens, private keys, connection strings, password assignments, JWTs. */
+const SECRET: [RegExp, string][] = [
+	[/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key"],
+	[/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/, "a GitHub token"],
+	[/\bxox[abposr]-[A-Za-z0-9-]{10,}/, "a Slack token"],
+	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "an AWS key"],
+	[/\bAIza[0-9A-Za-z_-]{35}\b/, "a Google API key"],
+	[/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/, "an API key"],
+	[/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "a JWT"],
+	[/(?:AccountKey|SharedAccessKey|SharedAccessSignature|sig)=[A-Za-z0-9%+/=]{16,}/i, "a connection string or SAS"],
+	[/\b(?:password|passwd|pwd|secret|token|api[_-]?key|client[_-]?secret)\b\s*[:=]\s*\S+/i, "a credential assignment"],
+	[/[A-Za-z0-9+_=-]{40,}/, "a long high-entropy string"],
+];
+
+export type Unsafe = { line: number; why: string };
+
+/**
+ * Why a write-up can't go in a report anyone may see, line by line: a secret-like string (or one katy redacts), an email
+ * address, a code block, a block quote, a link to anywhere but the assessed repos and the hero itself, or too long.
+ */
+export function unsafeLines(text: string, allowed: { hosts: readonly string[]; secrets?: readonly string[] }): Unsafe[] {
+	const out: Unsafe[] = [];
+	if (text.length > MAX_WRITEUP) out.push({ line: 0, why: `it is ${text.length} characters, over ${MAX_WRITEUP}: keep findings short` });
+	const lines = text.split(/\r?\n/);
+	lines.forEach((line, i) => {
+		const n = i + 1;
+		// Links to the assessed repos are checked below; what is left of the line is checked for secrets.
+		const bare = line.replace(/\bhttps:\/\/[^\s)>\]?#]+/g, (url) => (linkAllowed(url, allowed.hosts) ? "" : url));
+		for (const [re, what] of SECRET) if (re.test(bare)) out.push({ line: n, why: `it looks like ${what}` });
+		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && line.includes(secret)) out.push({ line: n, why: "it holds a secret katy redacts" });
+		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
+		if (/^\s*(?:```|~~~)/.test(line) || /^(?: {4}|\t)\S/.test(line)) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
+		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
+		for (const m of line.matchAll(/\b(?:https?|ssh):\/\/[^\s)>\]]+/g)) {
+			if (!linkAllowed(m[0], allowed.hosts)) out.push({ line: n, why: `it links to ${m[0].slice(0, 80)}, not one of the assessed repos` });
+		}
+	});
+	return out;
+}
+
+/** A URL to one of the assessed repos (by normalized origin): their PRs, runs, commits. */
+export function linkAllowed(url: string, hosts: readonly string[]): boolean {
+	const u = url.replace(/[.,;:]+$/, "");
+	const gh = /^https:\/\/github\.com\/([^/]+)\/([^/#?]+)/.exec(u);
+	if (gh) return hosts.includes(`gh:${gh[1]}/${gh[2]}`.toLowerCase());
+	const ado = /^https:\/\/dev\.azure\.com\/([^/]+)\/([^/]+)\/_(?:git\/([^/#?]+)|build)/.exec(u);
+	if (ado) {
+		const [org, project, repo] = [ado[1]!, ado[2]!, ado[3]].map((x) => (x === undefined ? x : decodeURIComponent(x)));
+		return repo ? hosts.includes(`ado:${org}/${project}/${repo}`.toLowerCase()) : hosts.some((h) => h.startsWith(`ado:${org}/${project}/`.toLowerCase()));
+	}
+	return false;
+}
+
+// ---- the report
+
+const pct = (n: number | null, of: number) => (n === null ? "n/a" : of ? `${round1((100 * n) / of)}` : "0");
+const val = (n: number | null) => (n === null ? "n/a" : String(n));
+
+/** Rows of one repo's table: a label and how to read each Metrics as text. */
+const ROWS: [string, (m: Metrics) => string][] = [
+	["Merged PRs", (m) => String(m.merged)],
+	["Reverts per 100 merged", (m) => pct(m.reverts, m.merged)],
+	["Fix PRs per 100 merged", (m) => pct(m.fixes, m.merged)],
+	["Follow-up fixes per 100 merged", (m) => pct(m.followUpFixes, m.merged)],
+	["Trunk CI runs failed (of runs)", (m) => (m.trunkRuns === null ? "n/a" : `${m.trunkFailed} of ${m.trunkRuns}`)],
+	["Trunk red spells", (m) => val(m.redSpells)],
+	["Trunk hours red", (m) => val(m.hoursRed)],
+	["Review rounds per PR", (m) => val(m.reviewRounds)],
+	["Reviewer comments per PR", (m) => val(m.reviewerComments)],
+	["PR CI catches per 100 merged", (m) => pct(m.checkCatches, m.merged)],
+	["Median hours open to merge", (m) => val(m.openToMerge)],
+	["Median hours plan to merge (dives)", (m) => (m.planToMerge === null ? "n/a" : `${m.planToMerge} (${m.planned})`)],
+];
+
+const KATY_ROWS: [string, (m: KatyMetrics) => string][] = [
+	["Pilot messages", (m) => String(m.pilotMessages)],
+	["Questions katy asked", (m) => String(m.questions)],
+	["Recommendations overruled", (m) => String(m.overruled)],
+	["Approvals denied", (m) => String(m.denied)],
+	["Proposals declined", (m) => String(m.declined)],
+	["Messages retracted", (m) => String(m.retracted)],
+	["Moot catches", () => "not logged"],
+];
+
+const short = (s: Span) => `${s.from.slice(5)}..${s.to.slice(5)}`;
+
+function table<T>(rows: [string, (m: T) => string][], baseline: T, windows: T[], spans: Span[]): string {
+	const head = ["", "Baseline", ...spans.map((s, i) => (i === spans.length - 1 ? `**${short(s)}**` : short(s)))];
+	const lines = [`| ${head.join(" | ")} |`, `| ${head.map((_, i) => (i ? "---:" : "---")).join(" | ")} |`];
+	for (const [label, get] of rows) lines.push(`| ${[label, get(baseline), ...windows.map(get)].join(" | ")} |`);
+	return lines.join("\n");
+}
+
+const prLink = (url: string) => `[#${/(\d+)\/?$/.exec(url)?.[1] ?? "?"}](${url})`;
+
+/** The report doc: front matter of katy's `katy:assessment` kind, katy's findings, then the cape's numbers. */
+export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRoot: string | null }): { path: string; name: string; text: string } {
+	const name = `quality-${p.assessed}`;
+	const repos = p.repos.map((r) => r.repo);
+	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
+	const gist = `Quality assessment ${p.period.from}..${p.period.to} of ${repos.length ? repos.join(", ") : "no readable repo"}: ${merged} merged PR${merged === 1 ? "" : "s"} this period against the pre-katy baseline ${p.baseline.from}..${p.baseline.until}`;
+	const fm = [
+		"---", "kind: katy:assessment", `id: ${ids.id}`, `name: ${name}`, `gist: ${JSON.stringify(gist)}`, "meta:",
+		`  assessed: "${p.assessed}"`, `  every: ${p.every}`,
+		"  period:", `    from: "${p.period.from}"`, `    to: "${p.period.to}"`,
+		"  baseline:", `    from: "${p.baseline.from}"`, `    until: "${p.baseline.until}"`,
+		...(repos.length ? ["  repos:", ...repos.map((r) => `    - ${JSON.stringify(r)}`)] : ["  repos: []"]),
+		...(p.unread.length ? ["  unread:", ...p.unread.flatMap((u) => [`    - repo: ${JSON.stringify(u.repo)}`, `      why: ${JSON.stringify(u.why)}`])] : []),
+		...(ids.heroRoot ? ["links:", `  - ${ids.heroRoot}:`, "      rel: assesses"] : []),
+		"---",
+	];
+	const body = [
+		"", `# Quality assessment ${p.period.from} to ${p.period.to}`, "",
+		"## Findings", "", writeUp.trim() || "- No findings written.", "",
+		"## Numbers", "",
+		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
+	];
+	for (const r of p.repos) {
+		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, r.baseline, r.windows, p.windows));
+		const links = [
+			r.links.reverts.length ? `reverts ${r.links.reverts.map(prLink).join(", ")}` : "",
+			r.links.followUpFixes.length ? `follow-up fixes ${r.links.followUpFixes.map(prLink).join(", ")}` : "",
+		].filter(Boolean);
+		if (links.length) body.push("", `This period: ${links.join("; ")}.`);
+		for (const note of r.notes) body.push("", `- ${note}`);
+	}
+	if (p.katy) body.push("", "### Pilot corrections of katy (hero-wide, from katy's log)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows));
+	body.push("", "## Unread", "", ...(p.unread.length ? p.unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
+	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
+}
+
+// ---- --write
+
+export type WriteResult = { id: string; path: string; name: string; trunk: string; commit: string | null; pushed: boolean; retried: boolean; text?: string };
+
+/** The hero's primary root, as a key its docs link it by. */
+function heroRoot(heroDir: string): string | null {
+	try {
+		return /^roots:\s*\r?\n\s*-\s*(\S+)/m.exec(readFileSync(join(heroDir, ".nosedive", "config.yaml"), "utf8"))?.[1] ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/** The pilot's git identity, else katy's own, so a checkout with no user.email still commits. */
+async function identity(dir: string): Promise<string[]> {
+	if ((await git(dir, ["var", "GIT_COMMITTER_IDENT"])).code === 0 && (await git(dir, ["var", "GIT_AUTHOR_IDENT"])).code === 0) return [];
+	return ["-c", "user.name=katy", "-c", "user.email=katy@katy.invalid"];
+}
+
+/** The newest draft the pull kept, or a `missing` failure saying to pull first. */
+export function latestDraft(hero: Hero, now = Date.now()): Pull {
+	const dir = draftDir(hero);
+	const pointer = parseJson<{ draft?: string; at?: number }>(existsSync(join(dir, "latest.json")) ? readFileSync(join(dir, "latest.json"), "utf8") : "");
+	if (!pointer?.draft || !existsSync(pointer.draft)) throw new KatyError("No pull to write up: run katy:assess first.", 404, "missing");
+	if (typeof pointer.at === "number" && now - pointer.at > DRAFT_TTL) throw new KatyError("The last pull is over two days old: run katy:assess again, then write it up.", 409, "stale");
+	const p = parseJson<Pull>(readFileSync(pointer.draft, "utf8"));
+	if (!p || !Array.isArray(p.repos)) throw new KatyError(`${pointer.draft} isn't a pull: run katy:assess again.`, 409, "stale");
+	return p;
+}
+
+/**
+ * Commits the report as one doc, alone, on the hero's trunk: origin's tip fetched, the doc added with git plumbing (the
+ * pilot's checkout, branch and index untouched), pushed, never forced. A rejected push is rebuilt on the fetched new tip
+ * and pushed once more; then it fails `rejected`. A refusal (a branch policy, no permission) fails `refused`.
+ */
+export async function writeReport(hero: Hero, writeUp: string, opts: { now?: number; dryRun?: boolean; secrets?: readonly string[] } = {}): Promise<WriteResult> {
+	const now = opts.now ?? Date.now();
+	const p = latestDraft(hero, now);
+	const bad = unsafeLines(writeUp, { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) });
+	if (bad.length) throw Object.assign(new KatyError(`The write-up can't go in a report anyone may see: ${bad.map((b) => (b.line ? `line ${b.line}: ${b.why}` : b.why)).join("; ")}. Keep it to counts, trends, findings and links to the assessed repos.`, 400, "unsafe"), { details: { lines: bad } });
+	const id = uuid7(now);
+	const doc = renderReport(p, writeUp, { id, heroRoot: heroRoot(hero.dir) });
+	// The rendered doc holds the cape's own text and links too: checked as a whole, so nothing slips in through a repo name.
+	const whole = unsafeLines(doc.text.replace(/^---[\s\S]*?\n---\n/, ""), { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) }).filter((b) => b.line && !/characters/.test(b.why));
+	if (whole.length) throw Object.assign(new KatyError(`The report can't be written: ${whole.map((b) => `line ${b.line}: ${b.why}`).join("; ")}.`, 400, "unsafe"), { details: { lines: whole } });
+	const trunk = await trunkOf(hero.dir);
+	if (opts.dryRun) return { id, path: doc.path, name: doc.name, trunk, commit: null, pushed: false, retried: false, text: doc.text };
+	const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${p.unread.length ? `; ${p.unread.length} unread` : ""}.\n`;
+	let retried = false;
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const fetched = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
+		if (fetched.code !== 0) throw new KatyError(`couldn't fetch origin's ${trunk}: ${why(fetched)}`, 503, "offline");
+		const tip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${trunk}`]))!;
+		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }]);
+		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], message);
+		if (made.code !== 0) throw new KatyError(`couldn't commit the report: ${why(made)}`, 500, "error");
+		const commit = made.stdout.trim();
+		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${trunk}`]);
+		if (push.code === 0) {
+			await git(hero.dir, ["update-ref", `refs/remotes/origin/${trunk}`, commit]);
+			mkdirSync(draftDir(hero), { recursive: true });
+			writeFileSync(join(draftDir(hero), "last.json"), JSON.stringify({ id, path: doc.path, assessed: p.assessed, commit, trunk }) + "\n");
+			return { id, path: doc.path, name: doc.name, trunk, commit, pushed: true, retried };
+		}
+		const failure = pushFailure(push.stderr);
+		if (failure === "refused") throw new KatyError(`origin refused the report's push to ${trunk}: ${why(push)}. Ask the pilot to let katy push to ${trunk} (a branch policy or permission), or to push ${commit} themselves.`, 403, "refused");
+		if (failure === "offline") throw new KatyError(`couldn't reach origin to push the report: ${why(push)}`, 503, "offline");
+		retried = true;
+	}
+	throw new KatyError(`origin's ${trunk} moved on twice while katy pushed the report: run katy:assess --write again.`, 409, "rejected");
+}
+
+// ---- the command
+
+/** Tokens katy already redacts from what it saves (brij's and the bridge's): a write-up holding one is refused. */
+function localSecrets(hero: Hero): string[] {
+	const out: string[] = [];
+	for (const file of [join(hero.local, "brij", "token"), join(hero.local, "bridge", "token"), join(hero.local, "bridge-token")]) {
+		try {
+			const token = readFileSync(file, "utf8").trim();
+			if (token) out.push(token);
+		} catch { /* none */ }
+	}
+	return out;
+}
+
+type Params = Record<string, unknown>;
+const param = (params: Params, name: string): unknown => params[name] ?? params[name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())];
+
+/** `katy:assess`: the pull (`--repos`, `--baseline-until`), or `--write <file>`, katy's write-up committed as the report. */
+export async function assessCommand(params: Params, env: { cwd: string; hero: Hero; now?: () => number; run?: Runner }): Promise<Record<string, unknown>> {
+	const now = env.now?.() ?? Date.now();
+	const write = param(params, "write");
+	if (typeof write === "string" && write) {
+		const file = isAbsolute(write) ? write : resolve(env.cwd, write);
+		let text: string;
+		try {
+			text = readFileSync(file, "utf8");
+		} catch (error) {
+			throw new KatyError(`can't read the write-up ${file}: ${(error as Error).message}`, 400, "read");
+		}
+		const dryRun = param(params, "dry-run") === true || param(params, "dry-run") === "true";
+		const written = await writeReport(env.hero, text, { now, dryRun, secrets: localSecrets(env.hero) });
+		return { written, ...(written.pushed ? { say: `Quality report ${written.path} is on ${written.trunk} (${written.commit?.slice(0, 7)}): bring its findings to the pilot.` } : {}) };
+	}
+	// `--repos a,b` (or a list over rpc): repo docs' names or ids.
+	const raw = param(params, "repos");
+	const repos = (Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? raw.split(",") : []).map((r) => r.trim()).filter(Boolean);
+	const until = param(params, "baseline-until");
+	if (until !== undefined && (typeof until !== "string" || !isDay(until))) throw new KatyError("--baseline-until takes a day, YYYY-MM-DD.", 400, "invalid");
+	const result = await pull(env.hero, { now, ...(repos.length ? { repos } : {}), ...(typeof until === "string" ? { baselineUntil: until } : {}), ...(env.run ? { run: env.run } : {}) });
+	return { ...result, next: `write the findings (trends, findings, suggestions: prose, counts and links to these repos only) to a file, then nosedive katy:assess --write <file>` };
+}

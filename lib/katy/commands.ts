@@ -10,6 +10,7 @@ import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
+import { assessCommand, assessmentDue } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
@@ -208,6 +209,8 @@ export const COMMANDS: Command[] = [
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
+				// Periodic chores katy owns, read from git (no polling): the quality assessment, due every 14 days.
+				due: [await assessmentDue(hero.dir, env.now?.())],
 			};
 		},
 	},
@@ -568,6 +571,11 @@ export const COMMANDS: Command[] = [
 		name: "push", side: "katy", usage: "push [--dry-run]",
 		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
 		run: (params, env) => pushCommand(params, env),
+	},
+	{
+		name: "assess", side: "katy", usage: "assess [--repos <names>] [--baseline-until <date>] | assess --write <file> [--dry-run]",
+		gist: "Assesses the hero's implementation repos every 14 days against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the hero's trunk",
+		run: (params, env) => assessCommand(params, { ...env, hero: findHero(env.cwd, env.env) }),
 	},
 ];
 
