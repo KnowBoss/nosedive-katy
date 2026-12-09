@@ -1,0 +1,369 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { KatyError } from "./channel.ts";
+import { checkDive } from "./design-gate.ts";
+import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, retireEffort, setMeta, switchEffort } from "./efforts.ts";
+import { ensurePr, type EnsureResult } from "./ensure.ts";
+import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
+import { findHero, type Hero } from "./hero.ts";
+import { originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
+import { clearPending, pendingState, planPush, readPending, realign, writePending } from "./push.ts";
+import { pilotByGitEmail } from "./state.ts";
+
+// Katy's team commands (slice 12: goals katy-efforts, katy-pr-provider, katy-push): efforts, the hero PR through a PR
+// provider, and the compacting push. Each answers one JSON object, as every katy command does.
+
+/** A refusal that says what was refused, step by step: `details` goes out with the failure's JSON. */
+export class KatyRefusal extends KatyError {
+	readonly details: Record<string, unknown>;
+	constructor(message: string, details: Record<string, unknown>, code = "refused") {
+		super(message, 409, code);
+		this.details = details;
+	}
+}
+
+/** Test seams: the CLI runner for gh and az, and fetch for an upload. */
+export type TeamEnv = { cwd: string; env?: NodeJS.ProcessEnv; run?: Runner; fetch?: typeof fetch };
+
+/** A `katy:` setting from the hero's `.nosedive/local/config.yaml`, then `.nosedive/config.yaml`. */
+export function katySetting(hero: Hero, name: string): string | null {
+	for (const file of [join(hero.local, "config.yaml"), join(hero.dir, ".nosedive", "config.yaml")]) {
+		if (!existsSync(file)) continue;
+		const block = /^katy:\s*\r?\n((?:[ \t]+.*\r?\n?)*)/m.exec(readFileSync(file, "utf8"))?.[1] ?? "";
+		const value = new RegExp(`^[ \\t]+${name}:\\s*["']?([^"'\\r\\n]+?)["']?\\s*$`, "m").exec(block)?.[1];
+		if (value) return value;
+	}
+	return null;
+}
+
+/** The pilot: `KATY_STATE_PILOT`, `katy: state-pilot:`, else the pilot doc whose git-email is this checkout's. */
+async function pilotOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
+	const pilot = env.KATY_STATE_PILOT || katySetting(hero, "state-pilot") || (await pilotByGitEmail(hero, env));
+	if (!pilot) throw new KatyError(`Katy can't tell who the pilot is: no kind: pilot doc in ${join(hero.dir, "kb")} has meta.git-email equal to git config user.email. Add one, or name the pilot (KATY_STATE_PILOT, or katy: state-pilot: in .nosedive/local/config.yaml).`, 400, "no-pilot");
+	return pilot;
+}
+
+async function context(t: TeamEnv): Promise<{ hero: Hero; o: EffortOpts; env: NodeJS.ProcessEnv }> {
+	const env = t.env ?? process.env;
+	const hero = findHero(t.cwd, env);
+	return { hero, o: { main: hero.dir, pilot: await pilotOf(hero, env) }, env };
+}
+
+/** The hero's PR provider: `KATY_PR_PROVIDER` or `katy: pr-provider:` (gh, az) over what origin's URL says. */
+export async function heroProvider(hero: Hero, t: TeamEnv): Promise<{ provider: PrProvider } | { provider: null; hint: string }> {
+	const env = t.env ?? process.env;
+	return providerFor(await originUrl(hero.dir), { override: env.KATY_PR_PROVIDER || katySetting(hero, "pr-provider"), ...(t.run ? { run: t.run } : {}), ...(t.fetch ? { fetch: t.fetch } : {}) });
+}
+
+const flag = (p: Record<string, unknown>, name: string) => {
+	const camel = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+	return p[name] === true || p[camel] === true || p[name] === "true";
+};
+const text = (p: Record<string, unknown>, name: string): string | null => {
+	const camel = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+	const v = p[name] ?? p[camel];
+	if (typeof v === "number") return String(v);
+	return typeof v === "string" && v.trim() ? v.trim() : null;
+};
+const fail = (e: unknown, code = "refused", status = 409): never => {
+	if (e instanceof KatyError) throw e;
+	throw new KatyError((e as Error).message, status, code);
+};
+
+// ---- efforts
+
+/** `katy:efforts`: the picker's rows (effort roots only) and main mode, the current one, its Find work, and markdown. */
+export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
+	const { o } = await context(t);
+	const l = await listEfforts(o);
+	return {
+		mode: l.mode.mode,
+		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
+		branch: l.mode.branch,
+		trunk: l.trunk,
+		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
+		findWork: findWorkFor(l.mode),
+		markdown: renderEfforts(l),
+	};
+}
+
+/** `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. */
+export async function effortCommand(p: Record<string, unknown>, t: TeamEnv) {
+	const { hero, o } = await context(t);
+	const dryRun = flag(p, "dry-run");
+	const made = text(p, "new");
+	if (made) {
+		const c = await createEffort(o, made, { branch: text(p, "branch"), pilot: text(p, "pilot"), from: text(p, "from") }).catch(fail);
+		return { created: c };
+	}
+	const dash = text(p, "assign");
+	if (dash) return await assignEfforts(o, dash, dryRun).catch(fail);
+	const retiring = text(p, "retire");
+	if (retiring) {
+		const e = (await readEfforts(o)).find((x) => x.name === retiring);
+		if (!e) throw new KatyError(`no effort named ${retiring}`, 404, "missing");
+		const chosen = await heroProvider(hero, t);
+		const trunk = await trunkOf(o.main);
+		const merged = chosen.provider ? await chosen.provider.merged(e.branch, trunk) : { merged: null, hint: chosen.hint };
+		return { retired: await retireEffort(o, retiring, { merged: merged.merged, pr: merged.id ?? (e.heroPr ? String(e.heroPr) : null), ...(merged.hint ? { hint: merged.hint } : {}) }, dryRun).catch(fail) };
+	}
+	const dive = text(p, "check");
+	if (dive) {
+		const v = checkDive(o.main, dive);
+		if (!v.ok) throw new KatyRefusal(v.lines.join("\n"), { verdict: v }, "design-read-only");
+		return { verdict: v };
+	}
+	const name = text(p, "name");
+	if (!name) throw new KatyError("Give an effort's <name>, or main.", 400, "invalid");
+	const s = await switchEffort(o, name).catch(fail);
+	return { ...s, findWork: findWorkFor(await modeOf(o)) };
+}
+
+// ---- the hero PR
+
+/** Where the PR cache lives: `{branch, pr}`, refreshed every 5 minutes, on --refresh and after a push. */
+const prCache = (main: string) => join(main, ".nosedive", "local", "katy", "pr.json");
+export const PR_TTL = 5 * 60_000;
+
+type CurrentPr = { mode: "main"; trunk: string } | { mode: "effort" | "none"; effort: Effort | null; branch: string; trunk: string };
+
+/** The PR in context: the current effort's branch, else the branch the checkout records to; none in main mode. */
+async function current(o: EffortOpts): Promise<CurrentPr> {
+	const mode = await modeOf(o);
+	const trunk = await trunkOf(o.main);
+	if (mode.mode === "main") return { mode: "main", trunk };
+	if (mode.mode === "effort") return { mode: "effort", effort: mode.effort, branch: mode.effort.branch, trunk };
+	if (!mode.branch) throw new KatyError("the main checkout's HEAD is detached: no effort and no PR in context", 409, "no-effort");
+	const target = (await out1(o.main, ["rev-parse", "--abbrev-ref", `${mode.branch}@{upstream}`]))?.replace(/^[^/]+\//, "") ?? mode.branch;
+	return { mode: "none", effort: null, branch: target, trunk };
+}
+
+/** Looks the PR up and caches it, unless a fresh cache for the same branch is there. */
+async function lookup(hero: Hero, t: TeamEnv, branch: string, trunk: string, refresh: boolean): Promise<Pr & { cached?: boolean }> {
+	const file = prCache(hero.dir);
+	if (!refresh) {
+		try {
+			const c = JSON.parse(readFileSync(file, "utf8")) as { branch: string; pr: Pr };
+			if (c.branch === branch && Date.now() - Date.parse(c.pr.checkedAt) < PR_TTL) return { ...c.pr, cached: true };
+		} catch {}
+	}
+	const chosen = await heroProvider(hero, t);
+	const pr: Pr = chosen.provider ? await chosen.provider.find(branch, trunk) : { status: "unknown", branch, target: trunk, hint: chosen.hint, checkedAt: new Date().toISOString() };
+	const { body: _body, ...kept } = pr;
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, `${JSON.stringify({ branch, pr: kept }, null, 2)}\n`);
+	return kept;
+}
+
+/**
+ * Records `n` as the effort's `meta.hero-pr`: a commit on the local branch recording to the effort's branch, in the main
+ * checkout when it has that branch out (that file only), else with plumbing on the branch (never one another worktree has
+ * out). Null with why when it can't.
+ */
+export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ written: boolean; commit?: string; hint?: string }> {
+	if (e.heroPr === n) return { written: false };
+	const local = await localBranchOf(main, e);
+	if (!local) return { written: false, hint: `no local branch records to ${e.branch}: switch to ${e.name} and run it again to record PR ${n}` };
+	const message = `feat(${e.name}): record its hero PR ${n}\n`;
+	if ((await headBranch(main)) === local) {
+		const path = join(main, e.path);
+		if (!existsSync(path)) return { written: false, hint: `${e.path} isn't on ${local}` };
+		if ((await out1(main, ["status", "--porcelain", "--", e.path])) !== "") return { written: false, hint: `${e.path} has uncommitted changes: PR ${n} not recorded` };
+		writeFileSync(path, setMeta(readFileSync(path, "utf8"), "hero-pr", String(n)));
+		const r = await git(main, ["commit", "-q", "-m", message, "--", e.path]);
+		if (r.code !== 0) return { written: false, hint: `git commit: ${r.stderr.trim().split("\n").pop()}` };
+		return { written: true, commit: (await out1(main, ["rev-parse", "HEAD"])) ?? "" };
+	}
+	const out = parseWorktreeList((await git(main, ["worktree", "list", "--porcelain"])).stdout).find((w) => w.branch === local);
+	if (out) return { written: false, hint: `${local} is checked out at ${out.path}: record PR ${n} there` };
+	const tip = await out1(main, ["rev-parse", "-q", "--verify", `refs/heads/${local}^{commit}`]);
+	const doc = tip ? await out1(main, ["show", `${tip}:${e.path}`]) : null;
+	if (!tip || doc === null) return { written: false, hint: `${e.path} isn't on ${local}` };
+	const commit = await bookkeepingCommit(main, tip, { files: new Map([[e.path, `${setMeta(doc, "hero-pr", String(n)).replace(/\n*$/, "")}\n`]]), message });
+	const r = await git(main, ["update-ref", `refs/heads/${local}`, commit, tip]);
+	return r.code === 0 ? { written: true, commit } : { written: false, hint: `update-ref ${local}: ${r.stderr.trim()}` };
+}
+
+/** Ensures the PR in context: creates or describes it, and records its number on the effort. */
+export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts: { dryRun?: boolean; overview?: string } = {}): Promise<EnsureResult & { heroPr?: { written: boolean; commit?: string; hint?: string } }> {
+	const c = await current(o);
+	if (c.mode === "main") return { status: "none", action: "main-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
+	const chosen = await heroProvider(hero, t);
+	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
+	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
+	if (r.action !== "failed" && r.action !== "refused" && !opts.dryRun) {
+		await lookup(hero, t, c.branch, c.trunk, true).catch(() => undefined);
+		const n = Number(r.id);
+		if (c.effort && Number.isInteger(n) && n > 0) return { ...r, heroPr: await setHeroPr(o.main, c.effort, n) };
+	}
+	return r;
+}
+
+/** Open PRs of the feats in flight: each open dive's writable scopes, by repo, on its work branch. */
+async function featPrs(hero: Hero, t: TeamEnv): Promise<Record<string, unknown>[]> {
+	const kb = join(hero.dir, "kb");
+	const wanted = new Map<string, { repo: string; branch: string; feat: string | null }>();
+	let files: string[] = [];
+	try {
+		files = readdirSync(kb).filter((f) => f.endsWith(".md"));
+	} catch {}
+	for (const f of files) {
+		const doc = readFileSync(join(kb, f), "utf8");
+		const fm = doc.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+		if (!/^kind: (?:[\w-]+:)?dive$/m.test(fm) || /^ {2}outcome: /m.test(fm)) continue;
+		const feat = fm.match(/^ {2}feat: (\S+)/m)?.[1] ?? null;
+		const block = fm.match(/^scopes:\n((?:[ -].*\n?)*)/m)?.[1] ?? "";
+		let repo: string | null = null;
+		for (const l of block.split("\n")) {
+			const k = l.match(/^ {0,2}- ([0-9a-f-]{36}):/);
+			if (k) repo = k[1]!;
+			const wb = l.match(/^\s+work-branch:\s*(\S+)/)?.[1] ?? l.match(/\bwork-branch:\s*([^,}\s]+)/)?.[1];
+			if (wb && repo) wanted.set(`${repo} ${wb}`, { repo, branch: wb, feat });
+		}
+	}
+	const out: Record<string, unknown>[] = [];
+	for (const { repo, branch, feat } of wanted.values()) {
+		const doc = join(hero.dir, ".nosedive", "repos", `${repo}.md`);
+		const fm = existsSync(doc) ? (readFileSync(doc, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "") : "";
+		const name = fm.match(/^name: (\S+)/m)?.[1] ?? repo;
+		const url = fm.match(/^ {4}origin: (\S+)/m)?.[1] ?? fm.match(/^ {2}url: (\S+)/m)?.[1] ?? null;
+		const trunk = fm.match(/^ {2}trunk: (\S+)/m)?.[1] ?? "main";
+		const chosen = providerFor(url, { ...(t.run ? { run: t.run } : {}) });
+		const pr: Pr = chosen.provider ? await chosen.provider.find(branch, trunk) : { status: "unknown", hint: chosen.hint, checkedAt: new Date().toISOString() };
+		const { body: _b, ...kept } = pr;
+		out.push({ kind: "feat", repo: name, repoId: repo, feat, ...kept, branch, target: trunk });
+	}
+	return out;
+}
+
+/** `katy:pr`: the PR in context, `--ensure`, `--list`, `--attach <number>` or `--upload <file>`, by which param it has. */
+export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
+	const { hero, o } = await context(t);
+	if (flag(p, "ensure")) {
+		const file = text(p, "overview");
+		const overview = file === null ? undefined : readFileSync(isAbsolute(file) ? file : resolve(t.cwd, file), "utf8").replace(/\r\n/g, "\n").trim();
+		const r = await ensureCurrent(hero, o, t, { dryRun: flag(p, "dry-run"), ...(overview !== undefined ? { overview } : {}) });
+		if (r.action === "failed" || r.action === "refused") throw new KatyRefusal(`PR not ensured: ${r.hint ?? "unknown"}`, { pr: r }, r.action === "failed" ? "failed" : "refused");
+		return { pr: r };
+	}
+	const c = await current(o);
+	if (flag(p, "list")) {
+		const hero_ = c.mode === "main" ? null : { kind: "hero", effort: c.effort?.name ?? null, ...(await lookup(hero, t, c.branch, c.trunk, true)) };
+		return { mode: c.mode, prs: [...(hero_ ? [hero_] : []), ...(await featPrs(hero, t))] };
+	}
+	const attach = text(p, "attach");
+	if (attach) {
+		const n = Number(attach.replace(/^#/, ""));
+		if (!Number.isInteger(n) || n < 1) throw new KatyError(`${attach} isn't a PR number`, 400, "invalid");
+		const named = text(p, "effort");
+		const e = named ? (await readEfforts(o)).find((x) => x.name === named) : c.mode === "effort" ? c.effort : null;
+		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>", 404, "missing");
+		const chosen = await heroProvider(hero, t);
+		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
+		const got = await chosen.provider.get(String(n));
+		if (!got.ok) throw new KatyError(got.hint, 404, "missing");
+		if (got.pr.branch && got.pr.branch !== e.branch) throw new KatyError(`PR ${n} comes from ${got.pr.branch}, not ${e.name}'s branch ${e.branch}: an effort's hero PR comes from its branch`, 409, "refused");
+		return { effort: e.name, pr: got.pr.id, state: got.pr.state, url: got.pr.url, heroPr: await setHeroPr(o.main, e, n) };
+	}
+	const upload = text(p, "upload");
+	if (upload) {
+		if (c.mode === "main") throw new KatyError("main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) first", 409, "main-mode");
+		const chosen = await heroProvider(hero, t);
+		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
+		const pr = await chosen.provider.find(c.branch, c.trunk);
+		if (pr.status !== "open" || !pr.id) throw new KatyError(`no open PR from ${c.branch} into ${c.trunk} to attach to (${pr.hint ?? pr.status}): run katy:pr --ensure first`, 409, "no-pr");
+		const path = isAbsolute(upload) ? upload : resolve(t.cwd, upload);
+		const bytes = readFileSync(path);
+		try {
+			return { uploaded: await chosen.provider.upload(pr.id, path, bytes) };
+		} catch (e) {
+			throw new KatyError((e as Error).message, 409, "refused");
+		}
+	}
+	if (c.mode === "main") return { mode: "main", effort: null, pr: null, hint: "main mode: no effort and no PR in context" };
+	return { mode: c.mode, effort: c.effort?.name ?? null, heroPr: c.effort?.heroPr ?? null, pr: await lookup(hero, t, c.branch, c.trunk, flag(p, "refresh")) };
+}
+
+// ---- push
+
+/**
+ * `katy:push`: the first run checks, condenses, compacts and prints the lease push for katy to run; run again once origin
+ * has that tip, it describes the PR (`katy:pr --ensure`) and realigns the clean worktrees. `--dry-run` plans only.
+ */
+export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
+	const { hero, o } = await context(t);
+	const dryRun = flag(p, "dry-run");
+	const mode = await modeOf(o);
+	if (mode.mode !== "effort") {
+		const why = mode.mode === "main" ? "main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
+		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] });
+	}
+	const effort = { name: mode.effort.name, branch: mode.effort.branch };
+	const remote = o.remote ?? "origin";
+	const pending = readPending(o.main);
+	if (pending && pending.branch === effort.branch && !dryRun) {
+		const state = await pendingState(o.main, pending, remote);
+		if (state === "pushed") {
+			const pr = await ensureCurrent(hero, o, t);
+			const moved = await realign(o.main, effort.branch, pending.old, pending.tip);
+			clearPending(o.main);
+			const steps = [
+				{ step: "pushed", effort: effort.name, branch: effort.branch, from: pending.old, to: pending.tip },
+				{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
+				{ step: "realign", worktrees: moved },
+			];
+			if (pr.action === "failed" || pr.action === "refused") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
+			return { step: "done", steps };
+		}
+		if (state === "moved") clearPending(o.main);
+	}
+	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote });
+	const steps: Record<string, unknown>[] = [
+		{ step: "check", ok: !plan.refusals.some((r) => r.step === "check"), refusals: plan.refusals.filter((r) => r.step === "check") },
+		{ step: "condense", ok: !plan.refusals.some((r) => r.step === "condense"), landed: plan.refusals.find((r) => r.step === "condense")?.items ?? [], packed: plan.packed },
+		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.feats.filter((f) => f.sha).length, feats: plan.feats.map((f) => ({ feat: f.feat, commits: f.commits, records: f.records, files: f.files, subject: f.message.split("\n")[0], subjects: f.subjects })), how: plan.how, notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
+	];
+	if (plan.refusals.length) throw new KatyRefusal(`push refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps });
+	if (dryRun) return { step: "push", dryRun: true, command: plan.command, steps, then: "katy:push again once pushed: ensure the PR, then realign" };
+	writePending(o.main, { effort: effort.name, branch: effort.branch, old: plan.old!, tip: plan.tip!, at: new Date().toISOString() });
+	return { step: "push", command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push again: ensure the PR, then realign" };
+}
+
+// ---- threads by effort (Dan Stace, 2026-12-09: "group chats by effort (or lack thereof == main), so a pilot changing
+// the effort in brij sees katy chats only related to that thing (or team-level stuff, like hero cleanup, if no effort
+// selected)"; a thread's effort comes from its feat, else the one current when it started)
+
+/** The effort the main checkout is on: katy's marker when it names HEAD's branch, else the mode (null: main or none). */
+export async function currentEffortName(heroDir: string): Promise<string | null> {
+	const { readMarker } = await import("./efforts.ts");
+	const head = await headBranch(heroDir);
+	const marker = readMarker(heroDir);
+	if (marker && marker.branch && marker.branch === head) return marker.effort;
+	try {
+		const mode = await modeOf({ main: heroDir, pilot: "" });
+		return mode.mode === "effort" ? mode.effort.name : null;
+	} catch {
+		return null;
+	}
+}
+
+/** An `--effort` param as a thread's effort: `main` is null (team-level); absent is undefined. */
+export function effortParam(p: Record<string, unknown>): string | null | undefined {
+	const v = text(p, "effort");
+	if (v === null) return undefined;
+	return v === "main" ? null : v;
+}
+
+/** The effort a feat belongs to (its effort root links it, or an ancestor, `goals.feat`), else null. */
+export async function effortOfFeatId(heroDir: string, feat: string): Promise<string | null> {
+	const { effortOfFeat } = await import("./efforts.ts");
+	const efforts = await readEfforts({ main: heroDir, pilot: "" }).catch(() => []);
+	return (await effortOfFeat(heroDir, efforts, feat))?.name ?? null;
+}
+
+/** New threads per effort (`main` for untagged), for brij's picker badges. */
+export function newByEffort(threads: readonly { new: boolean; state: string; effort: string | null }[]): Record<string, number> {
+	const out: Record<string, number> = {};
+	for (const t of threads) if (t.new && t.state !== "deleted") out[t.effort ?? "main"] = (out[t.effort ?? "main"] ?? 0) + 1;
+	return out;
+}

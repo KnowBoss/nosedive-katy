@@ -1,0 +1,660 @@
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix } from "node:path";
+import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, recordTargets, trunkOf } from "./gitx.ts";
+
+// Efforts (goal katy-efforts, ported from team-nosedive's bridge cape): an effort is a root of the hero, any `roots:`
+// entry whose doc is of the effort kind (`katy:effort`; team-nosedive's `bridge:effort` reads the same), wherever it
+// lives. Its meta.branch is the branch its hero PR comes from, meta.hero-pr that PR, meta.stage where it is (design,
+// implement, verify, evaluate). The current effort is the one whose branch the main checkout's HEAD records to; on the
+// trunk there is none: main mode (no PR in context, kb cleanup only). Branches only find roots (a root rides its own
+// branch until it lands); a branch with no root is never an effort (Dan Stace, 2026-12-09: "is the effort picker
+// actually based on effort roots or just plain branches? it should be the former. no effort (main), or a root pointing
+// to an effort kind").
+
+const read = (file: string): string | null => {
+	try {
+		return readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+};
+
+/** Where a hero's efforts are read and switched: its main checkout, the pilot, and the remote (origin unless a test names one). */
+export type EffortOpts = { main: string; pilot: string; remote?: string };
+
+/** The token legacy and work hash a dive's home into: sha256(`<toplevel>/<branch>/<email>`), first 12. */
+export const diverToken = (toplevel: string, branch: string, email: string) => createHash("sha256").update(`${toplevel}/${branch}/${email}`).digest("hex").slice(0, 12);
+
+/** Whether a push refspec of the branch's push remote maps it (a split home). */
+export async function isSplit(main: string, branch: string): Promise<{ remote: string } | null> {
+	const remote = await out1(main, ["config", "--get", `branch.${branch}.pushRemote`]);
+	if (!remote) return null;
+	const lines = ((await out1(main, ["config", "--get-all", `remote.${remote}.push`])) ?? "").split("\n");
+	return lines.some((l) => l.replace(/^\+/, "").split(":")[0] === `refs/heads/${branch}`) ? { remote } : null;
+}
+
+/**
+ * Why a checkout can't be switched now, or null: it has uncommitted changes (to tracked files), a merge, rebase,
+ * cherry-pick or revert in progress, or is on a dive branch (a dive is on deck).
+ */
+export async function canMove(dir: string): Promise<string | null> {
+	const status = await git(dir, ["status", "--porcelain", "--untracked-files=no"]);
+	if (status.code !== 0) return `${dir} isn't a git checkout`;
+	if (status.stdout.trim()) return `${dir} has uncommitted changes: commit or stash them first`;
+	const gitDir = await must(dir, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+	for (const [f, what] of [["MERGE_HEAD", "a merge"], ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase"], ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"]] as const)
+		if (existsSync(join(gitDir, f))) return `${dir} has ${what} in progress: finish or abort it first`;
+	const head = await headBranch(dir);
+	if (head && DIVE_BRANCH.test(head)) return `${dir} is on the dive branch ${head}: a dive is on deck; pack or land it first`;
+	return null;
+}
+
+// ---- the kind
+
+export type Category = { key: string; label: string; hint: string };
+
+/** Find work's categories with no effort in context (a branch no effort records to). */
+export const FIND_WORK: readonly Category[] = [
+	{ key: "finish", label: "Finish what's open", hint: "Packed dives, PR follow-ups, unchecked Done-when items" },
+	{ key: "bugs", label: "Bugs and friction", hint: "The e2e friction log, defect docs, recent papercuts" },
+	{ key: "shape", label: "Shape next", hint: "A design dive on a proposed feat" },
+	{ key: "tidy", label: "Tidy the kb", hint: "Stale docs, Drop-when met, overdue todos, old worktrees" },
+	{ key: "tests", label: "Tests and gates", hint: "Missing gates, thin coverage" },
+	{ key: "pick", label: "Your pick", hint: "Katy chooses the most useful thing" },
+];
+
+/**
+ * An effort's stage (Dan Stace, 2026-12-08: "design (shape), implement (build), verify (test), evaluate (monitor)"; "i
+ * think shape is the default in any case"): a progression, forward one stage at a time on the dash's word. Design is
+ * read-only: its dives get no work branch, and the design-read-only check backs that up.
+ */
+export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
+export type Stage = (typeof STAGES)[number];
+/** A stage from meta.stage's text: `design` when absent or unknown (the kind's default). */
+export const stageOf = (v: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(v ?? "") ? (v as Stage) : "design");
+
+const fw = (key: string) => FIND_WORK.find((c) => c.key === key)!;
+/** Find work's categories per stage, for an effort with no `find-work` list of its own. */
+export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
+	design: [
+		{ key: "shape", label: "Shape: design dives and questions", hint: "A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)" },
+		fw("tidy"),
+		fw("pick"),
+	],
+	implement: [fw("finish"), fw("bugs"), fw("tests"), fw("tidy"), fw("pick")],
+	verify: [
+		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on a VM, and record what breaks" },
+		{ key: "review", label: "Review follow-ups", hint: "Act on review comments on the hero PR and its dives' diffs" },
+		{ key: "gates", label: "Gates", hint: "Every land of this effort's goals is gated: add or repair the gates they declare" },
+		fw("pick"),
+	],
+	evaluate: [
+		{ key: "friction", label: "Watch friction and usage", hint: "Read the friction log and how the work is used; note what to change" },
+		{ key: "defects", label: "File defects", hint: "Turn what went wrong in use into defect docs under this effort's goals" },
+		fw("tidy"),
+		fw("pick"),
+	],
+};
+
+/** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or team-nosedive's `bridge:effort`, read the same until re-kinded. */
+export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
+
+export type Effort = { name: string; id: string; path: string; kind: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
+
+/** Why an effort name is refused, or null: lowercase kebab, never `state` or `main`, a feat id's or a dive branch's shape. */
+export function effortName(name: string): string | null {
+	if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return `"${name}" isn't an effort name: lowercase kebab, 1 to 40 letters, digits and dashes, starting with a letter or digit`;
+	if (name === "state" || name === "main") return `"${name}" can't be an effort name`;
+	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)) return `"${name}" is a feat id's shape: feat branches are named so; pick a word`;
+	if (/^nosedive-[0-9a-f]{12}(-|$)/.test(name)) return `"${name}" is a dive branch's shape (nosedive-<token>-<dive id>); pick another name`;
+	return null;
+}
+
+const unq = (v: string) => v.replace(/^["']|["']$/g, "");
+export const frontOf = (text: string | null | undefined) => (text ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+
+/** An effort doc's front matter as an Effort (a line parser: katy has no YAML library); null when it isn't one. */
+export function parseEffort(text: string, path: string): Effort | null {
+	const fm = frontOf(text);
+	if (!fm || !EFFORT_KIND.test(fm)) return null;
+	const top = (k: string) => unq(fm.match(new RegExp(`^${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const meta = (k: string) => unq(fm.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const name = top("name");
+	const branch = meta("branch");
+	const pilot = meta("pilot");
+	if (!name || !branch || !pilot) return null;
+	const pr = Number(meta("hero-pr"));
+	const findWork: Category[] = [];
+	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
+	const goals: string[] = [];
+	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
+	return { name, id: top("id"), path, kind: top("kind"), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+}
+
+/** The entries of a config's `roots:`, block (`  - <path>`) or flow (`roots: [a, b]`) style. */
+export function rootsOf(config: string): string[] {
+	const text = config.replace(/\r\n/g, "\n");
+	const flow = text.match(/^roots:\s*\[([^\]]*)\]\s*$/m);
+	if (flow) return flow[1]!.split(",").map((s) => unq(s.trim())).filter(Boolean);
+	const block = text.match(/^roots:\s*\n((?:[ \t]+-[^\n]*\n?)*)/m)?.[1] ?? "";
+	return [...block.matchAll(/^[ \t]+-\s*(\S+)\s*$/gm)].map((m) => unq(m[1]!));
+}
+
+/** The effort roots a commit's config lists: every `roots:` entry whose doc is of the effort kind, wherever it lives. */
+export async function effortsAt(main: string, rev: string): Promise<Effort[]> {
+	const cfg = await git(main, ["show", `${rev}:.nosedive/config.yaml`]);
+	if (cfg.code !== 0) return [];
+	const out: Effort[] = [];
+	for (const path of rootsOf(cfg.stdout)) {
+		const doc = await git(main, ["show", `${rev}:${path}`]);
+		const e = doc.code === 0 ? parseEffort(doc.stdout, path) : null;
+		if (e) out.push(e);
+	}
+	return out;
+}
+
+/**
+ * The revs efforts are read from, first wins: HEAD, the trunk's tip on origin, then the local branches and the effort and
+ * pilot branches on origin (an effort's root rides its own branch until it lands). One rev per distinct tip. A branch
+ * only finds roots: one holding none adds nothing.
+ */
+async function sources(main: string, pilot: string): Promise<string[]> {
+	const trunk = await trunkOf(main);
+	const revs = ["HEAD", `refs/remotes/origin/${trunk}`];
+	const listed = await out1(main, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`]);
+	for (const r of (listed ?? "").split("\n").filter(Boolean)) if (!DIVE_BRANCH.test(r.replace(/^refs\/heads\//, ""))) revs.push(r);
+	const seen = new Set<string>();
+	const live: string[] = [];
+	for (const r of revs) {
+		const sha = await out1(main, ["rev-parse", "-q", "--verify", `${r}^{commit}`]);
+		if (sha && !seen.has(sha)) {
+			seen.add(sha);
+			live.push(r);
+		}
+	}
+	return live;
+}
+
+/** Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name. */
+export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
+	const seen = new Map<string, Effort>();
+	for (const rev of await sources(o.main, o.pilot)) for (const e of await effortsAt(o.main, rev)) if (!seen.has(e.name)) seen.set(e.name, e);
+	return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The local branch that records to an effort's branch (its record target, or a branch of that very name), else null. Feat
+ * (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left out. The checked-out branch wins,
+ * then one named like the effort, then the first by name.
+ */
+export async function localBranchOf(main: string, e: Effort): Promise<string | null> {
+	const targets = await recordTargets(main);
+	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+	const found = [...targets].filter(([b, t]) => (branchOfRef(t) === e.branch || b === e.branch) && !DIVE_BRANCH.test(b) && !feat.test(b)).map(([b]) => b).sort();
+	if (!found.length) return null;
+	const head = await headBranch(main);
+	return (head && found.includes(head) ? head : null) ?? (found.includes(e.name) ? e.name : null) ?? found[0]!;
+}
+
+/**
+ * Where the main checkout is: an effort (its HEAD records to the effort's branch), main mode (HEAD is the trunk: no
+ * effort, no PR in context), or neither (some other branch, which no effort claims).
+ */
+export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
+export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
+	const branch = await headBranch(o.main);
+	if (!branch) return { mode: "none", branch };
+	const target = branchOfRef((await recordTargets(o.main)).get(branch));
+	const list = efforts ?? (await readEfforts(o));
+	const e = list.find((x) => x.branch === target) ?? list.find((x) => x.branch === branch);
+	if (e) return { mode: "effort", effort: e, branch };
+	const trunk = await trunkOf(o.main);
+	if (branch === trunk || target === trunk) return { mode: "main", branch };
+	return { mode: "none", branch };
+}
+
+export type FindWork = { effort: string | null; heroPr: number | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
+
+/**
+ * The Find work categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has
+ * none), only the tidy category in main mode (kb cleanup, no effort or PR in context), the default six on a branch no
+ * effort claims.
+ */
+export function findWorkFor(mode: Mode): FindWork {
+	if (mode.mode === "main") return { effort: null, heroPr: null, stage: null, mode: "main", categories: FIND_WORK.filter((c) => c.key === "tidy") };
+	if (mode.mode === "effort") {
+		const own = mode.effort.findWork;
+		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
+	}
+	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
+}
+
+export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean };
+
+/** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it. */
+export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts: Row[]; trunk: string }> {
+	const efforts = await readEfforts(o);
+	const mode = await modeOf(o, efforts);
+	const targets = await recordTargets(o.main);
+	const wt = (await git(o.main, ["worktree", "list", "--porcelain"])).stdout;
+	const rows: Row[] = [];
+	for (const e of efforts) {
+		let n = 0;
+		for (const block of wt.split(/\n\n+/)) {
+			const path = block.match(/^worktree (.+)$/m)?.[1];
+			const b = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
+			if (!path || !b || path === o.main) continue;
+			if (branchOfRef(targets.get(b)) === e.branch) n++;
+		}
+		const local = await localBranchOf(o.main, e);
+		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot });
+	}
+	return { mode, efforts: rows, trunk: await trunkOf(o.main) };
+}
+
+/** The efforts as markdown. */
+export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
+	const lines = ["# Efforts", "", `- ${l.mode.mode === "main" ? "**" : ""}main${l.mode.mode === "main" ? "** (current)" : ""}: main mode, no effort and no PR in context; kb cleanup only (\`katy:effort main\`)`];
+	for (const e of l.efforts) {
+		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
+		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
+	}
+	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
+	return lines.join("\n");
+}
+
+/**
+ * Points a local branch's record target at a branch on origin: split (upstream the trunk, the push remote's refspec
+ * mapping it) when `split` names that push remote, else its upstream.
+ */
+export async function setRecordTarget(main: string, branch: string, remoteBranch: string, split: { remote: string } | null) {
+	if (split) {
+		const trunk = await trunkOf(main);
+		const lines = ((await out1(main, ["config", "--get-all", `remote.${split.remote}.push`])) ?? "").split("\n").filter(Boolean);
+		if (lines.some((l) => l.replace(/^\+/, "").split(":")[0] === `refs/heads/${branch}`)) await must(main, ["config", "--unset-all", `remote.${split.remote}.push`, `^\\+?refs/heads/${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`]);
+		await must(main, ["config", "--add", `remote.${split.remote}.push`, `refs/heads/${branch}:refs/heads/${remoteBranch}`]);
+		await must(main, ["config", `branch.${branch}.pushRemote`, split.remote]);
+		await must(main, ["config", `branch.${branch}.rebase`, "true"]);
+		await must(main, ["branch", "--set-upstream-to", `origin/${trunk}`, branch]);
+	} else await must(main, ["branch", "--set-upstream-to", `origin/${remoteBranch}`, branch]);
+}
+
+// ---- making an effort
+
+/** A uuid v7 (the ids kb docs use). */
+export function uuid7(now = Date.now()): string {
+	const b = randomBytes(16);
+	b.writeUIntBE(now, 0, 6);
+	b[6] = (b[6]! & 0x0f) | 0x70;
+	b[8] = (b[8]! & 0x3f) | 0x80;
+	const h = b.toString("hex");
+	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** A `roots:` block with one more line, kept sorted among the `efforts/` lines (after the last root when there are none). */
+export function addRootsLine(config: string, line: string): string {
+	const lines = config.replace(/\n*$/, "").split("\n").filter((l, _, all) => l !== "" || all.length > 1);
+	if (lines.length === 1 && lines[0] === "") lines.pop();
+	const start = lines.findIndex((l) => l === "roots:");
+	if (start < 0) return `${lines.length ? `${lines.join("\n")}\n` : ""}roots:\n  - ${line}\n`;
+	let end = start + 1;
+	while (end < lines.length && /^ {2}- /.test(lines[end]!)) end++;
+	const item = `  - ${line}`;
+	if (lines.slice(start + 1, end).includes(item)) return `${lines.join("\n")}\n`;
+	let at = end;
+	let first = -1;
+	for (let i = start + 1; i < end; i++) if (lines[i]!.startsWith("  - efforts/")) first = first < 0 ? i : first;
+	if (first >= 0 && line.startsWith("efforts/")) {
+		at = first;
+		while (at < end && lines[at]!.startsWith("  - efforts/") && lines[at]! < item) at++;
+	}
+	lines.splice(at, 0, item);
+	return `${lines.join("\n")}\n`;
+}
+
+/** A `roots:` block without a line (and without `roots:` when it was the last). */
+export function dropRootsLine(config: string, line: string): string {
+	const lines = config.replace(/\n*$/, "").split("\n");
+	const start = lines.findIndex((l) => l === "roots:");
+	if (start < 0) return `${lines.join("\n")}\n`;
+	const kept = lines.filter((l, i) => !(i > start && l === `  - ${line}`));
+	if (kept[start + 1] === undefined || !/^ {2}- /.test(kept[start + 1]!)) kept.splice(start, 1);
+	return `${kept.join("\n")}\n`;
+}
+
+/** The effort root's text, of katy's kind. */
+export function effortDoc(e: { id: string; name: string; pilot: string; branch: string; gist: string }): string {
+	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
+}
+
+/** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */
+export function setMeta(text: string, key: string, value: string | null): string {
+	const t = text.replace(/\r\n/g, "\n");
+	const end = t.indexOf("\n---", 4);
+	if (!t.startsWith("---\n") || end < 0) throw new Error("not a doc with front matter");
+	const fm = t.slice(4, end).split("\n");
+	const rest = t.slice(end);
+	const at = fm.findIndex((l) => l.startsWith(`  ${key}:`));
+	if (value === null) {
+		if (at >= 0) fm.splice(at, 1);
+	} else if (at >= 0) fm[at] = `  ${key}: ${value}`;
+	else {
+		let m = fm.findIndex((l) => l === "meta:");
+		if (m < 0) {
+			const links = fm.findIndex((l) => l === "links:");
+			m = links < 0 ? fm.length : links;
+			fm.splice(m, 0, "meta:");
+		}
+		let i = m + 1;
+		while (i < fm.length && /^ {2}\S/.test(fm[i]!)) {
+			i++;
+			while (i < fm.length && /^ {4}/.test(fm[i]!)) i++;
+		}
+		fm.splice(i, 0, `  ${key}: ${value}`);
+	}
+	return `---\n${fm.join("\n")}${rest}`;
+}
+
+/**
+ * A commit on `base` that writes and deletes files and edits `.nosedive/config.yaml`, built with plumbing in a temporary
+ * index: no checkout, index or ref of the hero touched.
+ */
+export async function bookkeepingCommit(main: string, base: string, o: { files?: Map<string, string>; remove?: string[]; config?: (config: string) => string; message: string; env?: Record<string, string> }): Promise<string> {
+	const dir = mkdtempSync(join(tmpdir(), "katy-effort-"));
+	try {
+		const env = { ...o.env, GIT_INDEX_FILE: join(dir, "index") };
+		await must(main, ["read-tree", base], undefined, env);
+		const all = new Map(o.files);
+		if (o.config) all.set(".nosedive/config.yaml", o.config(`${(await out1(main, ["show", `${base}:.nosedive/config.yaml`])) ?? ""}\n`));
+		for (const path of o.remove ?? []) await must(main, ["rm", "-q", "-r", "--cached", "--ignore-unmatch", "--", path], undefined, env);
+		for (const [path, text] of all) {
+			const blob = await must(main, ["hash-object", "-w", "--stdin"], text);
+			await must(main, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], undefined, env);
+		}
+		const tree = await must(main, ["write-tree"], undefined, env);
+		return await must(main, ["commit-tree", tree, "-p", base, "-F", "-"], o.message, o.env);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+export type Created = { effort: string; branch: string; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; pilot: string };
+
+/**
+ * Makes an effort: its root (`efforts/<name>/<id>.md`, of kind `katy:effort`) and its sorted `roots:` line in one
+ * bookkeeping commit built with plumbing on its branch's base, and a local branch recording to the effort's branch.
+ * `branch` defaults to `nosedive/effort/<name>`: a new branch starts at the trunk's tip (or `from`'s effort's tip) and is
+ * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it). Never
+ * switches to it, never touches the trunk.
+ */
+export async function createEffort(o: EffortOpts, name: string, opts: { branch?: string | null; pilot?: string | null; from?: string | null } = {}): Promise<Created> {
+	const bad = effortName(name);
+	if (bad) throw new Error(bad);
+	const remote = o.remote ?? "origin";
+	const trunk = await trunkOf(o.main);
+	const pilot = opts.pilot?.trim() || o.pilot;
+	const remoteBranch = opts.branch?.trim() || `nosedive/effort/${name}`;
+	if (remoteBranch === trunk) throw new Error(`${trunk} is the trunk: an effort's branch is one its PR comes from`);
+	if ((await git(o.main, ["check-ref-format", "--branch", remoteBranch])).code !== 0) throw new Error(`"${remoteBranch}" isn't a branch name`);
+	if (DIVE_BRANCH.test(remoteBranch)) throw new Error(`"${remoteBranch}" is a dive branch's shape`);
+	const efforts = await readEfforts(o);
+	const same = efforts.find((e) => e.name === name);
+	if (same) throw new Error(`there's already an effort named ${name} (branch ${same.branch})`);
+	const held = efforts.find((e) => e.branch === remoteBranch);
+	if (held) throw new Error(`the effort ${held.name} already has the branch ${remoteBranch}`);
+	const from = opts.from?.trim() ? efforts.find((e) => e.name === opts.from!.trim()) : null;
+	if (opts.from?.trim() && !from) throw new Error(`no effort named ${opts.from} to start from`);
+	if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${name}`])) throw new Error(`a local branch named ${name} already exists`);
+	await must(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
+	const exists = (await git(o.main, ["ls-remote", "--exit-code", remote, `refs/heads/${remoteBranch}`])).code === 0;
+	if (exists && from) throw new Error(`${remoteBranch} already exists on ${remote}: --from starts a new branch only`);
+	const baseBranch = exists ? remoteBranch : from ? from.branch : trunk;
+	if (baseBranch !== trunk) await must(o.main, ["fetch", "-q", remote, `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
+	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`]);
+	const id = uuid7();
+	const path = `efforts/${name}/${id}.md`;
+	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, pilot, branch: remoteBranch, gist: `The ${name} effort: say what it is for` })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
+	const head = await headBranch(o.main);
+	const split = head && head !== trunk ? await isSplit(o.main, head) : null;
+	let pushed = false;
+	if (!exists) {
+		const push = await git(o.main, ["push", "-q", remote, `${commit}:refs/heads/${remoteBranch}`]);
+		if (push.code !== 0) throw new Error(`couldn't push ${remoteBranch}: ${push.stderr.trim().split("\n").pop()}`);
+		await must(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
+		pushed = true;
+	}
+	await must(o.main, ["branch", "--no-track", name, commit]);
+	await setRecordTarget(o.main, name, remoteBranch, split);
+	return { effort: name, branch: remoteBranch, local: name, base, split: !!split, pushed, commit, path, pilot };
+}
+
+// ---- switching
+
+/** Where katy records the effort it last switched to, machine-local: apps and the rpc's `effort` event read it. */
+export const markerFile = (main: string) => join(main, ".nosedive", "local", "katy", "effort.json");
+export type Marker = { effort: string | null; branch: string | null; at: string };
+export function readMarker(main: string): Marker | null {
+	try {
+		const v = JSON.parse(read(markerFile(main)) ?? "") as Partial<Marker>;
+		return v && typeof v === "object" && "effort" in v ? { effort: typeof v.effort === "string" ? v.effort : null, branch: typeof v.branch === "string" ? v.branch : null, at: String(v.at ?? "") } : null;
+	} catch {
+		return null;
+	}
+}
+export const writeMarker = (main: string, effort: string | null, branch: string | null) => {
+	mkdirSync(dirname(markerFile(main)), { recursive: true });
+	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
+};
+
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean };
+
+/**
+ * Switches the main checkout to an effort's branch, or with `main` to the trunk (main mode): refuses, naming why, when
+ * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort isn't
+ * this pilot's, or is unknown, or when the local branch named like the effort records elsewhere and holds commits its
+ * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
+ * and records the marker (the rpc's `effort` event).
+ */
+export async function switchEffort(o: EffortOpts, name: string): Promise<Switched> {
+	const remote = o.remote ?? "origin";
+	const trunk = await trunkOf(o.main);
+	const efforts = await readEfforts(o);
+	const effort = name === "main" ? null : efforts.find((e) => e.name === name);
+	if (name !== "main") {
+		const bad = effortName(name);
+		if (bad) throw new Error(bad);
+		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
+		if (effort.pilot !== o.pilot) throw new Error(`can't switch to ${name}: it's ${effort.pilot}'s this week (a handover changes the effort's pilot)`);
+	}
+	const mode = await modeOf(o, efforts);
+	const from = mode.mode === "effort" ? mode.effort.name : null;
+	const to = effort ? effort.name : null;
+	let branch: string | null;
+	if (effort) branch = await localBranchOf(o.main, effort);
+	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
+	if (branch && (await headBranch(o.main)) === branch) {
+		writeMarker(o.main, to, branch);
+		return { from, to, branch, switched: false };
+	}
+	const why = await canMove(o.main);
+	if (why) throw new Error(`can't switch to ${name}: ${why}`);
+	if (!branch) {
+		const remoteBranch = effort ? effort.branch : trunk;
+		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
+		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
+		const local = effort ? effort.name : trunk;
+		if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`])) {
+			// A branch of that name recording elsewhere: repoint it only when nothing on it would be stranded.
+			const target = branchOfRef((await recordTargets(o.main)).get(local));
+			const ahead = target ? Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${target}`])) ?? "0") : Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${remoteBranch}`])) ?? "0");
+			if (ahead > 0) throw new Error(`the local branch ${local} records to ${target ?? "nothing"} and holds ${ahead} commit${ahead === 1 ? "" : "s"} it lacks: push or move them before it can record to ${remoteBranch}`);
+			if ((await git(o.main, ["merge-base", "--is-ancestor", local, `refs/remotes/origin/${remoteBranch}`])).code !== 0) throw new Error(`the local branch ${local} doesn't record to ${remoteBranch} and isn't behind it: repoint it or rename it first`);
+			await must(o.main, ["branch", "-f", local, `refs/remotes/origin/${remoteBranch}`]);
+		} else await must(o.main, ["branch", "--no-track", local, `refs/remotes/origin/${remoteBranch}`]);
+		const head = await headBranch(o.main);
+		await setRecordTarget(o.main, local, remoteBranch, effort && head && head !== trunk ? await isSplit(o.main, head) : null);
+		branch = local;
+	}
+	await must(o.main, ["switch", "-q", branch]);
+	writeMarker(o.main, to, branch);
+	return { from, to, branch, switched: true };
+}
+
+// ---- handover and retiring
+
+/** A dash's `meta.efforts` map: effort name to pilot. */
+export function dashEfforts(text: string): Map<string, string> {
+	const fm = frontOf(text);
+	const block = fm.match(/^ {2}efforts:\s*\n((?: {4}\S[^\n]*\n?)*)/m)?.[1] ?? "";
+	const out = new Map<string, string>();
+	for (const m of block.matchAll(/^ {4}([a-z0-9][a-z0-9-]*):\s*(\S+)\s*$/gm)) out.set(m[1]!, unq(m[2]!));
+	return out;
+}
+
+/** A kb doc by id, `kb/`-relative name or path, in the main checkout. */
+export function findDoc(main: string, quid: string): { path: string; text: string } | null {
+	const candidates = [quid, join("kb", quid), join("kb", `${quid}.md`)];
+	for (const c of candidates) {
+		const text = read(join(main, c));
+		if (text !== null && c.endsWith(".md")) return { path: c, text };
+	}
+	// A name: the doc in kb/ whose front matter names it.
+	try {
+		for (const f of readdirSync(join(main, "kb"))) {
+			if (!f.endsWith(".md")) continue;
+			const text = read(join(main, "kb", f));
+			if (text && new RegExp(`^name: ["']?${quid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']?$`, "m").test(frontOf(text))) return { path: join("kb", f), text };
+		}
+	} catch {}
+	return null;
+}
+
+export type Assigned = { effort: string; branch: string; from: string; to: string; commit: string | null; command: string | null; skipped?: string };
+
+/**
+ * Applies a dash's `meta.efforts` (effort name to pilot): for each effort whose pilot differs, one bookkeeping commit on
+ * its branch's tip on origin changing only `meta.pilot`, and the plain push (never forced) that publishes it, for katy
+ * to run. Pushes nothing itself; `dryRun` builds no commit.
+ */
+export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false): Promise<{ dash: string; assigned: Assigned[] }> {
+	const doc = findDoc(o.main, dash);
+	if (!doc) throw new Error(`no doc ${dash} in ${o.main}`);
+	const map = dashEfforts(doc.text);
+	if (!map.size) throw new Error(`${doc.path} has no meta.efforts (effort: pilot) to assign`);
+	const remote = o.remote ?? "origin";
+	const efforts = await readEfforts(o);
+	const assigned: Assigned[] = [];
+	for (const [name, pilot] of map) {
+		const e = efforts.find((x) => x.name === name);
+		if (!e) {
+			assigned.push({ effort: name, branch: "", from: "", to: pilot, commit: null, command: null, skipped: "no effort of that name" });
+			continue;
+		}
+		if (e.pilot === pilot) continue;
+		const row: Assigned = { effort: name, branch: e.branch, from: e.pilot, to: pilot, commit: null, command: null };
+		if (!dryRun) {
+			const f = await git(o.main, ["fetch", "-q", remote, `+refs/heads/${e.branch}:refs/remotes/origin/${e.branch}`]);
+			const tip = f.code === 0 ? await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${e.branch}^{commit}`]) : null;
+			const text = tip ? await out1(o.main, ["show", `${tip}:${e.path}`]) : null;
+			if (!tip || text === null) {
+				assigned.push({ ...row, skipped: `${e.branch} on ${remote} has no ${e.path}` });
+				continue;
+			}
+			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${setMeta(text, "pilot", pilot).replace(/\n*$/, "")}\n`]]), message: `feat(${name}): hand the ${name} effort to ${pilot}\n` });
+			row.command = `git -C ${o.main} push ${remote} ${row.commit}:refs/heads/${e.branch}`;
+		}
+		assigned.push(row);
+	}
+	return { dash: doc.path, assigned };
+}
+
+export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; commands: string[] };
+
+/**
+ * Retires an effort whose PR merged: one bookkeeping commit on the trunk's tip deleting its directory and its `roots:`
+ * line, and the commands that publish it and delete its branch, for katy to run under the pilot's prompts. `merged` says
+ * whether its PR merged (the PR provider asks); refused otherwise, and when the trunk doesn't hold its root yet.
+ */
+export async function retireEffort(o: EffortOpts, name: string, merged: { merged: boolean | null; pr: string | null; hint?: string }, dryRun = false): Promise<Retired> {
+	const remote = o.remote ?? "origin";
+	const trunk = await trunkOf(o.main);
+	const e = (await readEfforts(o)).find((x) => x.name === name);
+	if (!e) throw new Error(`no effort named ${name}`);
+	if (merged.merged !== true) throw new Error(`${name}'s PR from ${e.branch} into ${trunk} hasn't merged${merged.hint ? ` (${merged.hint})` : ""}: an effort retires once its PR merges`);
+	await must(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
+	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
+	const onTrunk = (await effortsAt(o.main, base)).find((x) => x.name === name);
+	if (!onTrunk) throw new Error(`${trunk} doesn't hold ${name}'s root yet: bring the merge in (fetch) and retire it after`);
+	const dir = posix.dirname(onTrunk.path);
+	const commands: string[] = [];
+	let commit: string | null = null;
+	if (!dryRun) {
+		commit = await bookkeepingCommit(o.main, base, { remove: [dir === "." ? onTrunk.path : dir], config: (c) => dropRootsLine(c, onTrunk.path), message: `feat(${name}): retire the ${name} effort, its PR merged\n` });
+		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${trunk}`);
+	}
+	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);
+	const local = await localBranchOf(o.main, e);
+	if (local) commands.push(`git -C ${o.main} branch -D ${local}`);
+	return { effort: name, branch: e.branch, trunk, pr: merged.pr, commit, commands };
+}
+
+/**
+ * The effort a feat belongs to: the effort root that links it, or one of its ancestors (by `parent.feat`), `goals.feat`.
+ * A feat doc is read from the main checkout, else from the effort's branch (a root and its goals ride it until it lands).
+ */
+export async function effortOfFeat(main: string, efforts: Effort[], featId: string): Promise<Effort | null> {
+	const revs = ["HEAD", ...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(main, e)))).filter((b): b is string => !!b)];
+	const docOf = async (id: string): Promise<string | null> => {
+		const here = read(join(main, "kb", `${id}.md`));
+		if (here !== null) return here;
+		for (const rev of revs) {
+			const text = await out1(main, ["show", `${rev}:kb/${id}.md`]);
+			if (text !== null) return text;
+		}
+		return null;
+	};
+	const seen = new Set<string>();
+	let at: string | null = featId;
+	while (at && !seen.has(at) && seen.size < 24) {
+		seen.add(at);
+		const id: string = at;
+		const hit = efforts.find((e) => e.goals.some((g) => g.includes(id)));
+		if (hit) return hit;
+		at = frontOf(await docOf(id)).match(/^ {2}- kb\/([0-9a-f-]{36})\.md:\n {6}rel: parent\.feat\s*$/m)?.[1] ?? null;
+	}
+	return null;
+}
+
+/**
+ * Calls `onEffort` when the main checkout's effort may have changed: katy:effort's marker moved, or HEAD's branch did
+ * (a `git switch` in a terminal). Polls every `every` ms; the first look only sets what counts as a change.
+ */
+export function watchEffort(main: string, onEffort: (e: { effort: string | null; branch: string | null; via: "katy" | "head" }) => void, every = 1_000): () => void {
+	let lastMarker: string | null | undefined;
+	let lastHead: string | null | undefined;
+	let running = false;
+	const check = async () => {
+		if (running) return;
+		running = true;
+		try {
+			const marker = read(markerFile(main));
+			const head = await headBranch(main);
+			if (lastMarker !== undefined && marker !== lastMarker) {
+				const m = readMarker(main);
+				onEffort({ effort: m?.effort ?? null, branch: m?.branch ?? head, via: "katy" });
+			} else if (lastHead !== undefined && head !== lastHead) onEffort({ effort: readMarker(main)?.effort ?? null, branch: head, via: "head" });
+			lastMarker = marker;
+			lastHead = head;
+		} catch {
+			// a hero mid-rewrite: look again next tick
+		} finally {
+			running = false;
+		}
+	};
+	void check();
+	const tick = setInterval(() => void check(), every);
+	tick.unref();
+	return () => clearInterval(tick);
+}

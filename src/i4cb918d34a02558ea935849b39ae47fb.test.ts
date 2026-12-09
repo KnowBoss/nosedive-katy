@@ -16,5 +16,5 @@ test("braindump queues a pilot request for the next Katy session", async () => {
 	assert.equal(existsSync(join(cwd, ".nosedive", "local", "BRAIN.md")), false);
 	await runCommand("connect", { session: "test-katy", mode: "hook" }, { cwd });
 	const { inbound } = await runCommand("wait", { session: "test-katy", timeout: 0 }, { cwd });
-	assert.deepEqual(inbound, [{ kind: "message", id: result.json.id, at: result.json.at, text: "braindump" }]);
+	assert.deepEqual(inbound, [{ kind: "message", id: result.json.id, at: result.json.at, text: "braindump", threadEffort: null }]);
 });

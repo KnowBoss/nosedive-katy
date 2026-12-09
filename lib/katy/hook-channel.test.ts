@@ -407,7 +407,7 @@ for (const transport of [rpc, cli]) {
 			assert.ok(log.includes("keep me"));
 			assert.equal(existsSync(join(images, "secret.png")), false);
 			const thread = (await call("thread")).result;
-			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, new: false, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
+			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, new: false, effort: null, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
 			assert.ok(thread.threads.some((one: { id: string }) => one.id === other.thread));
 			assert.equal((await call("delete", { thread: told.thread, ...PILOT })).code, "invalid");
 			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word", "a deleted thread's word is gone too");

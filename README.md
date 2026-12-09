@@ -82,12 +82,36 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
+| `katy:retag <session> <thread> <effort>` / `--feat <feat>` | agent | Moves a thread to an effort (or main), or to its feat's effort |
+| `katy:efforts` | both | The effort roots (never a bare branch) and main mode, the current one, its Find work |
+| `katy:effort <name>\|main` | both | Switches the main checkout to an effort's branch, or the trunk; refuses a dirty or mid-rebase checkout, a dive on deck, another pilot's effort |
+| `katy:effort --new <name> [--branch] [--pilot] [--from <effort>]` | both | Makes an effort root and its branch |
+| `katy:effort --assign <dash> [--dry-run]` / `--retire <name> [--dry-run]` | both | A dash's handovers, or a merged effort's retirement, as commits and the plain pushes katy runs |
+| `katy:effort --check <dive>` | both | design-read-only, for a land gate: no work branch and no code in a design effort's dive, and no dive moves a stage |
+| `katy:pr [--refresh]` | both | The current effort's PR, through gh or az by origin (cached 5 minutes) |
+| `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it: overview kept, feats nested by parent, under 3950 characters; records `hero-pr` |
+| `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
+| `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
 | `katy:save-state [--reason <reason>]` | both | Saves the conversation to the pilot's state ref, merged, never forced |
 | `katy:restore-state` | both | Merges the state ref's conversation into this machine's |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
 for 30 minutes).
+
+## Efforts, the hero PR and Push
+
+An effort is a root of the hero of kind `katy:effort` (team-nosedive's `bridge:effort` docs read the same; re-kind them
+with `nosedive crud <id> --kind katy:effort`): its `branch` is the branch its hero PR comes from. The current effort is
+the one the main checkout's branch records to; on the trunk there is none (main mode: no PR, kb cleanup only). Threads
+are tagged with an effort (null: main) when they start, from the app's `effort` param or the current effort, and katy
+moves them with `retag`; `thread` and `status` count New threads per effort (`newByEffort`).
+
+The PR provider follows origin's raw URL: `gh` for GitHub, `az repos` for Azure DevOps; set `katy:` `pr-provider: gh|az`
+in `.nosedive/local/config.yaml` (or `KATY_PR_PROVIDER`) for another host. A missing or logged-out CLI is a status with a
+hint. `katy:push` never pushes: it answers the one `git push --force-with-lease=…` command for katy to run, so the
+pilot's force-push prompt guards it, and refuses while a landed dive isn't dropped or a dive recorded on the branch is
+still open (its ref would not survive the rewrite).
 
 ## Hook mode: what an app sends and katy hears
 
@@ -108,7 +132,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.2.0)
+## Apps: katy over JSON (katy-rpc 1.3.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -142,7 +166,10 @@ Then one request per line:
 Each request gets one line back, `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error","code","status"}`.
 Requests run concurrently. Lines with no `id` are events: `{"event":"ready","protocol":"katy-rpc","version","app",
 "hero","katy","commands"}` first, then `{"event":"changed","katy"}` whenever the conversation or katy's presence may have
-changed (fetch `thread` then). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
+changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
+`threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
+`push-request`: the app's selected effort, `main` for none. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a

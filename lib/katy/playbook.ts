@@ -42,8 +42,11 @@ nothing to the pilot but what the harness forces (a permission prompt).
 - \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
   you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
   close the thread with \`katy:close\` if it is done, else say why not in it; \`find-work\`: reply with \`katy:propose\` in
-  its thread and start nothing before \`find-work-approve\`; \`push\`), \`roster\`, \`effort\` and \`approval\` (follow up
-  a deny). Ack each item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a
+  its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
+  yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
+  its thread with each step or refusal), \`roster\`, \`effort\` (switch with \`katy:effort <to>\`, then say so) and
+  \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
+  effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Ack each item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a
   message as it answers it), or a reconnect hands it over again, \`redelivered\`.
 
 **Switching**: "katy, join brij" is \`katy:mode <session> hook\`; "katy, leave brij" is \`katy:mode <session> chat\`, which
