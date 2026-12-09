@@ -62,6 +62,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with; asked to close it, only after saying its finding there (`no-finding`) |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
+| `katy:presence [<here\|away\|stop>]` | both | The pilot's presence; reading is open, only the pilot sets it through an app (never katy's session) |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, and the session's sign-off |
 | `katy:rules <session> [<ids>...]` | agent | Records the pilot's word on their own rules for this katy session; once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
 | `katy:signoff <digest>` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref |
@@ -144,7 +145,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.8.0)
+## Apps: katy over JSON (katy-rpc 1.9.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -181,7 +182,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -246,7 +247,26 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   and is not checked. As before, it is no defence against a program run as the same OS account set on writing the log
   itself; it stops accidents, not attacks.
 
-katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
+## The pilot's presence: here, away, stop
+
+Dan Stace, 2026-12-09: "you should be able to work safely in my absence and only stop when you are fully blocked by
+things that need me", and "we need a katy kill-switch". Katy holds the pilot's presence as the last `presence` signal
+in its log (so it travels with the state ref); no signal is `here`.
+
+- `here`: katy serves Decides one at a time. `away` (`afk` too): katy works on within the pilot's rules, queues every
+  Decide and interrupts only when blocking and urgent; back to here, it posts one digest thread. `stop`: the kill
+  switch, below.
+- `katy:presence` reads it (open to all): `presence`, `since`, `by`, `from` and `rules` (what katy does in it).
+  `katy:presence <here|away|stop> --pilot <user>` sets it: a guarded write (an app's named rpc, or its token), never
+  katy's session (`not-pilot`), written only when it changes (`changed`). A hooked wait hands katy the switch as a
+  `presence` inbound; status, onboard, thread and every wait carry it. A named rpc sends `{"event":"presence",...}` on
+  each change.
+- While `stop` holds, katy's publishing commands refuse with code `stopped` (status 423), whatever turn katy is in:
+  `push`, `pr --ensure|--attach|--upload`, `effort --new|--retire` (dry runs pass), `state compact`, `agent <name> --worktree`, and `hire` and `fire` from katy's own session (the pilot's, from an app, still go through). `state save` stays allowed: it persists the stop. A log with no presence signal takes the one the state ref last saved (the local copy, no fetch), so a fresh or reset log fails closed; none there either is here.
+- `katy:say` and `katy:ask` take `--kind decide|look|fyi`, kept on the item as `attention`: apps list open Decides.
+
+katy-rpc 1.9.0 added the pilot's presence and message kinds (above). Others may take 1.9.0 in parallel: whichever merges
+second takes the next minor. katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.
 

@@ -512,3 +512,22 @@ for (const transport of [rpc, cli]) {
 		}
 	});
 }
+
+test("presence: a hooked katy hears the pilot's switch on its wait, which carries the presence; say and ask take a kind", async () => {
+	const { hookedHero } = await import("./test-hero.ts");
+	const { runCommand } = await import("./commands.ts");
+	const { hero } = await hookedHero();
+	const cwd = { cwd: hero };
+	await runCommand("presence", { presence: "away", pilot: "dan", via: "brij" }, cwd);
+	const waited = await runCommand("wait", { session: "s1", timeout: 1 }, cwd) as { inbound: Record<string, unknown>[]; presence: { presence: string; rules: string } };
+	const heard = waited.inbound.find((item) => item.kind === "presence");
+	assert.deepEqual([heard?.presence, heard?.from], ["away", "here"]);
+	assert.equal(waited.presence.presence, "away");
+	assert.match(waited.presence.rules, /queue every Decide/);
+	const asked = await runCommand("ask", { session: "s1", question: "Merge #12?", options: ["Merge", "Wait"], kind: "decide" }, cwd) as { id: string };
+	const said = await runCommand("say", { session: "s1", text: "CI is green on #12", title: "CI", kind: "FYI" }, cwd) as { id: string };
+	const items = (await runCommand("thread", { limit: 50 }, cwd)).items as { id: string; attention?: string }[];
+	assert.equal(items.find((item) => item.id === asked.id)?.attention, "decide");
+	assert.equal(items.find((item) => item.id === said.id)?.attention, "fyi");
+	await assert.rejects(runCommand("say", { session: "s1", text: "x", title: "y", kind: "urgent" }, cwd), (error: { code?: string }) => error.code === "invalid");
+});
