@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { cleanImported } from "./state.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { makeHero, startApp, tempDir } from "./test-hero.ts";
 
 // katy:import and katy:state-file: an app's old conversation (brij migrating team-nosedive's bridge chat) taken into
 // katy's, once, and the old store's state-ref paths dropped by the next save.
@@ -59,7 +58,7 @@ test("import takes an app's old conversation once: by id, placed by time, heard 
 	const { inbound } = await runCommand("wait", { session: "s1", timeout: 0 }, cwd) as { inbound: any[] };
 	assert.deepEqual(inbound.map((i) => i.text ?? i.kind), ["never heard", "already in katy"], "only the unheard, in time order");
 	// The CLI reads the events from a file, JSON lines too.
-	const file = join(mkdtempSync(join(tmpdir(), "katy-import-")), "events.jsonl");
+	const file = join(tempDir("katy-import-"), "events.jsonl");
 	writeFileSync(file, `${JSON.stringify({ kind: "message", id: "0a000000-0000-4000-8000-00000000000b", at: "2026-12-07T00:00:00.000Z", from: "pilot", text: "older", user: "dan" })}\n`);
 	assert.equal((await runCommand("import", { source: "bridge", events: file }, cwd)).added, 1);
 });
@@ -79,7 +78,7 @@ test("import refuses what katy can't take, naming the event; nothing is written"
 });
 
 test("the next save drops the old store's state-ref paths once, keeps every other; state-file reads one; another machine imports nothing twice", async () => {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "config", "user.email", "pilot@example.com");
@@ -106,7 +105,7 @@ test("the next save drops the old store's state-ref paths once, keeps every othe
 	assert.match(sh(remote, "log", "-1", "--format=%s", "refs/nosedive/pilot/dan/state"), /dropped bridge-chat\.json, chat\/messages\.json/);
 	assert.equal((await on(a)("save-state")).changed, false, "once: nothing left to drop");
 	// Another machine: restores, then imports the same old store (the same ids): nothing doubles.
-	const b = mkdtempSync(join(tmpdir(), "katy-hero-b-"));
+	const b = tempDir("katy-hero-b-");
 	assert.equal(spawnSync("git", ["clone", "-q", remote, b]).status, 0);
 	mkdirSync(join(b, ".nosedive", "local"), { recursive: true });
 	await on(b)("restore-state");

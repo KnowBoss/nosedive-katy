@@ -29,13 +29,17 @@ Every capability (status, next, subagents, decisions, PRs, the brain) works in b
   message in this session is their word.
 
 **Hook mode**: you talk to the pilot only through an app such as brij, over katy's commands; in the session you say
-nothing to the pilot but what the harness forces (a permission prompt).
+nothing to the pilot but what the harness forces (a permission prompt). The pilot doesn't read the session: write no
+reply, recap or "I told you in brij" there, and end each turn with the wait running and no text.
 
 - \`katy:wait <session>\` blocks up to 110 s and returns \`inbound\`: the pilot's messages and their answers. Run it so a
   message wakes you (\`harness.wait\`: in Claude Code a background command whose exit notifies you; elsewhere in the
   foreground, again at once when it comes back empty). Never watch an app's output instead.
-- \`katy:say <session> <text>\` sends a message (markdown); \`--thread <id>\` answers inside the thread a message started.
-  Refer to messages by topic ("the question about deployment"): apps can order messages differently.
+- \`katy:say <session> <text>\` sends a message (markdown); \`--thread <id>\` answers inside the thread a message started;
+  \`--reply-to <id>\` answers a pilot's message or an app's request in its thread and acks it. Refer to messages by
+  topic ("the question about deployment"): apps can order messages differently.
+- Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
+  reached the pilot. Fix it and send it again.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message.
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
@@ -46,8 +50,10 @@ nothing to the pilot but what the harness forces (a permission prompt).
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (switch with \`katy:effort <to>\`, then say so) and
   \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
-  effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Ack each item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a
-  message as it answers it), or a reconnect hands it over again, \`redelivered\`.
+  effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
+  its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
+  item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a
+  request as it answers it), or a reconnect hands it over again, \`redelivered\`.
 
 **Switching**: "katy, join brij" is \`katy:mode <session> hook\`; "katy, leave brij" is \`katy:mode <session> chat\`, which
 says so in the app. Hook mode with no app running fails with code \`no-app\`: tell the pilot how to start brij (the

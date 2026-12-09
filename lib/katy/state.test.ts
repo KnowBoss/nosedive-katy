@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { KatyEvent } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { CONVERSATION, guardLog, mergeLogs, parseLog, pushFailure, scrubEvents, stateConfig } from "./state.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { makeHero, startApp, tempDir } from "./test-hero.ts";
 import { findHero } from "./hero.ts";
 
 const sh = (dir: string, ...args: string[]) => {
@@ -18,12 +17,12 @@ const sh = (dir: string, ...args: string[]) => {
 
 /** Two clones of one hero (two machines) sharing a bare remote, the pilot named by env. */
 function machines() {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
-	const b = mkdtempSync(join(tmpdir(), "katy-hero-b-"));
+	const b = tempDir("katy-hero-b-");
 	const cloned = spawnSync("git", ["clone", "-q", remote, b], { encoding: "utf8" });
 	assert.equal(cloned.status, 0, cloned.stderr);
 	// Each machine has a git identity (a CI runner has none) for the commits these tests make themselves.
@@ -196,7 +195,7 @@ const said = (text: string) => parseLog(text).events.flatMap((event) => event.ki
  * Nothing in katy knows: it runs git as always.
  */
 async function racing<T>(remote: string, from: string, to: string, body: () => Promise<T>) {
-	const dir = mkdtempSync(join(tmpdir(), "katy-git-shim-"));
+	const dir = tempDir("katy-git-shim-");
 	const logFile = join(dir, "calls.log");
 	const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
 	writeFileSync(join(dir, "git"), [
