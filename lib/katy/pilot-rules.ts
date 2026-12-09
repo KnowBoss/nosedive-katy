@@ -67,7 +67,7 @@ const PREFERENCE_WORDS = new Set(
 		"a an the be is are it its them they their my our your you me us i to of in on at by with for as over than then and or per each every most more less fewer",
 		"keep use used using prefer preferred write written lead start end put make sound stay give show",
 		// Tone and voice.
-		"tone voice wording phrasing style friendly warm concise formal informal casual terse direct polite neutral professional",
+		"tone voice wording phrasing style verbosity friendly warm concise formal informal casual terse direct polite neutral professional",
 		"cheerful calm crisp clear simple plain upbeat relaxed dry light playful serious kind gentle frank blunt chatty",
 		// Length.
 		"short shorter shortest long longer brief briefer length lines line sentences sentence words word paragraphs paragraph",
@@ -89,25 +89,37 @@ const PREFERENCE_WORDS = new Set(
 const DATA_NOUN =
 	/\b(passwords?|pass(phrase|code)s?|secrets?|tokens?|keys?|api|pii|personal|customers?|clients?|e-?mails?|phones?|names?|urls?|links?|internal|private|confidential|credentials?)\b/i;
 
-/** A rule's words after its topic lead, lowercased, markdown and punctuation dropped; a timezone like America/Toronto reads as "timezone". */
-function bodyWords(text: string): string[] {
-	const body = text.replace(/^\*\*[^*]+?\*\*\s*:?\s*/, "").replace(/^[^:.!?`*]{1,48}:\s/, "");
-	return body
-		.toLowerCase()
-		.replace(/\b[a-z]+(\/[a-z_]+)+\b/g, "timezone")
-		.split(/[^a-z0-9]+/)
-		.filter(Boolean);
+/** IANA timezone areas: an `Area/City` word is a timezone only under a timezone topic and with one of these areas. */
+const TIMEZONE_AREA = new Set(["africa", "america", "antarctica", "arctic", "asia", "atlantic", "australia", "europe", "indian", "pacific", "etc"]);
+
+/** Characters a preference may use besides letters, digits and spaces: markdown and plain punctuation. Any other (a symbol, an emoji) fails closed. */
+const PLAIN = /^[\p{L}\p{N}\s.,;:!?()'"`*_\-–—/]*$/u;
+
+/**
+ * Every word of a rule, its topic's (bold, plain or its heading's) and its text's, lowercased, in any script, so a word
+ * the allowlist doesn't know fails it whatever its alphabet. A timezone like America/Toronto reads as "timezone" only
+ * under a timezone topic and with a known IANA area; any other `a/b` word stays as its parts.
+ */
+function ruleWords(rule: KatyRule): string[] {
+	const timezoneTopic = !!rule.topic && /\b(timezones?|time ?zones?|times?)\b/.test(rule.topic);
+	const words = (text: string) =>
+		text
+			.toLowerCase()
+			.replace(/[\p{L}\p{N}_]+(?:\/[\p{L}\p{N}_+-]+)+/gu, (word) => (timezoneTopic && TIMEZONE_AREA.has(word.split("/")[0]!) && /^[a-z_]+(\/[a-z_+-]+)+$/.test(word) ? "timezone" : word.replace(/\//g, " ")))
+			.split(/[^\p{L}\p{N}]+/u)
+			.filter(Boolean);
+	return [...words(rule.topic ?? ""), ...words(rule.text)];
 }
 
 /**
  * Whether a hero rule is clearly a preference, the only kind a pilot rule may win over. An allowlist, failing closed: its
- * topic names a style, format or wording topic, it is no guard, it names no data or security noun, and every word after
- * its topic is an allowlisted style word or a number. Anything else stays the hero's, unresolved.
+ * topic names a style, format or wording topic, it is no guard, it names no data or security noun, it uses no symbol, and
+ * every word in it, its topic's included, is an allowlisted style word or a number. Anything else stays the hero's, unresolved.
  */
 export function isPreference(rule: KatyRule): boolean {
-	if (!rule.topic || !PREFERENCE_TOPIC.test(rule.topic) || rule.guard || DATA_NOUN.test(rule.text)) return false;
-	const words = bodyWords(rule.text);
-	return words.length > 0 && words.every((word) => PREFERENCE_WORDS.has(word) || /^\d+$/.test(word));
+	if (!rule.topic || !PREFERENCE_TOPIC.test(rule.topic) || rule.guard || DATA_NOUN.test(rule.text) || !PLAIN.test(rule.text)) return false;
+	const words = ruleWords(rule);
+	return words.length > 0 && words.every((word) => PREFERENCE_WORDS.has(word) || /^\p{N}+$/u.test(word));
 }
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */

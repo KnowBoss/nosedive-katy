@@ -220,3 +220,27 @@ test("a preference by allowlist: tone, length and format phrasings lose to the p
 	assert.equal(isPreference(rule("**Tone**: be friendly with customers.")), false, "a data noun");
 	assert.equal(isPreference(rule("**Tone**: be friendly, avoid jargon.")), false, "a word off the allowlist");
 });
+
+test("fails closed: a restriction hidden in a second lead, the topic, another script or a slashed word is no preference", () => {
+	const cases = [
+		"**Replies**: hide salaries and bonuses: be brief",
+		"**Salary-free replies**: keep them short",
+		"**Off-the-record summaries**: be brief",
+		"**Replies**: keep them short, никаких паролей",
+		"**Replies**: keep them short; 不要 薪水",
+		"**Replies**: be brief, hr/salaries",
+		"**Replies**: be brief, omit/salaries",
+		"**Timezone**: times in America/Toronto, hr/salaries",
+		"**Replies**: keep them short 🔒",
+	];
+	for (const text of cases) {
+		const topic = /\*\*([^*]+)\*\*/.exec(text)![1]!;
+		const folded = foldRules(`- ${text}\n`, `- **${topic}**: say whatever helps.\n`);
+		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]], `${text}: the hero's stays in force, unresolved`);
+	}
+	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
+	assert.equal(isPreference(rule("**Timezone**: times in America/Toronto.")), true, "a real timezone under a timezone topic");
+	assert.equal(isPreference(rule("**Replies**: times in America/Toronto.")), false, "a slashed word outside a timezone topic");
+	assert.equal(isPreference(rule("**Timezone**: times in Hr/Salaries.")), false, "no IANA area");
+	assert.equal(isPreference(rule("**Replies**: be brief, at most 3 lines.")), true, "a real preference still is");
+});
