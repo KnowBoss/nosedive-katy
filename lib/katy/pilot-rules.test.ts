@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { foldRules, parseRules, topicOf } from "./pilot-rules.ts";
+import { foldRules, parseRules, topicKey, topicOf } from "./pilot-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -67,7 +67,7 @@ test("onboard with the pilot's .nosedive/local/KATY.md only: pilotRules raw, its
 	assert.deepEqual(json.katyRules.conflicts, []);
 });
 
-test("onboard with both: the hero's rules first, then the pilot's; the pilot's wins a preference, never a hero guard", async () => {
+test("onboard with both: the hero's rules first, then the pilot's; the pilot's wins a preference, a hero guard stays and is unresolved", async () => {
 	const json = await onboard(hero({ hero: HERO_KATY, pilot: PILOT_KATY }));
 	assert.equal(json.taught, HERO_KATY);
 	assert.equal(json.pilotRules, PILOT_KATY);
@@ -76,9 +76,11 @@ test("onboard with both: the hero's rules first, then the pilot's; the pilot's w
 	assert.equal(json.katyRules.conflicts.length, 2);
 	assert.equal(pushes.topic, "pushes");
 	assert.equal(pushes.wins, "hero", "a pilot rule never loosens a hero safety guard");
+	assert.equal(pushes.unresolved, true, "katy asks the pilot");
 	assert.match(pushes.why, /safety guard/);
 	assert.equal(replies.topic, "replies");
 	assert.equal(replies.wins, "pilot", "the pilot's own preference wins");
+	assert.equal(replies.unresolved, false);
 	assert.match(replies.pilot, /three lines/);
 	const byText = (text: RegExp) => json.katyRules.rules.find((rule: any) => text.test(rule.text));
 	assert.equal(byText(/without asking/).overriddenBy, "hero");
@@ -100,6 +102,8 @@ test("the playbook says to read both KATY.md files on onboard and after a compac
 	assert.match(PLAYBOOK, /On onboard, and again after a compaction, read the hero's KATY\.md, then the pilot's, and work by\s+`katyRules`/);
 	assert.match(PLAYBOOK, /never loosen a hero rule's safety guard/);
 	assert.match(PLAYBOOK, /`katyRules\.conflicts`/);
+	assert.match(PLAYBOOK, /the hero's stays in force/);
+	assert.match(PLAYBOOK, /marked `unresolved` is\s+the pilot's to settle: work by the hero's rule and ask them/);
 });
 
 test("the playbook settles a hero rule from the pilot's own: commit to the root KATY.md, or write .nosedive/local/KATY.md", () => {
@@ -107,4 +111,49 @@ test("the playbook settles a hero rule from the pilot's own: commit to the root 
 	assert.match(PLAYBOOK, /"my own"/);
 	assert.match(PLAYBOOK, /\*\*hero rule\*\* goes in the hero root's KATY\.md: propose the wording and commit it once they agree/);
 	assert.match(PLAYBOOK, /\*\*personal rule\*\* goes in the pilot's `\.nosedive\/local\/KATY\.md`: write it there directly, no commit/);
+});
+
+test("fails closed: a hero merge rule needing sign-off stays in force against the pilot's, unresolved", () => {
+	const folded = foldRules("# KATY\n\n- Merges: two reviewers must sign off before a merge.\n", "- **Merges**: merge my PRs myself once CI is green.\n");
+	assert.equal(folded.conflicts.length, 1);
+	const [merges] = folded.conflicts;
+	assert.equal(merges!.wins, "hero");
+	assert.equal(merges!.unresolved, true);
+	assert.equal(folded.rules.find((rule) => rule.source === "pilot")!.overriddenBy, "hero");
+	assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined);
+});
+
+test("fails closed: a hero rule that is neither a guard nor clearly a preference still stays, unresolved", () => {
+	const folded = foldRules("- **Dives**: one feat per dive.\n", "- **Dives**: several feats in a dive are fine.\n");
+	assert.equal(folded.conflicts[0]!.wins, "hero");
+	assert.equal(folded.conflicts[0]!.unresolved, true);
+});
+
+test("guards: don't, must, needs the pilot's go-ahead, wait for, without, permission, sign-off, merge/push/land", () => {
+	const guard = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!.guard;
+	assert.equal(guard("don't merge PRs yourself"), true);
+	assert.equal(guard("Don’t merge PRs yourself"), true);
+	assert.equal(guard("do not open issues for chores"), true);
+	assert.equal(guard("pushes to main need the pilot's go-ahead"), true);
+	assert.equal(guard("a release needs the pilot's word"), true);
+	assert.equal(guard("wait for CI before asking"), true);
+	assert.equal(guard("nothing goes out without a review"), true);
+	assert.equal(guard("ask permission to spend money"), true);
+	assert.equal(guard("the lead signs off each release; sign-off first"), true);
+	assert.equal(guard("land after the footgun check"), true);
+	assert.equal(guard("lead with the result, then the detail"), false);
+	assert.equal(guard("keep replies to three lines"), false);
+});
+
+test("topics match by stem (Merges, Merging, merge) and a rule with no lead takes its heading's topic", () => {
+	assert.equal(topicKey("merges"), topicKey("merging"));
+	assert.equal(topicKey("merge"), topicKey("merging"));
+	assert.equal(topicKey("pushes"), topicKey("pushing"));
+	assert.equal(topicKey("replies"), topicKey("reply"));
+	assert.notEqual(topicKey("merges"), topicKey("pushes"));
+	const hero = "# KATY\n\nFor every pilot.\n\n## Merging\n\n- don't merge PRs yourself\n\n## Pushes\n\n- pushes to main need the pilot's go-ahead\n";
+	const rules = parseRules(hero, "hero");
+	assert.deepEqual(rules.map((rule) => rule.topic), [null, "merging", "pushes"], "the # title gives no topic; ## headings do");
+	const folded = foldRules(hero, "- **Merges**: merge my own PRs when green.\n- **Pushing**: push to main when I say push.\n");
+	assert.deepEqual(folded.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["merges", "hero", true], ["pushing", "hero", true]]);
 });

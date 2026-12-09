@@ -14,14 +14,20 @@ export type KatyRule = {
 	section: string | null;
 	topic: string | null;
 	text: string;
-	/** A safety guard (never, ask first, only on, approval, force push, secrets, deleting): a pilot rule may tighten it, never loosen it. */
+	/**
+	 * A safety guard (never, don't, must, require, needs the pilot's word, sign-off, wait for, without, permission, ask first,
+	 * only on, approval, merge, push, land, force push, secrets, deleting): a pilot rule may tighten it, never loosen it.
+	 */
 	guard: boolean;
 	/** Set on the rule that lost a conflict: the source whose rule wins over it. */
 	overriddenBy?: RuleSource;
 };
 
-/** A hero rule and a pilot rule on the same topic, and which one katy works by. */
-export type RuleConflict = { topic: string; hero: string; pilot: string; wins: RuleSource; why: string };
+/**
+ * A hero rule and a pilot rule on the same topic, and which one katy works by. It fails closed: unless the hero's rule is
+ * clearly a preference, the hero's stays in force and the conflict is `unresolved`, for katy to ask the pilot.
+ */
+export type RuleConflict = { topic: string; hero: string; pilot: string; wins: RuleSource; unresolved: boolean; why: string };
 
 export type KatyRules = {
 	/** The files read, null where there is none. */
@@ -36,7 +42,32 @@ export function katyFiles(heroDir: string, local: string): { hero: string; pilot
 	return { hero: join(heroDir, "KATY.md"), pilot: join(local, "KATY.md") };
 }
 
-const GUARD = /\b(never|ask (first|before)|always ask|must not|only (on|after|with|when|once)|approv\w*|force[- ]?push\w*|secrets?|credentials?|delet\w*)\b/i;
+const GUARD = new RegExp(
+	[
+		String.raw`\b(never|don['’]?t|do not|must|requir\w*|ask (first|before)|always ask|only (on|after|with|when|once|if)|approv\w*|permission\w*)\b`,
+		String.raw`\b(sign[- ]?offs?|signed[- ]off|wait(s|ing)? (for|on|until)|without|go[- ]ahead|say[- ]so)\b`,
+		String.raw`\bneeds?\b[^.]*\b(word|go[- ]ahead|ok|okay|yes|approval|sign[- ]?off|review)\b`,
+		String.raw`\b(merg\w*|push\w*|land(s|ed|ing)?|force[- ]?push\w*|secrets?|credentials?|tokens?|delet\w*|publish\w*)\b`,
+	].join("|"),
+	"i",
+);
+
+/** What marks a rule as clearly a preference (style, wording, format): only such a hero rule may lose a conflict to the pilot's. */
+const PREFERENCE = /\b(style|format\w*|tone|wording|phrasing|repl(y|ies)|messages?|lead with|short|brief|concise|verbose|lines?|headings?|bullets?|emoji|timezone|times?|links?|colou?rs?|themes?|language|summar\w*)\b/i;
+
+/** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */
+function stem(word: string): string {
+	if (word.length <= 3) return word;
+	let w = word.replace(/ies$/, "y");
+	if (w === word) w = w.replace(/(ing|ed|es|s)$/, "");
+	if (w.length < 3) w = word;
+	return w.replace(/e$/, "");
+}
+
+/** The key two topics are matched by: each word stemmed. */
+export function topicKey(topic: string): string {
+	return topic.split(" ").map(stem).join(" ");
+}
 
 /** A rule's topic: a bold lead (`**Pushes**: ...`) or a short plain lead before a colon (`pushes: ...`), normalized. */
 export function topicOf(text: string): string | null {
@@ -52,6 +83,7 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 	const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").replace(/<!--[\s\S]*?-->/g, "");
 	const rules: KatyRule[] = [];
 	let section: string | null = null;
+	let sectionTopic: string | null = null;
 	let current: string[] = [];
 	let fence = false;
 	const flush = () => {
@@ -59,7 +91,8 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		current = [];
 		if (!text) return;
 		const lead = text.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
-		rules.push({ source, section, topic: topicOf(lead), text: lead, guard: GUARD.test(lead) });
+		// A rule with no lead of its own takes its heading's topic (a ## heading or deeper: the # title names the file).
+		rules.push({ source, section, topic: topicOf(lead) ?? sectionTopic, text: lead, guard: GUARD.test(lead) });
 	};
 	for (const line of body.split(/\r?\n/)) {
 		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
@@ -67,10 +100,11 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 			current.push(line);
 			continue;
 		}
-		const heading = /^#{1,6}\s+(.*?)\s*#*\s*$/.exec(line);
+		const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
 		if (heading) {
 			flush();
-			section = heading[1] || null;
+			section = heading[2] || null;
+			sectionTopic = section && heading[1]!.length > 1 ? section.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || null : null;
 		} else if (!line.trim()) {
 			// A blank line ends a paragraph; a list item runs on until the next item, heading or unindented paragraph.
 			if (current.length && !/^(?:[-*+]|\d+[.)])\s/.test(current[0]!)) flush();
@@ -90,8 +124,9 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 }
 
 /**
- * Folds the hero's rules and the pilot's into one ordered set. Where a pilot rule shares a topic with a hero rule, the
- * pilot's wins (their own permissions and preferences) unless the hero's is a safety guard, which it may not loosen.
+ * Folds the hero's rules and the pilot's into one ordered set. Where a pilot rule shares a topic with a hero rule (matched
+ * by stem), it fails closed: the hero's rule stays in force and the conflict is `unresolved`, for katy to ask the pilot,
+ * unless the hero's rule is clearly a preference and no guard; then the pilot's wins (their own preferences).
  */
 export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }): KatyRules {
 	const heroRules = hero ? parseRules(hero, "hero") : [];
@@ -99,17 +134,22 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const conflicts: RuleConflict[] = [];
 	for (const mine of pilotRules) {
 		if (!mine.topic) continue;
-		for (const theirs of heroRules.filter((rule) => rule.topic === mine.topic)) {
-			const wins: RuleSource = theirs.guard ? "hero" : "pilot";
+		const key = topicKey(mine.topic);
+		for (const theirs of heroRules.filter((rule) => rule.topic && topicKey(rule.topic) === key)) {
+			const preference = !theirs.guard && PREFERENCE.test(theirs.text);
+			const wins: RuleSource = preference ? "pilot" : "hero";
 			(wins === "hero" ? mine : theirs).overriddenBy = wins;
 			conflicts.push({
 				topic: mine.topic,
 				hero: theirs.text,
 				pilot: mine.text,
 				wins,
-				why: wins === "hero"
-					? "the hero's rule is a safety guard: the pilot's own rule may tighten it, never loosen it; work by the hero's, and the pilot's only where it is stricter"
-					: "the pilot's own rule wins on their own permissions and preferences",
+				unresolved: !preference,
+				why: preference
+					? "the hero's rule is a preference and the pilot's own preference wins"
+					: theirs.guard
+						? "the hero's rule is a safety guard: it stays in force; the pilot's may only tighten it, so ask the pilot before working by any part of theirs"
+						: "not clearly a preference: the hero's rule stays in force until the pilot settles it, so ask them",
 			});
 		}
 	}

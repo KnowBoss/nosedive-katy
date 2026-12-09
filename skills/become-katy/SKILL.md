@@ -51,8 +51,17 @@ nosedive katy:onboard --session <id> --harness <harness>
 ```
 
 Read the whole JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
-harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
-taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook. Then connect:
+harness (where your session id comes from, how to wait and run work in the background), and `rules` lists the hero's own
+files you must read: they win over the playbook. Your own rules come in three fields:
+
+- `taught`: the hero root's KATY.md (committed, for every pilot), raw, or null.
+- `pilotRules`: the pilot's `.nosedive/local/KATY.md` (gitignored, theirs only), raw, or null.
+- `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
+  `conflicts` where a pilot rule and a hero rule share a topic.
+
+Work by `katyRules`, not the raw files. A conflict marked `unresolved` keeps the hero's rule in force: ask the pilot (one
+question) which should hold before working by any part of theirs. Only a hero rule that is clearly a preference loses
+to the pilot's. Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.

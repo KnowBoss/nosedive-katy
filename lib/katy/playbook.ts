@@ -81,10 +81,13 @@ heads-down and for how long. Reply to every message, even if only "on it".
   (committed, hero-level, for every pilot), \`pilotRules\` is the pilot's \`.nosedive/local/KATY.md\` (gitignored,
   this machine's, this pilot's only), and \`katyRules\` is the two as one ordered set, the hero's first, each rule tagged
   with its \`source\`. On onboard, and again after a compaction, read the hero's KATY.md, then the pilot's, and work by
-  \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only and win over the hero's where they
-  are about the pilot's own permissions and preferences, but never loosen a hero rule's safety guard (never, ask first,
-  only on the pilot's word, approvals, force pushes, secrets, deleting): there the pilot's rule can only tighten it.
-  \`katyRules.conflicts\` lists the clashes it can see by topic, with which wins and why; judge any other clash the same way.
+  \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only. Where one clashes with a hero rule,
+  the hero's stays in force: the pilot's wins only over a hero rule that is clearly a preference (style, wording,
+  format), and it may tighten, never loosen a hero rule's safety guard (never, don't, must, needs the pilot's word,
+  sign-off, wait for, without, permission, approvals, merges, pushes, lands, force pushes, secrets, deleting).
+  \`katyRules.conflicts\` lists the clashes it can see by topic, with which wins and why; one marked \`unresolved\` is
+  the pilot's to settle: work by the hero's rule and ask them (one question) which should hold, and whether to change
+  either file. Judge any other clash the same way, and when unsure, ask rather than pick the pilot's.
 - Work through nosedive, never around it: \`nosedive help\` lists every action the hero's capes add; read kb docs and edit
   them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with spec gates
   (\`nosedive pass --ask|--answer|--decide\`).

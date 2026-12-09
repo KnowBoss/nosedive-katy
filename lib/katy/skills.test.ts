@@ -149,3 +149,10 @@ test("become-katy: in hook mode each command but the wait runs on its own in the
 	assert.match(text, /In hook mode the pilot reads only the app/);
 	assert.match(text, /run `katy:wait` alone in the background; then end the turn with no text in this session/);
 });
+
+test("become-katy names taught, pilotRules and katyRules, works by katyRules and asks on an unresolved conflict", () => {
+	const text = skill("become-katy");
+	for (const field of ["`taught`", "`pilotRules`", "`katyRules`"]) assert.ok(text.includes(field), field);
+	assert.match(text, /Work by `katyRules`, not the raw files/);
+	assert.match(text, /marked `unresolved` keeps the hero's rule in force: ask the pilot/);
+});
