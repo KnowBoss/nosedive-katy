@@ -1,12 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { KatyError } from "./channel.ts";
 import { uuid7 } from "./efforts.ts";
 import { git, out1, trunkOf, why } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { editTree } from "./live-state.ts";
 import { cliHint, parseOrigin, runCmd, type Origin, type Runner } from "./pr.ts";
-import { parseLog, pushFailure } from "./state.ts";
+import { parseLog, pushFailure, secretsOf } from "./state.ts";
 
 // Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
 // improves the hero's implementation repos, against a pre-katy baseline from their own history. The pull is a script, no
@@ -26,8 +26,6 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 /** A draft older than this is pulled again before writing. */
 const DRAFT_TTL = 2 * DAY;
-
-export const ASSESSMENT_KIND = /^kind:\s*(?:katy:)?assessment\s*$/m;
 
 // ---- dates
 
@@ -156,6 +154,19 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 	};
 }
 
+/** A cache path segment from an origin's part or a PR id: no separator, no `.` or `..`, so nothing lands outside the cache. */
+const segment = (part: string) => {
+	const s = part.replace(/[^A-Za-z0-9._ -]/g, "_");
+	return /^\.*$/.test(s) ? `_${s}_` : s;
+};
+
+/** Where one PR's thread counts are cached: under `<cacheDir>/az/`, always, or null when a part would leave it. */
+export function cacheFile(cacheDir: string, parts: readonly string[], id: string): string | null {
+	const root = resolve(cacheDir, "az");
+	const file = resolve(root, ...parts.map(segment), `${segment(id)}.json`);
+	return file.startsWith(root + sep) ? file : null;
+}
+
 /** The result of one Azure DevOps PR's threads: review rounds and others' comments, counts only (kept in the cache). */
 type ThreadCounts = { rounds: number; comments: number };
 
@@ -186,7 +197,7 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			if (raw.length >= 1000) notes.push("az lists 1000 completed PRs at most: the oldest are cut");
 			const recent = raw.filter((p) => time(p.closedDate) >= since);
 			const threads = async (id: string): Promise<ThreadCounts | null> => {
-				const file = cacheDir ? join(cacheDir, "az", o.org, o.project, o.repo, `${id}.json`) : null;
+				const file = cacheDir ? cacheFile(cacheDir, [o.org, o.project, o.repo], id) : null;
 				if (file && existsSync(file)) {
 					const hit = parseJson<ThreadCounts>(readFileSync(file, "utf8"));
 					if (hit && typeof hit.rounds === "number" && typeof hit.comments === "number") return hit;
@@ -283,10 +294,14 @@ export function followUps(all: readonly PrRecord[], within: readonly PrRecord[])
 	return within.filter((fix) => isFix(fix) && all.some((p) => p !== fix && p.merged < fix.merged && p.merged >= fix.merged - EVERY_DAYS * DAY && p.files!.some((f) => fix.files!.includes(f))));
 }
 
-/** A window's trunk CI: runs, failures, the times a workflow went green to red, and the hours it stayed red (until green again or the window's end). */
+/**
+ * A window's trunk CI: runs, failures, the times a workflow went green to red in it, and the hours it was red in it: each
+ * red spell (from its first failed run's end until a green run's end, or on) clipped to the window, so a trunk already
+ * red going into the window counts its red hours there too.
+ */
 export function trunkHealth(runs: readonly RunRecord[] | null, span: Span) {
 	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
-	const [, end] = range(span);
+	const [start, end] = range(span);
 	const within = runs.filter((r) => inSpan(span, r.at));
 	const byFlow = new Map<string, RunRecord[]>();
 	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
@@ -295,10 +310,10 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span) {
 	for (const list of byFlow.values()) {
 		for (let i = 0; i < list.length; i++) {
 			const r = list[i]!;
-			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !inSpan(span, r.at)) continue;
-			spells++;
+			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false)) continue;
+			if (inSpan(span, r.at)) spells++;
 			const green = list.slice(i + 1).find((n) => n.ok === true);
-			red += (Math.min(green ? green.end : end, end) - r.end) / HOUR;
+			red += Math.max(0, Math.min(green ? green.end : end, end) - Math.max(r.end, start)) / HOUR;
 		}
 	}
 	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(Math.max(0, red)) };
@@ -432,8 +447,13 @@ export type Newest = { id: string; path: string; assessed: string; repos: string
 /** The newest `katy:assessment` doc on the trunk's fetched tip and on HEAD, by `meta.assessed`; null with none. */
 export async function newestAssessment(heroDir: string, trunk?: string): Promise<Newest | null> {
 	const t = trunk ?? (await trunkOf(heroDir));
+	return newestOn(heroDir, [`refs/remotes/origin/${t}`, "HEAD"]);
+}
+
+/** The newest `katy:assessment` doc on any of `refs`, by `meta.assessed`. */
+async function newestOn(heroDir: string, refs: readonly string[]): Promise<Newest | null> {
 	let best: Newest | null = null;
-	for (const ref of [`refs/remotes/origin/${t}`, "HEAD"]) {
+	for (const ref of refs) {
 		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code !== 0) continue;
 		const r = await git(heroDir, ["grep", "-l", "-E", "^kind:[[:space:]]*(katy:)?assessment[[:space:]]*$", ref, "--", "kb"]);
 		for (const hit of r.stdout.split("\n").filter(Boolean)) {
@@ -587,12 +607,25 @@ const SECRET: [RegExp, string][] = [
 	[/\b(?:password|passwd|pwd|secret|token|api[_-]?key|client[_-]?secret)\b\s*[:=]\s*\S+/i, "a credential assignment"],
 	[/[A-Za-z0-9+_=-]{40,}/, "a long high-entropy string"],
 ];
+const LONG = "a long high-entropy string";
+
+/** A line percent-decoded, as far as it decodes: `password%3Dhunter2` is still a password. */
+const decoded = (line: string) => {
+	try {
+		return decodeURIComponent(line);
+	} catch {
+		return line.replace(/%([0-9A-Fa-f]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)));
+	}
+};
+
+/** The cape's own hint links, which a report may hold in its Unread section: katy:pr's "install gh" hint. */
+export const CAPE_LINKS: readonly string[] = ["https://cli.github.com"];
 
 export type Unsafe = { line: number; why: string };
 
 /**
  * Why a write-up can't go in a report anyone may see, line by line: a secret-like string (or one katy redacts), an email
- * address, a code block, a block quote, a link to anywhere but the assessed repos and the hero itself, or too long.
+ * address, a code block, a block quote, a link to anywhere but the assessed repos (and the cape's own hint links), or too long.
  */
 export function unsafeLines(text: string, allowed: { hosts: readonly string[]; secrets?: readonly string[] }): Unsafe[] {
 	const out: Unsafe[] = [];
@@ -600,15 +633,23 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 	const lines = text.split(/\r?\n/);
 	lines.forEach((line, i) => {
 		const n = i + 1;
-		// Links to the assessed repos are checked below; what is left of the line is checked for secrets.
-		const bare = line.replace(/\bhttps:\/\/[^\s)>\]?#]+/g, (url) => (linkAllowed(url, allowed.hosts) ? "" : url));
-		for (const [re, what] of SECRET) if (re.test(bare)) out.push({ line: n, why: `it looks like ${what}` });
+		// The secret checks read the whole line, links included (a token in a URL's path or query is still a token), and its
+		// percent-decoded form. Only a commit's 40- or 64-hex sha in a link to an assessed repo is spared the length check.
+		const shas = line.replace(/\bhttps:\/\/[^\s)>\]]+/g, (url) => (linkAllowed(url, allowed.hosts) ? url.replace(/\/commits?\/(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9A-Za-z])/g, "/commit/sha") : url));
+		const seen = new Set<string>();
+		for (const form of [line, decoded(line)]) {
+			for (const [re, what] of SECRET) {
+				if (seen.has(what) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
+				seen.add(what);
+				out.push({ line: n, why: `it looks like ${what}` });
+			}
+		}
 		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && line.includes(secret)) out.push({ line: n, why: "it holds a secret katy redacts" });
 		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
 		if (/^\s*(?:```|~~~)/.test(line) || /^(?: {4}|\t)\S/.test(line)) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
 		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
 		for (const m of line.matchAll(/\b(?:https?|ssh):\/\/[^\s)>\]]+/g)) {
-			if (!linkAllowed(m[0], allowed.hosts)) out.push({ line: n, why: `it links to ${m[0].slice(0, 80)}, not one of the assessed repos` });
+			if (!linkAllowed(m[0], allowed.hosts) && !CAPE_LINKS.includes(m[0].replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${m[0].slice(0, 80)}, not one of the assessed repos` });
 		}
 	});
 	return out;
@@ -707,7 +748,19 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 
 // ---- --write
 
-export type WriteResult = { id: string; path: string; name: string; trunk: string; commit: string | null; pushed: boolean; retried: boolean; text?: string };
+export type WriteResult = {
+	id: string; path: string; name: string; trunk: string; commit: string | null; pushed: boolean; retried: boolean; text?: string;
+	/** Set when this period already has its report (written by an earlier run or another machine): nothing new is written. */
+	existing?: { id: string; path: string; assessed: string };
+};
+
+/** This period's report, if `ref` already holds one: an assessment under EVERY_DAYS older than `assessed` (not yet due again). */
+async function periodReport(heroDir: string, ref: string, assessed: string): Promise<Newest | null> {
+	const last = await newestOn(heroDir, [ref]);
+	if (!last) return null;
+	const age = (atDay(assessed) - atDay(last.assessed)) / DAY;
+	return age >= 0 && age < EVERY_DAYS ? last : null;
+}
 
 /** The hero's primary root, as a key its docs link it by. */
 function heroRoot(heroDir: string): string | null {
@@ -736,7 +789,8 @@ export function latestDraft(hero: Hero, now = Date.now()): Pull {
 }
 
 /**
- * Commits the report as one doc, alone, on the hero's trunk: origin's tip fetched, the doc added with git plumbing (the
+ * Commits the report as one doc, alone, on the hero's trunk: origin's tip fetched (if it already holds this period's report,
+ * one under EVERY_DAYS old, that one is returned as `existing` and nothing is written), the doc added with git plumbing (the
  * pilot's checkout, branch and index untouched), pushed, never forced. A rejected push is rebuilt on the fetched new tip
  * and pushed once more; then it fails `rejected`. A refusal (a branch policy, no permission) fails `refused`.
  */
@@ -751,13 +805,20 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	const whole = unsafeLines(doc.text.replace(/^---[\s\S]*?\n---\n/, ""), { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) }).filter((b) => b.line && !/characters/.test(b.why));
 	if (whole.length) throw Object.assign(new KatyError(`The report can't be written: ${whole.map((b) => `line ${b.line}: ${b.why}`).join("; ")}.`, 400, "unsafe"), { details: { lines: whole } });
 	const trunk = await trunkOf(hero.dir);
-	if (opts.dryRun) return { id, path: doc.path, name: doc.name, trunk, commit: null, pushed: false, retried: false, text: doc.text };
+	const already = (found: Newest, commit: string | null, retried: boolean): WriteResult => ({ id: found.id, path: found.path, name: `quality-${found.assessed}`, trunk, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });
+	if (opts.dryRun) {
+		const found = await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed).catch(() => null);
+		return { id, path: doc.path, name: doc.name, trunk, commit: null, pushed: false, retried: false, text: doc.text, ...(found ? { existing: { id: found.id, path: found.path, assessed: found.assessed } } : {}) };
+	}
 	const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${p.unread.length ? `; ${p.unread.length} unread` : ""}.\n`;
 	let retried = false;
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const fetched = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
 		if (fetched.code !== 0) throw new KatyError(`couldn't fetch origin's ${trunk}: ${why(fetched)}`, 503, "offline");
 		const tip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${trunk}`]))!;
+		// Idempotent per period: a second run, or another machine's, finds this period's report on the tip and writes none.
+		const found = await periodReport(hero.dir, tip, p.assessed);
+		if (found) return already(found, tip, retried);
 		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }]);
 		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], message);
 		if (made.code !== 0) throw new KatyError(`couldn't commit the report: ${why(made)}`, 500, "error");
@@ -765,8 +826,6 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${trunk}`]);
 		if (push.code === 0) {
 			await git(hero.dir, ["update-ref", `refs/remotes/origin/${trunk}`, commit]);
-			mkdirSync(draftDir(hero), { recursive: true });
-			writeFileSync(join(draftDir(hero), "last.json"), JSON.stringify({ id, path: doc.path, assessed: p.assessed, commit, trunk }) + "\n");
 			return { id, path: doc.path, name: doc.name, trunk, commit, pushed: true, retried };
 		}
 		const failure = pushFailure(push.stderr);
@@ -778,18 +837,6 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 }
 
 // ---- the command
-
-/** Tokens katy already redacts from what it saves (brij's and the bridge's): a write-up holding one is refused. */
-function localSecrets(hero: Hero): string[] {
-	const out: string[] = [];
-	for (const file of [join(hero.local, "brij", "token"), join(hero.local, "bridge", "token"), join(hero.local, "bridge-token")]) {
-		try {
-			const token = readFileSync(file, "utf8").trim();
-			if (token) out.push(token);
-		} catch { /* none */ }
-	}
-	return out;
-}
 
 type Params = Record<string, unknown>;
 const param = (params: Params, name: string): unknown => params[name] ?? params[name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())];
@@ -807,7 +854,8 @@ export async function assessCommand(params: Params, env: { cwd: string; hero: He
 			throw new KatyError(`can't read the write-up ${file}: ${(error as Error).message}`, 400, "read");
 		}
 		const dryRun = param(params, "dry-run") === true || param(params, "dry-run") === "true";
-		const written = await writeReport(env.hero, text, { now, dryRun, secrets: localSecrets(env.hero) });
+		const written = await writeReport(env.hero, text, { now, dryRun, secrets: secretsOf(env.hero) });
+		if (written.existing) return { written, say: `This period's quality report is already on ${written.trunk}: ${written.existing.path} (${written.existing.assessed}). Nothing new was written; bring its findings to the pilot.` };
 		return { written, ...(written.pushed ? { say: `Quality report ${written.path} is on ${written.trunk} (${written.commit?.slice(0, 7)}): bring its findings to the pilot.` } : {}) };
 	}
 	// `--repos a,b` (or a list over rpc): repo docs' names or ids.

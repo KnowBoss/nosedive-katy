@@ -134,9 +134,10 @@ the `assessment` item is due when the hero's trunk or HEAD has no `katy:assessme
   pilot's corrections of katy (overruled recommendations, denied approvals, declined proposals, retracts). A repo it
   can't read is listed under `unread` with the fix; the rest are still assessed.
 - `katy:assess --write <file>` takes katy's findings, refuses them if they hold anything but prose, counts and links to
-  the assessed repos (a secret-like string, an email, code, a quote, another link), and commits the report doc alone,
-  `katy(assess): quality report <from>..<to>`, on origin's trunk with git plumbing: the pilot's checkout is untouched,
-  the push never forced, retried once on a moved trunk.
+  the assessed repos (a secret-like string, links included, an email, code, a quote, another link), and commits the
+  report doc alone, `katy(assess): quality report <from>..<to>`, on origin's trunk with git plumbing: the pilot's checkout
+  is untouched, the push never forced, retried once on a moved trunk. Once per period: when origin's trunk already holds
+  an assessment under 14 days old (an earlier run's, another machine's), it writes nothing and names that one.
 - The report is for anyone who sees the commit; katy brings its findings to the pilot. Reading Azure DevOps repos needs
   `az login` with access to their PRs and pipelines and `az extension add -n azure-devops`; GitHub repos need `gh auth
   login` with read access.
