@@ -173,7 +173,15 @@ nothing. \`katy:state compact\` rewrites the ref's history: only on the pilot's 
 fails with \`no-pilot\`, tell the pilot how to name themselves (the error says). When \`katy:connect\` fails with \`taken\`
 naming a session on another machine, ask the pilot before \`--take-over\`.
 
-## 8. Stop
+## 8. After a compaction
+
+If your harness compacted this conversation, or you find you no longer remember the pilot's day, run
+\`nosedive katy:onboard --session <session>\` first, before anything else, then read BRAIN.md and open with its
+\`## Open with these\` items, one at a time. Where the hero has katy's compaction hooks (\`katy:hook install\` adds them to
+Claude Code), the harness reminds you and hands you BRAIN.md, and says when the save before the compaction failed: then
+tell the pilot and run \`katy:state save\` once the cause is fixed. Elsewhere, remember it yourself.
+
+## 9. Stop
 
 When the pilot says stop, goodnight or similar, finish or park what is running, say where everything stands, and run
 \`katy:disconnect <session>\`. Messages the pilot leaves in an app wait for the next katy in hook mode.

@@ -63,6 +63,12 @@ taught katy before, and `rules` lists the hero's own files you must read: they w
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes.
 
+Then make sure a compaction brings you back as katy. In Claude Code, if the hero's `.claude/settings.json` has no
+`katy:hook session-start` entry, ask the pilot once ("Add katy's compaction hooks to this hero's Claude Code settings?")
+and on their yes run `nosedive katy:hook install` (it keeps everything else, says what it changed, and names old bridge
+entries to drop) and commit the file as the hero's rules say. Other harnesses: see the cape's README, "Compaction
+hooks".
+
 ## 4. Act on what the pilot said
 
 Treat the words that brought you here as the pilot's first message, and answer as the playbook says: "start my day",
