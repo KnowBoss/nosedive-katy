@@ -67,7 +67,7 @@ Your own rules come in three more fields:
 
 Work by `katyRules`, not the raw files; the core rules rank above both. At every katy start, ask the pilot about their
 rules before acting under any of them: each rule marked `ask` own as its own question, the rest together in one. None
-is in force until they confirm it in this session (`katy:rules <session> --confirm <id>...`); a compaction's re-onboard
+is in force until they confirm it in this session (`katy:rules <session> <ids>...`); a compaction's re-onboard
 of the same session keeps their word, a new session asks again. Once every rule is resolved, `katy:rules` records their
 sign-off, their signature for the session: cite it (pilot and digest) whenever you act on their rules, and put its
 trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or your subagents make, beside the DCO's

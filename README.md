@@ -62,7 +62,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, and the session's sign-off |
-| `katy:rules <session> [--confirm <id>...]` | agent | Records the pilot's word on their own rules for this katy session; once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
+| `katy:rules <session> [<ids>...]` | agent | Records the pilot's word on their own rules for this katy session; once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
 | `katy:signoff <digest>` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |

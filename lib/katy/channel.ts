@@ -58,7 +58,7 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  * absent). `link` is new on every connect, reconnects included: what a wait handed over and katy never acked is handed
  * over again, `redelivered`, on the next link.
  */
-/** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules --confirm`): a new session starts with none. */
+/** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules <session> <ids>...`): a new session starts with none. */
 export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff };
 
 /**

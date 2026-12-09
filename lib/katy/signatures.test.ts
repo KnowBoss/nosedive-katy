@@ -36,7 +36,7 @@ function machine(dir: string) {
 async function sign(dir: string, session: string) {
 	await run(dir, "connect", { session, harness: "codex", "take-over": true });
 	const ids = (await run(dir, "onboard", { session })).katyRules.conflicts.map((c: any) => c.id);
-	return run(dir, "rules", { session, confirm: ids });
+	return run(dir, "rules", { session, ids });
 }
 const chain = (remote: string) => sh(remote, "rev-list", "--parents", signaturesRef("dan")).split("\n").map((line) => line.split(" "));
 

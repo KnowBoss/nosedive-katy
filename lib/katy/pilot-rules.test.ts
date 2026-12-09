@@ -51,7 +51,7 @@ const states = (folded: { conflicts: { topic: string; ask: string; wins: string;
 async function start(dir: string, session: string) {
 	await run(dir, "connect", { session, harness: "codex" });
 	const ids = (await onboard(dir, session)).katyRules.conflicts.map((c: any) => c.id).filter(Boolean);
-	return run(dir, "rules", { session, confirm: ids });
+	return run(dir, "rules", { session, ids });
 }
 
 test("onboard with neither KATY.md: taught and pilotRules null, nothing to ask", async () => {
@@ -118,17 +118,17 @@ test("two separate starts ask again; a compaction's re-onboard and reconnect of 
 	await run(dir, "connect", { session: "s3", harness: "codex", "take-over": true });
 	assert.ok((await onboard(dir, "s3")).katyRules.conflicts.every((c: any) => c.unresolved), "a take-over too");
 	// A session that doesn't hold katy can't confirm.
-	await assert.rejects(run(dir, "rules", { session: "s2", confirm: [] }), /is katy now/);
+	await assert.rejects(run(dir, "rules", { session: "s2", ids: [] }), /is katy now/);
 });
 
 test("the sign-off: once every rule is resolved, the pilot's signature for the session, with the claim, in the conversation, in status", async () => {
 	const dir = hero({ hero: HERO_KATY, pilot: PILOT_KATY });
 	await run(dir, "connect", { session: "s1", harness: "codex" });
 	const ids = (await onboard(dir, "s1")).katyRules.conflicts.map((c: any) => c.id);
-	const partial = await run(dir, "rules", { session: "s1", confirm: ids.slice(0, 2) });
+	const partial = await run(dir, "rules", { session: "s1", ids: ids.slice(0, 2) });
 	assert.equal(partial.signoff, null, "no sign-off while anything is open");
 	assert.equal(partial.open.length, 2);
-	const done = await run(dir, "rules", { session: "s1", confirm: ids.slice(2) });
+	const done = await run(dir, "rules", { session: "s1", ids: ids.slice(2) });
 	const signoff = done.signoff;
 	assert.equal(signoff.session, "s1");
 	assert.match(signoff.digest, /^[0-9a-f]{16}$/);
@@ -145,7 +145,7 @@ test("the sign-off: once every rule is resolved, the pilot's signature for the s
 	const changed = await onboard(dir, "s1");
 	assert.deepEqual(changed.katyRules.conflicts.filter((c: any) => c.unresolved).map((c: any) => c.topic), ["emoji"]);
 	assert.equal(changed.signoff, null);
-	const resigned = await run(dir, "rules", { session: "s1", confirm: [changed.katyRules.conflicts.find((c: any) => c.unresolved).id] });
+	const resigned = await run(dir, "rules", { session: "s1", ids: [changed.katyRules.conflicts.find((c: any) => c.unresolved).id] });
 	assert.notEqual(resigned.signoff.digest, signoff.digest);
 });
 
@@ -228,7 +228,7 @@ test("invisible characters keep every pilot rule out of force, and can't be conf
 	}
 	const dir = hero({ hero: HERO_KATY, pilot: `- **Timezone**: America/Toronto.${tags}\n` });
 	await run(dir, "connect", { session: "s1", harness: "codex" });
-	const answer = await run(dir, "rules", { session: "s1", confirm: [""] });
+	const answer = await run(dir, "rules", { session: "s1", ids: [""] });
 	assert.deepEqual([answer.open.map((c: any) => c.topic), answer.signoff], [["hidden characters"], null]);
 });
 
@@ -269,7 +269,7 @@ test("the playbook: both files folded, core rules above both, every pilot rule a
 	assert.match(PLAYBOOK, /The core rules rank above both/);
 	assert.match(PLAYBOOK, /At every katy start, before you act under any of the pilot's rules, ask them about every one/);
 	assert.match(PLAYBOOK, /each rule marked\s+`ask` own on its own, citing the hero and core rules it touches, and the rest \(`ask` together\) in one question/);
-	assert.match(PLAYBOOK, /`katy:rules <session> --confirm <id>\.\.\.`/);
+	assert.match(PLAYBOOK, /`katy:rules <session> <ids>\.\.\.`/);
 	assert.match(PLAYBOOK, /a compaction's\s+re-onboard of the same session keeps them; a new session asks again/);
 	assert.match(PLAYBOOK, /cite it \(pilot and digest\)/);
 	assert.match(PLAYBOOK, /Every commit you or your subagents make in a signed session carries its trailer, `Nosedive-Katy: <digest>`\s+\(`signoff\.trailer`\), beside the DCO's `Signed-off-by` and never in it/);

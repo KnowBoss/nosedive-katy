@@ -406,12 +406,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "rules", side: "katy", usage: "rules <session> [--confirm <id>...]",
+		name: "rules", side: "katy", usage: "rules <session> | rules <session> <ids>...",
 		gist: "Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const session = str(params, "session");
-			const wanted = list(params, "confirm").concat(list(params, "id"));
+			const wanted = list(params, "ids").concat(list(params, "id"));
 			const fold = (confirmed: string[]) => pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES).katyRules;
 			const known = new Set(fold([]).conflicts.map((c) => c.id).filter(Boolean));
 			const ids = wanted.filter((id) => known.has(id));

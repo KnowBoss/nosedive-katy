@@ -106,7 +106,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   they confirm it in this session, and no reading of the words decides it for them. \`katyRules.conflicts\` lists each
   pilot rule with its \`id\`, the hero and core rules it touches (\`hero\`) and \`ask\`: ask about each rule marked
   \`ask\` own on its own, citing the hero and core rules it touches, and the rest (\`ask\` together) in one question.
-  Record their yes with \`katy:rules <session> --confirm <id>...\`; if the hero's rule should hold instead, drop or narrow
+  Record their yes with \`katy:rules <session> <ids>...\`; if the hero's rule should hold instead, drop or narrow
   theirs. The pilot's word lasts for this katy session only, kept with the claim, never in a file: a compaction's
   re-onboard of the same session keeps them; a new session asks again, and so does a rule (theirs or the hero's)
   edited since. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule

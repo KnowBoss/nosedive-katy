@@ -32,10 +32,10 @@ export type KatyRule = {
 
 /**
  * One pilot rule and the pilot's word on it in this katy session. Every pilot rule gets one: `unresolved`, out of force
- * (`wins` hero), until the pilot confirms it (`katy:rules <session> --confirm <id>`); a new katy session asks again.
+ * (`wins` hero), until the pilot confirms it (`katy:rules <session> <id>`); a new katy session asks again.
  */
 export type RuleConflict = {
-	/** The rule's id, for `katy:rules --confirm`: it changes when the rule or the hero's rules change. Empty for hidden characters. */
+	/** The rule's id, for `katy:rules <session> <ids>...`: it changes when the rule or the hero's rules change. Empty for hidden characters. */
 	id: string;
 	/** `own`: it touches a hero or core rule, so it's asked on its own; `together`: asked in one question with the pilot's other such rules. */
 	ask: "own" | "together";
@@ -223,7 +223,7 @@ const rider = (text: string) => [...text.matchAll(/\*\*[^*\n]+?(?::\*\*|\*\*\s*:
 /**
  * Folds the hero's rules and the pilot's into one ordered set, with katy's core rules above both. At every katy start,
  * every pilot rule is out of force until the pilot confirms it in that session (`confirmed`, the ids `katy:rules
- * --confirm` recorded with the claim): a rule that touches a hero or core rule (a shared word, a guard, no topic katy
+ * <session> <ids>...` recorded with the claim): a rule that touches a hero or core rule (a shared word, a guard, no topic katy
  * can read, a second topic) is asked on its own (`ask` own), citing what it touches; the rest are confirmed together
  * (`ask` together). Confirmed, a rule holds for the pilot, except that a hero or core guard it cites stays in force. A
  * pilot file with invisible characters keeps all its rules out of force, and none can be confirmed.
@@ -258,8 +258,8 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 			unresolved: !settled,
 			why: !settled
 				? own
-					? "out of force until the pilot confirms it in this katy session: ask about it on its own, citing the hero and core rules listed, then record their word with katy:rules --confirm"
-					: "out of force until the pilot confirms it in this katy session: ask about it with their other rules that touch nothing of the hero's, in one question, then record their word with katy:rules --confirm"
+					? "out of force until the pilot confirms it in this katy session: ask about it on its own, citing the hero and core rules listed, then record their word with katy:rules <session> <ids>..."
+					: "out of force until the pilot confirms it in this katy session: ask about it with their other rules that touch nothing of the hero's, in one question, then record their word with katy:rules <session> <ids>..."
 				: guarded
 					? "confirmed by the pilot this session; the guards it cites stay in force, and theirs applies only where it tightens them"
 					: "confirmed by the pilot this session: it holds for them",

@@ -1,10 +1,13 @@
 import type { ActionCall } from "nosedive-core";
-import { icc2b37226c525693987f9b7ea97107e9 } from "./icc2b37226c525693987f9b7ea97107e9.ts";
+import { i441e67225af65c1da1decc46170fb227 } from "./i441e67225af65c1da1decc46170fb227.ts";
+import { ief893e0e657557908e60d093bb154e6c } from "./ief893e0e657557908e60d093bb154e6c.ts";
 
 export async function i01a25cb67ccc76558258990cd5dc2dbd(call: ActionCall): Promise<void> {
 	switch (call.usage) {
-		case "ucc2b37226c525693987f9b7ea97107e9": // rules <session> [--confirm <id>...]
-			return icc2b37226c525693987f9b7ea97107e9(call.args, call.ctx);
+		case "uef893e0e657557908e60d093bb154e6c": // rules <session>
+			return ief893e0e657557908e60d093bb154e6c(call.args, call.ctx);
+		case "u441e67225af65c1da1decc46170fb227": // rules <session> <ids>...
+			return i441e67225af65c1da1decc46170fb227(call.args, call.ctx);
 		default:
 			throw new Error(`rules has no impl for ${call.usage}`);
 	}
