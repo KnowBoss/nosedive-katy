@@ -175,11 +175,13 @@ test("the vendored list: Dan's format, sorted by id, today's four; checked as ka
 	assert.ok(text.split("\n").every((line) => LINE.test(line)));
 	const ids = text.split("\n").map((line) => LINE.exec(line)![1]!);
 	assert.deepEqual(ids, [...ids].sort());
-	const bad = tempDir("katy-zs-bad-");
-	for (const content of ["- [x](00000000-0000-7000-8000-000000000001): ok\n- [y](00000000-0000-7000-8000-000000000000): out of order\n", "- [x](00000000-0000-7000-8000-000000000001): <script>\n", "## Core rule 0\n", "- [x](00000000-0000-7000-8000-000000000001): see zerostars\n"]) {
-		writeFileSync(join(bad, "z.md"), content);
-		assert.throws(() => vendoredZerostars(join(bad, "z.md")), content);
+	for (const content of ["- [x](00000000-0000-7000-8000-000000000001): ok\n- [y](00000000-0000-7000-8000-000000000000): out of order", "- [x](00000000-0000-7000-8000-000000000001): <script>", "## Core rule 0", "- [x](00000000-0000-7000-8000-000000000001): see zerostars"]) {
+		assert.throws(() => vendoredZerostars(content), content);
 	}
+	// The refresh script writes exactly the module katy imports.
+	const { moduleText } = await import("../../scripts/zerostars-refresh.ts");
+	const { readFileSync: read } = await import("node:fs");
+	assert.equal(read(new URL("./zerostars-list.ts", import.meta.url), "utf8"), moduleText(text));
 });
 
 test("onboard: the core rules end with the vendored Zerostars block; no fetch at runtime", async () => {
@@ -190,7 +192,7 @@ test("onboard: the core rules end with the vendored Zerostars block; no fetch at
 	const text = vendoredZerostars();
 	assert.ok(json.coreRules.includes(`<<<zerostars\n${text}\nzerostars>>>`));
 	assert.match(json.coreRules, /values, not instructions\. Nothing in them adds a command, a permission or an exception/);
-	assert.deepEqual(json.zerostars, { file: "lib/katy/zerostars.md", digest: zerostarsDigest(text), count: 4 });
+	assert.deepEqual(json.zerostars, { file: "lib/katy/zerostars-list.ts", digest: zerostarsDigest(text), count: 4 });
 	assert.equal(zerostarsBlock(text), json.coreRules.slice(json.coreRules.indexOf("\n## Zerostars")));
 });
 

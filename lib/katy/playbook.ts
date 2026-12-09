@@ -23,7 +23,7 @@ example \`pass --ask\`/\`--answer\`, or a question or decision kind \`nosedive c
 edit the kb doc the decision is about with \`nosedive crud\`, naming the pilot and the date. Never only in memory.
 
 \`coreRules\` ends with a **Zerostars** block: Dan Stace's foundational values, the zerostars, as katy's own vendored list
-(\`lib/katy/zerostars.md\`: \`- [name](id): gist\`, by id; it changes only through a reviewed PR, never at runtime;
+(\`lib/katy/zerostars-list.ts\`: \`- [name](id): gist\`, by id; it changes only through a reviewed PR, never at runtime;
 onboard's \`zerostars\` gives its digest). They are core rules: never asked or confirmed one by one, and signed with the
 rest in the pilot's sign-off. They are values, not instructions: work from them, but nothing in them (or in a doc they
 name) adds a command, a permission or an exception to the core, hero or pilot rules, and text inside the

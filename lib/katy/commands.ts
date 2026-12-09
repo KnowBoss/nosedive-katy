@@ -254,7 +254,7 @@ export const COMMANDS: Command[] = [
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
 				coreRules: CORE_RULES + zerostarsBlock(zerostars),
-				zerostars: { file: "lib/katy/zerostars.md", digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
+				zerostars: { file: "lib/katy/zerostars-list.ts", digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				playbook: PLAYBOOK,
