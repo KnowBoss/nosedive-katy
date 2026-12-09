@@ -86,10 +86,12 @@ heads-down and for how long. Reply to every message, even if only "on it".
   for them. \`katyRules.conflicts\` lists each pair with which wins and why; one marked \`unresolved\` is the pilot's to
   settle: work by the hero's rule and ask them, once, which should hold. Record the answer in their
   \`.nosedive/local/KATY.md\`: if theirs holds, append the conflict's \`settle\` marker to their rule (the next fold
-  marks it settled; a reworded hero rule asks again); if the hero's holds, drop or narrow their rule. A settled pilot
-  rule may tighten, never loosen a hero rule's safety guard (never, don't, must, needs the pilot's word, sign-off, wait
-  for, without, permission, approvals, merges, pushes, lands, force pushes, secrets, deleting). Judge any clash the
-  topics miss the same way: ask rather than pick the pilot's.
+  marks it settled; a reworded hero rule asks again); if the hero's holds, drop or narrow their rule. A marker settles
+  only the topic it names, as written (never in a code span), and every \`**X**:\` lead in a rule pairs on its own, so
+  write one topic per rule. A settled pilot rule may tighten, never loosen a hero rule's safety guard (never, don't,
+  must, needs the pilot's word, sign-off, wait for, without, permission, approvals, merges, pushes, lands, force pushes,
+  secrets, deleting, hiding, private or confidential, redacting, "no <thing>", check with, alone, Azure resources).
+  Judge any clash the topics miss the same way, in any language: ask rather than pick the pilot's.
 - Work through nosedive, never around it: \`nosedive help\` lists every action the hero's capes add; read kb docs and edit
   them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with spec gates
   (\`nosedive pass --ask|--answer|--decide\`).

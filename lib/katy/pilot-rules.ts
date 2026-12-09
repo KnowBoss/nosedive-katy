@@ -14,10 +14,17 @@ export type KatyRule = {
 	source: RuleSource;
 	section: string | null;
 	topic: string | null;
+	/**
+	 * Every topic the rule names: its own (or its heading's) first, then any other `**X**:` lead inside it. Each pairs with
+	 * the hero's rules on its own, so a second lead can't ride along with a settled first one.
+	 */
+	topics: string[];
 	text: string;
 	/**
 	 * A safety guard (never, don't, must, require, needs the pilot's word, sign-off, wait for, without, permission, ask first,
-	 * only on, approval, merge, push, land, force push, secrets, deleting): a pilot rule may tighten it, never loosen it.
+	 * only on, approval, merge, push, land, force push, secrets, deleting, hide, private, confidential, redact, "no <noun>",
+	 * check with, alone, Azure resources): a pilot rule may tighten it, never loosen it. Guard words in other languages can't
+	 * all be listed: every shared topic is asked anyway, and the guard only keeps a hero rule in force once settled.
 	 */
 	guard: boolean;
 	/** Set on the rule that lost a conflict: the source whose rule wins over it. */
@@ -60,9 +67,14 @@ const GUARD = new RegExp(
 		String.raw`\b(sign[- ]?offs?|signed[- ]off|wait(s|ing)? (for|on|until)|without|go[- ]ahead|say[- ]so)\b`,
 		String.raw`\bneeds?\b[^.]*\b(word|go[- ]ahead|ok|okay|yes|approval|sign[- ]?off|review)\b`,
 		String.raw`\b(merg\w*|push\w*|land(s|ed|ing)?|force[- ]?push\w*|secrets?|credentials?|tokens?|delet\w*|publish\w*)\b`,
+		String.raw`\b(hid(e|es|ing|den)|privat\w*|confidential\w*|redact\w*|sensitive|personal|check(s|ed|ing)? with|alone|no [a-z]\w*)\b`,
+		String.raw`\b(azure|resource groups?|resources?|subscriptions?|billing|spend\w*|cost\w*)\b`,
 	].join("|"),
 	"i",
 );
+
+/** A topic's normal form: lowercase, letters and digits of any script, single spaces. */
+const normalTopic = (raw: string) => raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */
 function stem(word: string): string {
@@ -93,9 +105,22 @@ export function topicOf(text: string): string | null {
 	const bold = /^\*\*([^*]+?)\*\*/.exec(text)?.[1];
 	const plain = bold ?? /^([^:.!?`*]{1,48}):\s/.exec(text)?.[1];
 	if (!plain || (!bold && plain.trim().split(/\s+/).length > 6)) return null;
-	const topic = plain.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+	const topic = normalTopic(plain);
 	return topic || null;
 }
+
+/** Every `**X**:` lead inside a rule's text (each a topic of its own), normalized. */
+export function leadsIn(text: string): string[] {
+	return [...outsideCode(text).matchAll(/\*\*([^*\n]+?)\*\*\s*:/g)].map((m) => normalTopic(m[1]!)).filter(Boolean);
+}
+
+/** A rule's text with its code spans and fenced blocks blanked: markers and leads there don't count. */
+export function outsideCode(text: string): string {
+	return text.replace(/(```|~~~)[\s\S]*?(\1|$)/g, " ").replace(/`[^`\n]*`/g, " ");
+}
+
+/** A line that starts a rule of its own inside an item or paragraph: a nested item or a continuation line with a `**X**:` lead, or a nested item with a short plain lead. */
+const OWN_LEAD = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?\*\*[^*]+\*\*\s*:|^\s+(?:[-*+]|\d+[.)])\s+[^:.!?`*]{1,48}:\s/;
 
 /** The rules of one KATY.md: each top-level list item (with what is nested under it) or paragraph, under its nearest heading. */
 export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
@@ -111,7 +136,9 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		if (!text) return;
 		const lead = text.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
 		// A rule with no lead of its own takes its heading's topic (a ## heading or deeper: the # title names the file).
-		rules.push({ source, section, topic: topicOf(lead.replace(SETTLE_MARKER, "")) ?? sectionTopic, text: lead, guard: GUARD.test(lead) });
+		const topic = topicOf(lead.replace(SETTLE_MARKER, "")) ?? sectionTopic;
+		const topics = [...new Set([...(topic ? [topic] : []), ...leadsIn(lead.replace(SETTLE_MARKER, ""))])];
+		rules.push({ source, section, topic, topics, text: lead, guard: GUARD.test(lead) });
 	};
 	for (const line of body.split(/\r?\n/)) {
 		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
@@ -123,7 +150,7 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		if (heading) {
 			flush();
 			section = heading[2] || null;
-			sectionTopic = section && heading[1]!.length > 1 ? section.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() || null : null;
+			sectionTopic = section && heading[1]!.length > 1 ? normalTopic(section) || null : null;
 		} else if (!line.trim()) {
 			// A blank line ends a paragraph; a list item runs on until the next item, heading or unindented paragraph.
 			if (current.length && !/^(?:[-*+]|\d+[.)])\s/.test(current[0]!)) flush();
@@ -131,6 +158,11 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		} else if (/^(?:[-*+]|\d+[.)])\s/.test(line)) {
 			flush();
 			current.push(line);
+		} else if (current.length && OWN_LEAD.test(line)) {
+			// A nested item or continuation line with a lead of its own is a rule of its own (the rider, a moot on #30):
+			// otherwise it would ride along with its parent's topic and win when that one is settled.
+			flush();
+			current.push(line.trim());
 		} else if (/^\s/.test(line) || (current.length && current.at(-1)!.trim())) {
 			current.push(line);
 		} else {
@@ -155,9 +187,14 @@ export function settleMarker(hero: KatyRule): string {
 /** A settle marker in a rule's text, stripped before reading its topic. */
 const SETTLE_MARKER = /\s*\(settles hero: [^@()]*@[0-9a-f]{8}\)/g;
 
-/** The hero-rule hashes a pilot rule's settle markers cite. */
-function settledHashes(text: string): string[] {
-	return [...text.matchAll(/\(settles hero: [^@()]*@([0-9a-f]{8})\)/g)].map((match) => match[1]!);
+/** The settle markers a pilot rule carries, outside code: each one's topic label and the hero-rule hash it cites. */
+function markersIn(text: string): { topic: string; hash: string }[] {
+	return [...outsideCode(text).matchAll(/\(settles hero: ([^@()]*)@([0-9a-f]{8})\)/g)].map((match) => ({ topic: normalTopic(match[1]!), hash: match[2]! }));
+}
+
+/** Whether a pilot rule's markers settle this hero rule: one citing its hash and its own topic (the label must match too). */
+function settlesRule(markers: { topic: string; hash: string }[], hero: KatyRule): boolean {
+	return markers.some((m) => m.hash === ruleHash(hero.text) && m.topic === (hero.topic ?? ""));
 }
 
 /**
@@ -172,14 +209,19 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const pilotRules = pilot ? parseRules(pilot, "pilot") : [];
 	const conflicts: RuleConflict[] = [];
 	for (const mine of pilotRules) {
-		if (!mine.topic) continue;
-		const settles = settledHashes(mine.text);
-		for (const theirs of heroRules.filter((rule) => rule.topic && topicsMatch(rule.topic, mine.topic!))) {
-			const settled = settles.includes(ruleHash(theirs.text));
+		if (!mine.topics.length) continue;
+		const settles = markersIn(mine.text);
+		// Each topic the rule names pairs on its own; a hero rule two of them match is one conflict.
+		const paired = new Map<KatyRule, string>();
+		for (const topic of mine.topics) for (const rule of heroRules) if (!paired.has(rule) && rule.topics.some((t) => topicsMatch(t, topic))) paired.set(rule, topic);
+		for (const [theirs, topic] of paired) {
+			const settled = settlesRule(settles, theirs);
 			const wins: RuleSource = settled && !theirs.guard ? "pilot" : "hero";
-			(wins === "hero" ? mine : theirs).overriddenBy = wins;
+			// Fail closed: a pilot rule any unsettled (or guarded) conflict keeps the hero's rule over stays overridden.
+			if (wins === "hero") mine.overriddenBy = "hero";
+			else theirs.overriddenBy = "pilot";
 			conflicts.push({
-				topic: mine.topic,
+				topic,
 				hero: theirs.text,
 				pilot: mine.text,
 				wins,
@@ -187,7 +229,7 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 				settle: settleMarker(theirs),
 				why: !settled
 					? settles.length
-						? "the pilot's rule settles an older wording of the hero's rule: the hero's stays in force; ask the pilot again"
+						? "the pilot's rule carries a settle marker, but none cites this hero rule's current wording and topic (an older wording, another rule or topic): the hero's stays in force; ask the pilot again"
 						: "a hero rule and the pilot's share a topic: the hero's stays in force until the pilot settles it; ask them once and record the answer with `settle`"
 					: theirs.guard
 						? "settled by the pilot, but the hero's rule is a safety guard: it stays in force, and the pilot's applies only where it tightens it"
