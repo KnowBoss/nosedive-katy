@@ -34,7 +34,8 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
-`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `unknown-command`.
+`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
+`katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
 
@@ -76,7 +77,9 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main) |
 | `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | app | Roster changes for katy |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
-| `katy:rpc` | app | All of the above as JSON lines over stdio, with change events |
+| `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
+| `katy:save-state [--reason <reason>]` | both | Saves the conversation to the pilot's state ref, merged, never forced |
+| `katy:restore-state` | both | Merges the state ref's conversation into this machine's |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
 for 30 minutes).
@@ -92,27 +95,58 @@ delivered and never acked is handed over again, `redelivered: true`, after katy 
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
 
-## Apps: katy over JSON
+## Apps: katy over JSON (katy-rpc 1.0.0)
 
-An app keeps one `nosedive katy:rpc` running in the hero and writes one request per line:
+The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
+only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
+can show one conversation at once. This is a public contract, versioned semver-style (`RPC_VERSION` in
+[`lib/katy/rpc.ts`](lib/katy/rpc.ts)): a new command, param or field is a minor; anything an app built for this version
+could break on is a major.
+
+Start one rpc per app, named, with the major it was built for:
+
+```sh
+nosedive katy:rpc --app brij --protocol 1
+```
+
+- A second rpc for the same app in the same hero is refused (`{"event":"refused","code":"rpc-running"}`, exit 1): use
+  the running one. It records itself in `.nosedive/local/katy/rpc/<app>.json` while it runs.
+- It ends when its stdin ends or when the process that started it is gone, so an app that exits, even killed, leaves no
+  rpc behind.
+- Another major is refused before anything is served: `{"event":"refused","code":"version","error"}`, exit 1. An app
+  can also ask in band: `{"id":1,"method":"hello","params":{"version":"1"}}` answers `{"protocol","version"}` or fails
+  with code `version`.
+- A missing katy cape is not a missing katy session: `nosedive katy:rpc` itself fails (nosedive prints that there is no
+  cape or action `katy`, exit 1, no `ready` line) when the hero doesn't wear katy, while a hero with no katy session
+  sends `ready` with `"katy":{"state":"disconnected"}` and serves every command; what the pilot sends then queues.
+
+Then one request per line:
 
 ```json
-{"id":1,"method":"tell","params":{"text":"start my day","pilot":"dan","via":"bridge"}}
+{"id":1,"method":"tell","params":{"text":"start my day","pilot":"dan","via":"brij","key":"brij-7f3a"}}
 ```
 
 Each request gets one line back, `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error","code","status"}`.
-Requests run concurrently. Lines with no `id` are events: `{"event":"ready","hero","katy","commands"}` first, then
-`{"event":"changed","katy"}` whenever the conversation or katy's presence may have changed (fetch `thread` then).
+Requests run concurrently. Lines with no `id` are events: `{"event":"ready","protocol":"katy-rpc","version","app",
+"hero","katy","commands"}` first, then `{"event":"changed","katy"}` whenever the conversation or katy's presence may have
+changed (fetch `thread` then). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+lists.
+
+`key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
+resend with the same key stores nothing and answers with the first item, `"duplicate":true`. Give each item a key of its
+own (1 to 128 of `A-Za-z0-9._:-`) and resend until answered: with no katy session, what an app sends queues in katy's
+log, written under a lock, so nothing is lost and nothing doubles before the next katy reads it.
 
 ```js
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
-const katy = spawn("nosedive", ["katy:rpc"], { cwd: heroDir, shell: process.platform === "win32" });
+const katy = spawn("nosedive", ["katy:rpc", "--app", "brij", "--protocol", "1"], { cwd: heroDir, shell: process.platform === "win32" });
 const waiting = new Map();
 let next = 0;
 createInterface({ input: katy.stdout }).on("line", (line) => {
 	const message = JSON.parse(line);
+	if (message.event === "refused") throw new Error(message.error);
 	if (message.event === "changed") refresh();
 	else if (waiting.has(message.id)) waiting.get(message.id)(message), waiting.delete(message.id);
 });
@@ -123,8 +157,29 @@ const call = (method, params = {}) => new Promise((resolve) => {
 });
 ```
 
-Helm does exactly this when the hero wears katy: its toolbar shows katy's icon and chat. Without katy worn, helm runs as
-before.
+## The conversation across machines
+
+`katy:save-state` saves the conversation to the pilot's state ref, `refs/nosedive/pilot/<pilot>/state`, as
+`katy/log.jsonl`; `katy:restore-state` merges it back into this machine's log. The rules are the team bridge's:
+tokens are redacted as values of the parsed events (the log stays valid JSON); a local log with a line that isn't JSON
+is never saved, and restore keeps it aside (`log.jsonl.broken-<time>`) and takes the state's; a state copy that isn't
+valid leaves the local log alone; the two merge by event, each once in time order, so neither side ever loses anything
+but a deleted thread's events (its tombstone travels); one commit per save, pushed, never forced (rejected because another machine pushed first, it fetches, merges and
+retries; offline it stays local and the next save carries it; refused for good, by a hook, a protected ref or a
+permission, nothing is kept and it fails with `refused`); every other entry on the ref is carried over by object id and
+mode, never decoded, and only `katy/log.jsonl` is rewritten.
+
+The pilot is the `kind: pilot` doc whose `meta.git-email` is `git config user.email`. Name it, or move the ref, with
+`KATY_STATE_PILOT`, `KATY_STATE_REF` (`<pilot>` filled in) and `KATY_STATE_REMOTE`, or in `.nosedive/local/config.yaml`:
+
+```yaml
+katy:
+  state-pilot: dan-stace
+  state-ref: refs/nosedive/pilot/<pilot>/state
+  state-remote: origin
+```
+
+Code can plug in its own `PilotResolver` (`lib/katy/state.ts`).
 
 ## Where katy keeps things
 

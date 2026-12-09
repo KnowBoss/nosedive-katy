@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { KatyError, type KatyChannel } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
+import { restoreState, saveState, stateConfig } from "./state.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { queue, status } from "./status.ts";
@@ -13,7 +14,8 @@ import { queue, status } from "./status.ts";
  * object; it throws a KatyError (or any error) to fail.
  */
 export type Params = Record<string, unknown>;
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number };
+/** `key`: an app's idempotency key for the item this call writes (rpc `params.key`). */
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -56,7 +58,7 @@ function pilot(params: Params) {
 
 function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> } {
 	const hero = findHero(env.cwd, env.env);
-	return { hero, channel: heroChannel(hero, env.now) };
+	return { hero, channel: heroChannel(hero, env.now, env.key) };
 }
 
 /** The hero's own rules for agents, and what its pilot taught katy before, that exist. */
@@ -317,6 +319,25 @@ export const COMMANDS: Command[] = [
 			return open(env).channel.approval(str(params, "approval"), str(params, "outcome"), str(params, "command"), who ? pilot(params) : undefined);
 		},
 	},
+	{
+		name: "save-state", side: "both", usage: "save-state [--reason <reason>]",
+		gist: "Saves katy's conversation to the pilot's state ref, scrubbed and merged with what other machines saved; never forced",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const result = await saveState(hero, channel, await stateConfig(hero, env.env ?? process.env), str(params, "reason", false).slice(0, 80) || "save");
+			if (result.refused) throw new KatyError(`the remote refused the state ref's push, and will until that changes (nothing kept locally): ${result.error}`, 403, "refused");
+			if (result.error && !result.commit) throw new KatyError(result.error, 409, "not-saved");
+			return result;
+		},
+	},
+	{
+		name: "restore-state", side: "both", usage: "restore-state",
+		gist: "Restores katy's conversation from the pilot's state ref, merged by event with this machine's; never fewer than either side",
+		async run(_params, env) {
+			const { hero, channel } = open(env);
+			return restoreState(hero, channel, await stateConfig(hero, env.env ?? process.env));
+		},
+	},
 ];
 
 export const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
@@ -335,5 +356,5 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
-	return { ok: true, ...await command.run(params, env) };
+	return { ok: true, ...await command.run(params, params.key === undefined ? env : { ...env, key: params.key }) };
 }

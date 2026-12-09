@@ -67,6 +67,10 @@ links:
       rel: actions.feat
   - kb/01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md:
       rel: actions.feat
+  - kb/01a25bb5-b522-741d-8c3f-e211bef3d891.md:
+      rel: actions.feat
+  - kb/01a25bb5-b80a-7704-abb5-936717abf1c5.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -93,7 +97,9 @@ links:
 - [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline
 - [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
 - [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
+- [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Restores katy's conversation from the pilot's state ref, merged by event with this machine's; never fewer than either side
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
+- [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Saves katy's conversation to the pilot's state ref, scrubbed and merged with what other machines saved; never forced
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
