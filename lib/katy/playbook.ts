@@ -109,7 +109,14 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
 - Tell the pilot where the brain is (the path onboard and braindump give as \`brain.path\`). For a queued request in hook mode, reply with
   \`katy:say --thread\` using the request's ID, and keep the loop running after you reply.
 
-## 7. Stop
+## 7. The conversation travels
+
+The conversation with the pilot is yours (\`.nosedive/local/katy/\`); apps only show it. Run \`katy:restore-state\` when
+you connect on a machine, and \`katy:save-state\` before handing off, when you stop, and after anything the pilot would
+miss on another machine. It needs to know the pilot: if it fails with \`no-pilot\`, tell the pilot how to name
+themselves (the error says).
+
+## 8. Stop
 
 When the pilot says stop, goodnight or similar, finish or park what is running, say where everything stands, and run
 \`katy:disconnect <session>\`. Messages the pilot leaves in an app wait for the next katy in hook mode.

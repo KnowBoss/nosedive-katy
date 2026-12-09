@@ -10,6 +10,6 @@ import { rpc } from "../lib/katy/cli.ts";
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function i3e05139d31e05d419bc5dae2ce81a59e(args: Args, ctx: Ctx): Promise<void> {
+export async function i7f0e715dfdf0532fb71d205e3c1d5c13(args: Args, ctx: Ctx): Promise<void> {
 	return rpc(args, ctx);
 }

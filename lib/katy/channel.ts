@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
@@ -65,7 +66,8 @@ export type KatyCommand = { name: string; instruction?: string };
 export type SignalType = "request" | "roster" | "effort" | "approval";
 export type ThreadAction = "closed" | "reopened" | "deleted" | "seen" | "close-request";
 
-type Who = { user?: string; device?: string; via?: string };
+/** Who spoke for the pilot, and the app's idempotency key for the item. */
+type Who = { user?: string; device?: string; via?: string; key?: string };
 
 export type KatyEvent =
 	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
@@ -342,7 +344,30 @@ function extras(values: Record<string, unknown>, max = 300): Record<string, stri
 const FIRST = ["ada", "ben", "cleo", "dara", "eli", "fern", "gus", "hana", "ivo", "jun", "kit", "lena", "milo", "nia", "otto", "pia", "rex", "sol", "tess", "uma", "vic", "wren", "yara", "zed"];
 const LAST = ["ash", "brook", "cole", "drake", "ember", "frost", "gale", "hale", "irons", "jett", "knox", "lark", "moss", "north", "oak", "pike", "quill", "reed", "stone", "thorn", "vale", "west", "york", "zane"];
 
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[] } = {}) {
+const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+/** Which logs this async call already holds the lock of, so a keyed call can run the locked work inside it. */
+const holding = new AsyncLocalStorage<Set<string>>();
+
+/** The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. */
+export function inThread(events: readonly KatyEvent[], thread: string): (event: KatyEvent) => boolean {
+	const ids = new Set<string>([thread]);
+	for (const event of events) {
+		if ((event.kind === "message" || event.kind === "question" || event.kind === "signal" || event.kind === "thread") && event.thread === thread) ids.add(event.id);
+	}
+	return (event) => {
+		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return ids.has(event.id) || event.thread === thread;
+		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
+		if (event.kind === "thread") return event.thread === thread;
+		if (event.kind === "withdraw") return ids.has(event.id);
+		return false;
+	};
+}
+
+/**
+ * Makes katy's channel in a hero's local dir. `key`, an app's idempotency key for the one item this call writes: a
+ * resend with the same key stores nothing and answers with the first item, `duplicate: true`.
+ */
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
@@ -352,6 +377,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	const mint = options.mint ?? randomUUID;
 	const iso = () => new Date(now()).toISOString();
 	const apps = options.apps ?? (() => runningApps(localDir));
+	if (given(options.key) && (typeof options.key !== "string" || !KEY.test(options.key))) throw new KatyError("An idempotency key is 1 to 128 letters, digits and . _ : -.", 400, "invalid");
+	const key = given(options.key) ? options.key as string : undefined;
+	/** An app's item, stamped with the call's key. */
+	const stamp = (event: KatyEvent): KatyEvent => key && (event.kind === "signal" || event.kind === "answer" || (event.kind === "message" && event.from === "pilot") || (event.kind === "thread" && event.by === "pilot")) ? { ...event, key } as KatyEvent : event;
 
 	/** Hook mode needs an app to talk through: refused with `no-app`, saying how to start brij, when none runs. */
 	function needApp(): RunningApp[] {
@@ -362,6 +391,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	/** Runs `work` holding the log's lock (a directory, made atomically), so a rewrite never loses an append. */
 	async function locked<T>(work: () => Promise<T>): Promise<T> {
+		const held = holding.getStore();
+		if (held?.has(lockPath)) return work();
 		await mkdir(dir, { recursive: true });
 		const deadline = Date.now() + 10_000;
 		for (let attempt = 0; ; attempt++) {
@@ -377,14 +408,27 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 		}
 		try {
-			return await work();
+			return await holding.run(new Set([...(held ?? []), lockPath]), work);
 		} finally {
 			await rmdir(lockPath).catch(() => undefined);
 		}
 	}
 
+	/** Runs an app's write once per key: a resend finds the first item and answers with it, `duplicate: true`. */
+	async function keyed<T extends object>(work: () => Promise<T>): Promise<T | { id: string; at: string; thread?: string; duplicate: true }> {
+		if (!key) return work();
+		return locked(async () => {
+			const first = (await events()).find((event) => (event as { key?: string }).key === key);
+			if (first && "id" in first) {
+				const thread = "thread" in first && first.thread ? first.thread : first.kind === "message" ? first.id : undefined;
+				return { id: first.id, at: first.at, ...(thread ? { thread } : {}), duplicate: true as const };
+			}
+			return work();
+		});
+	}
+
 	async function appendNow(...list: KatyEvent[]) {
-		await appendFile(logPath, list.map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
+		await appendFile(logPath, list.map((event) => JSON.stringify(stamp(event)) + "\n").join(""), { mode: 0o600 });
 	}
 
 	async function append(...list: KatyEvent[]) {
@@ -583,7 +627,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		});
 	}
 
-	return {
+	const api = {
 		dir,
 		imagesDir,
 		claim,
@@ -594,6 +638,31 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		async threads(): Promise<KatyThread[]> {
 			return [...fold(await events()).threads.values()];
+		},
+		/**
+		 * Rewrites the log under its lock (katy's state restore): `change` gets its text and gives the new one; with `aside`,
+		 * the old text is kept first as `log.jsonl.broken-<time>`. Nothing is written when the text is the same.
+		 */
+		async rewrite(change: (text: string) => { text: string; aside: boolean; before: number; after: number }) {
+			return locked(async () => {
+				const was = await readFile(logPath, "utf8").catch(() => "");
+				const next = change(was);
+				let aside: string | undefined;
+				if (next.aside && was) {
+					aside = `${logPath}.broken-${new Date(now()).toISOString().replace(/[:.]/g, "-")}`;
+					await writeFile(aside, was, { mode: 0o600 });
+				}
+				if (next.text === was) return { changed: false, before: next.before, after: next.after, ...(aside ? { aside } : {}) };
+				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
+				await writeFile(temp, next.text, { mode: 0o600 });
+				try {
+					await retryBusy(() => rename(temp, logPath));
+				} catch (error) {
+					await unlink(temp).catch(() => undefined);
+					throw error;
+				}
+				return { changed: true, before: next.before, after: next.after, ...(aside ? { aside } : {}) };
+			});
 		},
 		/** A stamp that changes whenever the log does, for watchers. */
 		async stamp(): Promise<string> {
@@ -746,20 +815,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				if (found.state === "deleted") throw new KatyError("This thread was deleted already.", 409, "invalid");
 				if (found.state !== "resolved") throw new KatyError("Only a closed thread can be deleted: close it first.", 409, "invalid");
-				const inThread = new Set<string>([name]);
-				for (const item of items) {
-					const id = (item as { id?: string }).id;
-					if (id && "thread" in item && item.thread === name) inThread.add(id);
-					if (item.kind === "message" && item.from === "pilot" && inThread.has(item.id)) images.push(...(item.images ?? []));
-				}
-				const kept = all.filter((event) => {
-					if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return !(inThread.has(event.id) || event.thread === name);
-					if (event.kind === "answer") return !inThread.has(event.question) && !inThread.has(event.id);
-					if (event.kind === "thread") return event.thread !== name;
-					if (event.kind === "withdraw") return !inThread.has(event.id);
-					return true;
-				});
-				const tombstone: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "deleted", by: "pilot", count: all.length - kept.length, ...who };
+				const belongs = inThread(all, name);
+				for (const item of items) if (item.kind === "message" && item.from === "pilot" && (item.id === name || item.thread === name)) images.push(...(item.images ?? []));
+				const kept = all.filter((event) => !belongs(event));
+				const tombstone = stamp({ kind: "thread", id: mint(), at: iso(), thread: name, action: "deleted", by: "pilot", count: all.length - kept.length, ...who });
 				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
 				await writeFile(temp, [...kept, tombstone].map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
 				try {
@@ -768,7 +827,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					await unlink(temp).catch(() => undefined);
 					throw error;
 				}
-				return { id: tombstone.id, thread: name, action: "deleted", at: tombstone.at, removed: tombstone.count };
+				return { id: (tombstone as { id: string }).id, thread: name, action: "deleted", at: tombstone.at, removed: all.length - kept.length };
 			});
 			await Promise.all(images.map((image) => unlink(join(imagesDir, image)).catch(() => undefined)));
 			return { ...result, images: images.length };
@@ -930,6 +989,24 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const question = items.find((item) => item.kind === "question" && item.id === answer.question);
 			return { question: answer.question, questionText: question?.kind === "question" ? question.text : "", option: answer.option, label: answer.label, at: answer.at };
 		},
+	};
+	// An app's writes run once per idempotency key.
+	return {
+		...api,
+		tell: (...args: Parameters<typeof api.tell>) => keyed(() => api.tell(...args)),
+		answer: (...args: Parameters<typeof api.answer>) => keyed(() => api.answer(...args)),
+		closeByPilot: (...args: Parameters<typeof api.closeByPilot>) => keyed(() => api.closeByPilot(...args)),
+		reopen: (...args: Parameters<typeof api.reopen>) => keyed(() => api.reopen(...args)),
+		seen: (...args: Parameters<typeof api.seen>) => keyed(() => api.seen(...args)),
+		closeRequest: (...args: Parameters<typeof api.closeRequest>) => keyed(() => api.closeRequest(...args)),
+		deleteThread: (...args: Parameters<typeof api.deleteThread>) => keyed(() => api.deleteThread(...args)),
+		findWork: (...args: Parameters<typeof api.findWork>) => keyed(() => api.findWork(...args)),
+		proposal: (...args: Parameters<typeof api.proposal>) => keyed(() => api.proposal(...args)),
+		pushRequest: (...args: Parameters<typeof api.pushRequest>) => keyed(() => api.pushRequest(...args)),
+		effortSwitch: (...args: Parameters<typeof api.effortSwitch>) => keyed(() => api.effortSwitch(...args)),
+		hire: (...args: Parameters<typeof api.hire>) => keyed(() => api.hire(...args)),
+		fire: (...args: Parameters<typeof api.fire>) => keyed(() => api.fire(...args)),
+		approval: (...args: Parameters<typeof api.approval>) => keyed(() => api.approval(...args)),
 	};
 }
 

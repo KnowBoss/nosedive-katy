@@ -20,6 +20,9 @@ export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
 	}
 }
 
-export async function rpc(_args: Args, ctx: Ctx): Promise<void> {
-	await serveRpc(process.stdin, process.stdout, { cwd: ctx.cwd });
+export async function rpc(args: Args, ctx: Ctx): Promise<void> {
+	const app = typeof args.app === "string" ? args.app : undefined;
+	const protocol = typeof args.protocol === "string" ? args.protocol : undefined;
+	const { refused } = await serveRpc(process.stdin, process.stdout, { cwd: ctx.cwd }, { ...(app ? { app } : {}), ...(protocol ? { protocol } : {}), watchParent: true });
+	if (refused) throw new KatyFailed(`katy:rpc refused: ${refused}`);
 }

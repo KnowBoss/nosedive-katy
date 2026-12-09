@@ -54,8 +54,8 @@ export function findHero(cwd: string, env: NodeJS.ProcessEnv = process.env): Her
 	return { dir, id, name, title, local: join(dir, ".nosedive", "local") };
 }
 
-export function heroChannel(hero: Hero, now?: () => number) {
-	return createKatyChannel(hero.local, { host: hostname(), ...(now ? { now } : {}) });
+export function heroChannel(hero: Hero, now?: () => number, key?: unknown) {
+	return createKatyChannel(hero.local, { host: hostname(), ...(now ? { now } : {}), ...(key !== undefined ? { key } : {}) });
 }
 
 /** Where nosedive keeps the pilot's things outside any repo. */

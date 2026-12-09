@@ -1,45 +1,134 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { watchKatyChannel } from "./channel.ts";
+import { KatyError, watchKatyChannel } from "./channel.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 
 /**
- * `katy:rpc`: katy's commands as JSON lines over stdio, for an app that keeps one katy process (helm, the bridge) instead
- * of starting one per call. Each request is one line, `{"id":<any>,"method":"<command>","params":{...}}`, answered by one
- * line `{"id":<same>,"ok":true,"result":{...}}` (what `nosedive katy:<command>` prints, less its `ok`) or `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so
- * a `wait` does not hold up a `status`. Katy also writes events with no id: `{"event":"ready","hero","commands"}` first,
- * then `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed (the log grew, katy connected,
- * disconnected, started or stopped listening). The process ends when stdin ends.
+ * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
+ * this version could break on is a major. An app states the major it was built for (`--protocol <version>`, or a `hello`
+ * request) and another major is refused with code `version`.
  */
-export async function serveRpc(input: Readable, output: Writable, env: Env): Promise<void> {
+export const RPC_PROTOCOL = "katy-rpc";
+export const RPC_VERSION = "1.0.0";
+const MAJOR = Number(RPC_VERSION.split(".")[0]);
+
+export type RpcOptions = {
+	/** The app's name: one rpc per app per hero, recorded in `.nosedive/local/katy/rpc/<app>.json` while it runs. */
+	app?: string;
+	/** The protocol version the app was built for; another major is refused before anything is served. */
+	protocol?: string;
+	/** Stop when the process that started this one is gone (the app exited without closing stdin). */
+	watchParent?: boolean;
+};
+
+/** Why `version` is refused, or null when its major is this protocol's. */
+export function versionMismatch(version: unknown): string | null {
+	const text = typeof version === "number" ? String(version) : typeof version === "string" ? version.trim() : "";
+	const major = /^v?(\d+)(?:\.\d+){0,2}$/.exec(text)?.[1];
+	if (major === undefined) return `A protocol version is a number like ${MAJOR} or ${RPC_VERSION}, not ${JSON.stringify(version)}.`;
+	if (Number(major) !== MAJOR) return `This katy speaks ${RPC_PROTOCOL} ${RPC_VERSION}; an app built for major ${major} can't use it. Update ${Number(major) < MAJOR ? "the app" : "the katy cape (nosedive pass --attach-cape katy --ref main)"}.`;
+	return null;
+}
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * `katy:rpc`: katy's commands as JSON lines over stdio, for an app that keeps one katy process (brij, helm) instead of
+ * starting one per call. Each request is one line, `{"id":<any>,"method":"<command>","params":{...}}`, answered by one
+ * line `{"id":<same>,"ok":true,"result":{...}}` (what `nosedive katy:<command>` prints, less its `ok`) or
+ * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
+ * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
+ * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed. A refused start writes one
+ * `{"event":"refused","code","error"}` and ends. The process ends when stdin ends, or with `watchParent` when its parent is
+ * gone.
+ */
+export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
 	const write = (value: unknown) => void output.write(JSON.stringify(value) + "\n");
+	const refuse = (error: KatyError) => {
+		write({ event: "refused", code: error.code, error: error.message });
+		return { refused: error.code };
+	};
+	if (options.protocol !== undefined) {
+		const why = versionMismatch(options.protocol);
+		if (why) return refuse(new KatyError(why, 400, "version"));
+	}
 	const hero = findHero(env.cwd, env.env);
 	const channel = heroChannel(hero, env.now);
+	let lock: string | undefined;
+	if (options.app !== undefined) {
+		if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(options.app)) return refuse(new KatyError(`--app names the app in lowercase kebab, not ${JSON.stringify(options.app)}.`, 400, "invalid"));
+		lock = join(channel.dir, "rpc", `${options.app}.json`);
+		let held: { pid?: number } = {};
+		try {
+			held = JSON.parse(readFileSync(lock, "utf8"));
+		} catch { /* none */ }
+		if (typeof held.pid === "number" && held.pid !== process.pid && alive(held.pid)) {
+			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${held.pid}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
+		}
+		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
+		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION }), { mode: 0o600 });
+	}
 	const unwatch = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
 	});
-	write({ event: "ready", hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })) });
+	write({
+		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}),
+		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(),
+		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
+	});
 	const lines = createInterface({ input, terminal: false });
-	const pending = new Set<Promise<void>>();
-	for await (const line of lines) {
-		if (!line.trim()) continue;
-		let request: { id?: unknown; method?: unknown; params?: unknown };
-		try {
-			request = JSON.parse(line);
-		} catch {
-			write({ id: null, ...failure(Object.assign(new Error("Each line is one JSON request."), { code: "parse", status: 400 })) });
-			continue;
-		}
-		const id = request?.id ?? null;
-		const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
-		const job = (typeof request?.method === "string"
-			? runCommand(request.method, params, env)
-			: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
-			.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
-			.finally(() => pending.delete(job));
-		pending.add(job);
+	let parentWatch: NodeJS.Timeout | undefined;
+	if (options.watchParent) {
+		const parent = process.ppid;
+		parentWatch = setInterval(() => {
+			if (process.ppid !== parent || !alive(parent)) lines.close();
+		}, 1_000);
+		parentWatch.unref();
 	}
-	await Promise.allSettled(pending);
-	unwatch();
+	const pending = new Set<Promise<void>>();
+	try {
+		for await (const line of lines) {
+			if (!line.trim()) continue;
+			let request: { id?: unknown; method?: unknown; params?: unknown };
+			try {
+				request = JSON.parse(line);
+			} catch {
+				write({ id: null, ...failure(Object.assign(new Error("Each line is one JSON request."), { code: "parse", status: 400 })) });
+				continue;
+			}
+			const id = request?.id ?? null;
+			const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
+			if (request?.method === "hello") {
+				const why = versionMismatch(params.version);
+				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
+				continue;
+			}
+			const job = (typeof request?.method === "string"
+				? runCommand(request.method, params, env)
+				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
+				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
+				.finally(() => pending.delete(job));
+			pending.add(job);
+		}
+		await Promise.allSettled(pending);
+	} finally {
+		if (parentWatch) clearInterval(parentWatch);
+		unwatch();
+		if (lock) {
+			try {
+				if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
+			} catch { /* gone */ }
+		}
+	}
+	return {};
 }
