@@ -151,8 +151,9 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
   then move the folder to \`.nosedive/local/temp/brain-retired-<date>/\`. Never delete it outright. Tell the pilot you did.
 - The same goes, once, for the team bridge's old \`.nosedive/local/CONTEXT.md\` in the primary checkout (onboard reports
   \`brain.oldContext\`) and its copies on the state ref (\`brain.oldState\`, each with the \`git show\` that reads it;
-  one per effort): ingest what is still true into BRAIN.md (an effort's into that effort's), then move the file to
-  \`.nosedive/local/temp/CONTEXT-retired-<date>.md\` and run \`katy:state save\`, which drops the old paths from the ref.
+  one per effort): ingest what is still true into BRAIN.md (an effort's into that effort's), add each one's \`fold\` line
+  (from \`brain.oldState\`) to that BRAIN.md, then move the file to \`.nosedive/local/temp/CONTEXT-retired-<date>.md\`
+  and run \`katy:state save\`, which drops from the ref each old path whose \`fold\` line BRAIN.md carries.
   A worktree's own CONTEXT.md, which \`katy:status\` lists, is that tree's and stays: keep each managed worktree's
   current; the state ref carries them.
 - Record checkouts, branches, commits, PRs and their dependencies, running jobs, what was verified, and what is still open.

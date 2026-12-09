@@ -94,12 +94,13 @@ function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean;
 
 /**
  * The brain, and what is left to fold into it once (goal katy-brain-is-live-state): the team bridge's main-checkout
- * CONTEXT.md here (`oldContext`), and its copies on the local state ref (`oldState`: `git show <ref>:<path>` reads each).
+ * CONTEXT.md here (`oldContext`), and its copies on the local state ref (`oldState`: `git show <ref>:<path>` reads each;
+ * `fold` is the line to put in BRAIN.md once its content is folded in, after which a save drops it from the ref).
  */
 async function brainReport(hero: Hero, env: Env) {
 	const config = await stateOf(hero, env);
 	const old = config ? await oldContexts(hero, config).catch(() => []) : [];
-	return { ...brain(hero), oldState: old.map((path) => ({ path, show: `git show ${config!.ref}:${path}` })) };
+	return { ...brain(hero), oldState: old.map(({ path, fold }) => ({ path, show: `git show ${config!.ref}:${path}`, fold })) };
 }
 
 /** The pilot's state ref, or null when katy can't tell who the pilot is: then everything but the state commands works. */
@@ -128,7 +129,7 @@ async function recordClaim(hero: Hero, channel: KatyChannel, env: Env, set: { se
 		});
 		return { ref: saved.ref, commit: saved.commit, pushed: saved.pushed, ...(saved.error ? { error: saved.error } : {}) };
 	} catch (error) {
-		return { ref: config.ref, commit: null, pushed: false, error: (error as Error).message };
+		return { ref: config.ref, commit: null, pushed: false, error: (error as Error).message, ...(error instanceof KatyError ? { code: error.code } : {}) };
 	}
 }
 

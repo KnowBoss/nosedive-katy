@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, type KatyChannel, type KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
-import { changesFrom, CLAIM, listTree, claimText, editTree, gather, managed, mergeFiles, migrated, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
+import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, managed, mergeFiles, missing, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
 
 /**
  * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts and
@@ -19,7 +19,8 @@ import { changesFrom, CLAIM, listTree, claimText, editTree, gather, managed, mer
  *   held from both sides. So a save never puts fewer events over the state's (but for deleted threads), and a guard
  *   refuses any that would.
  * - One commit per save, on the tip, pushed and never forced: a rejected push fetches, merges again and retries; offline,
- *   the commit is kept locally and the next save carries it; refused for good (a hook, a protected ref, permission
+ *   the commit is kept locally and the next save carries it (the sync base stays the last pushed commit, so a forced
+ *   fetch that drops the local commit loses nothing: this machine's edits still differ from the base); refused for good (a hook, a protected ref, permission
  *   denied), nothing is kept and the save reports `refused`. Every other entry on the ref (the bridge's chat, contexts, a
  *   claim) is carried over by object id and mode, never decoded; only katy's own paths are rewritten.
  *
@@ -238,29 +239,52 @@ export function guardLog(next: readonly KatyEvent[], prev: readonly KatyEvent[])
 // ---- the commit chain
 
 /**
- * This machine's sync record: per ref, the state commit it last saved or restored, the managed files it had then (so a
- * file it no longer has is pruned) and when it dropped the team bridge's old main-checkout context (once).
+ * This machine's sync record: per ref, the pushed state commit it last saved or restored (never one only this machine
+ * has) and the managed files it had then (so a file it no longer has is pruned); and `pending`, the commit an offline save
+ * left on the local ref with the files it had then, until a save pushes.
  */
-type SyncEntry = { base: string | null; at: string; local?: string[]; migrated?: string };
+type Pending = { commit: string; local: string[] };
+type SyncEntry = { base: string | null; at: string; local?: string[]; pending?: Pending };
 const syncPath = (channel: KatyChannel) => join(channel.dir, "sync.json");
 async function readSync(channel: KatyChannel): Promise<Record<string, SyncEntry>> {
+	let text: string;
 	try {
-		const value = JSON.parse(await readFile(syncPath(channel), "utf8"));
+		text = await readFile(syncPath(channel), "utf8");
+	} catch (error) {
+		if (missing(error)) return {};
+		return unreadable(syncPath(channel), error);
+	}
+	try {
+		const value = JSON.parse(text);
 		return value && typeof value === "object" && value.refs && typeof value.refs === "object" ? value.refs : {};
 	} catch {
+		// Not JSON: no base, so the next save or restore takes the state's copies and keeps this machine's aside.
 		return {};
 	}
 }
-async function syncOf(channel: KatyChannel, ref: string): Promise<{ base: string | null; local: string[]; migrated: string | null }> {
+async function syncOf(channel: KatyChannel, ref: string): Promise<{ base: string | null; local: string[]; pending: Pending | null }> {
 	const entry = (await readSync(channel))[ref];
-	return { base: typeof entry?.base === "string" ? entry.base : null, local: Array.isArray(entry?.local) ? entry.local.map(String) : [], migrated: typeof entry?.migrated === "string" ? entry.migrated : null };
+	const pending = entry?.pending && typeof entry.pending.commit === "string" ? { commit: entry.pending.commit, local: Array.isArray(entry.pending.local) ? entry.pending.local.map(String) : [] } : null;
+	return { base: typeof entry?.base === "string" ? entry.base : null, local: Array.isArray(entry?.local) ? entry.local.map(String) : [], pending };
 }
-async function writeSync(channel: KatyChannel, ref: string, base: string | null, more: { local?: string[]; migrated?: string | null } = {}) {
+/**
+ * What a restore step compares the tip against: this machine's own offline commit when the tip is that commit (nothing on
+ * it is newer than this machine), else the sync base.
+ */
+async function compareFiles(main: string, sync: { base: string | null; pending: Pending | null }, tip: string | null, baseFiles: Map<string, string> | null): Promise<Map<string, string> | null> {
+	return tip && sync.pending?.commit === tip ? baseFilesOf(main, tip) : baseFiles;
+}
+/** The managed files of this machine's sync base, or null when it has none it can read (never synced, or the commit is gone). */
+async function baseFilesOf(main: string, base: string | null): Promise<Map<string, string> | null> {
+	if (!base || (await git(main, ["cat-file", "-e", `${base}^{commit}`])).code !== 0) return null;
+	return readFiles(main, base, managed);
+}
+/** Records a sync: `base` (a pushed commit) clears any pending offline commit; `pending` alone keeps the base as it was. */
+async function writeSync(channel: KatyChannel, ref: string, base: string | null, more: { local?: string[]; pending?: Pending } = {}) {
 	const refs = await readSync(channel);
 	const was = refs[ref];
 	const local = more.local ?? was?.local;
-	const migrated = more.migrated ?? was?.migrated;
-	refs[ref] = { base, at: new Date().toISOString(), ...(local ? { local } : {}), ...(migrated ? { migrated } : {}) };
+	refs[ref] = { base, at: new Date().toISOString(), ...(local ? { local } : {}), ...(more.pending ? { pending: more.pending } : {}) };
 	await mkdir(dirname(syncPath(channel)), { recursive: true });
 	await writeFile(syncPath(channel), `${JSON.stringify({ refs }, null, 2)}\n`, { mode: 0o600 });
 }
@@ -308,7 +332,13 @@ function secretsOf(hero: Hero): string[] {
 	return out;
 }
 
-export type SaveResult = { pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; files?: string[]; dropped?: string[]; claim?: StateClaim | null; error?: string; offline?: boolean; refused?: boolean };
+export type SaveResult = {
+	pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; files?: string[]; dropped?: string[]; claim?: StateClaim | null; error?: string; offline?: boolean; refused?: boolean;
+	/** The state's files this save wrote here first (the tip changed them since this machine's sync base, or it had none). */
+	pulled?: string[];
+	/** This machine's own copies kept aside (`<file>.local-<time>`) where, with no sync base, the state's copy took their place. */
+	backedUp?: string[];
+};
 
 /**
  * Why a push failed: `rejected` when the remote moved on (fetch, merge again and retry), `refused` when it will keep
@@ -329,24 +359,34 @@ export type SaveOptions = {
 /**
  * Saves katy's live state to the state ref: this machine's conversation, scrubbed and merged by event with the tip's;
  * BRAIN.md, other efforts' BRAIN.md and every managed worktree's CONTEXT.md, scrubbed and merged three ways against what
- * this machine last synced; the claim when `options.claim` sets it; once, the team bridge's main-checkout context dropped
- * when this machine has moved to BRAIN.md. One commit on the tip when anything changed, pushed and never forced. A local
- * log that isn't valid JSON lines is refused (no commit); so is any merge that would lose what the state holds.
+ * this machine last synced; the claim when `options.claim` sets it; the team bridge's old main-checkout contexts that a
+ * BRAIN.md records folded (`foldMarker`) dropped. Before merging, the tip's files this machine is behind on are written
+ * here (as a restore does; with no sync base, every one that differs, this machine's kept aside), so the commit recorded
+ * as synced holds only what this machine has. One commit on the tip when anything changed, pushed and never forced; only
+ * a pushed commit (or the fetched tip) becomes the sync base. A local log that isn't valid JSON lines is refused (no
+ * commit); so is any merge that would lose what the state holds; a file it can't read (other than a missing one) fails
+ * the save with `unreadable`.
  */
 export async function saveState(hero: Hero, channel: KatyChannel, config: StateConfig, reason = "save", options: SaveOptions = {}): Promise<SaveResult> {
 	const base = { pilot: config.pilot, ref: config.ref };
-	const localText = await readFile(join(channel.dir, "log.jsonl"), "utf8").catch(() => "");
+	const logFile = join(channel.dir, "log.jsonl");
+	let localText = "";
+	try {
+		localText = await readFile(logFile, "utf8");
+	} catch (error) {
+		if (!missing(error)) unreadable(logFile, error);
+	}
 	const local = parseLog(localText);
 	if (local.broken) {
-		return { ...base, commit: null, changed: false, pushed: false, events: 0, error: `refused to save: ${join(channel.dir, "log.jsonl")} has a line that isn't JSON; run katy:state restore, which keeps it aside and takes the state's` };
+		return { ...base, commit: null, changed: false, pushed: false, events: 0, error: `refused to save: ${logFile} has a line that isn't JSON; run katy:state restore, which keeps it aside and takes the state's` };
 	}
 	const secrets = secretsOf(hero);
 	const mine = scrubEvents(local.events, secrets);
 	const sync = await syncOf(channel, config.ref);
-	const baseFiles = await readFiles(hero.dir, sync.base, managed);
+	const baseFiles = await baseFilesOf(hero.dir, sync.base);
 	const trees = worktreePaths(hero, options.env);
-	const localFiles = gather(hero, trees, secrets);
-	const migrate = !sync.migrated && migrated(hero);
+	const pulled: string[] = [];
+	const backedUp: string[] = [];
 	let error: string | undefined;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		const { tip, offline } = await fetchTip(hero.dir, config);
@@ -359,10 +399,18 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const text = logText(merged);
 		const talked = theirsText !== text && !(theirsText === undefined && merged.length === 0);
 		const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
-		const changes = changesFrom(tipFiles, mergeFiles(tipFiles, baseFiles, localFiles, new Set(sync.local)));
-		// The team bridge's main-checkout context, folded into BRAIN.md: dropped once, by the first save after the move; and an
-		// app's old store on the ref (its import named them), dropped by this save, once.
-		const dropped = migrate ? [...tipFiles.keys()].filter((path) => OLD_CONTEXT.test(path)) : [];
+		// Behind the tip: take what it changed since this machine's base (all that differs with no base) before merging.
+		const took = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets);
+		for (const path of took.written) if (!pulled.includes(path)) pulled.push(path);
+		backedUp.push(...took.backedUp);
+		const localFiles = gather(hero, trees, secrets);
+		const next = mergeFiles(tipFiles, baseFiles ?? new Map(), localFiles, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
+		const changes = changesFrom(tipFiles, next);
+		// The team bridge's main-checkout contexts a BRAIN.md records folded, by the tip's content: dropped; and an app's old
+		// store on the ref (its import named them), dropped by this save, once.
+		const folded = foldedIn(next);
+		const oids = await blobOids(hero.dir, tip, (path) => OLD_CONTEXT.test(path));
+		const dropped = [...oids].filter(([path, oid]) => folded.has(`${path} ${oid}`)).map(([path]) => path);
 		for (const path of dropsOf(merged)) if (!dropped.includes(path) && (await readPath(hero.dir, tip, path)) !== undefined) dropped.push(path);
 		changes.push(...dropped.map((path) => ({ path, text: null })));
 		const held = parseClaim(tipFiles.get(CLAIM));
@@ -371,11 +419,12 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 			const next = claim === null ? null : claimText(claim);
 			if ((tipFiles.get(CLAIM) ?? null) !== next) changes.push({ path: CLAIM, text: next });
 		}
-		const record = (commit: string | null) => writeSync(channel, config.ref, commit, { local: [...localFiles.keys()], ...(migrate ? { migrated: new Date().toISOString() } : {}) });
+		const record = (commit: string | null) => writeSync(channel, config.ref, commit, { local: [...localFiles.keys()] });
 		const files = changes.map((change) => change.path).filter((path) => path !== CLAIM && !dropped.includes(path));
-		const extra = { ...(claim !== undefined ? { claim } : {}) };
+		const extra = { ...(claim !== undefined ? { claim } : {}), ...(pulled.length ? { pulled } : {}), ...(backedUp.length ? { backedUp } : {}) };
 		if (!talked && changes.length === 0) {
-			await record(tip);
+			// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
+			if (!offline) await record(tip);
 			return { ...base, commit: tip, changed: false, pushed: !offline, events: merged.length, files: [], ...extra, ...(offline ? { offline } : {}) };
 		}
 		if (talked) changes.push({ path: CONVERSATION, text });
@@ -396,9 +445,10 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 			return { ...done, commit: null, changed: false, pushed: false, error: push.stderr.trim() || error, refused: true };
 		}
 		if (failure === "offline") {
-			// Offline: kept locally; the next save, merged again, carries it.
+			// Offline: the commit is kept on the local ref for the next save, which merges again and carries it. The sync base
+			// stays where it was: the next forced fetch drops this commit, and this machine's edits must still count as its own.
 			await git(hero.dir, ["update-ref", config.ref, commit]);
-			await record(commit);
+			await writeSync(channel, config.ref, sync.base, { local: sync.local, pending: { commit, local: [...localFiles.keys()] } });
 			return { ...done, commit, changed: true, pushed: false, error, offline: true };
 		}
 	}
@@ -420,17 +470,19 @@ export type RestoreResult = {
  * the log's lock, so nothing either side has is lost (but deleted threads); a local log that isn't valid JSON lines is kept
  * aside and the state's taken; a state copy that isn't leaves the local log as it is; never an empty log over a full one.
  * The files: each the state changed since this machine last synced is written, unless changed here too (`force` takes the
- * state's); this machine's machine-local sections stay.
+ * state's); with no sync base, the state's copy is taken and this machine's kept aside; this machine's machine-local
+ * sections stay. Offline, the sync base stays where it was.
  */
 export async function restoreState(hero: Hero, channel: KatyChannel, config: StateConfig, options: { force?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<RestoreResult> {
 	const base = { pilot: config.pilot, ref: config.ref };
-	const { tip } = await fetchTip(hero.dir, config);
+	const { tip, offline } = await fetchTip(hero.dir, config);
 	const sync = await syncOf(channel, config.ref);
 	const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 	const trees = worktreePaths(hero, options.env);
-	const files = restoreFiles(hero, tipFiles, sync.base ? await readFiles(hero.dir, sync.base, managed) : null, trees, options.force);
+	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero));
 	const rest = { files, claim: parseClaim(tipFiles.get(CLAIM)), old: [...tipFiles.keys()].filter((path) => OLD_CONTEXT.test(path)) };
-	const done = async () => writeSync(channel, config.ref, tip, { local: [...gather(hero, trees).keys()] });
+	// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
+	const done = async () => (offline ? undefined : writeSync(channel, config.ref, tip, { local: [...gather(hero, trees).keys()] }));
 	const theirsText = await readConversation(hero.dir, tip);
 	if (theirsText === undefined) {
 		await done();
@@ -492,10 +544,27 @@ export async function readStateClaim(hero: Hero, config: StateConfig, fetch = tr
 	return run.code === 0 ? parseClaim(run.stdout) : null;
 }
 
-/** The team bridge's main-checkout contexts on the local copy of the state ref (no fetch), for onboard to report. */
-export async function oldContexts(hero: Hero, config: StateConfig): Promise<string[]> {
+/**
+ * The team bridge's main-checkout contexts on the local copy of the state ref (no fetch), for onboard to report: each
+ * path, its object id and the marker (`foldMarker`) katy writes in BRAIN.md once it has folded that content in.
+ */
+export async function oldContexts(hero: Hero, config: StateConfig): Promise<{ path: string; oid: string; fold: string }[]> {
 	const tip = (await git(hero.dir, ["rev-parse", "-q", "--verify", `${config.ref}^{commit}`])).stdout.trim() || null;
-	return [...(await readFiles(hero.dir, tip, (path) => OLD_CONTEXT.test(path))).keys()];
+	return [...(await blobOids(hero.dir, tip, (path) => OLD_CONTEXT.test(path)))].map(([path, oid]) => ({ path, oid, fold: foldMarker(path, oid) }));
+}
+
+/** The object ids of a state commit's blobs that `want` picks, by path. */
+async function blobOids(main: string, commit: string | null, want: (path: string) => boolean): Promise<Map<string, string>> {
+	const out = new Map<string, string>();
+	if (!commit) return out;
+	const run = await gitBytes(main, ["ls-tree", "-r", "-z", commit]);
+	if (run.code !== 0) return out;
+	for (const entry of run.out.toString("utf8").split("\0").filter(Boolean)) {
+		const tab = entry.indexOf("\t");
+		const [, type, oid] = entry.slice(0, tab).split(" ") as [string, string, string];
+		if (type === "blob" && want(entry.slice(tab + 1))) out.set(entry.slice(tab + 1), oid);
+	}
+	return out;
 }
 
 // ---- an app's old conversation, imported once

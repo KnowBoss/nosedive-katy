@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -86,7 +86,7 @@ test("a save on one machine and a restore on another give the same BRAIN.md, wor
 
 	const wtB = worktree("b", "wt1");
 	const restored = await on.b("state", { step: "restore" });
-	assert.deepEqual(restored.files, { written: ["context/adhoc/wt1.md", "katy/BRAIN.md"].sort(), kept: [], unplaced: [] });
+	assert.deepEqual(restored.files, { written: ["context/adhoc/wt1.md", "katy/BRAIN.md"].sort(), kept: [], unplaced: [], backedUp: [] });
 	assert.equal(brainOf(b), scrubText(BRAIN_TEXT));
 	assert.equal(brainOf(b), show(remote, BRAIN) + "\n");
 	assert.equal(readFileSync(join(wtB, ".nosedive", "local", "CONTEXT.md"), "utf8"), "# wt1\n\n- doing the thing\n");
@@ -113,9 +113,10 @@ test("no secret or machine-local detail reaches the ref; a restore keeps this ma
 	assert.match(saved, /## Standing/, "a section after the machine-local one is kept");
 
 	writeBrain(b, "old\n\n## Machine-local\n\n- b's own notes\n");
-	// b has a brain of its own and never synced: kept, unless forced.
-	assert.deepEqual((await on.b("state", { step: "restore" })).files.kept, [BRAIN]);
-	assert.deepEqual((await on.b("state", { step: "restore", force: true })).files.written, [BRAIN]);
+	// b has a brain of its own and never synced: the state's is taken, b's kept aside.
+	const first = (await on.b("state", { step: "restore" })).files;
+	assert.deepEqual([first.written, first.kept, first.backedUp.length], [[BRAIN], [], 1]);
+	assert.match(readFileSync(first.backedUp[0], "utf8"), /^old\n/);
 	assert.match(brainOf(b), /PR 21 is merged[^]*## Machine-local\n\n- b's own notes/);
 	assert.equal(machineLocal(brainOf(b)), "## Machine-local\n\n- b's own notes");
 });
@@ -149,7 +150,7 @@ test("three-way: each machine's edits since its last sync win; one changed on bo
 	assert.equal(show(remote, BRAIN), "v3 from a");
 });
 
-test("migration, once: onboard reports the old CONTEXT.md and the ref's old contexts; the first save after the move drops them, carrying the rest", async () => {
+test("migration, once: onboard reports the old CONTEXT.md and the ref's old contexts; the first save after BRAIN.md records them folded drops them, carrying the rest", async () => {
 	const { remote, a, on } = machines();
 	// The team bridge's state: its main-checkout contexts, its chat and its claim.
 	const blob = (text: string) => spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: text, encoding: "utf8" }).stdout.trim();
@@ -167,14 +168,15 @@ test("migration, once: onboard reports the old CONTEXT.md and the ref's old cont
 	assert.deepEqual(onboard.brain.oldState.map((each: { path: string }) => each.path).sort(), ["context/bridge-effort/main-checkout.md", "context/main-checkout.md"]);
 	assert.match(onboard.brain.oldState[0].show, /^git show refs\/nosedive\/pilot\/dan\/state:context\//);
 
-	// Not moved yet (CONTEXT.md still here): nothing dropped.
+	// Not folded yet: nothing dropped.
 	await on.a("tell", { text: "hello", pilot: "dan" });
 	const early = await on.a("state", { step: "save" });
 	assert.equal(early.dropped, undefined);
 	assert.ok(files(remote).includes("context/main-checkout.md"));
 
-	// katy folds it into BRAIN.md and retires the file: the next save drops the old paths, once.
-	writeBrain(a, "2026-12-09: katy folded CONTEXT.md in.\n\n## Open with these\n\n- one\n");
+	// katy folds them into BRAIN.md, recording each fold, and retires the file: the next save drops the old paths, once.
+	const folds = onboard.brain.oldState.map((each: { fold: string }) => each.fold).join("\n");
+	writeBrain(a, `2026-12-09: katy folded CONTEXT.md in.\n\n## Open with these\n\n- one\n\n${folds}\n`);
 	mkdirSync(local(a, "temp"), { recursive: true });
 	renameSync(local(a, "CONTEXT.md"), local(a, "temp", "CONTEXT-retired.md"));
 	const moved = await on.a("state", { step: "save" });
@@ -289,4 +291,100 @@ test("the three-way merge and the tree edit, as functions", async () => {
 	const one = await editTree(hero, null, [{ path: "a/b/c.md", text: "c" }, { path: "top", text: "t" }]);
 	const gone = await editTree(hero, one, [{ path: "a/b/c.md", text: null }]);
 	assert.equal(sh(hero, "ls-tree", "-r", "--name-only", gone), "top");
+});
+
+// ---- the moot's data-loss blockers (katy #27): each reproduced first
+
+test("sync base: a save never records a tip holding files this machine doesn't have, so two saves in a row keep another machine's newer BRAIN.md", async () => {
+	const { remote, a, b, on } = machines();
+	writeBrain(a, "v1\n");
+	await on.a("state", { step: "save" });
+	await on.b("state", { step: "restore" });
+	writeBrain(b, "v2 from b\n");
+	await on.b("state", { step: "save" });
+	// a hasn't touched its brain: a claim save (connect), then a plain one, must neither revert b's.
+	await on.a("connect", { session: "s-a", harness: "claude-code" });
+	assert.equal(brainOf(a), "v2 from b\n", "the save took the tip's newer copy first");
+	await on.a("state", { step: "save" });
+	await on.a("disconnect", { session: "s-a" });
+	await on.a("state", { step: "save" });
+	assert.equal(show(remote, BRAIN), "v2 from b");
+});
+
+test("no sync base yet: a save takes the ref's copy, keeping this machine's aside, never putting it over the ref blindly", async () => {
+	const { remote, a, b, on } = machines();
+	writeBrain(a, "the ref's brain\n");
+	await on.a("state", { step: "save" });
+	writeBrain(b, "b's own, never synced\n\n## Machine-local\n\n- b's notes\n");
+	const saved = await on.b("state", { step: "save" });
+	assert.equal(show(remote, BRAIN), "the ref's brain");
+	assert.match(brainOf(b), /^the ref's brain\n\n## Machine-local\n\n- b's notes/);
+	assert.equal(saved.backedUp.length, 1);
+	assert.match(saved.backedUp[0], /BRAIN\.md\.local-/);
+	assert.equal(readFileSync(saved.backedUp[0], "utf8"), "b's own, never synced\n\n## Machine-local\n\n- b's notes\n");
+	// A restore with no base does the same.
+	const c = machines();
+	writeBrain(c.a, "ref\n");
+	await c.on.a("state", { step: "save" });
+	writeBrain(c.b, "mine\n");
+	const restored = await c.on.b("state", { step: "restore" });
+	assert.deepEqual([restored.files.written, restored.files.kept, restored.files.backedUp.length], [[BRAIN], [], 1]);
+	assert.equal(brainOf(c.b), "ref\n");
+});
+
+test("legacy main-checkout contexts are dropped only once BRAIN.md records them folded, by content, on either clone", async () => {
+	const { remote, a, b, on } = machines();
+	const blob = (text: string) => spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: text, encoding: "utf8" }).stdout.trim();
+	const context = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${blob("old ctx\n")}\tmain-checkout.md\n`, encoding: "utf8" }).stdout.trim();
+	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `040000 tree ${context}\tcontext\n`, encoding: "utf8" }).stdout.trim();
+	const first = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bridge\n", encoding: "utf8" }).stdout.trim();
+	sh(a, "push", "-q", "origin", `${first}:${REF}`);
+	// b: a fresh clone with a BRAIN.md and no CONTEXT.md, which folded nothing: its save keeps the old context.
+	writeBrain(b, "b's brain\n");
+	await on.b("state", { step: "save" });
+	assert.ok(files(remote).includes("context/main-checkout.md"), "not folded: kept");
+	// a: onboard hands katy the marker to record; a stale marker (other content) doesn't count.
+	sh(a, "fetch", "-q", "origin", `+${REF}:${REF}`);
+	const old = (await on.a("onboard")).brain.oldState;
+	assert.equal(old.length, 1);
+	assert.match(old[0].fold, /^<!-- katy:folded context\/main-checkout\.md [0-9a-f]{40} -->$/);
+	await on.a("state", { step: "restore" });
+	writeBrain(a, `b's brain\n\n- folded: old ctx\n\n<!-- katy:folded context/main-checkout.md ${"0".repeat(40)} -->\n`);
+	await on.a("state", { step: "save" });
+	assert.ok(files(remote).includes("context/main-checkout.md"), "a stale marker: kept");
+	writeBrain(a, `b's brain\n\n- folded: old ctx\n\n${old[0].fold}\n`);
+	const folded = await on.a("state", { step: "save" });
+	assert.deepEqual(folded.dropped, ["context/main-checkout.md"]);
+	assert.ok(!files(remote).includes("context/main-checkout.md"));
+});
+
+test("a read error other than a missing file aborts the save with a clear code, dropping nothing", async () => {
+	const { remote, a, on } = machines();
+	writeBrain(a, "v1\n");
+	await on.a("state", { step: "save" });
+	rmSync(local(a, "BRAIN.md"));
+	mkdirSync(local(a, "BRAIN.md"));
+	await assert.rejects(on.a("state", { step: "save" }), (error: any) => error.code === "unreadable" && /BRAIN\.md/.test(error.message));
+	assert.equal(show(remote, BRAIN), "v1");
+});
+
+test("an offline save never becomes the sync base: the next save, after a forced fetch, still carries its edits", async () => {
+	const { remote, a, b, on } = machines();
+	writeBrain(a, "v1\n");
+	await on.a("state", { step: "save" });
+	await on.b("state", { step: "restore" });
+	sh(a, "remote", "set-url", "origin", join(tmpdir(), "katy-nowhere"));
+	writeBrain(a, "v2 written offline\n");
+	const offline = await on.a("state", { step: "save" });
+	assert.equal(offline.offline, true);
+	// Still offline: an unchanged save mustn't advance the base either.
+	await on.a("state", { step: "save" });
+	// Meanwhile b saves something else.
+	await on.b("tell", { text: "from b", pilot: "dan" });
+	await on.b("state", { step: "save" });
+	sh(a, "remote", "set-url", "origin", remote);
+	await on.a("state", { step: "save" });
+	assert.equal(show(remote, BRAIN), "v2 written offline");
+	assert.equal(brainOf(a), "v2 written offline\n");
+	assert.match(show(remote, "katy/log.jsonl"), /from b/);
 });

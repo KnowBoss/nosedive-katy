@@ -221,6 +221,11 @@ path, no token (brij's and the bridge's link tokens, headers, cookies and token 
 against the commit this machine last synced with (`.nosedive/local/katy/sync.json`): a file changed here since wins, one
 this machine had and has no more (a removed worktree) is pruned unless the tip changed it; a restore writes each file the
 state changed since, keeping one changed here too unless `--force`, and keeping this machine's machine-local sections.
+A save first does what a restore does (`pulled`), so the commit it records as synced never holds a file this machine
+doesn't have. With no sync base yet (a fresh or upgraded machine), nothing here is known to be newer: a save or restore
+takes the state's copy and keeps this machine's aside as `<file>.local-<time>` (`backedUp`). Only a pushed commit becomes
+the sync base: an offline save's commit stays pending, so the next save, after the fetch drops it, carries its edits
+again. A file katy can't read for any reason but its absence fails the save with `unreadable`.
 `katy:connect` checks the ref's `claim.json` first, so a session on another machine is refused (`taken`) but on the
 pilot's yes (`--take-over`, recorded as `tookOver`), and `katy:disconnect` drops the claim. With no pilot known, the
 state commands fail with `no-pilot` and everything else works on this machine alone.
@@ -230,9 +235,10 @@ its tip's tree (deleted threads' text leaves the history), with a lease on the t
 for it (Claude Code: an `ask` rule on `Bash(*katy:state compact*)`).
 
 Moving from the team bridge, once: `katy:onboard` reports the bridge's main-checkout `CONTEXT.md` (`brain.oldContext`)
-and its copies on the ref (`brain.oldState`: `context/main-checkout.md`, `context/<effort>/main-checkout.md`). Katy folds
-them into BRAIN.md and moves the local file to `.nosedive/local/temp/`; this machine's next save drops the old ref paths
-(`dropped`), once. The bridge's chat moves with `katy:import` (brij).
+and its copies on the ref (`brain.oldState`: `context/main-checkout.md`, `context/<effort>/main-checkout.md`, each with
+its `fold` line). Katy folds them into BRAIN.md, puts each one's `fold` line (`<!-- katy:folded <path> <object id> -->`)
+in it, and moves the local file to `.nosedive/local/temp/`; a save drops an old ref path (`dropped`) only once the
+state's BRAIN.md carries its `fold` line for the content the ref holds, so no machine drops what nobody folded. The bridge's chat moves with `katy:import` (brij).
 
 On an effort switch, `switchBrain` (`lib/katy/live-state.ts`) keeps the outgoing BRAIN.md as that effort's, saves, and
 puts the incoming effort's in place (this machine's copy, else the state's, else a fresh one).
