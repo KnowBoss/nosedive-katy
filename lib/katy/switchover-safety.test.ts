@@ -17,7 +17,7 @@ import { findHero } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { logSwitchIssue, planSwitch, prepareSwitch } from "./switchover.ts";
 import { startApp } from "./test-hero.ts";
-import { commit, sh, team } from "./test-team.ts";
+import { commit, HERO_ID, sh, team } from "./test-team.ts";
 
 // The second moot of katy#39: a failure after the checkout moved, a switch whose rpc dies, notes the guard dropped, a
 // stalled fetch holding the lock, and the nits. Every remote is a temp bare repo.
@@ -369,6 +369,36 @@ test("brij exiting mid-switch (its end of the pipe closed, then SIGTERM): the sw
 		assert.deepEqual([sh(o.main, "branch", "--show-current"), readMarker(o.main)?.effort, existsSync(switchingFile(o.main))], ["alpha", "alpha", false]);
 		assert.match((await said(o.main, thread)).at(-1)!, /^Ready:/);
 		assert.equal((await items(o.main)).filter((i) => i.kind === "effort" && i.thread === thread).at(-1)!.data!.state, "ready");
+	} finally {
+		t.done();
+	}
+});
+
+test("a target branch checked out in another worktree is refused before anything moves, its ref included", async () => {
+	const t = team(2);
+	try {
+		const { a } = await behind(t, "z.txt");
+		const wt = join(mkdtempSync(join(tmpdir(), "katy-wt-")), "wt");
+		sh(a.main, "worktree", "add", "-q", wt, "alpha");
+		const before = sh(a.main, "rev-parse", "alpha");
+		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: a.main });
+		assert.equal(r.code, "worktree");
+		assert.doesNotMatch(r.error, /can't switch to alpha: can't switch/);
+		assert.deepEqual([sh(a.main, "rev-parse", "alpha"), sh(wt, "status", "--porcelain"), sh(a.main, "branch", "--show-current")], [before, "", "main"]);
+	} finally {
+		t.done();
+	}
+});
+
+test("a switch refused for a dirty tree leaves the git config alone (nosedive.hero is set only once the checkout may move)", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
+		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.equal(r.code, "dirty");
+		assert.throws(() => sh(o.main, "config", "--local", "--get", "nosedive.hero"), "unset");
 	} finally {
 		t.done();
 	}

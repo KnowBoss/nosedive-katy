@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, recordTargets, trunkOf } from "./gitx.ts";
 
 // Efforts (goal katy-efforts, ported from team-nosedive's bridge cape): an effort is a root of the hero, any `roots:`
@@ -621,6 +621,12 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
 	// A branch strictly behind its upstream moves its ref first (never HEAD's), so the one checkout below lands on the
 	// tip, and git refuses it whole, before anything moves, when untracked files are in the way.
+	// A branch checked out in another worktree is that worktree's: never moved from here, its ref included.
+	if (branch) {
+		const list = (await git(o.main, ["worktree", "list", "--porcelain"])).stdout.split("\n\n");
+		const other = list.map((block) => ({ path: block.match(/^worktree (.+)$/m)?.[1], branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] })).find((w) => w.branch === branch && w.path && w.path !== o.main && resolvePath(w.path) !== resolvePath(o.main));
+		if (other) throw Object.assign(new Error(`can't switch to ${name}: \`${branch}\` is checked out in the worktree ${other.path}; switch that worktree off it first`), { code: "worktree" });
+	}
 	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
 	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
 	if (!branch) {

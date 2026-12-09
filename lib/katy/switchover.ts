@@ -1,8 +1,8 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, writeMarker } from "./efforts.ts";
+import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { currentBrainEffort, switchBrain } from "./live-state.ts";
@@ -141,14 +141,17 @@ async function whereHead(main: string): Promise<string> {
  * checkout move (never stashing, resetting or forcing), fetch, the switch (a branch strictly behind fast-forwarded first,
  * so git refuses the one checkout whole when untracked files are in the way), the checks, the brain and the state, the
  * effort's worktrees, and last the marker. A failure after the checkout moved switches it back (never forced) and puts
- * the brain back; if that fails too, it says exactly where HEAD is. Every git call has a deadline. Never throws: the
+ * the brain back; if that fails too, it says exactly where HEAD is. Network git calls have a deadline. Never throws: the
  * outcome says what failed.
  */
 export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareOptions = {}): Promise<Outcome> {
-	return withGitTimeout(switchGitTimeout(opts), () => prepare(hero, plan, opts));
+	return prepare(hero, plan, opts);
 }
 
 async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Promise<Outcome> {
+	// The deadline is for the network only (fetch, set-head, the state's fetch and push): a local git call (the checkout
+	// itself) is never killed half-way.
+	const net = <T>(fn: () => Promise<T>) => withGitTimeout(switchGitTimeout(opts), fn);
 	const { o, to, effort, from } = plan;
 	const main = o.main;
 	const remote = opts.remote ?? o.remote ?? "origin";
@@ -163,12 +166,6 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
 		if (held && held !== hero.id) throw new Failed(`this checkout's git config says it belongs to the hero ${held} (${HERO_KEY}), not ${hero.id}`, "hero-mismatch", [`If ${main} really is this hero's checkout, run \`git -C ${main} config ${HERO_KEY} ${hero.id}\` and ask again.`]);
-		// Set before anything moves: a checkout that moved with the config unset would disagree with the marker.
-		if (!held) {
-			const set = await git(main, ["config", "--local", HERO_KEY, hero.id]);
-			if (set.code !== 0 || (await out1(main, ["config", "--local", "--get", HERO_KEY])) !== hero.id) throw new Failed(`couldn't set ${HERO_KEY}${set.code !== 0 ? `: ${why(set)}` : ""}`, "config", [`Check that \`git -C ${main} config ${HERO_KEY} ${hero.id}\` works (a read-only or locked .git/config?), then ask again.`]);
-			did.push(`Set \`${HERO_KEY}\` to this hero's id.`);
-		}
 		// 2. Can it move? Only when it has to.
 		const trunk = await trunkOf(main);
 		const target = effort ? await localBranchOf(main, effort) : trunk;
@@ -179,18 +176,24 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 				throw new Failed(blocked.replace(/: commit or stash them first$/, ""), files.length ? "dirty" : "busy", files.length ? [`Uncommitted changes in: ${files.map((f) => `\`${f}\``).join(", ")}.`, "Commit them on their branch (or set them aside yourself), then ask again. Or tell me here how you want them kept: I never stash on my own."] : ["Finish or abort it, then ask again."]);
 			}
 		}
+		// Set once the checkout may move, before anything moves: a checkout that moved with the config unset would disagree with the marker.
+		if (!held) {
+			const set = await git(main, ["config", "--local", HERO_KEY, hero.id]);
+			if (set.code !== 0 || (await out1(main, ["config", "--local", "--get", HERO_KEY])) !== hero.id) throw new Failed(`couldn't set ${HERO_KEY}${set.code !== 0 ? `: ${why(set)}` : ""}`, "config", [`Check that \`git -C ${main} config ${HERO_KEY} ${hero.id}\` works (a read-only or locked .git/config?), then ask again.`]);
+			did.push(`Set \`${HERO_KEY}\` to this hero's id.`);
+		}
 		// 3. Fetch what the switch needs, each branch on its own (one missing on the remote doesn't cost the other); offline
 		// or stalled past the deadline, it goes on with what is local and says so.
 		const fetchBranches = [trunk, ...(effort ? [effort.branch] : [])];
 		const fetched: string[] = [];
 		for (const b of fetchBranches) {
-			const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`]);
+			const f = await net(() => git(main, ["fetch", "-q", remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`]));
 			if (f.code === 0) fetched.push(`\`${b}\``);
 			else fix.push(`Couldn't fetch \`${b}\` from ${remote} (${why(f)}): I used what's local.`);
 		}
 		if (fetched.length) did.push(`Fetched ${fetched.join(" and ")} from ${remote}.`);
 		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
-			const head = await git(main, ["remote", "set-head", remote, "--auto"]);
+			const head = await net(() => git(main, ["remote", "set-head", remote, "--auto"]));
 			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
 			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
 		}
@@ -200,7 +203,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			s = await switchEffort(o, to, { mark: false, forward: true, held: true });
 		} catch (error) {
 			if (error instanceof SwitchBlocked) throw new Failed(error.message.replace(/^can't switch to \S+: /, ""), error.code, [`Untracked files in the way: ${error.files.map((f) => `\`${f}\``).join(", ")}.`, "Move or delete them (or commit them on their branch), then ask again. I never delete or overwrite them myself."]);
-			throw new Failed((error as Error).message, "refused");
+			throw new Failed((error as Error).message.replace(/^can't switch to \S+: /, ""), (error as { code?: unknown }).code === "worktree" ? "worktree" : "refused");
 		}
 		branch = s.branch;
 		moved = s.switched;
@@ -219,7 +222,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// 6. The brain and the state.
 		const brainFrom = currentBrainEffort(hero) ?? from ?? "main";
 		try {
-			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? opts.incoming(to) : Promise.resolve(null)) });
+			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? net(() => opts.incoming!(to)) : Promise.resolve(null)) });
 			if (b.swapped) {
 				brainSwap = { from: brainFrom, to };
 				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
@@ -228,7 +231,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			fix.push(`Couldn't swap BRAIN.md: ${(error as Error).message}.`);
 		}
 		if (opts.save) {
-			const saved = (await opts.save(`switch from ${from ?? "none"} to ${to}`).catch((error: Error) => ({ error: error.message }))) as { pushed?: boolean; error?: string; commit?: string | null; offline?: boolean };
+			const save = opts.save;
+			const saved = (await net(() => save(`switch from ${from ?? "none"} to ${to}`)).catch((error: Error) => ({ error: error.message }))) as { pushed?: boolean; error?: string; commit?: string | null; offline?: boolean };
 			if (saved?.error) fix.push(saved.offline && saved.commit ? `Your state saved locally only (${saved.error}): the next save carries it.` : `Your state wasn't saved (${saved.error}): nothing of this save is kept; the next save tries again.`);
 			else did.push("Saved your state (claim, brains and worktree contexts).");
 		}
@@ -257,7 +261,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 				f.fix.unshift(`I couldn't switch back (${why(r)}): HEAD is on ${await whereHead(main)}, not where it was (${start ? `\`${start}\`` : `the detached ${startSha?.slice(0, 7) ?? "?"}`}). Switch it yourself, or ask me again.`);
 			}
 		}
-		if (brainSwap && back) {
+		if (brainSwap && (back || !moved)) {
 			try {
 				await switchBrain(hero, brainSwap.to, brainSwap.from);
 			} catch (e) {
@@ -356,12 +360,35 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel, opts: { act?:
 	} catch {
 		return null;
 	}
+	let same = false;
 	try {
 		const moved = JSON.parse(readFileSync(aside, "utf8")) as Switching;
-		if (moved.pid !== rec.pid || moved.since !== rec.since) return null;
+		same = moved.pid === rec.pid && moved.since === rec.since;
+	} catch {}
+	if (!same) {
+		// Someone took the lock between the read and the move: put their record back.
+		try {
+			linkSync(aside, file);
+		} catch {}
+		rmSync(aside, { force: true });
+		return null;
+	}
+	rmSync(aside, { force: true });
+	// Undo under the lock, so no new switch moves HEAD or the brain while this one does.
+	let lock: ReturnType<typeof takeSwitching>;
+	try {
+		lock = takeSwitching(hero.dir, rec.to, {});
 	} catch {
 		return null;
 	}
+	try {
+		return await reap(hero, channel, rec);
+	} finally {
+		lock.release();
+	}
+}
+
+async function reap(hero: Hero, channel: KatyChannel, rec: Switching): Promise<{ to: string; thread?: string; head: string; back: boolean }> {
 	const main = hero.dir;
 	const marker = readMarker(main);
 	const marked = !!marker && marker.at >= rec.since;
@@ -393,6 +420,5 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel, opts: { act?:
 			logSwitchIssue(main, { thread: rec.thread, to: rec.to, what: "the stopped switch's note", error: (error as Error).message });
 		}
 	} else logSwitchIssue(main, { to: rec.to, what: "a stopped switch's note (it had no thread yet)", error: text });
-	rmSync(aside, { force: true });
 	return { to: rec.to, ...(rec.thread ? { thread: rec.thread } : {}), head: await whereHead(main), back };
 }

@@ -304,10 +304,11 @@ and katy:rpc's can't both win), opens a thread "Switching to <to>" tagged with i
 environment is prepared", and prepares it with a script ([`lib/katy/switchover.ts`](lib/katy/switchover.ts)), no katy
 session needed:
 
-1. It sets `nosedive.hero` to the hero's id in the main checkout's repo config (its worktrees share it), before anything
-   moves; a checkout that names another hero there is refused, unchanged, and a config it can't set stops the switch.
+1. A checkout that names another hero in `nosedive.hero` is refused, unchanged.
 2. A checkout with uncommitted tracked changes (listed), a merge or rebase under way, or a dive on deck doesn't move.
    Katy never stashes, resets or forces.
+   Then it sets `nosedive.hero` to the hero's id in the main checkout's repo config (its worktrees share it), before
+   anything moves; a config it can't set stops the switch.
 3. It fetches the trunk and the effort's branch (offline: what's local, said so) and sets `origin/HEAD` when missing.
 4. It switches the main checkout to the branch that records to the effort's (made from origin when missing; a split
    home kept), fast-forwarding it when strictly behind, never when diverged.

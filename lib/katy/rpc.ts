@@ -138,6 +138,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	let signalled: NodeJS.Signals | null = null;
 	const SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 	const onSignal = (signal: NodeJS.Signals) => {
+		// A second one (Ctrl-C again at a terminal) means it: exit now, the switch cut short (the next katy reaps it).
+		if (signalled === signal) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
 		signalled = signal;
 	};
 	// Shielded from the request's arrival (before its first event) until its switch is done.
@@ -182,7 +184,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
-			const unshield = request?.method === "effort-switch" ? shield() : () => undefined;
+			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) ? shield() : () => undefined;
 			const job = (typeof request?.method === "string"
 				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
