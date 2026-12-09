@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "node:test";
@@ -45,6 +45,8 @@ export function makeHero(): string {
  * processes pass as KATY_TOKEN, so the CLI takes their conversation writes while a session holds katy's claim.
  */
 export function appToken(hero: string, app = "test-app"): string {
+	// The app runs (its serve.json, this process): a token counts only while its app does.
+	startApp(hero, app);
 	const dir = join(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }).local, "katy", "rpc");
 	mkdirSync(dir, { recursive: true });
 	const token = mintToken();
@@ -53,8 +55,8 @@ export function appToken(hero: string, app = "test-app"): string {
 }
 
 /**
- * Runs a usage impl in `cwd` and parses the one JSON line it prints. It runs as an app (KATY_TOKEN, from `appToken`)
- * unless `env` says who runs it (KATY_SESSION, KATY_TOKEN; undefined unsets one).
+ * Runs a usage impl in `cwd` and parses the one JSON line it prints. It runs as katy's session (KATY_SESSION, the
+ * claim's) unless `env` says who runs it (KATY_SESSION, KATY_TOKEN; undefined unsets one).
  */
 export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, args: Args = {}, env?: Record<string, string | undefined>) {
 	const out: string[] = [];
@@ -62,11 +64,12 @@ export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd
 	let failed = false;
 	let as = env;
 	if (!as) {
+		// Katy's own session, when one holds the claim (no app registered, so "no app runs" stays true); else nobody.
+		let session: string | undefined;
 		try {
-			as = { KATY_SESSION: undefined, KATY_TOKEN: appToken(cwd) };
-		} catch {
-			as = { KATY_SESSION: undefined, KATY_TOKEN: undefined };
-		}
+			session = (JSON.parse(readFileSync(join(findHero(cwd, { ...process.env, NOSEDIVE_HERO: "" }).local, "katy", "claim.json"), "utf8")) as { session?: string }).session;
+		} catch { /* no claim, or no hero */ }
+		as = { KATY_SESSION: session, KATY_TOKEN: undefined };
 	}
 	const was = Object.fromEntries(Object.keys(as).map((name) => [name, process.env[name]]));
 	const set = (values: Record<string, string | undefined>) => {

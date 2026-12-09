@@ -232,3 +232,17 @@ test("the guard checks the claim under the log's lock: a write that waited on a 
 	assert.equal(await write, "not-katy");
 	assert.doesNotMatch(log(hero), /across a takeover/);
 });
+
+test("a token counts only while its app runs too: a named rpc for an app that isn't running hands out no working token", async () => {
+	const hero = await claimed();
+	const before = log(hero);
+	const ghost = await rpcFor(hero, "ghost");
+	try {
+		assert.equal(typeof ghost.ready.token, "string");
+		const told = cli(hero, "tell", { text: "via a ghost's token", ...PILOT }, { KATY_TOKEN: ghost.ready.token });
+		assert.equal(told.code, "not-katy");
+	} finally {
+		await ghost.close();
+	}
+	assert.equal(log(hero), before, "nothing was written");
+});

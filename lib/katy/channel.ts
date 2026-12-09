@@ -530,9 +530,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return current;
 	}
 
+	/** Marks katy's session heard from now, under the log's lock like every claim change, so it never undoes a takeover. */
 	async function touch(session: string, listeningUntil?: number) {
-		const { listeningUntil: _was, ...current } = await holder(session);
-		await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) });
+		await locked(async () => {
+			const { listeningUntil: _was, ...current } = await holder(session);
+			await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) });
+		});
 	}
 
 	async function presence(): Promise<KatyPresence> {
@@ -598,8 +601,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	/** The app a hooked katy talked through stopped: back to chat mode, said in the session by the inbound this returns. */
 	async function appGone(session: string): Promise<KatyInbound> {
-		const { listeningUntil: _was, ...rest } = await holder(session);
-		await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
+		await locked(async () => {
+			const { listeningUntil: _was, ...rest } = await holder(session);
+			await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
+		});
 		const at = iso();
 		await append({ kind: "mode", at, session, mode: "chat", from: "hook", reason: "no-app" });
 		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
@@ -772,17 +777,20 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 */
 		async mode(session: string, mode: unknown) {
 			const wanted = cleanMode(mode);
-			const current = await holder(session);
-			const up = wanted === "hook" ? needApp() : apps();
-			const from = current.mode ?? "chat";
-			if (from === wanted) return { mode: wanted, from, changed: false, apps: up };
-			const { listeningUntil: _was, ...rest } = current;
-			await saveClaim({ ...rest, seenAt: iso(), mode: wanted });
-			await append({ kind: "mode", at: iso(), session, mode: wanted, from });
-			if (wanted === "chat" && up.length > 0) {
-				await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
-			}
-			return { mode: wanted, from, changed: true, apps: up };
+			// Under the log's lock, like every claim change.
+			return locked(async () => {
+				const current = await holder(session);
+				const up = wanted === "hook" ? needApp() : apps();
+				const from = current.mode ?? "chat";
+				if (from === wanted) return { mode: wanted, from, changed: false, apps: up };
+				const { listeningUntil: _was, ...rest } = current;
+				await saveClaim({ ...rest, seenAt: iso(), mode: wanted });
+				await append({ kind: "mode", at: iso(), session, mode: wanted, from });
+				if (wanted === "chat" && up.length > 0) {
+					await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
+				}
+				return { mode: wanted, from, changed: true, apps: up };
+			});
 		},
 
 		/** Ends the claim, under the log's lock as connect takes it. */

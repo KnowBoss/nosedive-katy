@@ -224,13 +224,14 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   `.nosedive/local/<name>/serve.json`, pid alive) and the rpc holds the app's slot (`.nosedive/local/katy/rpc/<name>.json`,
   one rpc per app). An unnamed rpc is no app: it reads, and writes only as the CLI does (`KATY_SESSION`, `KATY_TOKEN`).
   A named rpc also mints a token at start and sends it once, as `token` in its `ready` event; the app's other processes
-  (its approve hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc runs:
-  only its sha256 is written down, in the app's slot beside the rpc's pid.
+  (its approve hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc and
+  its app run: only its sha256 is written down, in the app's slot beside the rpc's pid.
 - **Anyone else** fails with code `not-katy` (status 403, exit 1) and nothing is written. The error names the hero's
   folder and katy's harness, host and mode (never its session id), says a different hero was probably meant
   (`NOSEDIVE_HERO`) and why one orchestrator works best, and never suggests taking the claim over.
 - **Under the log's lock**: the guard checks the claim again under the log's lock before each write, and `katy:connect`
-  and `katy:disconnect` change the claim under the same lock, so no write lands across a takeover.
+  and `katy:disconnect` change the claim under the same lock, as does every refresh of it (a command of katy's session,
+  `katy:mode`), so no write lands across a takeover and no old session's command undoes one.
 - **No claim** (no session ever connected, or katy disconnected): anyone writes, as before.
 - **Stale claims**: a claim is live while its session is in a wait, or was heard from in the last 30 minutes (any of
   its own commands); after that it is `stale`. A session that ended without `katy:disconnect`

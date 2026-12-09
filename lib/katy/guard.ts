@@ -83,7 +83,8 @@ export function holdsRpc(katyDir: string, app: string, pid: number): boolean {
  * a session that ended never disconnects, and staleness only lets a new session take the claim over without the pilot's
  * yes. A guarded write never refreshes the claim (only katy:connect and the claimed session's own commands and hooks do),
  * so it can't make a stale claim look live. An rpc writes only as a named app (`--app`) that holds its app's rpc slot,
- * in this process, while that app runs (its `serve.json`, pid alive). Throws `not-katy` (403), having written nothing.
+ * in this process, while that app runs (its `serve.json`, pid alive); a `KATY_TOKEN` counts while its rpc and its app
+ * both run. Throws `not-katy` (403), having written nothing.
  * The refusal names the holder's harness, host and mode, never its session id, and points a stray writer at its own hero.
  */
 export async function guardWrite(name: string, params: Record<string, unknown>, writer: Writer, hero: Hero, channel: KatyChannel): Promise<void> {
@@ -95,7 +96,9 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	const app = writer.rpc?.app;
 	if (app && holdsRpc(channel.dir, app, process.pid) && channel.apps().some((running) => running.name === app)) return;
 	if (writer.session && writer.session === claim.session) return;
-	if (writer.token && tokenApp(channel.dir, writer.token)) return;
+	// A token counts only while its rpc runs and its app does, as an rpc's own requests do.
+	const tokenFor = writer.token ? tokenApp(channel.dir, writer.token) : null;
+	if (tokenFor && channel.apps().some((running) => running.name === tokenFor)) return;
 	const presence = await channel.presence();
 	const state = presence.state === "disconnected" ? "gone" : presence.state;
 	const holder = `a ${claim.harness} session on ${claim.host}, in ${claim.mode ?? "chat"} mode (${state}${state === "stale" ? `: not heard from for over ${STALE_AFTER / 60_000} minutes` : ""})`;
