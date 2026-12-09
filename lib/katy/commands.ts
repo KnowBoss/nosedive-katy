@@ -11,6 +11,7 @@ import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
+import { asker } from "./asker.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -377,6 +378,20 @@ export const COMMANDS: Command[] = [
 			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
 			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null });
 			return { agent: name, worktree: w.path, branch: w.branch, feat: w.feat, dive: w.dive, since: w.since };
+		},
+	},
+	{
+		name: "asker", side: "app", usage: "asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]",
+		gist: "Names who asks for an approval, for an app's approve hook: KATY, the roster name of the worktree a command runs in, else a subagent of KATY; with its feat and dive",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			return asker(hero, await channel.presence(), {
+				cwd: resolve(env.cwd, str(params, "cwd")),
+				session: str(params, "session", false),
+				agentId: str(params, "agent-id", false),
+				agentType: str(params, "agent-type", false),
+				dive: str(params, "dive", false),
+			});
 		},
 	},
 	{

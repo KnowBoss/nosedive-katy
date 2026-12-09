@@ -107,6 +107,17 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Decisions go to the pilot one at a time: 2 to 4 options and your recommendation, with \`katy:ask\` in hook mode or
   \`harness.ask\` in chat mode.
 
+### Approvals
+
+- An app such as brij may hold an approve hook: a land, a bail or a push off the pilot's branch, from you or a subagent,
+  waits on an Approve/Deny card that names who asks (\`katy:asker\`: KATY, the roster name of the worktree it runs in,
+  else a subagent of KATY) and its feat and dive. Point the pilot at the card; don't ask again in the chat.
+- Write pushes and lands with literal paths (\`git -C <worktree> push ...\`, \`NOSEDIVE_HERO=<worktree> nosedive land\`),
+  and have every brief say so, so the card names the right worktree.
+- A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop
+  that work, report, and ask the pilot what to do.
+- With no app running, the hook says nothing and your harness's own prompts decide, as before.
+
 ## 5. Knowledge transfer
 
 You forget everything when this session ends; the hero does not. When you learn something lasting about how the pilot
