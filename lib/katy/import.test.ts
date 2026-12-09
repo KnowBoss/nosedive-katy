@@ -45,7 +45,8 @@ test("import takes an app's old conversation once: by id, placed by time, heard 
 	const again = await runCommand("import", { source: "bridge", events: old, heard: [T, A, C, D], drop: ["bridge-chat.json", "chat/messages.json"] }, cwd);
 	assert.deepEqual([again.added, again.kept, again.id], [0, 7, null], "a second import adds nothing and writes nothing");
 	const lines = readFileSync(join(hero, ".nosedive", "local", "katy", "log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-	assert.deepEqual(lines.map((e) => e.id ?? e.kind), [D, T, R, Q, A, C, U, mine.id, first.id], "placed by time among katy's own, the record last");
+	// A tag event follows katy's own message: its thread's first effort (main) is recorded.
+	assert.deepEqual(lines.map((e) => (e.kind === "tag" ? `tag ${e.thread}` : (e.id ?? e.kind))), [D, T, R, Q, A, C, U, mine.id, `tag ${mine.thread}`, first.id], "placed by time among katy's own, the record last");
 	const { items, threads } = await runCommand("thread", {}, cwd) as { items: any[]; threads: any[] };
 	const byId = (id: string) => items.find((item) => item.id === id);
 	assert.equal(byId(T).status, "answered", "katy's reply marks it answered");

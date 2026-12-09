@@ -5,6 +5,7 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
+import { hookInput, installClaudeHooks, preCompact, sessionStart } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -305,14 +306,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
 			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
@@ -349,7 +350,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]",
 		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.
@@ -528,6 +529,20 @@ export const COMMANDS: Command[] = [
 				return result;
 			}
 			throw new KatyError(`katy:state takes save, restore or compact, not ${JSON.stringify(step)}.`, 400, "invalid");
+		},
+	},
+	{
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook install [--local] [--nosedive <command>]",
+		gist: "The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings",
+		async run(params, env) {
+			const step = str(params, "step");
+			const { hero, channel } = open(env);
+			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
+			const raw = param(params, "input");
+			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
+			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
+			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{

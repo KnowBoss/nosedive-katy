@@ -52,6 +52,14 @@ export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd
 	return { json: JSON.parse(out[0]!) as Record<string, any>, failed };
 }
 
+/** Runs a hook's usage impl in `cwd` with `stdin`, and returns what it printed, line by line (none at all is fine). */
+export async function runHook(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, stdin = "") {
+	const out: string[] = [];
+	const ctx = { cwd, out: (text: string) => void out.push(text), err: () => undefined, stdin: async () => stdin, capes: [] } as unknown as Ctx;
+	await impl({}, ctx);
+	return out;
+}
+
 /** Says an app (brij unless named) is up in `hero`, as brij's serve.json does: this process's pid, so it stays alive. */
 export function startApp(hero: string, name = "brij", port = 47123): string {
 	const dir = join(hero, ".nosedive", "local", name);

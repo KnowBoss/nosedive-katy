@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { i8403b1577b9759d08b6090986e653347 as install } from "./i8403b1577b9759d08b6090986e653347.ts";
+
+test("hook install [--local] [--nosedive <command>]", async () => {
+	const hero = makeHero();
+	const file = join(hero, ".claude", "settings.json");
+	mkdirSync(join(hero, ".claude"), { recursive: true });
+	const bridge = "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev bridge --save-state --reason pre-compact 2>/dev/null; exit 0";
+	writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)"] }, hooks: { PreCompact: [{ hooks: [{ type: "command", command: bridge }] }], PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] } }, null, 2) + "\n");
+	const first = (await runImpl(install, hero)).json;
+	assert.deepEqual([first.ok, first.changed, first.added, first.others], [true, true, ["PreCompact", "SessionStart"], [`PreCompact: ${bridge}`]]);
+	const text = readFileSync(file, "utf8");
+	assert.match(text, /^\{\n {2}"permissions"/, "the file's two-space indentation is kept");
+	const settings = JSON.parse(text);
+	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"] });
+	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x");
+	assert.equal(settings.hooks.PreCompact.length, 2, "the bridge's entry is left for the pilot to drop");
+	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true");
+	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }]);
+	// Again: nothing changes.
+	assert.equal((await runImpl(install, hero)).json.changed, false);
+	assert.equal(readFileSync(file, "utf8"), text);
+
+	// --local, with another nosedive command: settings.local.json, made from nothing.
+	const local = (await runImpl(install, hero, { local: true, nosedive: "nosedive" })).json;
+	assert.equal(local.file, join(hero, ".claude", "settings.local.json"));
+	assert.match(readFileSync(local.file, "utf8"), /"NOSEDIVE_HERO=\\"\$CLAUDE_PROJECT_DIR\\" nosedive katy:hook session-start 2>\/dev\/null \|\| true"/);
+
+	writeFileSync(file, "{ not json");
+	assert.equal((await runImpl(install, hero)).json.ok, false);
+	assert.equal(readFileSync(file, "utf8"), "{ not json");
+});
