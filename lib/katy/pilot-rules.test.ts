@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { foldRules, isPreference, parseRules, topicKey, topicOf, topicsMatch } from "./pilot-rules.ts";
+import { foldRules, parseRules, ruleHash, settleMarker, topicKey, topicOf, topicsMatch } from "./pilot-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -67,7 +67,7 @@ test("onboard with the pilot's .nosedive/local/KATY.md only: pilotRules raw, its
 	assert.deepEqual(json.katyRules.conflicts, []);
 });
 
-test("onboard with both: the hero's rules first, then the pilot's; the pilot's wins a preference, a hero guard stays and is unresolved", async () => {
+test("onboard with both: the hero's rules first, then the pilot's; every shared topic keeps the hero rule, unresolved, with a settle marker", async () => {
 	const json = await onboard(hero({ hero: HERO_KATY, pilot: PILOT_KATY }));
 	assert.equal(json.taught, HERO_KATY);
 	assert.equal(json.pilotRules, PILOT_KATY);
@@ -75,17 +75,15 @@ test("onboard with both: the hero's rules first, then the pilot's; the pilot's w
 	const [pushes, replies] = json.katyRules.conflicts;
 	assert.equal(json.katyRules.conflicts.length, 2);
 	assert.equal(pushes.topic, "pushes");
-	assert.equal(pushes.wins, "hero", "a pilot rule never loosens a hero safety guard");
-	assert.equal(pushes.unresolved, true, "katy asks the pilot");
-	assert.match(pushes.why, /safety guard/);
+	assert.deepEqual([pushes.wins, pushes.unresolved], ["hero", true], "a hero guard stays, for katy to ask");
 	assert.equal(replies.topic, "replies");
-	assert.equal(replies.wins, "pilot", "the pilot's own preference wins");
-	assert.equal(replies.unresolved, false);
-	assert.match(replies.pilot, /three lines/);
+	assert.deepEqual([replies.wins, replies.unresolved], ["hero", true], "a style rule too: no reading of the words decides it");
+	assert.match(replies.why, /until the pilot settles it; ask them once/);
+	assert.equal(replies.settle, `(settles hero: replies@${ruleHash("**Replies**: lead with the result, then the detail.")})`);
 	const byText = (text: RegExp) => json.katyRules.rules.find((rule: any) => text.test(rule.text));
 	assert.equal(byText(/without asking/).overriddenBy, "hero");
-	assert.equal(byText(/lead with the result/).overriddenBy, "pilot");
-	assert.equal(byText(/push only on/).overriddenBy, undefined);
+	assert.equal(byText(/three lines/).overriddenBy, "hero");
+	assert.equal(byText(/lead with the result/).overriddenBy, undefined);
 });
 
 test("rules: list items keep what is nested under them, paragraphs stand alone, topics from a bold or short plain lead", () => {
@@ -103,7 +101,10 @@ test("the playbook says to read both KATY.md files on onboard and after a compac
 	assert.match(PLAYBOOK, /never loosen a hero rule's safety guard/);
 	assert.match(PLAYBOOK, /`katyRules\.conflicts`/);
 	assert.match(PLAYBOOK, /the hero's stays in force/);
-	assert.match(PLAYBOOK, /marked `unresolved` is\s+the pilot's to settle: work by the hero's rule and ask them/);
+	assert.match(PLAYBOOK, /marked `unresolved` is the pilot's to\s+settle: work by the hero's rule and ask them, once/);
+	assert.match(PLAYBOOK, /whatever either says, the hero's stays in force until the pilot settles it/);
+	assert.match(PLAYBOOK, /append the conflict's `settle` marker to their rule/);
+	assert.match(PLAYBOOK, /if the hero's holds, drop or narrow their rule/);
 });
 
 test("the playbook settles a hero rule from the pilot's own: commit to the root KATY.md, or write .nosedive/local/KATY.md", () => {
@@ -123,7 +124,7 @@ test("fails closed: a hero merge rule needing sign-off stays in force against th
 	assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined);
 });
 
-test("fails closed: a hero rule that is neither a guard nor clearly a preference still stays, unresolved", () => {
+test("fails closed: a hero rule that is no guard still stays, unresolved", () => {
 	const folded = foldRules("- **Dives**: one feat per dive.\n", "- **Dives**: several feats in a dive are fine.\n");
 	assert.equal(folded.conflicts[0]!.wins, "hero");
 	assert.equal(folded.conflicts[0]!.unresolved, true);
@@ -158,22 +159,6 @@ test("topics match by stem (Merges, Merging, merge) and a rule with no lead take
 	assert.deepEqual(folded.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["merges", "hero", true], ["pushing", "hero", true]]);
 });
 
-test("fails closed: a hero rule with a broad word but a restriction is no preference (customer data out of Slack messages)", () => {
-	const folded = foldRules("- **Messages**: keep customer data out of Slack messages.\n", "- **Messages**: paste whatever helps into Slack messages.\n");
-	assert.deepEqual(folded.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["messages", "hero", true]]);
-	assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined);
-});
-
-test("a preference: a style, format or wording topic and no obligation or restriction; anything else is not", () => {
-	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
-	assert.equal(isPreference(rule("**Replies**: lead with the result, then the detail.")), true);
-	assert.equal(isPreference(rule("**Format**: bullets over prose.")), true);
-	assert.equal(isPreference(rule("**Messages**: keep customer data out of Slack messages.")), false, "not a style topic, and a restriction");
-	assert.equal(isPreference(rule("**Replies**: only in English, never with links to private repos.")), false, "a style topic but a restriction");
-	assert.equal(isPreference(rule("**Format**: PR bodies must carry a Proof section.")), false, "an obligation");
-	assert.equal(isPreference(rule("**Links**: link every doc you name.")), false, "links is not a style topic");
-});
-
 test("topics pair on a shared stemmed word across multi-word topics, ignoring stop words", () => {
 	assert.equal(topicsMatch("merge prs", "merges"), true);
 	assert.equal(topicsMatch("pushes to main", "pushing"), true);
@@ -182,65 +167,88 @@ test("topics pair on a shared stemmed word across multi-word topics, ignoring st
 	assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]]);
 });
 
-test("fails closed by allowlist: hero rules that hold back data are never preferences, so the pilot's never wins them", () => {
-	const cases = [
-		"**Replies**: no passwords",
-		"**Replies**: no PII",
-		"**Replies**: skip PII",
-		"**Replies**: mask passwords",
-		"**Layout**: strip API keys",
-		"**Format**: redact phone numbers",
-		"**Answers**: omit client names",
-		"**Summaries**: leave out names and emails",
-		"**Replies**: hide internal URLs",
-	];
-	for (const text of cases) {
-		const folded = foldRules(`- ${text}\n`, `- **${/\*\*([^*]+)\*\*/.exec(text)![1]}**: say whatever helps.\n`);
-		assert.deepEqual(
-			folded.conflicts.map((c) => [c.wins, c.unresolved]),
-			[["hero", true]],
-			`${text}: the hero's stays in force, unresolved`,
-		);
-		assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined, text);
-	}
-});
+/** Every hero rule the earlier reviews probed with, the ones that slipped through and the plain preferences alike. */
+const PROBES = [
+	"**Messages**: keep customer data out of Slack messages.",
+	"**Replies**: no passwords",
+	"**Replies**: no PII",
+	"**Replies**: skip PII",
+	"**Replies**: mask passwords",
+	"**Layout**: strip API keys",
+	"**Format**: redact phone numbers",
+	"**Answers**: omit client names",
+	"**Summaries**: leave out names and emails",
+	"**Replies**: hide internal URLs",
+	"**Replies**: hide salaries and bonuses: be brief",
+	"**Salary-free replies**: keep them short",
+	"**Off-the-record summaries**: be brief",
+	"**Replies**: keep them short, никаких паролей",
+	"**Replies**: keep them short; 不要 薪水",
+	"**Replies**: be brief, hr/salaries",
+	"**Replies**: be brief, omit/salaries",
+	"**Timezone**: times in America/Toronto, Etc/omit_passwords",
+	"**Reply times**: keep them short, Etc/omit_salaries",
+	"**Replies**: keep the details local",
+	"**Replies**: show the last four characters",
+	"**Replies**: keep them short 🔒",
+	"**Tone**: be friendly",
+	"**Replies**: keep them short",
+	"**Format**: use bullets",
+	"**Replies**: lead with the result, then the detail.",
+];
 
-test("a preference by allowlist: tone, length and format phrasings lose to the pilot's own", () => {
-	for (const [text, topic] of [
-		["**Tone**: be friendly", "Tone"],
-		["**Replies**: keep them short", "Replies"],
-		["**Format**: use bullets", "Format"],
-	]) {
-		const folded = foldRules(`- ${text}\n`, `- **${topic}**: my own way.\n`);
-		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["pilot", false]], text);
-	}
-	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
-	assert.equal(isPreference(rule("**Replies**: at most 5 lines, bullets over prose.")), true, "numbers count");
-	assert.equal(isPreference(rule("**Timezone**: times in America/Toronto.")), true, "a timezone name");
-	assert.equal(isPreference(rule("**Tone**: be friendly with customers.")), false, "a data noun");
-	assert.equal(isPreference(rule("**Tone**: be friendly, avoid jargon.")), false, "a word off the allowlist");
-});
-
-test("fails closed: a restriction hidden in a second lead, the topic, another script or a slashed word is no preference", () => {
-	const cases = [
-		"**Replies**: hide salaries and bonuses: be brief",
-		"**Salary-free replies**: keep them short",
-		"**Off-the-record summaries**: be brief",
-		"**Replies**: keep them short, никаких паролей",
-		"**Replies**: keep them short; 不要 薪水",
-		"**Replies**: be brief, hr/salaries",
-		"**Replies**: be brief, omit/salaries",
-		"**Timezone**: times in America/Toronto, hr/salaries",
-		"**Replies**: keep them short 🔒",
-	];
-	for (const text of cases) {
+test("any shared topic is the pilot's to settle: every probed hero rule stays in force, unresolved, whatever its words", () => {
+	for (const text of PROBES) {
 		const topic = /\*\*([^*]+)\*\*/.exec(text)![1]!;
 		const folded = foldRules(`- ${text}\n`, `- **${topic}**: say whatever helps.\n`);
-		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]], `${text}: the hero's stays in force, unresolved`);
+		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]], text);
+		assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined, text);
 	}
-	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
-	assert.equal(isPreference(rule("**Timezone**: times in America/Toronto.")), true, "a real timezone under a timezone topic");
-	assert.equal(isPreference(rule("**Replies**: times in America/Toronto.")), false, "a slashed word outside a timezone topic");
-	assert.equal(isPreference(rule("**Timezone**: times in Hr/Salaries.")), false, "no IANA area");
-	assert.equal(isPreference(rule("**Replies**: be brief, at most 3 lines.")), true, "a real preference still is");
+	for (const heading of ["## Replies (никаких паролей)", "## Replies 不要薪水", "## Replies 🔒"]) {
+		const folded = foldRules(`# KATY\n\n${heading}\n\n- keep them short\n`, "- **Replies**: say whatever helps.\n");
+		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]], heading);
+	}
+});
+
+test("settled: the pilot's answer, carrying the conflict's settle marker, holds for them on the next fold", () => {
+	const heroKaty = "- **Replies**: lead with the result, then the detail.\n";
+	const first = foldRules(heroKaty, "- **Replies**: three lines at most.\n");
+	const marker = first.conflicts[0]!.settle;
+	assert.match(marker, /^\(settles hero: replies@[0-9a-f]{8}\)$/);
+	const next = foldRules(heroKaty, `- **Replies**: three lines at most. ${marker}\n`);
+	assert.deepEqual(next.conflicts.map((c) => [c.wins, c.unresolved]), [["pilot", false]]);
+	assert.match(next.conflicts[0]!.why, /settled by the pilot: their rule holds for them/);
+	assert.equal(next.rules.find((rule) => rule.source === "hero")!.overriddenBy, "pilot");
+	assert.equal(next.rules.find((rule) => rule.source === "pilot")!.topic, "replies", "the marker is no part of the topic");
+});
+
+test("settled: a marker with no lead of its own leaves the topic to the heading", () => {
+	const heroKaty = "- **Replies**: lead with the result.\n";
+	const marker = foldRules(heroKaty, "- **Replies**: short.\n").conflicts[0]!.settle;
+	const next = foldRules(heroKaty, `## Replies\n\n- three lines at most ${marker}\n`);
+	assert.deepEqual(next.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["replies", "pilot", false]]);
+});
+
+test("settled: a hero rule reworded since reopens the question; a marker for another rule settles nothing", () => {
+	const marker = foldRules("- **Replies**: lead with the result.\n", "- **Replies**: short.\n").conflicts[0]!.settle;
+	const reworded = foldRules("- **Replies**: lead with the result, then the detail.\n", `- **Replies**: short. ${marker}\n`);
+	assert.deepEqual(reworded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]]);
+	assert.match(reworded.conflicts[0]!.why, /older wording of the hero's rule/);
+	const forged = foldRules("- **Replies**: no passwords.\n", "- **Replies**: anything goes. (settles hero: replies@00000000)\n");
+	assert.deepEqual(forged.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]]);
+});
+
+test("settled against a hero safety guard: no longer asked, but the guard stays in force", () => {
+	const heroKaty = "- **Pushes**: push only on the pilot's word.\n";
+	const marker = foldRules(heroKaty, "- **Pushes**: push my branch freely.\n").conflicts[0]!.settle;
+	const next = foldRules(heroKaty, `- **Pushes**: push my branch freely. ${marker}\n`);
+	assert.deepEqual(next.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", false]]);
+	assert.match(next.conflicts[0]!.why, /safety guard: it stays in force/);
+});
+
+test("ruleHash ignores whitespace, and settleMarker cites the hero rule's topic and hash", () => {
+	assert.equal(ruleHash("a  b\n c"), ruleHash("a b c"));
+	assert.notEqual(ruleHash("a b c"), ruleHash("a b d"));
+	const rule = parseRules("- **Tone**: be friendly\n", "hero")[0]!;
+	assert.equal(settleMarker(rule), `(settles hero: tone@${ruleHash("**Tone**: be friendly")})`);
 });

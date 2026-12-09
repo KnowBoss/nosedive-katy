@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -24,10 +25,21 @@ export type KatyRule = {
 };
 
 /**
- * A hero rule and a pilot rule on the same topic, and which one katy works by. It fails closed: unless the hero's rule is
- * clearly a preference, the hero's stays in force and the conflict is `unresolved`, for katy to ask the pilot.
+ * A hero rule and a pilot rule on the same topic, and which one katy works by. Every such pair is the pilot's to settle:
+ * until they have, the hero's rule stays in force (`wins` hero) and the conflict is `unresolved`, for katy to ask them
+ * once. Their answer goes into their own KATY.md as a rule carrying `settle`, the marker that cites this hero rule; the
+ * next fold finds it and marks the conflict settled. A marker for an older wording of the hero rule settles nothing.
  */
-export type RuleConflict = { topic: string; hero: string; pilot: string; wins: RuleSource; unresolved: boolean; why: string };
+export type RuleConflict = {
+	topic: string;
+	hero: string;
+	pilot: string;
+	wins: RuleSource;
+	unresolved: boolean;
+	/** The marker a pilot rule carries to settle this conflict: `(settles hero: <topic>@<hash of the hero rule>)`. */
+	settle: string;
+	why: string;
+};
 
 export type KatyRules = {
 	/** The files read, null where there is none. */
@@ -51,76 +63,6 @@ const GUARD = new RegExp(
 	].join("|"),
 	"i",
 );
-
-/** Topics that are about style, format or wording: only a hero rule on one of these can be a preference. */
-const PREFERENCE_TOPIC = /\b(style|format\w*|tone|voice|wording|phrasing|repl(y|ies)|answers?|layout|headings?|bullets?|emoji|timezone|length|verbosity|greetings?|summar\w*)\b/i;
-
-/**
- * The words a preference may be written in, and no others: tone and voice, length, format choices, timezone and greeting
- * phrasing, and the small words between them. It is an allowlist, so it fails closed: a hero rule using any other word
- * ("no", "skip", "omit", "mask", "redact", "strip", "hide", "leave out", "only", "avoid", any noun it doesn't know) is
- * not a preference, and stays the hero's.
- */
-const PREFERENCE_WORDS = new Set(
-	[
-		// The small words between them.
-		"a an the be is are it its them they their my our your you me us i to of in on at by with for as over than then and or per each every most more less fewer",
-		"keep use used using prefer preferred write written lead start end put make sound stay give show",
-		// Tone and voice.
-		"tone voice wording phrasing style verbosity friendly warm concise formal informal casual terse direct polite neutral professional",
-		"cheerful calm crisp clear simple plain upbeat relaxed dry light playful serious kind gentle frank blunt chatty",
-		// Length.
-		"short shorter shortest long longer brief briefer length lines line sentences sentence words word paragraphs paragraph",
-		"characters chars under within max maximum min minimum few couple",
-		"zero one two three four five six seven eight nine ten twelve twenty",
-		// Format choices.
-		"format formatting layout bullets bullet bulleted points point lists list numbered headings heading headers header",
-		"tables table emoji emojis bold italics italic markdown prose code blocks block sections section first last top bottom",
-		"result results detail details summary summaries answer answers reply replies response responses",
-		// Timezone, greeting and sign-off phrasing.
-		"timezone timezones time times zone local utc gmt am pm morning afternoon evening greeting greetings hi hello hey",
-		"cheers thanks regards best",
-	]
-		.join(" ")
-		.split(" "),
-);
-
-/** Nouns about data or security: a hero rule naming one is never just a preference, whatever its topic or words. */
-const DATA_NOUN =
-	/\b(passwords?|pass(phrase|code)s?|secrets?|tokens?|keys?|api|pii|personal|customers?|clients?|e-?mails?|phones?|names?|urls?|links?|internal|private|confidential|credentials?)\b/i;
-
-/** IANA timezone areas: an `Area/City` word is a timezone only under a timezone topic and with one of these areas. */
-const TIMEZONE_AREA = new Set(["africa", "america", "antarctica", "arctic", "asia", "atlantic", "australia", "europe", "indian", "pacific", "etc"]);
-
-/** Characters a preference may use besides letters, digits and spaces: markdown and plain punctuation. Any other (a symbol, an emoji) fails closed. */
-const PLAIN = /^[\p{L}\p{N}\s.,;:!?()'"`*_\-–—/]*$/u;
-
-/**
- * Every word of a rule, its topic's (bold, plain or its heading's) and its text's, lowercased, in any script, so a word
- * the allowlist doesn't know fails it whatever its alphabet. A timezone like America/Toronto reads as "timezone" only
- * under a timezone topic and with a known IANA area; any other `a/b` word stays as its parts.
- */
-function ruleWords(rule: KatyRule): string[] {
-	const timezoneTopic = !!rule.topic && /\b(timezones?|time ?zones?|times?)\b/.test(rule.topic);
-	const words = (text: string) =>
-		text
-			.toLowerCase()
-			.replace(/[\p{L}\p{N}_]+(?:\/[\p{L}\p{N}_+-]+)+/gu, (word) => (timezoneTopic && TIMEZONE_AREA.has(word.split("/")[0]!) && /^[a-z_]+(\/[a-z_+-]+)+$/.test(word) ? "timezone" : word.replace(/\//g, " ")))
-			.split(/[^\p{L}\p{N}]+/u)
-			.filter(Boolean);
-	return [...words(rule.topic ?? ""), ...words(rule.text)];
-}
-
-/**
- * Whether a hero rule is clearly a preference, the only kind a pilot rule may win over. An allowlist, failing closed: its
- * topic names a style, format or wording topic, it is no guard, it names no data or security noun, it uses no symbol, and
- * every word in it, its topic's included, is an allowlisted style word or a number. Anything else stays the hero's, unresolved.
- */
-export function isPreference(rule: KatyRule): boolean {
-	if (!rule.topic || !PREFERENCE_TOPIC.test(rule.topic) || rule.guard || DATA_NOUN.test(rule.text) || !PLAIN.test(rule.text)) return false;
-	const words = ruleWords(rule);
-	return words.length > 0 && words.every((word) => PREFERENCE_WORDS.has(word) || /^\p{N}+$/u.test(word));
-}
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */
 function stem(word: string): string {
@@ -169,7 +111,7 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 		if (!text) return;
 		const lead = text.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
 		// A rule with no lead of its own takes its heading's topic (a ## heading or deeper: the # title names the file).
-		rules.push({ source, section, topic: topicOf(lead) ?? sectionTopic, text: lead, guard: GUARD.test(lead) });
+		rules.push({ source, section, topic: topicOf(lead.replace(SETTLE_MARKER, "")) ?? sectionTopic, text: lead, guard: GUARD.test(lead) });
 	};
 	for (const line of body.split(/\r?\n/)) {
 		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
@@ -200,10 +142,30 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 	return rules;
 }
 
+/** The short hash a settle marker pins a hero rule's wording by: its text, whitespace collapsed. */
+export function ruleHash(text: string): string {
+	return createHash("sha256").update(text.replace(/\s+/g, " ").trim()).digest("hex").slice(0, 8);
+}
+
+/** The marker a pilot rule carries to say it settles a hero rule: `(settles hero: <topic>@<hash>)`. */
+export function settleMarker(hero: KatyRule): string {
+	return `(settles hero: ${hero.topic ?? ""}@${ruleHash(hero.text)})`;
+}
+
+/** A settle marker in a rule's text, stripped before reading its topic. */
+const SETTLE_MARKER = /\s*\(settles hero: [^@()]*@[0-9a-f]{8}\)/g;
+
+/** The hero-rule hashes a pilot rule's settle markers cite. */
+function settledHashes(text: string): string[] {
+	return [...text.matchAll(/\(settles hero: [^@()]*@([0-9a-f]{8})\)/g)].map((match) => match[1]!);
+}
+
 /**
- * Folds the hero's rules and the pilot's into one ordered set. Where a pilot rule shares a topic with a hero rule (matched
- * by stem, or a shared stemmed word), it fails closed: the hero's rule stays in force and the conflict is `unresolved`, for
- * katy to ask the pilot, unless the hero's rule is clearly a preference (`isPreference`); then the pilot's wins.
+ * Folds the hero's rules and the pilot's into one ordered set. Every pilot rule sharing a topic with a hero rule (matched
+ * by stem, a shared stemmed word, or a heading's topic) is the pilot's to settle: the hero's rule stays in force and the
+ * conflict is `unresolved`, for katy to ask them once, whatever either rule says. No reading of the words decides it.
+ * Once the pilot rule carries the conflict's `settle` marker it is settled: their rule holds for them, except that a hero
+ * safety guard stays in force, theirs applying only where it tightens it.
  */
 export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }): KatyRules {
 	const heroRules = hero ? parseRules(hero, "hero") : [];
@@ -211,21 +173,25 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const conflicts: RuleConflict[] = [];
 	for (const mine of pilotRules) {
 		if (!mine.topic) continue;
+		const settles = settledHashes(mine.text);
 		for (const theirs of heroRules.filter((rule) => rule.topic && topicsMatch(rule.topic, mine.topic!))) {
-			const preference = isPreference(theirs);
-			const wins: RuleSource = preference ? "pilot" : "hero";
+			const settled = settles.includes(ruleHash(theirs.text));
+			const wins: RuleSource = settled && !theirs.guard ? "pilot" : "hero";
 			(wins === "hero" ? mine : theirs).overriddenBy = wins;
 			conflicts.push({
 				topic: mine.topic,
 				hero: theirs.text,
 				pilot: mine.text,
 				wins,
-				unresolved: !preference,
-				why: preference
-					? "the hero's rule is a preference and the pilot's own preference wins"
+				unresolved: !settled,
+				settle: settleMarker(theirs),
+				why: !settled
+					? settles.length
+						? "the pilot's rule settles an older wording of the hero's rule: the hero's stays in force; ask the pilot again"
+						: "a hero rule and the pilot's share a topic: the hero's stays in force until the pilot settles it; ask them once and record the answer with `settle`"
 					: theirs.guard
-						? "the hero's rule is a safety guard: it stays in force; the pilot's may only tighten it, so ask the pilot before working by any part of theirs"
-						: "not clearly a preference (a style, format or wording topic written only in known style words, naming no data or security noun): the hero's rule stays in force until the pilot settles it, so ask them",
+						? "settled by the pilot, but the hero's rule is a safety guard: it stays in force, and the pilot's applies only where it tightens it"
+						: "settled by the pilot: their rule holds for them",
 			});
 		}
 	}
