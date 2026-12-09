@@ -78,6 +78,9 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
   stays short.
 - If a \`.nosedive/local/brain/\` folder exists (onboard reports \`brain.oldFolder\`), fold what is still true into BRAIN.md,
   then move the folder to \`.nosedive/local/temp/brain-retired-<date>/\`. Never delete it outright. Tell the pilot you did.
+- The same goes for an old \`.nosedive/local/CONTEXT.md\` in the primary checkout (onboard reports \`brain.oldContext\`):
+  ingest what is still true into BRAIN.md, then move it to \`.nosedive/local/temp/CONTEXT-retired-<date>.md\`. A
+  worktree's own CONTEXT.md, which \`katy:status\` lists, is that tree's and stays.
 - Record checkouts, branches, commits, PRs and their dependencies, running jobs, what was verified, and what is still open.
   Quote the pilot's requirements and give the next agent paths, commands, and the remaining steps in order. Label guesses.
 - Keep credentials out of the brain. Record where to find them if needed. Use \`nosedive crud\` for durable decisions, specs,

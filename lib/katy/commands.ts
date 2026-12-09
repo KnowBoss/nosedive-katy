@@ -56,10 +56,10 @@ function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
 }
 
-/** Katy's local brain: one file in the hero's gitignored local dir, and whether a retired-style `brain/` folder is still there to fold in. */
-function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean } {
+/** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */
+function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean; oldContext: boolean } {
 	const path = join(hero.local, "BRAIN.md");
-	return { path, exists: existsSync(path), oldFolder: existsSync(join(hero.local, "brain")) };
+	return { path, exists: existsSync(path), oldFolder: existsSync(join(hero.local, "brain")), oldContext: existsSync(join(hero.local, "CONTEXT.md")) };
 }
 
 export const COMMANDS: Command[] = [
