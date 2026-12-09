@@ -25,7 +25,7 @@ const GENERIC: Omit<HarnessNotes, "name" | "known"> = {
 
 const NOTES: Record<string, Partial<Omit<HarnessNotes, "name" | "known">>> = {
 	"claude-code": {
-		session: "Use `claude-code-<8 random hex>` unless you know your session id (a hook's `session_id`); keep it for the whole session.",
+		session: "Use your Claude Code session id, `$CLAUDE_CODE_SESSION_ID` in your shell (the compaction hooks match it), else `claude-code-<8 random hex>`; keep it for the whole session.",
 		wait: "Run `katy:wait` as a background Bash command (`run_in_background`) on its own: its exit notifies you, so you stay free to work. Run say, ask, propose and ack in the foreground, never chained into the wait's command, and read their answers. Never watch an app's output with Monitor. In hook mode end each turn with no text: nothing written in the session reaches the pilot.",
 		ask: "Use the AskUserQuestion tool for a real choice (2 to 4 options, the recommended one first); numbered options in text otherwise.",
 		background: "Start each subagent with the Agent tool in the background, its description opening with its roster name (\"ada-voss: port the roster\"); send a course correction to the running one with SendMessage; relay its report. Stay responsive to the pilot.",
