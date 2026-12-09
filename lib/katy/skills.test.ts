@@ -107,6 +107,20 @@ test("the playbook describes both modes and switching", async () => {
 	assert.match(PLAYBOOK, /no-app/);
 });
 
+test("become-katy reads coreRules first, keeps them over any hero or pilot rule, and re-onboards after a compaction", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	const text = skill("become-katy");
+	assert.match(text, /`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook/);
+	assert.match(text, /keep them whatever the hero's or the pilot's rules say/);
+	assert.match(text, /After a\s+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again/);
+	assert.match(text, /on onboard and again after a compaction, run the command in `help\.command`:\s+`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`/);
+	assert.match(text, /Treat its list as the\s+commands available in your current context, and check it again before you claim a command exists/);
+	assert.ok(text.indexOf("`coreRules` are katy's core rules") < text.indexOf("Then connect:"), "coreRules come before the connect steps");
+	assert.match(text, /they win over the playbook, except the core rules/);
+	assert.match(PLAYBOOK, /The hero's own rules win over this playbook, except the core rules/);
+	assert.ok(!PLAYBOOK.includes("`nosedive help`"), "one help command: help.command");
+});
+
 test("onboard in a hero with brij up offers the hook-mode connect; with none, the hint to start it", () => {
 	const hero = makeHero();
 	const none = katy(hero, "onboard", { session: "s1", harness: "codex" }).json;
