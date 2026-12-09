@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ia904664b20c65f73bebe51bc42a7a6b8 as connect } from "./ia904664b20c65f73bebe51bc42a7a6b8.ts";
-import { i10834816ac9250ea9cd5d2418e57c0d8 as ask } from "./i10834816ac9250ea9cd5d2418e57c0d8.ts";
+import { i5d5c44be2e6c549f9f26a5f69d22d086 as ask } from "./i5d5c44be2e6c549f9f26a5f69d22d086.ts";
 import { i62180b1967415409bc355ea1bb9dbfd6 as answer } from "./i62180b1967415409bc355ea1bb9dbfd6.ts";
 
 test("answer <question> <option> --pilot <user> [--device <id>] [--via <app>]", async () => {

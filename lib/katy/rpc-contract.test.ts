@@ -113,3 +113,30 @@ test("one katy:rpc per app, and it stops when the app exits", async () => {
 	assert.ok(gone(pid), "the rpc stopped with its app");
 	assert.equal(existsSync(lock), false);
 });
+
+test("the pilot's presence: set over a named rpc, a presence event follows, and ready carries it", async () => {
+	const { startApp } = await import("./test-hero.ts");
+	const { runCommand } = await import("./commands.ts");
+	const hero = makeHero();
+	startApp(hero, "brij");
+	await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: hero });
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const { next } = reader(output);
+	const hold = setInterval(() => undefined, 1_000);
+	const done = serveRpc(input, output, { cwd: hero }, { app: "brij" });
+	const ready = await next((line) => line.event === "ready");
+	assert.equal(ready.presence.presence, "here");
+	input.write(JSON.stringify({ id: 1, method: "presence", params: { presence: "stop", pilot: "dan", via: "brij" } }) + "\n");
+	const set = await next((line) => line.id === 1);
+	assert.equal(set.ok, true, JSON.stringify(set));
+	assert.equal(set.result.presence.presence, "stop");
+	const event = await next((line) => line.event === "presence");
+	assert.deepEqual([event.presence, event.from, event.by], ["stop", "here", "dan"]);
+	input.write(JSON.stringify({ id: 2, method: "push", params: {} }) + "\n");
+	const refused = await next((line) => line.id === 2);
+	assert.deepEqual([refused.ok, refused.code, refused.status], [false, "stopped", 423]);
+	input.end();
+	await done;
+	clearInterval(hold);
+});

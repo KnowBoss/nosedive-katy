@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { KatyError, type KatyChannel } from "./channel.ts";
+import { KatyError, cleanPresence, type KatyChannel, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { vendoredZerostars, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
@@ -230,6 +230,53 @@ async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel
 	return set?.digest === signoff.rulesDigest ? signoff : null;
 }
 
+/** What katy does in each presence, as status, onboard and wait carry it to the session. */
+export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
+	here: "The pilot is here: serve Decides one at a time as their attention allows.",
+	away: "The pilot is away: keep working within their rules, queue every Decide (katy:ask --kind decide) and interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). On their return to here, post one digest thread: done, merged, blocked, waiting on you.",
+	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
+};
+
+function presenceView(value: PilotPresence) {
+	return { ...value, rules: PRESENCE_RULES[value.presence] };
+}
+
+/** A writer that is katy's own session: a session id, and no app's rpc or token. */
+function katySession(writer: Writer | undefined): boolean {
+	return Boolean(writer?.session && !writer.rpc?.app && !writer.token);
+}
+
+/**
+ * The commands that publish or start work, each refused with code `stopped` while the pilot's presence is stop, whatever
+ * turn katy is in: `params` tells a dry run or a read form, which stays allowed. Hire and fire are the pilot's word from
+ * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself.
+ */
+export function publishes(name: string, params: Params, writer?: Writer): boolean {
+	const dry = flag(params, "dry-run");
+	switch (name) {
+		case "push": return !dry;
+		case "pr": return !dry && (flag(params, "ensure") || given(param(params, "attach")) || given(param(params, "upload")));
+		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
+		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")));
+		case "hire": case "fire": return katySession(writer);
+		case "agent": return !flag(params, "done");
+		case "state": return param(params, "step") === "compact";
+		default: return false;
+	}
+}
+
+/**
+ * The pilot's presence as the stop gate and readers take it: the local log's, else (no presence signal there) the one the
+ * state ref last saved, so a log that lost its stop (a fresh machine, a reset) fails closed. Neither: here.
+ */
+async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Promise<PilotPresence> {
+	const local = await channel.pilotPresence();
+	if (local.since) return local;
+	const config = await stateOf(hero, env);
+	const saved = config ? await readStatePresence(hero, config).catch(() => null) : null;
+	return saved ?? local;
+}
+
 export const COMMANDS: Command[] = [
 	{
 		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>]",
@@ -250,6 +297,7 @@ export const COMMANDS: Command[] = [
 				katy: presence,
 				you,
 				apps,
+				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
@@ -325,25 +373,26 @@ export const COMMANDS: Command[] = [
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
-			const inbound = await open(env).channel.wait(str(params, "session"), seconds * 1000);
+			const { channel } = open(env);
+			const inbound = await channel.wait(str(params, "session"), seconds * 1000);
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
-			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
+			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") }), "katy");
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
@@ -357,13 +406,29 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "presence", side: "both", usage: "presence | presence <presence> [--pilot <user>] [--device <id>] [--via <app>]",
+		gist: "The pilot's presence: here (katy serves Decides one at a time), away (katy works on and queues Decides) or stop (the kill switch: no new subagents, pushes, merges, lands or PRs). Reading is open; only the pilot sets it, through an app",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const value = param(params, "presence");
+			if (!given(value)) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
+			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
+			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
+				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
+			}
+			const result = await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
+			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
+			return { presence: presenceView(result), ...rest };
+		},
+	},
+	{
 		name: "status", side: "both", usage: "status",
 		gist: "The hero at a glance: katy's connection, what waits for katy, worktrees and docks",
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff };
+			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), newByEffort: newByEffort(await channel.threads()), signoff };
 		},
 	},
 	{
@@ -374,7 +439,7 @@ export const COMMANDS: Command[] = [
 			const limit = params.limit === undefined || params.limit === "" ? 200 : Number(params.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new KatyError("--limit takes 1 to 5000.", 400, "invalid");
 			const threads = await channel.threads();
-			return { katy: await channel.presence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
+			return { katy: await channel.presence(), presence: await channel.pilotPresence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
 		},
 	},
 	{
@@ -741,6 +806,13 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
+	if (publishes(name, params, env.writer)) {
+		const { hero, channel } = open({ ...env, gate: undefined });
+		const now = await pilotPresenceOf(hero, channel, env);
+		if (now.presence === "stop") {
+			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
+		}
+	}
 	let run = params.key === undefined ? env : { ...env, key: params.key };
 	if (env.writer && GUARDED.has(name)) {
 		const writer = env.writer;
