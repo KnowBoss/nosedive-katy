@@ -103,7 +103,9 @@ export function scrubText(text: string, secrets: readonly string[] = []): string
 const LOCAL_SPANS: [RegExp, string][] = [
 	[/\b(pids?|ports?)\b([\s:=#]*)\d{2,}/gi, "$1$2<machine-local>"],
 	[/(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1?\]):\d+/gi, "<machine-local>"],
-	[/(^|[\s(`'"=:/])\/tmp\/[^\s)`'",;]*/gi, "$1<machine-local>"],
+	[/(^|[\s(\[`'"=:/])(?:\/private)?\/tmp\/[^\s)\]`'",;]*/gi, "$1<machine-local>"],
+	// A URL with an explicit port: a dev server or a VM's tunnel (`http://myvm:4966/`, `http://10.0.0.4:4966/`).
+	[/\bhttps?:\/\/[^\s/:@]+:\d{2,5}\b[^\s)]*/gi, "<machine-local>"],
 ];
 
 /**
@@ -148,8 +150,8 @@ export function scrubJsonl(text: string, secrets: readonly string[] = []): strin
 }
 
 /** One event of a build record, parsed, with the key the merge dedupes it by: its id, else (older events) its scrubbed form. */
-function eventsOf(text: string, secrets: readonly string[]): { key: string; at: string; start: boolean; line: string }[] {
-	const out: { key: string; at: string; start: boolean; line: string }[] = [];
+function eventsOf(text: string, secrets: readonly string[]): { key: string; seq: number; at: string; start: boolean; line: string }[] {
+	const out: { key: string; seq: number; at: string; start: boolean; line: string }[] = [];
 	for (const line of text.split("\n")) {
 		if (!line.trim()) continue;
 		let event: Record<string, unknown>;
@@ -160,7 +162,7 @@ function eventsOf(text: string, secrets: readonly string[]): { key: string; at: 
 		}
 		if (!event || typeof event !== "object") continue;
 		const key = typeof event.id === "string" && event.id ? `id:${event.id}` : `ev:${scrubJsonl(line, secrets).trim()}`;
-		out.push({ key, at: String(event.at ?? ""), start: event.op === "start", line });
+		out.push({ key, seq: typeof event.seq === "number" ? event.seq : 0, at: String(event.at ?? ""), start: event.op === "start", line });
 	}
 	return out;
 }
@@ -168,12 +170,12 @@ function eventsOf(text: string, secrets: readonly string[]): { key: string; at: 
 /**
  * Two copies of a build record merged as the union of their events (an append-only log: no machine's event is lost),
  * deduped by event id, the first copy's line kept where both have it (this machine's, unscrubbed); its start first,
- * then by time, each copy's order kept among equal times.
+ * then by `seq` (a Lamport counter: what a machine wrote after seeing an event comes after it), then by time.
  */
 export function unionJsonl(mine: string, theirs: string, secrets: readonly string[] = []): string {
 	const seen = new Set<string>();
 	const all = [...eventsOf(mine, secrets), ...eventsOf(theirs, secrets)].filter((event) => !seen.has(event.key) && (seen.add(event.key), true));
-	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.n - b.n));
+	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.n - b.n));
 	return ordered.length ? `${ordered.map((event) => event.line).join("\n")}\n` : "";
 }
 

@@ -38,7 +38,7 @@ const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
 export const WHATS = ["status", "feat", "dive", "pr", "decision", "question", "friction", "look", "difit", "log"] as const;
 export type What = (typeof WHATS)[number];
 
-export type BuildEvent = { id?: string; target?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
+export type BuildEvent = { id?: string; seq?: number; target?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
 
 /** A keyed item: `key` (`d1`) is its place in the record, `eid` the id of the event that made it, which notes target. */
 type Keyed = { key: string; text: string; at: string; eid?: string | null };
@@ -124,7 +124,16 @@ function append(hero: Hero, id: string, event: BuildEvent) {
 	const file = buildFile(hero, id);
 	// After a line cut short (a crash mid-write), start on a fresh line so this event stays whole.
 	const before = read(file);
-	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify({ id: eventId(), ...event })}\n`);
+	// `seq` is one more than any event this machine's copy holds (another machine's too, once restored): a merge orders
+	// by it before time, so an event made after seeing another sorts after it, whatever the machines' clocks say.
+	let seq = 0;
+	for (const line of (before ?? "").split("\n")) {
+		try {
+			const n = (JSON.parse(line) as BuildEvent).seq;
+			if (typeof n === "number" && n > seq) seq = n;
+		} catch { /* a cut-short line */ }
+	}
+	appendFileSync(file, `${before && !before.endsWith("\n") ? "\n" : ""}${JSON.stringify({ id: eventId(), seq: seq + 1, ...event })}\n`);
 }
 
 /** Folds a build's events into what it is now. */

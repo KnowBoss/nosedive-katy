@@ -311,7 +311,7 @@ test("a closed build stays done whatever events come after its close; a decision
 });
 
 test("the scrub redacts a whole value that names this machine, however it lists it", () => {
-	for (const text of ["ports 3000 and 3001", "pids 123 456", "port: 8080/tcp and :9090", "open file:///tmp/a b"]) {
+	for (const text of ["ports 3000 and 3001", "pids 123 456", "port: 8080/tcp and :9090", "open file:///tmp/a b", "see /private/tmp/moot-x/out.log", "log [/tmp/x]", "diff at http://myvm:4966/", "app at http://10.0.0.4:4966/x"]) {
 		assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text }))).text, "<machine-local>", text);
 	}
 	assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "call it hello in 2026" }))).text, "call it hello in 2026");
@@ -355,6 +355,28 @@ test("a note or thing quoting a token header or cookie stays valid JSON on the r
 	const there = (await B("build", { step: "show", id })).build;
 	assert.equal(there.log.length, 1);
 	assert.match(there.thing, /bridge_t_1=<redacted>/);
+});
+
+test("an event made after seeing another machine's sorts after it, whatever the clocks say: a later fail beats an earlier pass", async () => {
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const url = "https://github.com/o/r/pull/1";
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	// A's clock runs two minutes fast; B's is right.
+	const fast = (await runCommand("build", { step: "note", id, what: "pr", text: url, state: "draft", proof: "inline", check: "pass: npm test" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" }, now: () => Date.parse("2026-12-09T10:05:00Z") })) as any;
+	assert.equal(fast.ok ?? true, true);
+	await A("build", { step: "note", id, what: "look", text: "the output" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await runCommand("build", { step: "note", id, what: "pr", text: url, check: "fail: CI red after rebase" }, { cwd: b, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" }, now: () => Date.parse("2026-12-09T10:04:00Z") });
+	await B("state", { step: "save", reason: "test" });
+	await A("state", { step: "save", reason: "test" });
+	for (const side of [A, B]) {
+		const build = (await side("build", { step: "show", id })).build;
+		assert.equal(build.prs[0].check, "fail: CI red after rebase");
+	}
+	await assert.rejects(runCommand("build", { step: "ready", id }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" } }), (e: { code: string }) => e.code === "not-ready");
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
