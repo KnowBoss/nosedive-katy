@@ -181,3 +181,42 @@ test("topics pair on a shared stemmed word across multi-word topics, ignoring st
 	const folded = foldRules("- **Merge PRs**: don't merge PRs yourself.\n", "- **Merges**: merge mine when green.\n");
 	assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]]);
 });
+
+test("fails closed by allowlist: hero rules that hold back data are never preferences, so the pilot's never wins them", () => {
+	const cases = [
+		"**Replies**: no passwords",
+		"**Replies**: no PII",
+		"**Replies**: skip PII",
+		"**Replies**: mask passwords",
+		"**Layout**: strip API keys",
+		"**Format**: redact phone numbers",
+		"**Answers**: omit client names",
+		"**Summaries**: leave out names and emails",
+		"**Replies**: hide internal URLs",
+	];
+	for (const text of cases) {
+		const folded = foldRules(`- ${text}\n`, `- **${/\*\*([^*]+)\*\*/.exec(text)![1]}**: say whatever helps.\n`);
+		assert.deepEqual(
+			folded.conflicts.map((c) => [c.wins, c.unresolved]),
+			[["hero", true]],
+			`${text}: the hero's stays in force, unresolved`,
+		);
+		assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined, text);
+	}
+});
+
+test("a preference by allowlist: tone, length and format phrasings lose to the pilot's own", () => {
+	for (const [text, topic] of [
+		["**Tone**: be friendly", "Tone"],
+		["**Replies**: keep them short", "Replies"],
+		["**Format**: use bullets", "Format"],
+	]) {
+		const folded = foldRules(`- ${text}\n`, `- **${topic}**: my own way.\n`);
+		assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["pilot", false]], text);
+	}
+	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
+	assert.equal(isPreference(rule("**Replies**: at most 5 lines, bullets over prose.")), true, "numbers count");
+	assert.equal(isPreference(rule("**Timezone**: times in America/Toronto.")), true, "a timezone name");
+	assert.equal(isPreference(rule("**Tone**: be friendly with customers.")), false, "a data noun");
+	assert.equal(isPreference(rule("**Tone**: be friendly, avoid jargon.")), false, "a word off the allowlist");
+});

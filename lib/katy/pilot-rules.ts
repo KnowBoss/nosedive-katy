@@ -55,15 +55,59 @@ const GUARD = new RegExp(
 /** Topics that are about style, format or wording: only a hero rule on one of these can be a preference. */
 const PREFERENCE_TOPIC = /\b(style|format\w*|tone|voice|wording|phrasing|repl(y|ies)|answers?|layout|headings?|bullets?|emoji|timezone|length|verbosity|greetings?|summar\w*)\b/i;
 
-/** An obligation or restriction in a rule's text: a hero rule saying one is never just a preference. */
-const RESTRICTION = /\b(only|not|avoid\w*|always|required?|forbid\w*|exclud\w*|out of|private|confidential|customer|personal data)\b|\bkeep\b[^.]*\bout\b/i;
+/**
+ * The words a preference may be written in, and no others: tone and voice, length, format choices, timezone and greeting
+ * phrasing, and the small words between them. It is an allowlist, so it fails closed: a hero rule using any other word
+ * ("no", "skip", "omit", "mask", "redact", "strip", "hide", "leave out", "only", "avoid", any noun it doesn't know) is
+ * not a preference, and stays the hero's.
+ */
+const PREFERENCE_WORDS = new Set(
+	[
+		// The small words between them.
+		"a an the be is are it its them they their my our your you me us i to of in on at by with for as over than then and or per each every most more less fewer",
+		"keep use used using prefer preferred write written lead start end put make sound stay give show",
+		// Tone and voice.
+		"tone voice wording phrasing style friendly warm concise formal informal casual terse direct polite neutral professional",
+		"cheerful calm crisp clear simple plain upbeat relaxed dry light playful serious kind gentle frank blunt chatty",
+		// Length.
+		"short shorter shortest long longer brief briefer length lines line sentences sentence words word paragraphs paragraph",
+		"characters chars under within max maximum min minimum few couple",
+		"zero one two three four five six seven eight nine ten twelve twenty",
+		// Format choices.
+		"format formatting layout bullets bullet bulleted points point lists list numbered headings heading headers header",
+		"tables table emoji emojis bold italics italic markdown prose code blocks block sections section first last top bottom",
+		"result results detail details summary summaries answer answers reply replies response responses",
+		// Timezone, greeting and sign-off phrasing.
+		"timezone timezones time times zone local utc gmt am pm morning afternoon evening greeting greetings hi hello hey",
+		"cheers thanks regards best",
+	]
+		.join(" ")
+		.split(" "),
+);
+
+/** Nouns about data or security: a hero rule naming one is never just a preference, whatever its topic or words. */
+const DATA_NOUN =
+	/\b(passwords?|pass(phrase|code)s?|secrets?|tokens?|keys?|api|pii|personal|customers?|clients?|e-?mails?|phones?|names?|urls?|links?|internal|private|confidential|credentials?)\b/i;
+
+/** A rule's words after its topic lead, lowercased, markdown and punctuation dropped; a timezone like America/Toronto reads as "timezone". */
+function bodyWords(text: string): string[] {
+	const body = text.replace(/^\*\*[^*]+?\*\*\s*:?\s*/, "").replace(/^[^:.!?`*]{1,48}:\s/, "");
+	return body
+		.toLowerCase()
+		.replace(/\b[a-z]+(\/[a-z_]+)+\b/g, "timezone")
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean);
+}
 
 /**
- * Whether a hero rule is clearly a preference, the only kind a pilot rule may win over: its topic names a style, format
- * or wording topic, and its text has no guard, obligation or restriction. Anything else fails closed.
+ * Whether a hero rule is clearly a preference, the only kind a pilot rule may win over. An allowlist, failing closed: its
+ * topic names a style, format or wording topic, it is no guard, it names no data or security noun, and every word after
+ * its topic is an allowlisted style word or a number. Anything else stays the hero's, unresolved.
  */
 export function isPreference(rule: KatyRule): boolean {
-	return !!rule.topic && PREFERENCE_TOPIC.test(rule.topic) && !rule.guard && !RESTRICTION.test(rule.text);
+	if (!rule.topic || !PREFERENCE_TOPIC.test(rule.topic) || rule.guard || DATA_NOUN.test(rule.text)) return false;
+	const words = bodyWords(rule.text);
+	return words.length > 0 && words.every((word) => PREFERENCE_WORDS.has(word) || /^\d+$/.test(word));
 }
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */
@@ -169,7 +213,7 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 					? "the hero's rule is a preference and the pilot's own preference wins"
 					: theirs.guard
 						? "the hero's rule is a safety guard: it stays in force; the pilot's may only tighten it, so ask the pilot before working by any part of theirs"
-						: "not clearly a preference (a style, format or wording topic with no obligation or restriction): the hero's rule stays in force until the pilot settles it, so ask them",
+						: "not clearly a preference (a style, format or wording topic written only in known style words, naming no data or security noun): the hero's rule stays in force until the pilot settles it, so ask them",
 			});
 		}
 	}
