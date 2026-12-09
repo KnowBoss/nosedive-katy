@@ -48,8 +48,12 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   close the thread with \`katy:close\` if it is done, else say why not in it; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
-  its thread with each step or refusal), \`roster\`, \`effort\` (switch with \`katy:effort <to>\`, then say so) and
-  \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
+  its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
+  katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
+  ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
+  the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
+  WIP on their branch, or cancel) and act only on \`katy:word\`, then \`katy:effort-switch\` again; never stash on your own)
+  and \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
   item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a

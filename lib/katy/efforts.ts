@@ -448,7 +448,61 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
 };
 
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean };
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number } };
+
+// ---- the switch in flight (goal katy-effort-switchover)
+
+/** Where a switch in flight is recorded, machine-local: one at a time per hero, and the watcher keeps quiet meanwhile. */
+export const switchingFile = (main: string) => join(main, ".nosedive", "local", "katy", "switching.json");
+export type Switching = { pid: number; to: string; since: string; thread?: string };
+
+const pidAlive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/** The switch in flight, or null: none recorded, or its process is gone (a stale record). */
+export function readSwitching(main: string): Switching | null {
+	try {
+		const v = JSON.parse(read(switchingFile(main)) ?? "") as Switching;
+		return Number.isInteger(v.pid) && v.pid > 0 && pidAlive(v.pid) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Records a switch to `to` in flight, or throws naming the one already running. Returns the release (idempotent): it
+ * removes the record only while it is still this one.
+ */
+export function takeSwitching(main: string, to: string): { release: () => void; record: (thread: string) => void } {
+	const held = readSwitching(main);
+	if (held) throw Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
+	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString() };
+	const file = switchingFile(main);
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, `${JSON.stringify(mine)}\n`);
+	const ours = () => {
+		try {
+			const v = JSON.parse(read(file) ?? "") as Switching;
+			return v.pid === mine.pid && v.since === mine.since;
+		} catch {
+			return false;
+		}
+	};
+	return {
+		release: () => {
+			if (ours()) rmSync(file, { force: true });
+		},
+		record: (thread) => {
+			if (ours()) writeFileSync(file, `${JSON.stringify({ ...mine, thread })}\n`);
+		},
+	};
+}
 
 /**
  * Switches the main checkout to an effort's branch, or with `main` to the trunk (main mode): refuses, naming why, when
@@ -457,7 +511,8 @@ export type Switched = { from: string | null; to: string | null; branch: string;
  * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
  * and records the marker (the rpc's `effort` event).
  */
-export async function switchEffort(o: EffortOpts, name: string): Promise<Switched> {
+export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean } = {}): Promise<Switched> {
+	const mark = opts.mark ?? true;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
 	const efforts = await readEfforts(o);
@@ -475,8 +530,8 @@ export async function switchEffort(o: EffortOpts, name: string): Promise<Switche
 	if (effort) branch = await localBranchOf(o.main, effort);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
 	if (branch && (await headBranch(o.main)) === branch) {
-		writeMarker(o.main, to, branch);
-		return { from, to, branch, switched: false };
+		if (mark) writeMarker(o.main, to, branch);
+		return { from, to, branch, switched: false, ...(opts.forward ? await forward(o.main, branch) : {}) };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
@@ -498,8 +553,23 @@ export async function switchEffort(o: EffortOpts, name: string): Promise<Switche
 		branch = local;
 	}
 	await must(o.main, ["switch", "-q", branch]);
-	writeMarker(o.main, to, branch);
-	return { from, to, branch, switched: true };
+	if (mark) writeMarker(o.main, to, branch);
+	return { from, to, branch, switched: true, ...(opts.forward ? await forward(o.main, branch) : {}) };
+}
+
+/**
+ * Fast-forwards the checked-out branch to its upstream when it is strictly behind (never when it has commits of its
+ * own: then it says by how much they diverged). A split home's upstream is the trunk, not its record target: left alone.
+ */
+async function forward(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number } }> {
+	if (await isSplit(main, branch)) return {};
+	const counts = await out1(main, ["rev-list", "--left-right", "--count", `${branch}...${branch}@{upstream}`]);
+	if (!counts) return {};
+	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
+	if (!behind) return {};
+	if (ahead) return { diverged: { ahead, behind } };
+	await must(main, ["merge", "-q", "--ff-only", `${branch}@{upstream}`]);
+	return { forwarded: behind };
 }
 
 // ---- handover and retiring
@@ -637,6 +707,8 @@ export function watchEffort(main: string, onEffort: (e: { effort: string | null;
 	let running = false;
 	const check = async () => {
 		if (running) return;
+		// A switch in flight moves HEAD before it is ready: the marker, written last, says when (katy-effort-switchover).
+		if (readSwitching(main)) return;
 		running = true;
 		try {
 			const marker = read(markerFile(main));

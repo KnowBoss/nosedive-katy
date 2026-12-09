@@ -37,7 +37,7 @@ export function katySetting(hero: Hero, name: string): string | null {
 }
 
 /** The pilot: `KATY_STATE_PILOT`, `katy: state-pilot:`, else the pilot doc whose git-email is this checkout's. */
-async function pilotOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
+export async function pilotOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
 	const pilot = env.KATY_STATE_PILOT || katySetting(hero, "state-pilot") || (await pilotByGitEmail(hero, env));
 	if (!pilot) throw new KatyError(`Katy can't tell who the pilot is: no kind: pilot doc in ${join(hero.dir, "kb")} has meta.git-email equal to git config user.email. Add one, or name the pilot (KATY_STATE_PILOT, or katy: state-pilot: in .nosedive/local/config.yaml).`, 400, "no-pilot");
 	return pilot;

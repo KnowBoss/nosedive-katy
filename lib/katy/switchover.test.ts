@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { runCommand } from "./commands.ts";
+import { createEffort, readMarker, switchingFile } from "./efforts.ts";
+import { serveRpc } from "./rpc.ts";
+import { HERO_KEY } from "./switchover.ts";
+import { commit, HERO_ID, sh, team } from "./test-team.ts";
+
+// The effort switchover (goal katy-effort-switchover). Every remote is a temp bare repo; nothing reaches a real one.
+
+type Item = { kind: string; from?: string; text?: string; thread?: string; title?: string; data?: Record<string, string> };
+const items = async (cwd: string) => (await runCommand("thread", {}, { cwd })) as { items: Item[]; threads: { id: string; title?: string; effort: string | null }[] };
+const config = (dir: string, key: string) => {
+	try {
+		return sh(dir, "config", "--get", key);
+	} catch {
+		return null;
+	}
+};
+
+test("effort-switch opens a Switching thread tagged with the target, says stand by, prepares the environment, then says ready", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const env = { cwd: o.main };
+		const done = await runCommand("effort-switch", { to: "alpha", pilot: "dan", via: "brij" }, env);
+		assert.deepEqual([done.state, done.to, done.from, done.branch], ["ready", "alpha", "main", "alpha"]);
+		// The checkout, the config and the marker.
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+		assert.equal(config(o.main, HERO_KEY), HERO_ID);
+		assert.equal(config(o.main, "branch.alpha.merge"), "refs/heads/nosedive/effort/alpha");
+		assert.deepEqual(readMarker(o.main) && [readMarker(o.main)!.effort, readMarker(o.main)!.branch], ["alpha", "alpha"]);
+		assert.equal(existsSync(switchingFile(o.main)), false, "the switch in flight is released");
+		// The thread: the pilot's request, katy's stand-by, then ready with the git config.
+		const { items: all, threads } = await items(o.main);
+		const thread = threads.find((x) => x.id === done.thread)!;
+		assert.deepEqual([thread.title, thread.effort], ["Switching to alpha", "alpha"]);
+		const said = all.filter((i) => i.thread === done.thread && i.kind === "message").map((i) => i.text!);
+		assert.equal(said.length, 2);
+		assert.match(said[0]!, /^Please stand by while your environment is prepared for the alpha effort/);
+		assert.match(said[1]!, /^Ready: you're on \*\*alpha\*\*, on `alpha` \(recording to `nosedive\/effort\/alpha`, no PR yet\)/);
+		assert.match(said[1]!, new RegExp(`\`\`\`\\n${HERO_KEY.replace(".", "\\.")} ${HERO_ID}\\n`));
+		assert.match(said[1]!, /Set `nosedive\.hero` to this hero's id/);
+		assert.match(said[1]!, /run `nosedive seed`/, "the pre-push gate is checked, not installed");
+		// Katy's session hears the request, then the outcome, in that thread.
+		const signals = all.filter((i) => i.kind === "effort" && i.thread === done.thread).map((i) => i.data!.state);
+		assert.deepEqual(signals, ["preparing", "ready"]);
+		// BRAIN.md is alpha's; main mode's is kept.
+		assert.match(readFileSync(join(o.main, ".nosedive", "local", "BRAIN.md"), "utf8"), /effort alpha/);
+		// And back to main: no effort, no PR.
+		const back = await runCommand("effort-switch", { to: "main", pilot: "dan" }, env);
+		assert.deepEqual([back.state, back.branch, sh(o.main, "branch", "--show-current"), readMarker(o.main)!.effort], ["ready", "main", "main", null]);
+		assert.equal((await items(o.main)).threads.find((x) => x.id === back.thread)!.effort, null);
+	} finally {
+		t.done();
+	}
+});
+
+test("a dirty tree fails the switch, listing the files; nothing moves, nothing is stashed, and the marker stays", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.deepEqual([r.state, r.code], ["failed", "dirty"]);
+		assert.equal(sh(o.main, "branch", "--show-current"), "main");
+		assert.equal(readMarker(o.main), null);
+		assert.equal(sh(o.main, "stash", "list"), "");
+		assert.equal(readFileSync(join(o.main, "kb", `${HERO_ID}.md`), "utf8"), "changed\n");
+		const said = (await items(o.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
+		assert.match(said[1]!, /^I couldn't prepare your environment for the alpha effort: .*uncommitted changes/);
+		assert.match(said[1]!, /Nothing moved: you're still on main/);
+		assert.match(said[1]!, new RegExp(`\`kb/${HERO_ID}\\.md\``));
+		assert.match(said[1]!, /I never stash on my own/);
+	} finally {
+		t.done();
+	}
+});
+
+test("a checkout whose nosedive.hero names another hero is refused, unchanged", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		sh(o.main, "config", HERO_KEY, "01a25000-0000-7000-8000-00000000beef");
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.deepEqual([r.state, r.code, sh(o.main, "branch", "--show-current"), config(o.main, HERO_KEY)], ["failed", "hero-mismatch", "main", "01a25000-0000-7000-8000-00000000beef"]);
+	} finally {
+		t.done();
+	}
+});
+
+test("the target is checked before any thread opens: unknown, another pilot's, or a switch already under way", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "theirs", { pilot: "someone-else" });
+		const env = { cwd: o.main };
+		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "dan", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
+		assert.equal(await code({ to: "nope" }), "missing");
+		assert.equal(await code({ to: "theirs" }), "refused");
+		assert.equal(await code({ to: "Bad Name" }), "invalid");
+		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: "now" }));
+		assert.equal(await code({ to: "alpha" }), "switching");
+		assert.equal((await items(o.main)).threads.length, 0, "no thread opened");
+	} finally {
+		t.done();
+	}
+});
+
+test("a branch strictly behind is fast-forwarded; a diverged one is left as it is, said so", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		await createEffort(a, "alpha");
+		sh(b.main, "fetch", "-q", "origin");
+		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
+		commit(b.main, "more");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
+		assert.equal(r.state, "ready");
+		assert.ok((r.did as string[]).some((d) => /Fast-forwarded `alpha` by 1 commit\./.test(d)), JSON.stringify(r.did));
+		assert.equal(sh(a.main, "rev-parse", "alpha"), sh(b.main, "rev-parse", "alpha"));
+		// Diverged: a's own commit, and b's new one.
+		commit(a.main, "mine");
+		commit(b.main, "theirs");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		const again = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
+		assert.equal(again.state, "ready");
+		assert.ok((again.fix as string[]).some((f) => /1 commit its upstream lacks and is 1 behind/.test(f)), JSON.stringify(again.fix));
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:rpc answers at once, then writes effort-switch preparing and ready, and only then the effort event", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const input = new PassThrough();
+		const output = new PassThrough();
+		const lines: Record<string, any>[] = [];
+		let buffer = "";
+		output.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const parts = buffer.split("\n");
+			buffer = parts.pop()!;
+			for (const part of parts) if (part) lines.push(JSON.parse(part));
+		});
+		const hold = setInterval(() => undefined, 1_000);
+		const done = serveRpc(input, output, { cwd: o.main });
+		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
+		await new Promise((r) => setTimeout(r, 1_200));
+		input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan", via: "brij" } })}\n`);
+		const deadline = Date.now() + 15_000;
+		while (!lines.some((l) => l.event === "effort") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+		input.end();
+		await done;
+		clearInterval(hold);
+		const order = lines.filter((l) => l.id === 1 || l.event === "effort-switch" || l.event === "effort").map((l) => (l.id === 1 ? `answer:${l.result.state}` : l.event === "effort" ? `effort:${l.effort}:${l.via}` : `switch:${l.state}`));
+		assert.deepEqual(order.filter((x) => x !== "switch:preparing").slice(-2), ["switch:ready", "effort:alpha:katy"], JSON.stringify(order));
+		assert.ok(order.indexOf("answer:preparing") >= 0 && order.indexOf("answer:preparing") < order.indexOf("switch:ready"), JSON.stringify(order));
+		assert.equal(order.filter((x) => x.startsWith("effort:")).length, 1, "HEAD moving mid-switch doesn't make an early effort event");
+		const ready = lines.find((l) => l.event === "effort-switch" && l.state === "ready")!;
+		assert.deepEqual([ready.to, ready.from, ready.branch, ready.thread], ["alpha", "main", "alpha", lines.find((l) => l.id === 1)!.result.thread]);
+	} finally {
+		t.done();
+	}
+});

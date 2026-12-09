@@ -12,8 +12,10 @@ import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
+import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
+import { type EffortOpts, takeSwitching } from "./efforts.ts";
+import { planSwitch, prepareSwitch, standBy } from "./switchover.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -22,7 +24,11 @@ import { asker } from "./asker.ts";
  */
 export type Params = Record<string, unknown>;
 /** `key`: an app's idempotency key for the item this call writes (rpc `params.key`). */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch };
+/**
+ * `emit`: writes an rpc event (katy:rpc only). `defer`: runs a command's long work on after its answer (katy:rpc only;
+ * the CLI waits for it), as the effort switchover does.
+ */
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -409,10 +415,8 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
-		gist: "The pilot asks katy to switch to another effort, or main",
-		async run(params, env) {
-			return tagThread(env, { ...params, effort: params.from ?? params.effort }, await open(env).channel.effortSwitch(str(params, "to"), pilot(params), { from: param(params, "from"), branch: param(params, "branch") }), "pilot");
-		},
+		gist: "The pilot asks katy to switch to another effort, or main: a Switching thread, a stand-by message, then katy prepares the git environment and says ready or what failed",
+		run: (params, env) => effortSwitchCommand(params, env),
 	},
 	{
 		name: "hire", side: "both", usage: "hire --pilot <user> [--name <name>] [--device <id>] [--via <app>]",
@@ -585,6 +589,65 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => pushCommand(params, env),
 	},
 ];
+
+/**
+ * `effort-switch` (goal katy-effort-switchover): checks the target, opens a "Switching to <to>" thread tagged with it,
+ * says stand by, then prepares the environment (lib/katy/switchover.ts): on after the answer over katy:rpc (events
+ * `effort-switch` preparing, then ready or failed), waited for from a shell. Katy's session gets the outcome as an
+ * `effort` inbound in that thread.
+ */
+async function effortSwitchCommand(params: Params, env: Env): Promise<Record<string, unknown>> {
+	const { hero, channel } = open(env);
+	const to = str(params, "to").trim();
+	const vars = env.env ?? process.env;
+	let o: EffortOpts;
+	try {
+		o = { main: hero.dir, pilot: await pilotOf(hero, vars) };
+	} catch (error) {
+		// Main mode needs no pilot to check against; an effort does.
+		if (to !== "main") throw error;
+		o = { main: hero.dir, pilot: "" };
+	}
+	const plan = await planSwitch(o, to);
+	let held: ReturnType<typeof takeSwitching>;
+	try {
+		held = takeSwitching(hero.dir, plan.to);
+	} catch (error) {
+		throw new KatyError((error as Error).message, 409, "switching");
+	}
+	let deferred = false;
+	try {
+		const from = (str(params, "from", false) || plan.from) ?? "";
+		const asked = await channel.effortSwitch(plan.to, pilot(params), { from, branch: param(params, "branch"), state: "preparing" }, `Switching to ${plan.to}`);
+		if ("duplicate" in asked && asked.duplicate) return asked;
+		const thread = asked.thread!;
+		held.record(thread);
+		await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
+		await channel.note(standBy(plan.to), thread);
+		const head = { thread, to: plan.to, from: plan.from };
+		env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
+		const state = await stateOf(hero, env);
+		const job = prepareSwitch(hero, plan, {
+			...(state ? { save: (reason: string) => saveState(hero, channel, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
+		}).then(async (outcome) => {
+			await channel.note(outcome.text, thread).catch(() => undefined);
+			await channel.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }).catch(() => undefined);
+			held.release();
+			env.emit?.({ event: "effort-switch", ...head, state: outcome.state, ...(outcome.branch ? { branch: outcome.branch } : {}), ...(outcome.error ? { error: outcome.error, code: outcome.code } : {}) });
+			const { text: _text, ...rest } = outcome;
+			return rest;
+		}).finally(() => held.release());
+		if (env.defer) {
+			deferred = true;
+			env.defer(job);
+			return { ...asked, ...head, state: "preparing" };
+		}
+		deferred = true;
+		return { ...asked, ...(await job) };
+	} finally {
+		if (!deferred) held.release();
+	}
+}
 
 export const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
 

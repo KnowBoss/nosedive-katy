@@ -13,7 +13,7 @@ import { findHero, heroChannel } from "./hero.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.5.1";
+export const RPC_VERSION = "1.6.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -49,7 +49,9 @@ function alive(pid: number): boolean {
  * line `{"id":<same>,"ok":true,"result":{...}}` (what `nosedive katy:<command>` prints, less its `ok`) or
  * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
  * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
- * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed. A refused start writes one
+ * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed, `{"event":"effort",...}` when the
+ * main checkout's effort did, and (1.6.0) `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|
+ * "failed","branch"?,"error"?,"code"?}` as a switchover an `effort-switch` started goes. A refused start writes one
  * `{"event":"refused","code","error"}` and ends. The process ends when stdin ends, or with `watchParent` when its parent is
  * gone.
  */
@@ -102,7 +104,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		}, 1_000);
 		parentWatch.unref();
 	}
-	const pending = new Set<Promise<void>>();
+	const pending = new Set<Promise<unknown>>();
+	// What a command runs on after its answer (the effort switchover): its events go out as it goes; stdin ending waits for it.
+	const served: Env = { ...env, emit: (event) => write(event), defer: (job) => {
+		const held = job.catch(() => undefined).finally(() => pending.delete(held));
+		pending.add(held);
+	} };
 	try {
 		for await (const line of lines) {
 			if (!line.trim()) continue;
@@ -121,7 +128,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				continue;
 			}
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, env)
+				? runCommand(request.method, params, served)
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
 				.finally(() => pending.delete(job));

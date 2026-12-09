@@ -76,7 +76,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:find-work-categories [--effort <name>]` | both | Find work's categories: the effort's own, else its stage's; tidy only in main mode; six with no effort |
 | `katy:proposal-approve <thread> --pilot <user>` / `proposal-decline` | app | The pilot's word on katy's proposal in a find-work thread |
 | `katy:push-request --pilot <user> [--effort] [--branch]` | app | Asks katy to push the effort's branch |
-| `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main) |
+| `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main): a "Switching to <to>" thread, a stand-by message, then katy prepares the git environment and says ready or what failed ([the switchover](#the-effort-switchover)) |
 | `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | both | The pilot's roster changes: written to the roster, and katy hears them (fire: idle only, never the last) |
 | `katy:agents` | both | The roster: each name idle or busy in a worktree, with its feat, dive and last activity |
 | `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>]` / `katy:agent <name> --done` | agent | Gives a name a worktree before katy starts that subagent; releases it on its final report |
@@ -139,7 +139,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.5.1)
+## Apps: katy over JSON (katy-rpc 1.6.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -176,7 +176,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -244,8 +244,34 @@ its `fold` line). Katy folds them into BRAIN.md, puts each one's `fold` line (`<
 in it, and moves the local file to `.nosedive/local/temp/`; a save drops an old ref path (`dropped`) only once the
 state's BRAIN.md carries its `fold` line for the content the ref holds, so no machine drops what nobody folded. The bridge's chat moves with `katy:import` (brij).
 
-On an effort switch, `switchBrain` (`lib/katy/live-state.ts`) keeps the outgoing BRAIN.md as that effort's, saves, and
-puts the incoming effort's in place (this machine's copy, else the state's, else a fresh one).
+On an effort switch, `switchBrain` (`lib/katy/live-state.ts`) keeps the outgoing BRAIN.md as that effort's and puts the
+incoming effort's in place (this machine's copy, else the state's, else a fresh one); the switchover then saves. Which
+effort BRAIN.md holds is `.nosedive/local/katy/brain.json`.
+
+## The effort switchover
+
+An app's effort picker never switches anything itself: it sends `effort-switch <to>` (Dan Stace, 2026-12-09: "the effort
+switcher should send a request to katy and start the switchover in a new thread, telling the pilot to please stand by
+while their environment is prepared"). Katy checks the target (an effort root of this pilot's, or `main`; one switch at
+a time, else code `switching`), opens a thread "Switching to <to>" tagged with it, says "Please stand by while your
+environment is prepared", and prepares it with a script ([`lib/katy/switchover.ts`](lib/katy/switchover.ts)), no katy
+session needed:
+
+1. A checkout with uncommitted tracked changes (listed), a merge or rebase under way, or a dive on deck doesn't move.
+   Katy never stashes, resets or forces.
+2. It fetches the trunk and the effort's branch (offline: what's local, said so) and sets `origin/HEAD` when missing.
+3. It switches the main checkout to the branch that records to the effort's (made from origin when missing; a split
+   home kept), fast-forwarding it when strictly behind, never when diverged.
+4. It sets `nosedive.hero` to the hero's id in the main checkout's repo config (its worktrees share it); a checkout that
+   names another hero there is refused, unchanged.
+5. It checks, never changes: `user.email` names a pilot doc, `core.hooksPath` is nosedive's pre-push gate (else run
+   `nosedive seed`), `extensions.worktreeConfig` for the roster.
+6. It swaps BRAIN.md and saves the pilot's state, then lists the effort's worktrees.
+7. Last, it writes the effort marker (`.nosedive/local/katy/effort.json`): the `effort` event and the app move now.
+
+Katy then says in the thread that it's ready (the branch, PR and git config) or what failed and what to do; on a
+failure the app stays on the old effort. Katy's session gets the outcome as an `effort` inbound in that thread: on ready
+it re-reads BRAIN.md and starts the worktrees' difits; on a dirty tree it asks the pilot how to keep the changes.
 
 The conversation's own rules are the team bridge's:
 tokens are redacted as values of the parsed events (the log stays valid JSON); a local log with a line that isn't JSON
