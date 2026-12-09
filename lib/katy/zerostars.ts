@@ -45,12 +45,22 @@ function oneLine(raw: string): string {
 }
 
 /**
- * Text a field can't hold, so the line stays one plain entry: link, code and tag syntax (`[`, `]`, `(`, `)`, `<`, `>`,
- * a backtick) and the block's delimiters. A doc with any is refused (the fetch fails; the cached snapshot stands in),
- * never rewritten, so what is kept is the doc's text as written.
+ * What a field may hold, as a whitelist checked on its NFKC form (and a field must already be in that form, so no
+ * fullwidth or compatibility lookalikes): a name is plain ASCII (`a-z`, digits, `.`, `_`, `-`; no lookalike letters from
+ * other scripts); a gist is letters, combining marks, digits, spaces and plain prose punctuation. Anything else refuses
+ * the doc (the fetch fails; the cached snapshot stands in), never rewritten: link, code, tag and emphasis syntax
+ * (`[ ] ( ) < > \` # * ~ |`), `&` (so no HTML entities), a backslash (so no YAML escape kept literally), lookalike brackets
+ * and arrows (`›››`, `❯❯❯`, fullwidth brackets), the word `zerostars` (so nothing can fake the block's delimiters) and bare
+ * URLs.
  */
-const UNSAFE = /[\[\]()<>`]|zerostars>>>|<<<zerostars/i;
-const NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const GIST = /^[\p{L}\p{M}\p{N} .,:;'"!?\-\/%+=’‘“”–—…]*$/u;
+const URLISH = /\b(?:https?|ftp|file|mailto):|\bwww\.|\b[a-z0-9-]+\.(?:com|io|net|org|dev|ai|app|co|me|sh|xyz|example)\b/i;
+function acceptable(name: string, gist: string): boolean {
+	const fields = [name, gist];
+	if (fields.some((f) => f !== f.normalize("NFKC") || /zerostars/i.test(f) || URLISH.test(f))) return false;
+	return NAME.test(name) && GIST.test(gist);
+}
 
 /** A frontmatter value (`key: value`, quotes off), else null. */
 function front(md: string, key: string): string | null {
@@ -64,7 +74,7 @@ export function zerostarOf(id: string, md: string, url: string): Zerostar | null
 	const name = oneLine(front(md, "name") ?? "");
 	const own = front(md, "id");
 	const gist = oneLine(front(md, "gist") ?? "");
-	if (!name || !NAME.test(name) || UNSAFE.test(name) || UNSAFE.test(gist) || (own !== null && own !== id)) return null;
+	if (!name || !acceptable(name, gist) || (own !== null && own !== id)) return null;
 	return { id, name, gist, url };
 }
 
@@ -106,7 +116,9 @@ export async function fetchSnapshot(now = new Date()): Promise<ZerostarSnapshot>
 	const deadline = AbortSignal.timeout(LIMITS.deadlineMs);
 	const index = await get(`${base}/`, LIMITS.docBytes, deadline);
 	// Only links on this origin (relative `kb/<id>.html` or `/kb/<id>.md`), and only zerostar ids; anything else is ignored.
-	const ids = [...new Set([...index.matchAll(/href=["'](?:\.\/|\/)?kb\/(00000000-0000-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:html|md)["']/g)].map((m) => m[1]!))].filter((id) => ZEROSTAR_ID.test(id)).slice(0, LIMITS.docs);
+	const ids = [...new Set([...index.matchAll(/href=["'](?:\.\/|\/)?kb\/(00000000-0000-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(?:html|md)["']/g)].map((m) => m[1]!))].filter((id) => ZEROSTAR_ID.test(id));
+	// More than katy takes is refused, never cut short: a partial list would sign as the whole one.
+	if (ids.length > LIMITS.docs) throw new Error(`${base}/ lists ${ids.length} zerostars, over the ${LIMITS.docs} katy takes`);
 	if (!ids.length) throw new Error(`${base}/ lists no zerostars`);
 	let total = 0;
 	const zerostars: Zerostar[] = [];
@@ -151,7 +163,8 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 function rebuild(stored: any): ZerostarSnapshot | null {
 	if (!stored || typeof stored !== "object" || !ISO.test(String(stored.at)) || !Array.isArray(stored.zerostars) || !stored.zerostars.length) return null;
 	const zerostars: Zerostar[] = [];
-	for (const z of stored.zerostars.slice(0, LIMITS.docs)) {
+	if (stored.zerostars.length > LIMITS.docs) return null;
+	for (const z of stored.zerostars) {
 		if (!z || !ZEROSTAR_ID.test(String(z.id))) return null;
 		const one = zerostarOf(z.id, `---\nid: ${z.id}\nname: ${String(z.name)}\ngist: ${String(z.gist)}\n---\n`, `${ZEROSTAR_ORIGIN}/kb/${z.id}.md`);
 		if (!one || one.name !== z.name || one.gist !== z.gist) return null;

@@ -297,5 +297,8 @@ export function resolvedSet(folded: KatyRules, core: string | null, zerostars: s
 		// The session's zerostars snapshot, byte for byte: core rules, never asked one by one, but signed with the rest.
 		zerostars: zerostars !== null ? [zerostars] : [],
 	};
-	return { ...set, digest: createHash("sha256").update(JSON.stringify(set)).digest("hex").slice(0, 16) };
+	// Hashed as before when there are no zerostars, so a sign-off made before them still matches what's in force.
+	const { zerostars: zs, ...rest } = set;
+	const hashed = zs.length ? set : rest;
+	return { ...set, digest: createHash("sha256").update(JSON.stringify(hashed)).digest("hex").slice(0, 16) };
 }

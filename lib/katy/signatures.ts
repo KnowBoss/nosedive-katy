@@ -13,12 +13,14 @@ import type { KatySignoff } from "./channel.ts";
  * Anyone who can read the hero's origin can read this ref, the pilot's own KATY.md text included.
  */
 
-export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot, zerostars}}) (rules as arrays of texts, in file order; zerostars the session's snapshot list), first 16 hex digits";
+export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot, zerostars}}) (rules as arrays of texts, in file order; zerostars the session's snapshot list, the key left out when there is none), first 16 hex digits";
 
 /** The digest a sign-off record names: over the whole record, so the same rules signed in two sessions give two. */
 export function signoffDigest(record: { pilot: string; session: string; at: string; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] } }): string {
 	const { pilot, session, at, rules } = record;
-	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: { core: rules.core, hero: rules.hero, pilot: rules.pilot, zerostars: rules.zerostars ?? [] } })).digest("hex").slice(0, 16);
+	// `zerostars` joins the hashed record only when there are any: a record signed before them (none) hashes as it did.
+	const set = { core: rules.core, hero: rules.hero, pilot: rules.pilot, ...(rules.zerostars?.length ? { zerostars: rules.zerostars } : {}) };
+	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: set })).digest("hex").slice(0, 16);
 }
 
 export const signaturesRef = (pilot: string) => `refs/nosedive/pilot/${pilot}/signatures`;
