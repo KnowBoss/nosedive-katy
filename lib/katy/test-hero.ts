@@ -32,3 +32,12 @@ export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd
 	if (out.length !== 1) throw new Error(`expected one line, got ${JSON.stringify(out)}`);
 	return { json: JSON.parse(out[0]!) as Record<string, any>, failed };
 }
+
+/** Says an app (brij unless named) is up in `hero`, as brij's serve.json does: this process's pid, so it stays alive. */
+export function startApp(hero: string, name = "brij", port = 47123): string {
+	const dir = join(hero, ".nosedive", "local", name);
+	mkdirSync(dir, { recursive: true });
+	const file = join(dir, "serve.json");
+	writeFileSync(file, JSON.stringify({ pid: process.pid, port, since: new Date().toISOString() }));
+	return file;
+}

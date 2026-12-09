@@ -35,6 +35,8 @@ links:
       rel: actions.feat
   - kb/01a25325-d6fb-742e-bc92-814a294064ff.md:
       rel: actions.feat
+  - kb/01a25b9b-5ee7-774d-8841-19fa8193cf34.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -45,6 +47,7 @@ links:
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
+- [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
