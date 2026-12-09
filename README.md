@@ -27,8 +27,8 @@ npx skills add KnowBoss/nosedive-katy
 This repo's [`skills/`](skills) folder is their only source. Then start an agent session in a clone of your hero repo
 and speak to katy by name ("katy, what's next?", "katy, join brij"), or say "become katy", "start my day" or "I'm at my
 desk". The skill checks the folder is a hero clone (else it stops, saying why, and runs nothing), asks before attaching
-this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: the playbook, notes for its
-harness, the hero's rules and what to run next.
+this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: katy's core rules (the same in every hero, and kept over any hero's or
+pilot's rule), the playbook, notes for its harness, the hero's rules and what to run next.
 
 ## Commands
 
@@ -50,7 +50,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `katy:onboard [--session <id>] [--harness <name>]` | agent | The playbook, the hero, its rules, katy's commands, what waits, and what to run next |
+| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
 | `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |

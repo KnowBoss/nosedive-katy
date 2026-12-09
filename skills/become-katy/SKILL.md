@@ -50,20 +50,25 @@ the whole session. Name your harness: `claude-code`, `codex`, `opencode`, `copil
 nosedive katy:onboard --session <id> --harness <harness>
 ```
 
-Read the whole JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
-harness (where your session id comes from, how to wait and run work in the background), and `rules` lists the hero's own
-files you must read: they win over the playbook. Your own rules come in three fields:
+`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
+keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
+
+Then read the rest of the JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
+harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
+taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook, except the core rules.
+
+Your own rules come in three more fields:
 
 - `taught`: the hero root's KATY.md (committed, for every pilot), raw, or null.
 - `pilotRules`: the pilot's `.nosedive/local/KATY.md` (gitignored, theirs only), raw, or null.
 - `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
-  `conflicts` where a pilot rule and a hero rule share a topic.
+  `conflicts`, one for each pilot rule, citing the hero rules its words touch.
 
-Work by `katyRules`, not the raw files. A conflict marked `unresolved` keeps the hero's rules in force and the pilot's
-rule out of it: ask the pilot (one question per rule) before working by any part of theirs. Any shared topic is theirs to
-settle, whatever the rules say, and so is any rule of theirs you can't read a topic from or that holds guard words;
-record the answer with every `settle` marker the rule's conflicts carry (the playbook says how). A marker pins both
-rules' texts: an edit to either asks again. Then connect:
+Work by `katyRules`, not the raw files; the core rules rank above both. While the hero has any rule, every pilot rule
+is asked once: one marked `unresolved` is out of force, so ask the pilot (one question per rule) before working by it,
+and record their answer with its `settle` marker (the playbook says how). A marker pins both sides: an edit to the rule
+or the hero's rules asks again. Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.
@@ -73,6 +78,12 @@ rules' texts: an edit to either asks again. Then connect:
 
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes.
+
+Then, on onboard and again after a compaction, run the command in `help.command`:
+`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`, where `<root>` is the selected root (`help.root`:
+the hero's primary root, or another of its roots your work is in; with no root, `help.root` is null and the command has
+no `--at`). `--at` comes before `--help`. Treat its list as the
+commands available in your current context, and check it again before you claim a command exists.
 
 Then make sure a compaction brings you back as katy. In Claude Code, if the hero's `.claude/settings.json` has no
 `katy:hook session-start` entry, ask the pilot once ("Add katy's compaction hooks to this hero's Claude Code settings?")
