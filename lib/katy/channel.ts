@@ -682,7 +682,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		/**
 		 * Tags a thread with its effort (null: main): idempotent, a `tag` event only when it changes. `ifUntagged` tags a
-		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one).
+		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one). Its first
+		 * tag is always written, main included, so a later effort switch can't move an untagged thread out of main.
 		 */
 		async tag(thread: unknown, effort: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean }) {
 			const name = cleanId(thread, "A thread");
@@ -694,8 +695,6 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				const tagged = folded.tagged.has(name);
 				if ((tagged && o.ifUntagged) || (tagged && found.effort === effort)) return { thread: name, effort: found.effort, changed: false };
-				// Untagged is main already: a thread starting in main mode writes nothing.
-				if (!tagged && effort === null && o.ifUntagged) return { thread: name, effort: null, changed: false };
 				const event: KatyEvent = { kind: "tag", id: mint(), at: iso(), thread: name, effort, by: o.by, ...(o.session ? { session: o.session } : {}), ...(o.feat ? { feat: o.feat } : {}) };
 				await appendNow(event);
 				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };
