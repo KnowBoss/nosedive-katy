@@ -8,7 +8,7 @@ import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { sessionSnapshot, ZEROSTAR_ORIGIN, zerostarsBlock, zerostarsFor } from "./zerostars.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
-import { hookInput, installClaudeHooks, preCompact, sessionStart } from "./hooks.ts";
+import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -604,8 +604,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook install [--local] [--nosedive <command>]",
-		gist: "The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -614,7 +614,10 @@ export const COMMANDS: Command[] = [
 			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
 			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
-			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
+			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
@@ -672,6 +675,24 @@ export const COMMANDS: Command[] = [
 				return name === "main" ? null : name;
 			})();
 			return channel.tag(str(params, "thread"), effort, { by: "katy", session: str(params, "session"), ...(feat ? { feat } : {}) });
+		},
+	},
+	{
+		name: "thread-assign", side: "katy", usage: "thread-assign <session> <message> --thread <thread> | thread-assign <session> <message> --new --title <title> [--feat <feat>]",
+		gist: "Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const message = str(params, "message");
+			if (flag(params, "new")) {
+				const result = await channel.assign(session, message, { title: str(params, "title") });
+				// A new thread's effort: its feat's, else the current one; none is main.
+				const feat = str(params, "feat", false);
+				const effort = feat ? await effortOfFeatId(hero.dir, feat) : await currentEffortName(hero.dir);
+				const tag = await channel.tag(result.thread, effort, { by: "katy", session, ...(feat ? { feat } : {}), ...(feat ? {} : { ifUntagged: true }) });
+				return { ...result, effort: tag.effort, ...(feat ? { feat } : {}) };
+			}
+			return channel.assign(session, message, { thread: str(params, "thread") });
 		},
 	},
 	{
