@@ -159,6 +159,21 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "say --reply-to answers the pilot's pick in the question's thread and marks it heard (brij showed it \"sent, not heard yet\" under katy's reply)",
+		async run({ ok, wait }) {
+			const asked = await ok("ask", { session: "s1", question: "Merge #30?", options: ["Merge", "Hold"] });
+			const picked = await ok("answer", { question: asked.id, option: asked.options[0].id, ...PILOT });
+			const [got] = await wait();
+			assert.equal(got!.kind, "answer");
+			const said = await ok("say", { session: "s1", text: "Merged.", "reply-to": got!.id });
+			assert.equal(said.thread, asked.id, "in the question's thread");
+			const items = (await ok("thread")).items as Record<string, any>[];
+			assert.equal(items.find((item) => item.id === (picked.id ?? got!.id))!.status, "heard");
+			assert.equal(items.find((item) => item.id === said.id)!.replyTo, got!.id);
+			assert.deepEqual(await wait(), [], "heard: not handed over again");
+		},
+	},
+	{
 		row: "a /katy: command reaches wait with its instruction",
 		async run({ ok, wait }) {
 			await ok("tell", { text: "/katy:standup", command: "standup", instruction: "Give the standup summary", ...PILOT });
@@ -290,6 +305,33 @@ const ROWS: Row[] = [
 			await ok("delete", { thread: told.thread, ...PILOT });
 			// The tombstone stands for everything the thread held, a close katy had not heard yet included.
 			assert.deepEqual((await wait()).map((item) => [item.kind, item.thread, item.action]), [["thread", told.thread, "deleted"]]);
+		},
+	},
+	{
+		row: "asked to close, katy says its finding first: a bare close is refused (no-finding); say --reply-to the request, then close",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "is the land done?", ...PILOT });
+			await wait();
+			await ok("close-request", { thread: told.thread, ...PILOT });
+			const [request] = await wait();
+			const bare = await call("close", { session: "s1", thread: told.thread });
+			assert.equal(bare.code, "no-finding");
+			assert.match(bare.error ?? "", new RegExp(`say your finding in it first \\(katy:say --reply-to ${request!.id}\\)`));
+			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === told.thread).state, "open", "nothing written");
+			const said = await ok("say", { session: "s1", text: "Done: landed as 0fd611, CI green.", "reply-to": request!.id });
+			const closed = await ok("close", { session: "s1", thread: told.thread });
+			const { items, threads } = await ok("thread");
+			const list = items as Record<string, any>[];
+			assert.ok(list.findIndex((item) => item.id === said.id) < list.findIndex((item) => item.id === closed.id), "the finding, then the close");
+			assert.equal(list.find((item) => item.id === request!.id)!.status, "heard");
+			assert.equal((threads as Record<string, any>[]).find((one) => one.id === told.thread)!.state, "resolved");
+			// Reopened and asked again: asked anew, the earlier finding doesn't count.
+			await ok("reopen", { thread: told.thread, ...PILOT });
+			await ok("close-request", { thread: told.thread, ...PILOT });
+			await wait();
+			assert.equal((await call("close", { session: "s1", thread: told.thread })).code, "no-finding");
+			await ok("say", { session: "s1", text: "Still done.", thread: told.thread });
+			await ok("close", { session: "s1", thread: told.thread });
 		},
 	},
 	{
