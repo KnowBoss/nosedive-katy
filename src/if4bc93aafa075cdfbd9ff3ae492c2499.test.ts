@@ -23,22 +23,22 @@ test("onboard [--session <id>] [--harness <name>]", async () => {
 test("onboard reports the one-file brain and whether an old folder is left to fold", async () => {
 	const none = makeHero();
 	const path = join(none, ".nosedive", "local", "BRAIN.md");
-	assert.deepEqual((await runImpl(onboard, none)).json.brain, { path, exists: false, oldFolder: false, oldContext: false });
+	assert.deepEqual((await runImpl(onboard, none)).json.brain, { path, exists: false, oldFolder: false, oldContext: false, oldState: [] });
 
 	const file = makeHero();
 	mkdirSync(join(file, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(file, ".nosedive", "local", "BRAIN.md"), "# brain\n");
-	assert.deepEqual((await runImpl(onboard, file)).json.brain, { path: join(file, ".nosedive", "local", "BRAIN.md"), exists: true, oldFolder: false, oldContext: false });
+	assert.deepEqual((await runImpl(onboard, file)).json.brain, { path: join(file, ".nosedive", "local", "BRAIN.md"), exists: true, oldFolder: false, oldContext: false, oldState: [] });
 
 	const old = makeHero();
 	mkdirSync(join(old, ".nosedive", "local", "brain"), { recursive: true });
-	assert.deepEqual((await runImpl(onboard, old)).json.brain, { path: join(old, ".nosedive", "local", "BRAIN.md"), exists: false, oldFolder: true, oldContext: false });
+	assert.deepEqual((await runImpl(onboard, old)).json.brain, { path: join(old, ".nosedive", "local", "BRAIN.md"), exists: false, oldFolder: true, oldContext: false, oldState: [] });
 	assert.equal(existsSync(join(old, ".nosedive", "local", "BRAIN.md")), false, "onboard writes nothing");
 
 	const context = makeHero();
 	mkdirSync(join(context, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(context, ".nosedive", "local", "CONTEXT.md"), "# context\n");
-	assert.deepEqual((await runImpl(onboard, context)).json.brain, { path: join(context, ".nosedive", "local", "BRAIN.md"), exists: false, oldFolder: false, oldContext: true });
+	assert.deepEqual((await runImpl(onboard, context)).json.brain, { path: join(context, ".nosedive", "local", "BRAIN.md"), exists: false, oldFolder: false, oldContext: true, oldState: [] });
 	assert.equal(existsSync(join(context, ".nosedive", "local", "BRAIN.md")), false, "onboard writes nothing");
 	assert.equal(existsSync(join(context, ".nosedive", "local", "CONTEXT.md")), true, "onboard moves nothing");
 });

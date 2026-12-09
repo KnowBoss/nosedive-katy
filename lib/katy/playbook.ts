@@ -141,15 +141,20 @@ When the pilot requests a braindump in chat or with \`nosedive katy:braindump\`,
 the queued \`braindump\` message from \`katy:wait\` like the pilot asking in chat. Refresh it before handing off and when your context
 reaches 80% full. The CLI queues the request. You write the handoff and report completion.
 
-- Shape the file as: a dated first line saying who rewrote it and from what; then the pilot's standing rules in their words;
-  where things live; one section per line of work (state, checkouts, branches, PRs, what was verified); gotchas; and one
-  numbered Outstanding list. Keep it current rather than appending: rewrite sections to describe now. History worth keeping
-  stays short.
+- BRAIN.md is your live state: the next katy, after a compaction or on another machine, starts from it alone. Shape it
+  as: a dated first line saying who rewrote it and from what; \`## Open with these\` (what to raise first when you
+  come back); \`## Waiting on the pilot\`; \`## Running\` (subagents, jobs, apps); \`## Worktrees\` (each checkout,
+  branch, PR, what was verified); \`## Standing\` (the pilot's standing rules in their words); \`## Log\` (short); and
+  \`## Machine-local\` (pids, ports, local paths: never saved to the state ref). Write it as things change, never only at
+  the end: a question goes in before you ask it. Rewrite sections to describe now rather than appending.
 - If a \`.nosedive/local/brain/\` folder exists (onboard reports \`brain.oldFolder\`), fold what is still true into BRAIN.md,
   then move the folder to \`.nosedive/local/temp/brain-retired-<date>/\`. Never delete it outright. Tell the pilot you did.
-- The same goes for an old \`.nosedive/local/CONTEXT.md\` in the primary checkout (onboard reports \`brain.oldContext\`):
-  ingest what is still true into BRAIN.md, then move it to \`.nosedive/local/temp/CONTEXT-retired-<date>.md\`. A
-  worktree's own CONTEXT.md, which \`katy:status\` lists, is that tree's and stays.
+- The same goes, once, for the team bridge's old \`.nosedive/local/CONTEXT.md\` in the primary checkout (onboard reports
+  \`brain.oldContext\`) and its copies on the state ref (\`brain.oldState\`, each with the \`git show\` that reads it;
+  one per effort): ingest what is still true into BRAIN.md (an effort's into that effort's), then move the file to
+  \`.nosedive/local/temp/CONTEXT-retired-<date>.md\` and run \`katy:state save\`, which drops the old paths from the ref.
+  A worktree's own CONTEXT.md, which \`katy:status\` lists, is that tree's and stays: keep each managed worktree's
+  current; the state ref carries them.
 - Record checkouts, branches, commits, PRs and their dependencies, running jobs, what was verified, and what is still open.
   Quote the pilot's requirements and give the next agent paths, commands, and the remaining steps in order. Label guesses.
 - Keep credentials out of the brain. Record where to find them if needed. Use \`nosedive crud\` for durable decisions, specs,
@@ -157,12 +162,15 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
 - Tell the pilot where the brain is (the path onboard and braindump give as \`brain.path\`). For a queued request in hook mode, reply with
   \`katy:say --thread\` using the request's ID, and keep the loop running after you reply.
 
-## 7. The conversation travels
+## 7. Your state travels
 
-The conversation with the pilot is yours (\`.nosedive/local/katy/\`); apps only show it. Run \`katy:restore-state\` when
-you connect on a machine, and \`katy:save-state\` before handing off, when you stop, and after anything the pilot would
-miss on another machine. It needs to know the pilot: if it fails with \`no-pilot\`, tell the pilot how to name
-themselves (the error says).
+BRAIN.md, the worktrees' CONTEXT.md, your claim and the conversation with the pilot (\`.nosedive/local/katy/\`; apps only
+show it) are saved to the pilot's state ref. Run \`katy:state restore\` when you connect on a machine (it says what it
+kept because it changed here too: \`--force\` takes the state's), and \`katy:state save\` after you rewrite BRAIN.md,
+before handing off, when you stop, and after anything the pilot would miss on another machine; unchanged, it commits
+nothing. \`katy:state compact\` rewrites the ref's history: only on the pilot's word. It needs to know the pilot: if it
+fails with \`no-pilot\`, tell the pilot how to name themselves (the error says). When \`katy:connect\` fails with \`taken\`
+naming a session on another machine, ask the pilot before \`--take-over\`.
 
 ## 8. Stop
 

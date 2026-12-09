@@ -85,6 +85,8 @@ links:
       rel: actions.feat
   - kb/01a25bff-e80c-79da-b664-18c5312299f9.md:
       rel: actions.feat
+  - kb/01a25bf8-c5df-7a74-b98b-f7a50539e6e8.md:
+      rel: actions.feat
   - .nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md:
       rel: kinds.feat
 ---
@@ -118,12 +120,13 @@ links:
 - [Push](01a25bfc-36ba-77e7-b35a-ea29685b67af.md): Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees
 - [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
 - [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
-- [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Restores katy's conversation from the pilot's state ref, merged by event with this machine's; never fewer than either side
+- [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Same as katy:state restore, kept for apps that call it
 - [Retag](01a25bff-e80c-79da-b664-18c5312299f9.md): Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
-- [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Saves katy's conversation to the pilot's state ref, scrubbed and merged with what other machines saved; never forced
+- [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Same as katy:state save, kept for apps that call it
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
+- [State](01a25bf8-c5df-7a74-b98b-f7a50539e6e8.md): Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word
 - [State file](01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md): Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait

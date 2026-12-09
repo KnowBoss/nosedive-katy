@@ -3,7 +3,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { KatyError, type KatyChannel } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { importEvents, readStateFile, restoreState, saveState, stateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { describeClaim, nextClaim } from "./live-state.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
@@ -91,6 +92,46 @@ function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean;
 	return { path, exists: existsSync(path), oldFolder: existsSync(join(hero.local, "brain")), oldContext: existsSync(join(hero.local, "CONTEXT.md")) };
 }
 
+/**
+ * The brain, and what is left to fold into it once (goal katy-brain-is-live-state): the team bridge's main-checkout
+ * CONTEXT.md here (`oldContext`), and its copies on the local state ref (`oldState`: `git show <ref>:<path>` reads each).
+ */
+async function brainReport(hero: Hero, env: Env) {
+	const config = await stateOf(hero, env);
+	const old = config ? await oldContexts(hero, config).catch(() => []) : [];
+	return { ...brain(hero), oldState: old.map((path) => ({ path, show: `git show ${config!.ref}:${path}` })) };
+}
+
+/** The pilot's state ref, or null when katy can't tell who the pilot is: then everything but the state commands works. */
+async function stateOf(hero: Hero, env: Env): Promise<StateConfig | null> {
+	try {
+		return await stateConfig(hero, env.env ?? process.env);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Records `session` as katy in the pilot's state (best effort: the local claim stands either way), or drops the claim when
+ * `session` is null and the state names `leaving`. Returns what the save did, or why it didn't.
+ */
+async function recordClaim(hero: Hero, channel: KatyChannel, env: Env, set: { session: string; harness: string; mode: string } | { leaving: string }, reason: string) {
+	const config = await stateOf(hero, env);
+	if (!config) return null;
+	try {
+		const saved = await saveState(hero, channel, config, reason, {
+			env: env.env,
+			claim: (held) => {
+				if ("leaving" in set) return held?.session === set.leaving ? null : undefined;
+				return nextClaim(held, set.session, set.harness, set.mode);
+			},
+		});
+		return { ref: saved.ref, commit: saved.commit, pushed: saved.pushed, ...(saved.error ? { error: saved.error } : {}) };
+	} catch (error) {
+		return { ref: config.ref, commit: null, pushed: false, error: (error as Error).message };
+	}
+}
+
 function given(value: unknown): boolean {
 	return value !== undefined && value !== null && value !== "";
 }
@@ -119,6 +160,19 @@ function app(name: string, head: string, gist: string, run: (channel: KatyChanne
 	return { name, side: "app", usage: `${head} --pilot <user> [--device <id>] [--via <app>]`, gist, run: (params, env) => run(open(env).channel, params) };
 }
 
+async function save(params: Params, env: Env) {
+	const { hero, channel } = open(env);
+	const result = await saveState(hero, channel, await stateConfig(hero, env.env ?? process.env), str(params, "reason", false).slice(0, 80) || "save", { env: env.env });
+	if (result.refused) throw new KatyError(`the remote refused the state ref's push, and will until that changes (nothing kept locally): ${result.error}`, 403, "refused");
+	if (result.error && !result.commit) throw new KatyError(result.error, 409, "not-saved");
+	return result;
+}
+
+async function restore(params: Params, env: Env) {
+	const { hero, channel } = open(env);
+	return restoreState(hero, channel, await stateConfig(hero, env.env ?? process.env), { force: flag(params, "force"), env: env.env });
+}
+
 export const COMMANDS: Command[] = [
 	{
 		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>]",
@@ -142,7 +196,7 @@ export const COMMANDS: Command[] = [
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				rules: rules(hero),
-				brain: brain(hero),
+				brain: await brainReport(hero, env),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
@@ -160,25 +214,40 @@ export const COMMANDS: Command[] = [
 		name: "connect", side: "katy", usage: "connect <session> [--harness <name>] [--mode <mode>] [--take-over]",
 		gist: "Makes an agent session katy, refusing while another holds it unless --take-over",
 		async run(params, env) {
-			const { channel } = open(env);
-			const result = await channel.connect(str(params, "session"), str(params, "harness", false), flag(params, "take-over"), str(params, "mode", false));
-			return { ...result, queue: queue(await channel.items(1000)) };
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const takeOver = flag(params, "take-over");
+			// Katy's claim across machines: the state ref's claim.json. Another session's is refused but on the pilot's yes.
+			const config = await stateOf(hero, env);
+			const held = config ? await readStateClaim(hero, config).catch(() => null) : null;
+			if (held && held.session !== session && !takeOver) {
+				throw new KatyError(`The pilot's state names ${describeClaim(held)} as katy, not session ${session}. Ask the pilot whether to take over; only on their yes run katy:connect again with --take-over.`, 409, "taken");
+			}
+			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false));
+			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
+			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, queue: queue(await channel.items(1000)) };
 		},
 	},
 	{
 		name: "mode", side: "katy", usage: "mode <session> <mode>",
 		gist: "Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting",
 		async run(params, env) {
-			const { channel } = open(env);
-			return { ...await channel.mode(str(params, "session"), str(params, "mode")), queue: queue(await channel.items(1000)) };
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const result = await channel.mode(session, str(params, "mode"));
+			const claim = await channel.claim();
+			const state = result.changed && claim ? await recordClaim(hero, channel, env, { session, harness: claim.harness, mode: result.mode }, `mode ${result.mode}`) : null;
+			return { ...result, ...(state ? { state } : {}), queue: queue(await channel.items(1000)) };
 		},
 	},
 	{
 		name: "disconnect", side: "katy", usage: "disconnect <session>",
 		gist: "Ends katy's connection; helm keeps working without it",
 		async run(params, env) {
-			await open(env).channel.disconnect(str(params, "session"));
-			return { disconnected: true };
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			await channel.disconnect(session);
+			return { disconnected: true, state: await recordClaim(hero, channel, env, { leaving: session }, `disconnect ${session}`) };
 		},
 	},
 	{
@@ -405,23 +474,30 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "save-state", side: "both", usage: "save-state [--reason <reason>]",
-		gist: "Saves katy's conversation to the pilot's state ref, scrubbed and merged with what other machines saved; never forced",
+		name: "state", side: "both", usage: "state save [--reason <reason>] | state restore [--force] | state compact",
+		gist: "Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word",
 		async run(params, env) {
-			const { hero, channel } = open(env);
-			const result = await saveState(hero, channel, await stateConfig(hero, env.env ?? process.env), str(params, "reason", false).slice(0, 80) || "save");
-			if (result.refused) throw new KatyError(`the remote refused the state ref's push, and will until that changes (nothing kept locally): ${result.error}`, 403, "refused");
-			if (result.error && !result.commit) throw new KatyError(result.error, 409, "not-saved");
-			return result;
+			const step = str(params, "step");
+			if (step === "save") return save(params, env);
+			if (step === "restore") return restore(params, env);
+			if (step === "compact") {
+				const { hero, channel } = open(env);
+				const result = await compactState(hero, channel, await stateConfig(hero, env.env ?? process.env));
+				if (result.error) throw new KatyError(result.error, 409, "not-compacted");
+				return result;
+			}
+			throw new KatyError(`katy:state takes save, restore or compact, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
+		name: "save-state", side: "both", usage: "save-state [--reason <reason>]",
+		gist: "Same as katy:state save, kept for apps that call it",
+		run: save,
+	},
+	{
 		name: "restore-state", side: "both", usage: "restore-state",
-		gist: "Restores katy's conversation from the pilot's state ref, merged by event with this machine's; never fewer than either side",
-		async run(_params, env) {
-			const { hero, channel } = open(env);
-			return restoreState(hero, channel, await stateConfig(hero, env.env ?? process.env));
-		},
+		gist: "Same as katy:state restore, kept for apps that call it",
+		run: restore,
 	},
 	{
 		name: "import", side: "app", usage: "import <source> --events <file> [--heard <ids>] [--drop <paths>]",
