@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
@@ -547,7 +547,7 @@ test("a capped PR list: windows starting before its oldest merged PR read n/a, w
 	const app = p.repos[0]!;
 	assert.deepEqual([app.baseline.merged, app.baseline.reverts, app.baseline.fixes], [null, null, null]);
 	assert.ok((app.windows[app.windows.length - 1]!.merged ?? 0) > 0, "the window inside the list still counts");
-	assert.ok(app.notes.some((n) => /1000 merged PRs at most: those merged before/.test(n)));
+	assert.ok(app.notes.some((n) => /1000 merged PRs at most: those created before/.test(n)));
 	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| n\/a \|/m);
 });
 
@@ -601,4 +601,55 @@ test("trunk CI: a spell still red counts hours until now, not to the window's en
 	const app = p.repos[0]!;
 	assert.equal(app.windows[app.windows.length - 1]!.hoursRed, 1, "05:00 to now, 06:00");
 	assert.deepEqual([app.baseline.merged, app.baseline.planToMerge, app.baseline.planned], [1, null, 0]);
+});
+
+test("link destinations without // are checked too: http:host, /\\host, \\\\host, references and autolinks", () => {
+	const hosts = ["gh:acme/app"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
+	for (const bad of ["[here](http:evil.example/x)", "<http:evil.example/x>", "[here](https:/\\evil.example/x)", "[x](/\\evil.example)", "[x](\\\\evil.example)", "[1]: http:evil.example", "![img](http:evil.example/pixel.png)", "[x](kb/other.md)"]) {
+		assert.match(why(bad), /links to/, bad);
+	}
+	assert.deepEqual(unsafeLines("- [#9](https://github.com/acme/app/pull/9), [numbers](#numbers)\n[9]: https://github.com/acme/app/pull/9", { hosts }), []);
+});
+
+test("the length check reads slashes and bearer tokens; an assessed repo's long path passes", () => {
+	const hosts = ["gh:acme/acuity-engineering-workflow-tools-services"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
+	assert.match(why("- key Xk3p9Qz8Lm2Vb7Nc4Rt6Yw1Ae5Sd0Fg/Hj8Kl3Zx9Cv4Bn2Mq7Wt5Er1Ty6Ui/Op0As3Df8Gh2Jk5Lz9Xc4Vb7Nm1Qw6Er3Ty8==="), /long high-entropy/);
+	assert.match(why("- sent Authorization: Bearer Xk3p9Qz8Lm2Vb7Nc4Rt6Yw1Ae5Sd0Fg"), /authorization header/);
+	assert.deepEqual(unsafeLines("- [#3](https://github.com/acme/acuity-engineering-workflow-tools-services/pull/3)", { hosts }), []);
+});
+
+test("trunk hours red: the workflows' union, never over the window; a renamed workflow's spell ends at the trunk's next run", () => {
+	const at = (d: string) => Date.parse(`${d}Z`);
+	const flows = ["a", "b", "c"].map((workflow) => ({ at: at("2026-11-01T00:00:00"), end: at("2026-11-01T01:00:00"), ok: false, workflow }));
+	const health = trunkHealth(flows, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-20T00:00:00"));
+	assert.ok(health.hoursRed! <= 336, String(health.hoursRed));
+	// "old" failed, then was renamed "new", which ran green: old's spell ends when new first ran.
+	const renamed = [
+		{ at: at("2026-11-27T00:00:00"), end: at("2026-11-27T01:00:00"), ok: false, workflow: "old" },
+		{ at: at("2026-11-27T05:00:00"), end: at("2026-11-27T06:00:00"), ok: true, workflow: "new" },
+	];
+	assert.equal(trunkHealth(renamed, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-09T00:00:00")).hoursRed, 4);
+});
+
+test("az: a project or repo name with parentheses or an apostrophe still makes a whole link; an origin's credentials stay out of the pull", async () => {
+	const t = team(1);
+	try {
+		const main = t.machines[0]!.main;
+		repos(main, [
+			{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "https://dev.azure.com/acme/Ops%20(EU)/_git/Bob's%20app", trunk: "main" },
+			{ id: "01a25000-0000-7000-8000-0000000000d1", name: "tools", origin: "https://bob:glpat-SuperSecretToken123@gitlab.example.com/acme/app.git" },
+		]);
+		const prs = [{ pullRequestId: 41, title: "Revert \"x\"", sourceRefName: "refs/heads/revert-x", creationDate: iso("2026-12-01"), closedDate: iso("2026-12-02"), createdBy: { id: "u1", uniqueName: "u" } }];
+		const run = fake([[["az", "repos", "pr", "list"], { stdout: prs }], [["az", "devops", "invoke"], { stdout: { value: [] } }], [["az", "pipelines", "runs", "list"], { stdout: [] }]]);
+		const hero = findHero(main);
+		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", run });
+		assert.deepEqual(p.repos[0]!.links.reverts, ["https://dev.azure.com/acme/Ops%20%28EU%29/_git/Bob%27s%20app/pullrequest/41"]);
+		assert.equal(JSON.stringify(p).includes("SuperSecret"), false);
+		assert.equal(readFileSync(p.draft, "utf8").includes("SuperSecret"), false);
+		assert.equal((await writeReport(hero, "- Fine.", { now: NOW })).pushed, true);
+	} finally {
+		t.done();
+	}
 });

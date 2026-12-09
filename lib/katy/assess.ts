@@ -148,7 +148,7 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 		name: "gh",
 		async read(repo, since) {
 			const o = parseOrigin(repo.origin);
-			if (o?.host !== "github") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't a GitHub repo`, code: "other-host" };
+			if (o?.host !== "github") return { ok: false, why: `origin ${bare(repo.origin)} isn't a GitHub repo`, code: "other-host" };
 			const slug = `${o.owner}/${o.repo}`;
 			const notes: string[] = [];
 			let trunk = repo.trunk;
@@ -162,8 +162,9 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 			if (list.code !== 0) return failed("gh", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
 			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
-			const prsFrom = cutAt(raw, 1000, (p) => time(p.mergedAt));
-			if (prsFrom !== null) notes.push(`gh lists 1000 merged PRs at most: those merged before ${day(prsFrom)} are cut, so a window starting before then reads n/a`);
+			// gh lists newest-created first: at the cap, what is cut is the PRs created before the oldest it holds.
+			const prsFrom = cutAt(raw, 1000, (p) => time(p.createdAt));
+			if (prsFrom !== null) notes.push(`gh lists 1000 merged PRs at most: those created before ${day(prsFrom)} are cut, so a window starting before then reads n/a (and one just after may miss a PR opened before it)`);
 			const prs: PrRecord[] = raw.flatMap((p) => {
 				const merged = time(p.mergedAt);
 				if (!Number.isFinite(merged)) return [];
@@ -230,10 +231,12 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 		name: "az",
 		async read(repo, since) {
 			const o = parseOrigin(repo.origin);
-			if (o?.host !== "ado") return { ok: false, why: `origin ${repo.origin ?? "(none)"} isn't an Azure DevOps repo`, code: "other-host" };
+			if (o?.host !== "ado") return { ok: false, why: `origin ${bare(repo.origin)} isn't an Azure DevOps repo`, code: "other-host" };
 			const org = `https://dev.azure.com/${o.org}`;
 			const base = ["--organization", org, "--project", o.project];
-			const web = (id: string) => `https://dev.azure.com/${encodeURIComponent(o.org)}/${encodeURIComponent(o.project)}/_git/${encodeURIComponent(o.repo)}/pullrequest/${id}`;
+			// Every reserved character encoded (`(`, `)`, `'` too: Azure DevOps allows them in names), so the link reads whole.
+			const enc = (part: string) => encodeURIComponent(part).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+			const web = (id: string) => `https://dev.azure.com/${enc(o.org)}/${enc(o.project)}/_git/${enc(o.repo)}/pullrequest/${enc(id)}`;
 			const notes: string[] = [];
 			let trunk = repo.trunk;
 			if (!trunk) {
@@ -245,8 +248,9 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			if (list.code !== 0) return failed("az", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
 			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
-			const prsFrom = cutAt(raw, 1000, (p) => time(p.closedDate));
-			if (prsFrom !== null) notes.push(`az lists 1000 completed PRs at most: those closed before ${day(prsFrom)} are cut, so a window starting before then reads n/a`);
+			// az lists newest first by id (creation): at the cap, what is cut is the PRs created before the oldest it holds.
+			const prsFrom = cutAt(raw, 1000, (p) => time(p.creationDate));
+			if (prsFrom !== null) notes.push(`az lists 1000 completed PRs at most: those created before ${day(prsFrom)} are cut, so a window starting before then reads n/a (and one just after may miss a PR opened before it)`);
 			const recent = raw.filter((p) => time(p.closedDate) >= since);
 			const threads = async (id: string): Promise<ThreadCounts | null> => {
 				const file = cacheDir ? cacheFile(cacheDir, [o.org, o.project, o.repo], id) : null;
@@ -314,13 +318,16 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 	};
 }
 
+/** An origin without its user info (`https://user:token@host/...`): the draft and katy's output never hold a credential. */
+const bare = (origin: string | null) => (origin ?? "(none)").replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+
 /** The source for a repo's origin, or why there is none (a code; `why` with the origin, for katy only). */
 export function sourceFor(origin: string | null, sources: { gh: QualitySource; az: QualitySource }): QualitySource | { why: string; code: Unread } {
 	const o: Origin | null = parseOrigin(origin);
 	if (!origin) return { why: UNREAD["no-origin"], code: "no-origin" };
 	if (o?.host === "github") return sources.gh;
 	if (o?.host === "ado") return sources.az;
-	return { why: `origin ${origin} is neither GitHub nor Azure DevOps`, code: "other-host" };
+	return { why: `origin ${bare(origin)} is neither GitHub nor Azure DevOps`, code: "other-host" };
 }
 
 // ---- metrics
@@ -355,9 +362,9 @@ export function followUps(all: readonly PrRecord[], within: readonly PrRecord[])
 }
 
 /**
- * A window's trunk CI: runs, failures, the times a workflow went green to red in it, and the hours it was red in it: each
- * red spell (from its first failed run's end until a green run's end, or on) clipped to the window, so a trunk already
- * red going into the window counts its red hours there too.
+ * A window's trunk CI: runs, failures, the times a workflow went green to red in it, and the hours the trunk was red in
+ * it: the union of the workflows' red spells (each from its first failed run's end until a green run's end, or on)
+ * clipped to the window and to now, so a trunk already red going in counts there, and never more than the window.
  */
 export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now = Infinity) {
 	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
@@ -367,18 +374,32 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 	const within = runs.filter((r) => inSpan(span, r.at));
 	const byFlow = new Map<string, RunRecord[]>();
 	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
+	const all = [...runs].filter((r) => r.ok !== null && Number.isFinite(r.at)).sort((a, b) => a.at - b.at);
 	let spells = 0;
-	let red = 0;
+	const reds: [number, number][] = [];
 	for (const list of byFlow.values()) {
 		for (let i = 0; i < list.length; i++) {
 			const r = list[i]!;
 			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !Number.isFinite(r.end)) continue;
 			if (inSpan(span, r.at)) spells++;
 			const green = list.slice(i + 1).find((n) => n.ok === true);
-			red += Math.max(0, Math.min(green ? green.end : end, end) - Math.max(r.end, start)) / HOUR;
+			// With no green run since, a workflow that never ran again while others did is gone (renamed or deleted): its
+			// spell ends at the trunk's next run after its last; one that is simply still red runs on until now.
+			const last = list[list.length - 1]!;
+			const after = green ? null : all.find((n) => n.workflow !== r.workflow && n.at > last.end);
+			const stop = green ? green.end : after ? after.at : end;
+			reds.push([Math.max(r.end, start), Math.min(stop, end)]);
 		}
 	}
-	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(Math.max(0, red)) };
+	// The trunk is red while any workflow is: the spells' union, so parallel workflows never count an hour twice.
+	let red = 0;
+	let reach = -Infinity;
+	for (const [from, to] of reds.filter(([from, to]) => to > from).sort((a, b) => a[0] - b[0])) {
+		const begin = Math.max(from, reach);
+		if (to > begin) red += to - begin;
+		reach = Math.max(reach, to);
+	}
+	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(red / HOUR) };
 }
 
 /** The hero's dives' work branches, each with when the hero first named it (`work-branch`), from HEAD's history. */
@@ -682,9 +703,18 @@ const SECRET: [RegExp, string][] = [
 	[/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "a JWT"],
 	[/(?:AccountKey|SharedAccessKey|SharedAccessSignature|sig)=[A-Za-z0-9%+/=]{16,}/i, "a connection string or SAS"],
 	[/\b(?:password|passwd|pwd|secret|token|api[_-]?key|client[_-]?secret)\b\s*[:=]\s*\S+/i, "a credential assignment"],
-	[/[A-Za-z0-9+_=-]{40,}/, "a long high-entropy string"],
+	[/\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/i, "an authorization header"],
+	[/[A-Za-z0-9+/_=-]{40,}/, "a long high-entropy string"],
 ];
 const LONG = "a long high-entropy string";
+
+const safeDecode = (part: string) => {
+	try {
+		return decodeURIComponent(part);
+	} catch {
+		return part;
+	}
+};
 
 /** A line percent-decoded, as far as it decodes: `password%3Dhunter2` is still a password. */
 const decoded = (line: string) => {
@@ -702,6 +732,16 @@ export const CAPE_LINKS: readonly string[] = ["https://cli.github.com"];
  * Anything a markdown renderer may turn into a link: a URL of any scheme in any case (`HTTPS://`, `ftp://`), a bare
  * `www.` host, and a scheme-relative `//host` in a link target or at a word's start.
  */
+/** A line's markdown link destinations: `[x](dest)`, `![x](dest)`, `[x]: dest` and `<scheme:dest>`. */
+function destinations(line: string): string[] {
+	const out: string[] = [];
+	for (const m of line.matchAll(/\]\(\s*(<[^>]*>|[^\s)]*)/g)) out.push(m[1]!.replace(/^<|>$/g, ""));
+	const ref = /^\s{0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/.exec(line);
+	if (ref) out.push(ref[1]!.replace(/^<|>$/g, ""));
+	for (const m of line.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)) out.push(m[1]!);
+	return out.filter(Boolean);
+}
+
 const LINK = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s)>\]"']+|(?<![a-z0-9.-])www\.[^\s)>\]"']+|(?:^|[\s(<"'=_*~])\/\/[^\s/)>\]"']+[^\s)>\]"']*/gi;
 
 export type Unsafe = { line: number; why: string };
@@ -713,6 +753,8 @@ export type Unsafe = { line: number; why: string };
 export function unsafeLines(text: string, allowed: { hosts: readonly string[]; secrets?: readonly string[]; long?: boolean }): Unsafe[] {
 	const out: Unsafe[] = [];
 	if (text.length > MAX_WRITEUP) out.push({ line: 0, why: `it is ${text.length} characters, over ${MAX_WRITEUP}: keep findings short` });
+	// The assessed repos' own owner, project and repo names: a long one in a link to it is no key.
+	const names = new Set(allowed.hosts.flatMap((host) => host.replace(/^[a-z]+:/, "").split("/")));
 	const lines = text.split(/\r?\n/);
 	lines.forEach((raw, i) => {
 		const n = i + 1;
@@ -720,7 +762,8 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		const line = raw.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 		// The secret checks read the whole line, links included (a token in a URL's path or query is still a token), and its
 		// percent-decoded form. Only a commit's 40- or 64-hex sha in a link to an assessed repo is spared the length check.
-		const shas = line.replace(/\bhttps:\/\/[^\s)>\]]+/g, (url) => (linkAllowed(url, allowed.hosts) ? url.replace(/\/commits?\/(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9A-Za-z])/g, "/commit/sha") : url));
+		// In a link to an assessed repo the length check reads each path segment on its own (a long repo path isn't a key).
+		const shas = line.replace(/\bhttps:\/\/[^\s)>\]]+/gi, (url) => (linkAllowed(url, allowed.hosts) ? url.replace(/\/commits?\/(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9A-Za-z])/g, "/commit/sha").split("/").filter((part) => !names.has(safeDecode(part).toLowerCase())).join(" ") : url));
 		const seen = new Set<string>();
 		for (const form of [raw, line, decoded(line)]) {
 			for (const [re, what] of SECRET) {
@@ -735,6 +778,12 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
 		// Raw HTML can link or load anything (`<a href>`, `<img src>`, entity-encoded schemes): findings are markdown only.
 		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
+		// Every markdown link destination (inline, reference or autolink) must be a link to an assessed repo, the hero or a
+		// cape hint, or an in-page anchor: browsers resolve `http:host`, `/\\host` and `\\\\host` to other hosts.
+		for (const dest of destinations(line)) {
+			if (dest.startsWith("#") || linkAllowed(dest, allowed.hosts) || CAPE_LINKS.includes(dest.replace(/[.,;:]+$/, ""))) continue;
+			out.push({ line: n, why: `it links to ${dest.slice(0, 80)}, not one of the assessed repos or the hero` });
+		}
 		for (const m of line.matchAll(LINK)) {
 			const url = m[0].trim().replace(/^[(<]/, "");
 			if (!linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
