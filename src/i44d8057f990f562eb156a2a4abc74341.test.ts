@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i27a614706ca2511b82754911a13c64da as tell } from "./i27a614706ca2511b82754911a13c64da.ts";
+import { i44d8057f990f562eb156a2a4abc74341 as tell } from "./i44d8057f990f562eb156a2a4abc74341.ts";
 import { i46ef5f981c2b5f1e82f2c88ba4739227 as thread } from "./i46ef5f981c2b5f1e82f2c88ba4739227.ts";
 
-test("tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]", async () => {
+test("tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]", async () => {
 	const hero = makeHero();
 	const told = await runImpl(tell, hero, { text: "what's next?", pilot: "dan", via: "bridge" });
 	assert.equal(told.json.ok, true, "the pilot can tell katy something while katy is disconnected");
@@ -14,6 +14,7 @@ test("tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [
 	assert.deepEqual(items.map((i: { status: string }) => i.status), ["queued", "queued"]);
 	assert.equal(items[1].thread, told.json.id);
 	assert.equal((await runImpl(tell, hero, { text: "x" })).json.code, "invalid");
+	assert.equal((await runImpl(tell, hero, { text: "tidy the kb", pilot: "dan", effort: "main" })).json.effort, null, "--effort main starts a thread in main");
 });
 
 test("tell binds --images as one comma-separated value, as nosedive does", async () => {

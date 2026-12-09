@@ -5,7 +5,9 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
+import { hookInput, installClaudeHooks, preCompact, sessionStart } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
@@ -89,6 +91,41 @@ async function tagThread(env: Env, params: Params, result: Record<string, unknow
 /** The hero's own rules for agents, and what its pilot taught katy before, that exist. */
 function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
+}
+
+/** A quid: what core names a root by. Nothing else from a hero's config goes onto the help command's line. */
+const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
+function shellQuote(value: string): string {
+	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The hero's primary root as core picks it (`i01a13dee…`'s readRepoConfig): the root whose quid the config's `id` names
+ * (quoted or not, any case), else the first of `roots`; undefined when no root resolves. A root is a path to a doc named by
+ * its quid, written in a block list (a path or `{ root: <path>, capes: … }`, indented or at column 0) or a flow list.
+ * Katy can't load core's YAML parse at run time, so this reads only those forms, and only quids come out of it.
+ */
+export function primaryRoot(config: string): string | undefined {
+	const id = /^(["']?)id\1[ \t]*:[ \t]*(["']?)([^\s"'#]+)\2[ \t]*(?:#.*)?\r?$/m.exec(config)?.[3]?.toLowerCase();
+	const block = /^(["']?)roots\1[ \t]*:[ \t]*(\[[^\]]*\])?[ \t]*(?:#.*)?(?:\r?\n|$)((?:(?:[ \t]*-|[ \t]+|[ \t]*#|[ \t]*\r?$).*(?:\r?\n|$))*)/m.exec(config);
+	const body = block?.[2] ?? block?.[3] ?? "";
+	const roots = body.split(/\r?\n|,/).filter((line) => !/^\s*#/.test(line))
+		.flatMap((line) => /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md(?=["']?[ \t]*(?:[,\]}#]|$))/i.exec(line)?.[1]?.toLowerCase() ?? []);
+	const root = roots.find((quid) => quid === id) ?? roots[0];
+	return root && QUID.test(root) ? root : undefined;
+}
+
+/**
+ * The help a session checks its commands against: core's `--help --more` at the hero's primary root (as core picks it: the
+ * root the config's id names, else the first), whose capes are what it may run. `--at` must come first on nosedive's line;
+ * with no root, the line has no `--at`, and core lists the hero's own capes. Every value on the line is shell-quoted.
+ */
+function helpAt(hero: Hero): { root: string | null; command: string } {
+	const root = primaryRoot(readFileSync(join(hero.dir, ".nosedive", "config.yaml"), "utf8"));
+	const at = root ? ` --at ${shellQuote(root)}` : "";
+	return { root: root ?? null, command: `NOSEDIVE_HERO=${shellQuote(hero.dir)} npx -y nosedive@dev${at} --help --more` };
 }
 
 /** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */
@@ -198,6 +235,10 @@ export const COMMANDS: Command[] = [
 				you,
 				apps,
 				queue: queue(await channel.items(1000)),
+				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
+				coreRules: CORE_RULES,
+				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
+				help: helpAt(hero),
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
@@ -270,14 +311,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
 			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
@@ -314,7 +355,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]",
 		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.
@@ -493,6 +534,20 @@ export const COMMANDS: Command[] = [
 				return result;
 			}
 			throw new KatyError(`katy:state takes save, restore or compact, not ${JSON.stringify(step)}.`, 400, "invalid");
+		},
+	},
+	{
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook install [--local] [--nosedive <command>]",
+		gist: "The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings",
+		async run(params, env) {
+			const step = str(params, "step");
+			const { hero, channel } = open(env);
+			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
+			const raw = param(params, "input");
+			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
+			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
+			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{

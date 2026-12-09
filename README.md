@@ -27,8 +27,8 @@ npx skills add KnowBoss/nosedive-katy
 This repo's [`skills/`](skills) folder is their only source. Then start an agent session in a clone of your hero repo
 and speak to katy by name ("katy, what's next?", "katy, join brij"), or say "become katy", "start my day" or "I'm at my
 desk". The skill checks the folder is a hero clone (else it stops, saying why, and runs nothing), asks before attaching
-this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: the playbook, notes for its
-harness, the hero's rules and what to run next.
+this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: katy's core rules (the same in every hero, and kept over any hero's or
+pilot's rule), the playbook, notes for its harness, the hero's rules and what to run next.
 
 ## Commands
 
@@ -51,20 +51,20 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `katy:onboard [--session <id>] [--harness <name>]` | agent | The playbook, the hero, its rules, katy's commands, what waits, and what to run next |
+| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
 | `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
-| `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message or a request (acking it, in its thread), or as a new titled thread |
-| `katy:ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>]` | agent | A question with buttons, each option a minted id; marks the thread New |
+| `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message or a request (acking it, in its thread), or as a new titled thread |
+| `katy:ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id; marks the thread New |
 | `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
-| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
+| `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
 | `katy:answer <question> <option> --pilot <user> [--device <id>] [--via <app>]` | app | The pilot's word on a question |
 | `katy:withdraw <id>` | app | Takes back a message katy has not heard; once delivered, katy gets a `retract` |
@@ -99,6 +99,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:state save [--reason <reason>]` | both | Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, merged, never forced |
 | `katy:state restore [--force]` | both | Restores it on this machine: the conversation merged, files the state changed written |
 | `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
+| `katy:hook pre-compact` / `katy:hook session-start` | harness | Compaction hooks: save katy's state before; re-onboard katy's session after |
+| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction hooks (and an `ask` rule for `state compact`) to the hero's Claude Code settings |
 | `katy:save-state` / `katy:restore-state` | both | The same as `state save` / `state restore`, kept for apps that call them |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
@@ -175,7 +177,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -312,6 +314,49 @@ its events, by id (deterministic ids, so two machines importing the same old sto
 the ones its old store had heard marked heard; and with `drop`, its old store's paths on the state ref, which the next
 `katy:save-state` drops (`dropped` in its answer). `katy:state-file <path>` reads one such file at the ref's tip. brij
 migrates team-nosedive's bridge chat (`bridge-chat.json`, and the older `chat/messages.json`) this way.
+
+## Compaction hooks
+
+A harness that compacts a long conversation would leave katy without its context. Two commands, safe to run in any hero
+(each never fails and prints nothing it shouldn't), bring katy back:
+
+- `katy:hook pre-compact`: before a compaction, reads the hook's JSON on stdin (`session_id`) and, only for the session
+  katy's claim names, saves katy's state (`katy:state save --reason pre-compact`). Silent for any other session (a
+  subagent's, another window's), with no pilot known, nothing changed, or katy not worn (the `2>/dev/null || true`).
+  How the save went is kept in `.nosedive/local/katy/pre-compact.json`.
+- `katy:hook session-start`: after a compaction, reads the hook's JSON on stdin (`session_id`, `source`) and, only for
+  the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md, saying so
+  when that session's last pre-compact save failed (or stayed on this machine) and to run `katy:state save`, once: a
+  later start isn't told again, and a pre-compact that had nothing to save (no pilot) replaces an older failure. Any other
+  session gets nothing. Katy's claim must name the harness's own session id for this to match: in Claude Code, connect
+  with `$CLAUDE_CODE_SESSION_ID` (onboard's `harness.session` says so).
+
+**Claude Code.** `nosedive katy:hook install` adds this to the hero's `.claude/settings.json` (`--local` for
+`settings.local.json`; `--nosedive nosedive` if nosedive core is installed globally), keeping everything else, and names
+any team-bridge compaction entries it finds (drop those once katy runs the day):
+
+```json
+{
+  "permissions": { "ask": ["Bash(*katy:state compact*)"] },
+  "hooks": {
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true" }] }
+    ],
+    "SessionStart": [
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }
+    ]
+  }
+}
+```
+
+A `SessionStart` hook's stdout joins the session's context, so the compacted session reads the reminder and BRAIN.md
+first.
+
+**Other harnesses.** Any harness that runs a command before compacting and on the first turn after can call the same two
+commands from the hero's checkout, passing `{"session_id":"<katy's session id>","source":"compact"}` on stdin to
+`session-start` and putting what it prints in front of the model. Where a harness has no such hooks (or compacts
+silently), the playbook covers it: katy saves its state as it goes (`katy:state save` after each BRAIN.md rewrite), and
+after a compaction runs `katy:onboard` first and reads BRAIN.md before anything else.
 
 ## Where katy keeps things
 

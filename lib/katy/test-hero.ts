@@ -29,8 +29,8 @@ export function makeHero(): string {
 	git("init", "-q", "-b", "main");
 	mkdirSync(join(dir, ".nosedive"), { recursive: true });
 	mkdirSync(join(dir, "kb"), { recursive: true });
-	writeFileSync(join(dir, ".nosedive", "config.yaml"), "id: 01a25325-0000-7000-8000-000000000001\nroots:\n  - kb/root.md\n");
-	writeFileSync(join(dir, "kb", "root.md"), "---\nkind: hero\nid: 01a25325-0000-7000-8000-000000000001\nname: testhero\ngist: \"A hero for katy's tests\"\n---\n\n# testhero\n");
+	writeFileSync(join(dir, ".nosedive", "config.yaml"), "id: 01a25325-0000-7000-8000-000000000001\nroots:\n  - kb/01a25325-0000-7000-8000-000000000001.md\n");
+	writeFileSync(join(dir, "kb", "01a25325-0000-7000-8000-000000000001.md"), "---\nkind: hero\nid: 01a25325-0000-7000-8000-000000000001\nname: testhero\ngist: \"A hero for katy's tests\"\n---\n\n# testhero\n");
 	writeFileSync(join(dir, ".gitignore"), ".nosedive/local/\n");
 	// A roster the hook-channel rows name (katy:agents makes one when missing).
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
@@ -85,6 +85,14 @@ export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd
 	}
 	if (out.length !== 1) throw new Error(`expected one line, got ${JSON.stringify(out)}`);
 	return { json: JSON.parse(out[0]!) as Record<string, any>, failed };
+}
+
+/** Runs a hook's usage impl in `cwd` with `stdin`, and returns what it printed, line by line (none at all is fine). */
+export async function runHook(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, stdin = "") {
+	const out: string[] = [];
+	const ctx = { cwd, out: (text: string) => void out.push(text), err: () => undefined, stdin: async () => stdin, capes: [] } as unknown as Ctx;
+	await impl({}, ctx);
+	return out;
 }
 
 /** Says an app (brij unless named) is up in `hero`, as brij's serve.json does: this process's pid, so it stays alive. */
