@@ -141,7 +141,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.6.0)
+## Apps: katy over JSON (katy-rpc 1.7.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -178,7 +178,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules`, and `rules.zerostars` in a sign-off. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a

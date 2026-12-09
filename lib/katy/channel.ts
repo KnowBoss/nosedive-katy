@@ -71,7 +71,7 @@ export type KatySignoff = {
 	at: string;
 	session: string;
 	pilot: string;
-	rules: { core: string[]; hero: string[]; pilot: string[] };
+	rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] };
 	/** A digest of the resolved rule set alone: the sign-off signs what's in force only while it matches. */
 	rulesDigest: string;
 	/** A digest of the whole record (pilot, session, time, rules): it names this sign-off alone, and commits carry it. */
@@ -822,7 +822,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/** Records the pilot's sign-off on the session's resolved rules: with the claim, and in the conversation (so the state ref keeps it). */
-		async signOff(session: string, pilot: string, rules: { core: string[]; hero: string[]; pilot: string[] }, rulesDigest: string) {
+		async signOff(session: string, pilot: string, rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }, rulesDigest: string) {
 			return locked(async () => {
 				const current = await holder(session);
 				if (current.signoff?.rulesDigest === rulesDigest) return current.signoff;

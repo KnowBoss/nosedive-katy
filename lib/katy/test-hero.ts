@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "node:test";
 import type { Args, Ctx } from "nosedive-core";
+import { setZerostarOriginForTests } from "./zerostars.ts";
+
+// No network in tests: the zerostars fetch goes to a closed local port (refused at once) unless a test points it at a stub.
+setZerostarOriginForTests("http://127.0.0.1:9");
 
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];
