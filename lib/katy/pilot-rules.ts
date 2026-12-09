@@ -52,8 +52,19 @@ const GUARD = new RegExp(
 	"i",
 );
 
-/** What marks a rule as clearly a preference (style, wording, format): only such a hero rule may lose a conflict to the pilot's. */
-const PREFERENCE = /\b(style|format\w*|tone|wording|phrasing|repl(y|ies)|messages?|lead with|short|brief|concise|verbose|lines?|headings?|bullets?|emoji|timezone|times?|links?|colou?rs?|themes?|language|summar\w*)\b/i;
+/** Topics that are about style, format or wording: only a hero rule on one of these can be a preference. */
+const PREFERENCE_TOPIC = /\b(style|format\w*|tone|voice|wording|phrasing|repl(y|ies)|answers?|layout|headings?|bullets?|emoji|timezone|length|verbosity|greetings?|summar\w*)\b/i;
+
+/** An obligation or restriction in a rule's text: a hero rule saying one is never just a preference. */
+const RESTRICTION = /\b(only|not|avoid\w*|always|required?|forbid\w*|exclud\w*|out of|private|confidential|customer|personal data)\b|\bkeep\b[^.]*\bout\b/i;
+
+/**
+ * Whether a hero rule is clearly a preference, the only kind a pilot rule may win over: its topic names a style, format
+ * or wording topic, and its text has no guard, obligation or restriction. Anything else fails closed.
+ */
+export function isPreference(rule: KatyRule): boolean {
+	return !!rule.topic && PREFERENCE_TOPIC.test(rule.topic) && !rule.guard && !RESTRICTION.test(rule.text);
+}
 
 /** A word's stem for matching topics: plurals and -ing/-ed forms meet (Merges, Merging and merge all match). */
 function stem(word: string): string {
@@ -67,6 +78,16 @@ function stem(word: string): string {
 /** The key two topics are matched by: each word stemmed. */
 export function topicKey(topic: string): string {
 	return topic.split(" ").map(stem).join(" ");
+}
+
+const STOP = new Set(["a", "an", "the", "my", "our", "your", "to", "of", "and", "or", "for", "in", "on", "with", "by", "at", "it", "its"]);
+
+/** Whether two topics are about the same thing: equal keys, or a shared stemmed word other than a stop word ("Merge PRs" and "Merges"). */
+export function topicsMatch(a: string, b: string): boolean {
+	if (topicKey(a) === topicKey(b)) return true;
+	const words = (topic: string) => new Set(topic.split(" ").filter((word) => word && !STOP.has(word)).map(stem));
+	const left = words(a);
+	return [...words(b)].some((word) => left.has(word));
 }
 
 /** A rule's topic: a bold lead (`**Pushes**: ...`) or a short plain lead before a colon (`pushes: ...`), normalized. */
@@ -125,8 +146,8 @@ export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 
 /**
  * Folds the hero's rules and the pilot's into one ordered set. Where a pilot rule shares a topic with a hero rule (matched
- * by stem), it fails closed: the hero's rule stays in force and the conflict is `unresolved`, for katy to ask the pilot,
- * unless the hero's rule is clearly a preference and no guard; then the pilot's wins (their own preferences).
+ * by stem, or a shared stemmed word), it fails closed: the hero's rule stays in force and the conflict is `unresolved`, for
+ * katy to ask the pilot, unless the hero's rule is clearly a preference (`isPreference`); then the pilot's wins.
  */
 export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }): KatyRules {
 	const heroRules = hero ? parseRules(hero, "hero") : [];
@@ -134,9 +155,8 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	const conflicts: RuleConflict[] = [];
 	for (const mine of pilotRules) {
 		if (!mine.topic) continue;
-		const key = topicKey(mine.topic);
-		for (const theirs of heroRules.filter((rule) => rule.topic && topicKey(rule.topic) === key)) {
-			const preference = !theirs.guard && PREFERENCE.test(theirs.text);
+		for (const theirs of heroRules.filter((rule) => rule.topic && topicsMatch(rule.topic, mine.topic!))) {
+			const preference = isPreference(theirs);
 			const wins: RuleSource = preference ? "pilot" : "hero";
 			(wins === "hero" ? mine : theirs).overriddenBy = wins;
 			conflicts.push({
@@ -149,7 +169,7 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 					? "the hero's rule is a preference and the pilot's own preference wins"
 					: theirs.guard
 						? "the hero's rule is a safety guard: it stays in force; the pilot's may only tighten it, so ask the pilot before working by any part of theirs"
-						: "not clearly a preference: the hero's rule stays in force until the pilot settles it, so ask them",
+						: "not clearly a preference (a style, format or wording topic with no obligation or restriction): the hero's rule stays in force until the pilot settles it, so ask them",
 			});
 		}
 	}

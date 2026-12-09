@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { foldRules, parseRules, topicKey, topicOf } from "./pilot-rules.ts";
+import { foldRules, isPreference, parseRules, topicKey, topicOf, topicsMatch } from "./pilot-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -156,4 +156,28 @@ test("topics match by stem (Merges, Merging, merge) and a rule with no lead take
 	assert.deepEqual(rules.map((rule) => rule.topic), [null, "merging", "pushes"], "the # title gives no topic; ## headings do");
 	const folded = foldRules(hero, "- **Merges**: merge my own PRs when green.\n- **Pushing**: push to main when I say push.\n");
 	assert.deepEqual(folded.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["merges", "hero", true], ["pushing", "hero", true]]);
+});
+
+test("fails closed: a hero rule with a broad word but a restriction is no preference (customer data out of Slack messages)", () => {
+	const folded = foldRules("- **Messages**: keep customer data out of Slack messages.\n", "- **Messages**: paste whatever helps into Slack messages.\n");
+	assert.deepEqual(folded.conflicts.map((c) => [c.topic, c.wins, c.unresolved]), [["messages", "hero", true]]);
+	assert.equal(folded.rules.find((rule) => rule.source === "hero")!.overriddenBy, undefined);
+});
+
+test("a preference: a style, format or wording topic and no obligation or restriction; anything else is not", () => {
+	const rule = (text: string) => parseRules(`- ${text}\n`, "hero")[0]!;
+	assert.equal(isPreference(rule("**Replies**: lead with the result, then the detail.")), true);
+	assert.equal(isPreference(rule("**Format**: bullets over prose.")), true);
+	assert.equal(isPreference(rule("**Messages**: keep customer data out of Slack messages.")), false, "not a style topic, and a restriction");
+	assert.equal(isPreference(rule("**Replies**: only in English, never with links to private repos.")), false, "a style topic but a restriction");
+	assert.equal(isPreference(rule("**Format**: PR bodies must carry a Proof section.")), false, "an obligation");
+	assert.equal(isPreference(rule("**Links**: link every doc you name.")), false, "links is not a style topic");
+});
+
+test("topics pair on a shared stemmed word across multi-word topics, ignoring stop words", () => {
+	assert.equal(topicsMatch("merge prs", "merges"), true);
+	assert.equal(topicsMatch("pushes to main", "pushing"), true);
+	assert.equal(topicsMatch("the replies", "my pushes"), false);
+	const folded = foldRules("- **Merge PRs**: don't merge PRs yourself.\n", "- **Merges**: merge mine when green.\n");
+	assert.deepEqual(folded.conflicts.map((c) => [c.wins, c.unresolved]), [["hero", true]]);
 });
