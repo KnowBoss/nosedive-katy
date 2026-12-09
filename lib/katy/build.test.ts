@@ -317,6 +317,27 @@ test("the scrub redacts a whole value that names this machine, however it lists 
 	assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "call it hello in 2026" }))).text, "call it hello in 2026");
 });
 
+test("a check's verdict survives the scrub; a targeted note merged in before its item waits for it", async () => {
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	await A("build", { step: "note", id, what: "pr", text: "https://github.com/o/r/pull/1", state: "draft", proof: "inline", check: "pass: moot in /tmp/moot-abc, npm test green" });
+	await A("build", { step: "note", id, what: "look", text: "the output" });
+	assert.equal((await A("build", { step: "ready", id })).build.status, "ready");
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	const there = (await B("build", { step: "show", id })).build;
+	assert.deepEqual([there.prs[0].check, there.status], ["pass: <machine-local>", "ready"]);
+	const at = (m: number) => `2026-12-09T10:0${m}:00.000Z`;
+	const build = fold("x", [
+		{ id: "s", at: at(0), op: "start", thing: "t" },
+		{ id: "ans", at: at(4), op: "note", what: "question", text: "q1", state: "answered", by: "Dan", target: "q1ev" },
+		{ id: "q1ev", at: at(5), op: "note", what: "question", text: "which name?" },
+	]);
+	assert.deepEqual(build.questions.map((q) => [q.key, q.text, q.state, q.by]), [["q1", "which name?", "answered", "Dan"]]);
+});
+
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
 	const at = "2026-12-09T00:00:00.000Z";
 	const events: BuildEvent[] = [

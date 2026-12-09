@@ -112,6 +112,11 @@ const LOCAL_SPANS: [RegExp, string][] = [
  */
 export const scrubValue = (text: string) => (LOCAL_LINE.test(text) || LOCAL_SPANS.some(([re]) => (re.lastIndex = 0, re.test(text))) ? "<machine-local>" : text);
 
+const keepVerdict = (raw: string, scrubbed: string) => {
+	const verdict = /^\s*(pass|fail)\b/i.exec(raw)?.[1];
+	return verdict && !/^\s*(pass|fail)\b/i.test(scrubbed) ? `${verdict}: ${scrubbed}` : scrubbed;
+};
+
 /**
  * A JSON-lines file (a build record) as the state keeps it: every line kept, scrubbed field by field (a string value
  * naming a pid, a port, a localhost address or a /tmp/ path is `<machine-local>`), so no event is lost to a port in its text;
@@ -121,7 +126,9 @@ export function scrubJsonl(text: string, secrets: readonly string[] = []): strin
 	const walk = (value: unknown): unknown => {
 		if (typeof value === "string") return scrubValue(redactText(value, secrets));
 		if (Array.isArray(value)) return value.map(walk);
-		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, walk(inner)]));
+		// A PR's check keeps its verdict when its text is redacted ("pass: moot in /tmp/x" is "pass: <machine-local>"):
+		// another machine must still see that it passed.
+		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "check" && typeof inner === "string" ? keepVerdict(inner, walk(inner) as string) : walk(inner)]));
 		return value;
 	};
 	const out: string[] = [];

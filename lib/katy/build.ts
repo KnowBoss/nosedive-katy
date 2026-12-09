@@ -137,14 +137,19 @@ export function fold(id: string, list: BuildEvent[]): Build {
 	// An item's key (`d1`), alone or with text after it, updates that item (the text, when given); other text adds one.
 	// A note that names the event which made its item (`target`, as noteBuild records it) updates that item whatever its
 	// key is now: two machines' records merged by time can renumber keys, never move a note to another item.
+	// A targeted note that comes before its item (another machine's clock a little behind) waits for it.
+	const pending = new Map<string, ((item: Keyed) => void)[]>();
 	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, letter: "d" | "q" | "f", make: (text: string) => T, update: (item: T, text: string | null) => void) => {
 		const { key, rest } = splitKey(event.text ?? "", letter);
 		const found = event.target ? items.find((item) => item.eid === event.target) : key ? items.find((item) => item.key === key) : undefined;
 		if (found) update(found, rest);
+		else if (event.target) pending.set(event.target, [...(pending.get(event.target) ?? []), (item) => update(item as T, rest)]);
 		else {
 			const item = { ...make(event.text ?? ""), eid: event.id ?? null };
 			items.push(item);
 			update(item, null);
+			for (const later of (item.eid && pending.get(item.eid)) || []) later(item);
+			if (item.eid) pending.delete(item.eid);
 		}
 	};
 	for (const event of list.slice(1)) {
