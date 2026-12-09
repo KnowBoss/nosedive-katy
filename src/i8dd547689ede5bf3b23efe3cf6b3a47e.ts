@@ -12,6 +12,6 @@ import { cli } from "../lib/katy/cli.ts";
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing; it throws to fail.
  */
-export async function i914066a2d2f4531392adb0db73e6e7a6(args: Args, ctx: Ctx): Promise<void> {
+export async function i8dd547689ede5bf3b23efe3cf6b3a47e(args: Args, ctx: Ctx): Promise<void> {
 	return cli("signoff", args, ctx);
 }

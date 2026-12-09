@@ -3,9 +3,9 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i914066a2d2f4531392adb0db73e6e7a6 as impl } from "./i914066a2d2f4531392adb0db73e6e7a6.ts";
+import { i8dd547689ede5bf3b23efe3cf6b3a47e as impl } from "./i8dd547689ede5bf3b23efe3cf6b3a47e.ts";
 
-test("signoff <digest>", async () => {
+test("signoff <digest> [--verify]", async () => {
 	const hero = makeHero();
 	await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: hero });
 	const { signoff } = (await runCommand("rules", { session: "s1" }, { cwd: hero })) as { signoff: { digest: string; trailer: string; session: string } };

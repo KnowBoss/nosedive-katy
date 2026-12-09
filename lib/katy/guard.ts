@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KatyError, STALE_AFTER, type KatyChannel } from "./channel.ts";
@@ -7,10 +7,12 @@ import type { Hero } from "./hero.ts";
 /**
  * Who a command came from, as katy's process boundary (the CLI and `katy:rpc`) states it. `rpc`: a request over an app's
  * own `katy:rpc`. `session`: the session id the caller says it is (`KATY_SESSION`). `token`: a token a running named
- * `katy:rpc` issued (`KATY_TOKEN`), for the app's other processes, such as its approve hook. In-process callers (code
- * importing katy) state none and are trusted as katy's own code is.
+ * `katy:rpc` issued (`KATY_TOKEN`), for the app's other processes, such as its approve hook. `secret`: the session's
+ * secret (`KATY_SECRET`), minted or adopted on `katy:connect` and kept with the claim as its hash only: the session id is a
+ * public name, the secret its credential. In-process callers (code importing katy) state none and are trusted as katy's
+ * own code is.
  */
-export type Writer = { rpc?: { app?: string }; session?: string; token?: string };
+export type Writer = { rpc?: { app?: string }; session?: string; secret?: string; token?: string };
 
 /**
  * The commands that write the pilot's side of katy's conversation (`log.jsonl`, its threads) with no session of their own
@@ -23,11 +25,71 @@ export const GUARDED = new Set([
 	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "import",
 ]);
 
-/** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */
+/** The writer the CLI states, from the environment: `KATY_SESSION`, `KATY_SECRET` and `KATY_TOKEN`. */
 export function writerFromEnv(env: NodeJS.ProcessEnv): Writer {
 	const session = env.KATY_SESSION?.trim();
+	const secret = env.KATY_SECRET?.trim();
 	const token = env.KATY_TOKEN?.trim();
-	return { ...(session ? { session } : {}), ...(token ? { token } : {}) };
+	return { ...(session ? { session } : {}), ...(secret ? { secret } : {}), ...(token ? { token } : {}) };
+}
+
+/**
+ * The katy-side commands that name their session (`<session>` in their usage) and write: from the process boundary they
+ * also present the session's secret. `connect` checks it itself (a reconnect of a live claim), and `rules` only when it
+ * confirms ids; `onboard --session` and the reads stay open.
+ */
+export const SESSION_BOUND = new Set(["mode", "disconnect", "wait", "say", "ask", "ack", "rules", "propose", "close", "retag", "thread-assign"]);
+
+/** A session secret is long and random: one katy mints is 32 random bytes; one a harness hands katy must be as strong. */
+export const MIN_SECRET = 32;
+
+/** A fresh session secret: returned once, to the connecting session; only its hash is kept with the claim. */
+export function mintSecret(): string {
+	return randomBytes(32).toString("base64url");
+}
+
+export function hashSecret(secret: string): string {
+	return createHash("sha256").update(`katy-session-secret\0${secret}`).digest("hex");
+}
+
+/** Whether `secret` is the claim's: compared by hash, in constant time. */
+export function secretMatches(claim: { secretHash?: string }, secret: string | undefined): boolean {
+	if (!claim.secretHash || !secret) return false;
+	const a = Buffer.from(hashSecret(secret), "hex");
+	const b = Buffer.from(claim.secretHash, "hex");
+	return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** The refusal for a claim made before session secrets: katy's session reconnects to get one; no one is locked out. */
+export function reconnectError(name: string): KatyError {
+	return new KatyError(
+		`katy:${name} needs the session's secret, and katy's claim predates session secrets. Katy's own session reconnects to get one: run katy:connect <your session id> again (no --take-over needed), then retry.`,
+		409, "reconnect",
+	);
+}
+
+/**
+ * Holds a katy-side command that names its session to that session's secret, at the process boundary: the claimed
+ * session's command must present `KATY_SECRET` (or come from a running app over its named rpc). A command naming
+ * another session is left to the claim's own check (`taken-over`, `not-connected`).
+ */
+export async function guardSession(name: string, params: Record<string, unknown>, writer: Writer, channel: KatyChannel): Promise<void> {
+	if (!SESSION_BOUND.has(name)) return;
+	if (name === "close" && !(typeof params.session === "string" && params.session)) return;
+	if (name === "rules" && ![params.ids, params.id].some((each) => (Array.isArray(each) ? each.length > 0 : typeof each === "string" && each !== ""))) return;
+	const session = typeof params.session === "string" ? params.session : null;
+	const claim = await channel.claim();
+	if (!claim || !session || claim.session !== session) return;
+	const app = writer.rpc?.app;
+	if (app && holdsRpc(channel.dir, app, process.pid) && channel.apps().some((running) => running.name === app)) return;
+	if (!claim.secretHash) throw reconnectError(name);
+	if (secretMatches(claim, writer.secret)) return;
+	throw new KatyError(
+		`Refused: katy:${name} names katy's session but didn't present its secret (KATY_SECRET); nothing was written. ` +
+		"Katy's own session has it from katy:connect (in Claude Code, its SessionStart hook keeps it in the session's environment). " +
+		"A subagent or a command run in the wrong hero isn't katy: run katy against your own hero with NOSEDIVE_HERO=<its checkout>.",
+		403, "not-katy",
+	);
 }
 
 /** A fresh token for a named `katy:rpc`: sent once, in its `ready` event; only its hash is written down. */
@@ -95,7 +157,12 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (!claim) return;
 	const app = writer.rpc?.app;
 	if (app && holdsRpc(channel.dir, app, process.pid) && channel.apps().some((running) => running.name === app)) return;
-	if (writer.session && writer.session === claim.session) return;
+	// Katy's session names itself (KATY_SESSION, so a subagent sharing its environment doesn't write by accident) and
+	// proves it with its secret; a claim made before secrets asks katy to reconnect instead.
+	if (writer.session && writer.session === claim.session) {
+		if (!claim.secretHash) throw reconnectError(name);
+		if (secretMatches(claim, writer.secret)) return;
+	}
 	// A token counts only while its rpc runs and its app does, as an rpc's own requests do.
 	const tokenFor = writer.token ? tokenApp(channel.dir, writer.token) : null;
 	if (tokenFor && channel.apps().some((running) => running.name === tokenFor)) return;

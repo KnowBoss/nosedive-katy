@@ -6,8 +6,8 @@ import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
-import { recordSignature, verifySignature } from "./signatures.ts";
-import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
+import { checkSshSignature, recordSignature, verifySignature } from "./signatures.ts";
+import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionKey, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -17,7 +17,7 @@ import { assign, assignments, ensureRoster, fire, hire, release, rosterView } fr
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
-import { GUARDED, guardWrite, type Writer } from "./guard.ts";
+import { GUARDED, guardSession, guardWrite, hashSecret, MIN_SECRET, mintSecret, SESSION_BOUND, type Writer } from "./guard.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -286,9 +286,16 @@ export const COMMANDS: Command[] = [
 			if (held && held.session !== session && !takeOver) {
 				throw new KatyError(`The pilot's state names ${describeClaim(held)} as katy, not session ${session}. Ask the pilot whether to take over; only on their yes run katy:connect again with --take-over.`, 409, "taken");
 			}
-			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false));
+			// The session's secret: the one its harness keeps in the session's environment (Claude Code's SessionStart hook,
+			// KATY_SECRET), adopted, else a fresh one, returned once in this answer. Only its hash is kept with the claim.
+			const given = env.writer?.secret ?? (env.env ?? process.env).KATY_SECRET?.trim();
+			const adopted = given && given.length >= MIN_SECRET ? given : null;
+			const secret = adopted ?? mintSecret();
+			const auth = { secretHash: hashSecret(secret), ...(env.writer ? { presented: given ? hashSecret(given) : null } : {}) };
+			// In-process callers (katy's own code) are trusted: no reconnect check.
+			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false), auth);
 			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
-			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, queue: queue(await channel.items(1000)) };
+			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), ...(adopted ? { secret: null, secretFrom: "env" } : { secret, secretFrom: "minted" }), state, queue: queue(await channel.items(1000)) };
 		},
 	},
 	{
@@ -429,7 +436,7 @@ export const COMMANDS: Command[] = [
 			const before = await channel.signoffOf(session);
 			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot }, set.digest) : null;
 			const signature = signoff && signoff.id !== before?.id
-				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
+				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, signed: false, error: e.message })) : { ref: null, commit: null, pushed: false, signed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
 				: undefined;
 			return {
 				confirmed: ids,
@@ -441,7 +448,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "signoff", side: "both", usage: "signoff <digest>",
+		name: "signoff", side: "both", usage: "signoff <digest> [--verify]",
 		gist: "Shows the pilot's sign-off a commit's Nosedive-Katy trailer names: pilot, session, time and the rule set they resolved",
 		async run(params, env) {
 			const digest = str(params, "digest").trim().toLowerCase();
@@ -453,9 +460,11 @@ export const COMMANDS: Command[] = [
 			const pilot = signoff?.pilot ?? config?.pilot;
 			const found = pilot && pilot !== "unknown" ? await verifySignature(hero.dir, config?.remote ?? "origin", pilot, digest).catch(() => null) : null;
 			if (!signoff && !found) throw new KatyError(`No sign-off ${digest} here: not in katy's conversation, nor on the pilot's signatures ref.`, 404, "missing");
+			// --verify: the commit's SSH signature, by the pilot's own key, checked against the hero's allowed signers.
+			const ssh = flag(params, "verify") && found ? await checkSshSignature(hero.dir, found.commit, found.signoff.pilot) : undefined;
 			return {
 				signoff: signoff ?? { ...found!.signoff, rules: found!.rules },
-				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified } : { commit: null, verified: false, why: "not on the pilot's signatures ref (here or on the hero's origin): nothing proves it" },
+				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified, ...(ssh ? { ssh } : {}) } : { commit: null, verified: false, why: "not on the pilot's signatures ref (here or on the hero's origin): nothing proves it", ...(flag(params, "verify") ? { ssh: { signed: false, verified: false, signer: null, key: null, why: "no signature commit to check" } } : {}) },
 			};
 		},
 	},
@@ -604,8 +613,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook session-key | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, session-key keeps the session's secret in its environment, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -615,9 +624,10 @@ export const COMMANDS: Command[] = [
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
 			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
 			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "session-key") return sessionKey(env.env ?? process.env, chat);
 			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
 			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			throw new KatyError(`katy:hook takes pre-compact, session-start, session-key, user-prompt, stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
@@ -744,5 +754,7 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		await guardWrite(name, params, writer, hero, channel);
 		run = { ...run, gate: () => guardWrite(name, params, writer, hero, channel) };
 	}
+	// A katy-side command naming katy's session presents that session's secret (KATY_SECRET).
+	if (env.writer && SESSION_BOUND.has(name)) await guardSession(name, params, env.writer, open({ ...env, gate: undefined }).channel);
 	return { ok: true, ...await command.run(params, run) };
 }

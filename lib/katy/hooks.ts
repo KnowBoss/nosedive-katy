@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
-import type { Hero } from "./hero.ts";
+import { nosediveHome, type Hero } from "./hero.ts";
+import { mintSecret, secretMatches } from "./guard.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 
@@ -122,6 +123,59 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report) };
 }
 
+// ---- the session key: katy's session secret, kept in the harness's session environment (goal katy-session-secret)
+
+/**
+ * Where the session key of one harness session lives: `~/.nosedive/katy/session-keys/<sha256(session, transcript)>`, a
+ * 0600 file in a 0700 folder outside every hero. The slot needs the transcript's path too, which katy never prints, so a
+ * process that knows only the session id (a public name: onboard, status and errors print it) can't find it.
+ */
+function keySlot(env: NodeJS.ProcessEnv, session: string, transcript: string | null): string {
+	const name = createHash("sha256").update(`${session}\0${transcript ?? ""}`).digest("hex");
+	return join(nosediveHome(env), "katy", "session-keys", name);
+}
+
+/** The session's key, or null when its harness never ran session-key for it. */
+export function readSessionKey(env: NodeJS.ProcessEnv, session: string, transcript: string | null): string | null {
+	try {
+		return readFileSync(keySlot(env, session, transcript), "utf8").trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Claude Code's SessionStart, every source (startup, resume, clear, compact): makes this session's key once and keeps it,
+ * then exports it as `KATY_SECRET` into the harness's session environment (`$CLAUDE_ENV_FILE`), which every later Bash
+ * command of the session (and its subagents) gets. Prints nothing, so the key never reaches the transcript. A resumed or
+ * compacted session gets the same key back, so its reconnect presents the claim's secret. Without `CLAUDE_ENV_FILE` it
+ * only keeps the key (the chat hooks still prove the session with it).
+ */
+export function sessionKey(env: NodeJS.ProcessEnv, input: { session: string | null; transcript: string | null }): { event: "session-key"; kept: boolean; exported: boolean; printed: null; why?: string } {
+	if (!input.session) return { event: "session-key", kept: false, exported: false, printed: null, why: "no-session" };
+	try {
+		const slot = keySlot(env, input.session, input.transcript);
+		mkdirSync(dirname(slot), { recursive: true, mode: 0o700 });
+		chmodSync(dirname(slot), 0o700);
+		let key = readSessionKey(env, input.session, input.transcript);
+		if (!key) {
+			try {
+				writeFileSync(slot, `${mintSecret()}\n`, { mode: 0o600, flag: "wx" });
+			} catch { /* another hook of this session made it first: read theirs */ }
+			key = readSessionKey(env, input.session, input.transcript);
+			if (!key) throw new Error("the session key couldn't be kept");
+		}
+		const file = env.CLAUDE_ENV_FILE;
+		if (!file) return { event: "session-key", kept: true, exported: false, printed: null, why: "no-env-file" };
+		const line = `export KATY_SECRET=${key}`;
+		const had = existsSync(file) && readFileSync(file, "utf8").split("\n").includes(line);
+		if (!had) appendFileSync(file, `${line}\n`, { mode: 0o600 });
+		return { event: "session-key", kept: true, exported: true, printed: null };
+	} catch (error) {
+		return { event: "session-key", kept: false, exported: false, printed: null, why: (error as Error).message };
+	}
+}
+
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
 
 /** What a chat hook reads from its JSON: the session, the prompt (UserPromptSubmit), the transcript, a last reply where the harness gives one. */
@@ -226,11 +280,15 @@ const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\u0
 const promptPrefix = (session: string) => `chat-p:${hash(session).slice(0, 12)}:`;
 
 /** Katy's claim when the hook's session holds it in chat mode, else why not. */
-async function chatClaim(channel: KatyChannel, session: string | null): Promise<{ ok: true } | { ok: false; why: string }> {
+async function chatClaim(channel: KatyChannel, input: ChatHookInput, env: NodeJS.ProcessEnv): Promise<{ ok: true } | { ok: false; why: string }> {
+	const session = input.session;
 	if (!session) return { ok: false, why: "no-session" };
 	const claim = await channel.claim();
 	if (!claim) return { ok: false, why: "no-claim" };
 	if (claim.session !== session) return { ok: false, why: "not-katy" };
+	// The harness proves the session: its session key (kept by session-key for this session and transcript) is the claim's
+	// secret. A claim made before secrets is taken on the session alone, until katy reconnects.
+	if (claim.secretHash && !secretMatches(claim, readSessionKey(env, session, input.transcript) ?? undefined)) return { ok: false, why: "no-session-key" };
 	if ((claim.mode ?? "chat") !== "chat") return { ok: false, why: "hook-mode" };
 	return { ok: true };
 }
@@ -249,7 +307,7 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
  * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
  */
 export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
-	const held = await chatClaim(channel, input.session);
+	const held = await chatClaim(channel, input, env);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
 	const session = input.session!;
@@ -269,8 +327,8 @@ export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.P
  * the turn's pilot message, only for the session katy's claim names in chat mode. Keyed by the reply's transcript uuid
  * (else its hash), so a replayed hook stores nothing new.
  */
-export async function stop(hero: Hero, channel: KatyChannel, _env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "stop"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
-	const held = await chatClaim(channel, input.session);
+export async function stop(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "stop"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
+	const held = await chatClaim(channel, input, env);
 	if (!held.ok) return { event: "stop", recorded: false, printed: null, why: held.why };
 	const session = input.session!;
 	const found = finalReply(transcriptEntries(input.transcript));
@@ -315,10 +373,11 @@ export const COMPACT_ASK = "Bash(*katy:state compact*)";
 export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 	const run = (event: string) => `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook ${event} 2>/dev/null || true`;
 	return {
-		PreCompact: { hooks: [{ type: "command", command: run("pre-compact") }] },
-		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
-		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
-		Stop: { hooks: [{ type: "command", command: run("stop") }] },
+		PreCompact: [{ hooks: [{ type: "command", command: run("pre-compact") }] }],
+		// session-key on every start (startup, resume, clear, compact), silent; session-start's reminder after a compaction.
+		SessionStart: [{ hooks: [{ type: "command", command: run("session-key") }] }, { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] }],
+		UserPromptSubmit: [{ hooks: [{ type: "command", command: run("user-prompt") }] }],
+		Stop: [{ hooks: [{ type: "command", command: run("stop") }] }],
 	};
 }
 
@@ -343,11 +402,11 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const hooks = { ...(settings.hooks ?? {}) };
 	const added: string[] = [];
 	const others: string[] = [];
-	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive))) {
-		const kind = ({ PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop" } as Record<string, string>)[event]!;
-		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind}`)));
+	for (const [event, entries] of Object.entries(claudeHooks(options.nosedive))) {
+		const kinds = ({ PreCompact: ["pre-compact"], SessionStart: ["session-key", "session-start"], UserPromptSubmit: ["user-prompt"], Stop: ["stop"] } as Record<string, string[]>)[event]!;
+		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => kinds.some((kind) => (hook.command ?? "").includes(`katy:hook ${kind}`))));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|CONTEXT\.md/.test(hook.command ?? "")) others.push(`${event}: ${hook.command}`);
-		hooks[event] = [...list, entry];
+		hooks[event] = [...list, ...entries];
 		added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];

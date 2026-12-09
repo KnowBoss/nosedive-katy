@@ -83,6 +83,12 @@ If `katy:connect` fails with code `taken`, another session is katy: tell the pil
 connect with `--take-over` only on their yes. One session is katy at a time, and only it (and apps such as brij) writes
 the conversation: a pilot-side command from anywhere else fails with code `not-katy`, by design.
 
+Your session id is only a name; your credential is the secret `katy:connect` mints or adopts (`harness.secret` in
+onboard's answer says where yours lives; in Claude Code the session-key hook keeps it in your environment as
+`KATY_SECRET`). Present it on every katy command you run as katy, never print it or hand it on. After a compaction,
+reconnect with the same session id. `reconnect` means katy's claim predates secrets: connect again. `secret-required` means
+you lost it: ask the pilot, and only on their yes reconnect with `--take-over`.
+
 Then, on onboard and again after a compaction, run the command in `help.command`:
 `NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`, where `<root>` is the selected root (`help.root`:
 the hero's primary root, or another of its roots your work is in; with no root, `help.root` is null and the command has

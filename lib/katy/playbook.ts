@@ -31,6 +31,14 @@ and connect with \`--take-over\` only on their yes. Every katy command prints ex
 \`{"ok":true,...}\`, or \`{"ok":false,"error":"...","code":"..."}\` with exit code 1. \`harness\` in onboard's answer says how
 to do what follows in your harness.
 
+**Your session's secret.** Your session id is a public name: onboard, status and errors print it. Your credential is the
+secret \`katy:connect\` mints or adopts (\`harness.secret\` says where yours lives): every katy command you run as katy
+presents it as \`KATY_SECRET\`, and a pilot-side one adds \`KATY_SESSION=<session>\`. Never print it, never put it in a
+brief, a commit, BRAIN.md or the conversation. After a compaction, reconnect with the same session id: with your secret
+still in your environment it just works. A \`reconnect\` error means katy's claim predates secrets: run
+\`katy:connect <session>\` again. \`secret-required\` means you lost it: ask the pilot, and only on their yes reconnect with
+\`--take-over\`.
+
 Then learn what you can run here: run \`help.command\` from onboard's answer,
 \`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more\`, where \`<hero>\` is the hero's main checkout and
 \`<root>\` the selected root (\`help.root\`, the hero's primary root; another of its roots, by quid, name or directory,
@@ -40,8 +48,9 @@ before you claim a command exists.
 
 **One katy, one writer.** While you hold the claim, katy's conversation takes writes only from you and the pilot's
 running apps, each through its named \`katy:rpc\` (brij): the pilot works best with a single orchestrator session. Your
-own commands name your session already; for a pilot-side command you run yourself (\`katy:hire\`, \`katy:fire\`,
-\`katy:braindump\`, \`katy:tell\`), prefix it with \`KATY_SESSION=<session>\`. Never hand your session id to a subagent.
+own commands name your session and present your secret; for a pilot-side command you run yourself (\`katy:hire\`,
+\`katy:fire\`, \`katy:braindump\`, \`katy:tell\`), prefix it with \`KATY_SESSION=<session>\` too. Never hand your session id
+or secret to a subagent.
 Anything else, a subagent's or a scratch command run in the wrong folder, fails with code \`not-katy\` and writes
 nothing. When one of your subagents hits \`not-katy\`, it ran katy in the pilot's hero by mistake: have it run against
 its own scratch hero (\`NOSEDIVE_HERO=<scratch>\`), never take the claim over to get past it.
@@ -57,7 +66,7 @@ Every capability (status, next, subagents, decisions, PRs, the brain) works in b
   message in this session is their word.
 - Every turn goes into your conversation log too, so a later "katy, join brij" shows the same threads and answers.
   Where the harness has hooks (Claude Code, after \`katy:hook install\`), its UserPromptSubmit and Stop hooks record the
-  pilot's message and your final reply: don't also log them by hand. Elsewhere, each turn, run \`KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat\` for the pilot's
+  pilot's message and your final reply: don't also log them by hand. Elsewhere, each turn, run \`KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:tell <text> --pilot <user> --via chat\` for the pilot's
   message (the prefix proves it is katy's session: with a session holding katy's claim, katy refuses a pilot-side write
   from anyone else) and, once you have answered,
   \`katy:say <session> <answer> --reply-to <id>\` with your answer.

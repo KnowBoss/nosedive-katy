@@ -36,7 +36,9 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
 `thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
 `read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`,
-`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer));
+`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer)),
+`secret-required` (a reconnect of katy's live session without its secret) and `reconnect` (katy's claim predates session
+secrets: [Session secret](#session-secret));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
@@ -64,7 +66,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, and the session's sign-off |
 | `katy:rules <session> [<ids>...]` | agent | Records the pilot's word on their own rules for this katy session; once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
-| `katy:signoff <digest>` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref |
+| `katy:signoff <digest> [--verify]` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref; `--verify` also checks its SSH signature against the hero's allowed signers ([Signed sign-offs](#signed-sign-offs)) |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
@@ -144,7 +146,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.8.0)
+## Apps: katy over JSON (katy-rpc 1.9.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -181,7 +183,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.9.0: `connect` answers `secret` and `secretFrom`, katy-side writes need the session's secret (codes `secret-required` and `reconnect`), `katy:rules` answers `signature.signed`, and `signoff --verify` answers `signature.ssh` ("Session secret", "Signed sign-offs"). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -221,8 +223,8 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   `fire`, `approval` and `import`. Katy's own commands (`connect`, `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`,
   `propose`, `close <session>`, `retag`) already name their session, which must hold the claim (`not-connected`,
   `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
-- **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot dan`. Such a
-  write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
+- **Katy's session** names itself and proves it with its secret ([Session secret](#session-secret)):
+  `KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:hire --pilot dan`. Such a write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
   write can't make a stale claim look live.
 - **An app** proves itself by its named rpc (`katy:rpc --app <name>`): a request over it writes while that app runs (its
   `.nosedive/local/<name>/serve.json`, pid alive) and the rpc holds the app's slot (`.nosedive/local/katy/rpc/<name>.json`,
@@ -249,6 +251,61 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
 katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.
+
+## Session secret
+
+Katy's session id is a public name: `onboard`, `status` and the `taken` errors print it, so it proves nothing. Its
+credential is a secret (Dan Stace, 2026-12-09, "Merge, fix both next", on #30's two design limits).
+
+- **Minted or adopted on `katy:connect`.** A strong secret already in the session's environment (`KATY_SECRET`, at least
+  32 characters) is adopted and not printed (`secretFrom: "env"`); otherwise katy mints 32 random bytes and answers them
+  once, as `secret`, to the connecting session only (`secretFrom: "minted"`). Only its hash is kept, with the claim (and on
+  the pilot's state ref's `claim.json`); `status`, `onboard`, errors and the conversation never carry it.
+- **Presented on every katy-side write.** `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`, `rules <session> <ids>...`
+  (the pilot's word and sign-off), `propose`, `close <session>`, `retag` and `thread-assign` naming katy's session present
+  `KATY_SECRET`; a pilot-side write katy runs itself presents `KATY_SESSION` and `KATY_SECRET` together. The secret alone
+  is no pilot-side write, so a subagent sharing katy's environment doesn't write the pilot's side by accident. Anything
+  else is `not-katy`. A running app over its named rpc is the pilot's, as before.
+- **Claude Code keeps it out of the transcript.** `katy:hook install` adds a `SessionStart` entry with no matcher,
+  `katy:hook session-key`. On every start (startup, resume, clear, compact) it keeps the session's key in
+  `~/.nosedive/katy/session-keys/<sha256(session id, transcript path)>` (a 0600 file in a 0700 folder, outside every hero)
+  and appends `export KATY_SECRET=<key>` to `$CLAUDE_ENV_FILE`, which Claude Code applies to every later Bash command of
+  the session and its subagents. It prints nothing, so the key never reaches the transcript. `katy:connect` then adopts
+  it; a compaction or `--resume` of the same session gets the same key back, so its reconnect just works. The chat hooks
+  (`user-prompt`, `stop`) prove the session the same way: they read the key from the slot their own input names.
+- **Other harnesses** get the secret once from `katy:connect` and prefix their katy commands with `KATY_SECRET=<secret>`
+  (onboard's `harness.secret` says so). Such a session that loses it to a compaction reconnects only on the pilot's yes.
+- **Reconnects.** The same session reconnecting while its claim is live presents its secret, or is refused
+  (`secret-required`) until the pilot says yes (`--take-over`, which mints a new secret and kills the old one). A stale
+  claim's session reconnects without, as any session takes a stale claim.
+- **Migration.** A claim made before secrets has no hash: katy-side writes naming it get `reconnect`, and katy's session
+  runs `katy:connect <session>` again (no `--take-over`) to get one. The pilot's apps keep writing meanwhile; no one is
+  locked out.
+- **What it doesn't stop.** Everything runs as the pilot's OS account. Claude Code keeps `$CLAUDE_ENV_FILE` under
+  `~/.claude/session-env/<session id>/`, and the key slot is one hash away from a transcript path: a same-account
+  program set on reading them can. The secret stops copying an id from output, and accidents; it is not a defence against
+  a deliberate local attacker.
+
+## Signed sign-offs
+
+The pilot's sign-off commits on `refs/nosedive/pilot/<pilot>/signatures` are signed with the pilot's own SSH key.
+
+- **Signing.** When the pilot's git config already says `gpg.format ssh` and names `user.signingkey`, each sign-off commit
+  is made with `git commit-tree -S`. Katy never makes a key and never changes a config. Signing never prompts: a key whose
+  passphrase no agent holds fails, and the commit goes unsigned. An unsigned sign-off still works: `katy:rules` answers
+  `signature.signed: false` and `unsigned`, saying why.
+- **Verifying.** `katy:signoff <digest> --verify` adds `signature.ssh` (`signed`, `verified`, `signer`, `key`, `why`):
+  the commit's signature checked with git against the hero's `.nosedive/allowed_signers` (git's `gpg.ssh.allowedSignersFile`
+  format, passed with `-c` for that one call). `verified` only when the signature is good and the key is listed for the
+  pilot the sign-off names.
+- **The allowed signers.** `.nosedive/allowed_signers` is committed in the hero, so every clone checks the same list. Each
+  pilot adds their own line, `<pilot> namespaces="git" <public key>`, in a change reviewed like any hero rule (a PR, or a
+  land the pilot's teammates see). Katy never writes it: when a signed sign-off's key isn't listed, `--verify` answers the
+  line to add (`signature.ssh.add`), made from the pilot's own `user.signingkey`. The first pilot bootstraps the file
+  the same way.
+- **Recommended for team repos, not built:** a server-side guard (a pre-receive hook or a branch protection rule) that
+  refuses unsigned or unlisted commits on `refs/nosedive/pilot/*/signatures`. Without it, anyone who can push to the hero's
+  origin can add a commit there; `--verify` tells a signed one from the rest.
 
 ## Katy's state across machines
 
@@ -348,6 +405,7 @@ any team-bridge compaction entries it finds (drop those once katy runs the day):
       { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true" }] }
     ],
     "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-key 2>/dev/null || true" }] },
       { "matcher": "compact", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }
     ],
     "UserPromptSubmit": [
@@ -382,7 +440,7 @@ shows the same threads and answers, and they save to the state ref like any othe
 - A new message goes into the claim's current thread, else "Chat (unsorted)". Each turn, katy files it before its final
   answer with `katy:thread-assign` (`--thread <id>`, or `--new --title <title> --feat <feat>`: the thread takes the feat's
   effort, else the current one). The filed thread becomes the current one, and a switch to hook mode keeps it.
-- Other harnesses: the playbook has katy log each turn itself, `KATY_SESSION=<session> nosedive katy:tell <text> --pilot <user> --via chat` and
+- Other harnesses: the playbook has katy log each turn itself, `KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:tell <text> --pilot <user> --via chat` and
   `katy:say <session> <answer> --reply-to <id>`.
 
 ## Where katy keeps things

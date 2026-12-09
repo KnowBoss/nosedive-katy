@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand, type Env } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { makeHero, startApp, TEST_SECRET } from "./test-hero.ts";
 
 /**
  * Decision refuse-writes (Dan Stace, 2026-12-09): while a session holds katy's claim, katy's conversation takes writes
@@ -96,7 +96,7 @@ test("an app connected through katy:rpc writes: in band, and by the token its re
 	const app = await rpcFor(hero, "brij");
 	try {
 		assert.equal(typeof app.ready.token, "string");
-		assert.equal(app.ready.version, "1.8.0");
+		assert.equal(app.ready.version, "1.9.0");
 		const rpcRecord = readFileSync(join(hero, ".nosedive", "local", "katy", "rpc", "brij.json"), "utf8");
 		assert.doesNotMatch(rpcRecord, new RegExp(app.ready.token), "only the token's hash is written down");
 		const inBand = await app.call("tell", { text: "from brij", ...PILOT });
@@ -199,8 +199,8 @@ test("a stale claim still guards; a new session takes it over without --take-ove
 	// ...and the pilot's new session takes over at once, no --take-over needed.
 	const took = await runCommand("connect", { session: "s2", harness: "codex" }, later(31));
 	assert.equal(took.tookOver, "s1");
-	assert.equal((await runCommand("tell", { text: "now s2", ...PILOT }, { ...later(32), writer: { session: "s2" } })).ok, true);
-	await assert.rejects(runCommand("tell", { text: "old s1", ...PILOT }, { ...later(32), writer: { session: "s1" } }), { code: "not-katy" });
+	assert.equal((await runCommand("tell", { text: "now s2", ...PILOT }, { ...later(32), writer: { session: "s2", secret: TEST_SECRET } })).ok, true);
+	await assert.rejects(runCommand("tell", { text: "old s1", ...PILOT }, { ...later(32), writer: { session: "s1", secret: TEST_SECRET } }), { code: "not-katy" });
 	// Disconnecting drops the claim, and the guard with it.
 	await runCommand("disconnect", { session: "s2" }, later(33));
 	assert.equal((await runCommand("tell", { text: "anyone", ...PILOT }, { ...later(34), writer: {} })).ok, true);
@@ -211,7 +211,7 @@ test("a write by katy's session id never revives a stale claim: a new session st
 	const hero = await claimed(start);
 	const later = (minutes: number): Env => ({ cwd: hero, now: () => start + minutes * 60_000 });
 	// 40 minutes on, s1 is stale. A write naming s1 (say, a process that copied its id) lands, but leaves the claim stale.
-	assert.equal((await runCommand("tell", { text: "named s1", ...PILOT }, { ...later(40), writer: { session: "s1" } })).ok, true);
+	assert.equal((await runCommand("tell", { text: "named s1", ...PILOT }, { ...later(40), writer: { session: "s1", secret: TEST_SECRET } })).ok, true);
 	assert.equal(((await runCommand("status", {}, later(40))).katy as { state: string }).state, "stale");
 	const took = await runCommand("connect", { session: "s2", harness: "codex" }, later(41));
 	assert.equal(took.tookOver, "s1", "no --take-over needed: the claim stayed stale");
@@ -223,7 +223,7 @@ test("the guard checks the claim under the log's lock: a write that waited on a 
 	const lock = join(hero, ".nosedive", "local", "katy", "log.lock");
 	const { mkdirSync, rmdirSync } = await import("node:fs");
 	mkdirSync(lock);
-	const write = runCommand("tell", { text: "across a takeover", ...PILOT }, { cwd: hero, writer: { session: "s1" } }).then(() => "ok", (error: { code?: string }) => error.code);
+	const write = runCommand("tell", { text: "across a takeover", ...PILOT }, { cwd: hero, writer: { session: "s1", secret: TEST_SECRET } }).then(() => "ok", (error: { code?: string }) => error.code);
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	const claimFile = join(hero, ".nosedive", "local", "katy", "claim.json");
 	const { writeFileSync } = await import("node:fs");
