@@ -16,6 +16,7 @@ The issue is the spec's home: edit it as the design changes, so it always says w
 
 - Publish it (not a draft), so CI runs, and say `Closes #<issue>` in its description.
 - Keep it to the issue's spec; a second idea gets its own issue.
+- Fill in its **Proof**: screenshots or a short clip for a UI change, a terminal transcript for a CLI change, each saying what it shows and the commit it ran against; "n/a" and why only when there is nothing to run. It is what a reviewer looks at first.
 - CI must pass before it is reviewed.
 - Sign off every commit (`git commit -s`), which certifies the [Developer Certificate of Origin](https://developercertificate.org): you wrote the change or have the right to submit it under this repo's license. A pull request with a commit not signed off is not reviewed.
 
