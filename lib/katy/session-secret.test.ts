@@ -62,6 +62,8 @@ test("the session id alone is no credential: a pilot-side write and a katy-side 
 	assert.equal(cli(hero, "say", { session: id, text: "as katy" }).code, "not-katy");
 	assert.equal(cli(hero, "ack", { session: id, ids: ["x"] }, { KATY_SECRET: "x".repeat(43) }).code, "not-katy");
 	assert.equal(cli(hero, "rules", { session: id, ids: ["r1"] }).code, "not-katy");
+	// With no ids too: it can make the pilot's sign-off and sign it with their key.
+	assert.equal(cli(hero, "rules", { session: id }).code, "not-katy");
 	assert.equal(log(hero), before, "nothing was written");
 	// The secret alone isn't a pilot-side write either: a subagent sharing katy's environment doesn't write by accident.
 	assert.equal(cli(hero, "tell", { text: "subagent", ...PILOT }, { KATY_SECRET: secret }).code, "not-katy");
@@ -83,8 +85,12 @@ test("a reconnect of the live session presents its secret (a compaction keeps wo
 	assert.equal(stray.error.includes(secret), false);
 	assert.equal(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s1", KATY_SECRET: secret }).ok, true, "the old secret still holds");
 	// A session that lost its secret reconnects on the pilot's yes, with a new one; the old one is dead.
+	// The pilot confirmed a rule in this session; a take-over that didn't prove the session drops it, sign-off and all.
+	writeFileSync(claimFile(hero), JSON.stringify({ ...JSON.parse(readFileSync(claimFile(hero), "utf8")), rules: ["r1"], signoff: { digest: "0000000000000000" } }));
 	const yes = cli(hero, "connect", { session: "s1", harness: "codex", "take-over": true });
 	assert.equal(yes.ok, true, yes.error);
+	const after = JSON.parse(readFileSync(claimFile(hero), "utf8"));
+	assert.deepEqual([after.rules, after.signoff], [undefined, undefined], "the pilot confirms and signs off again");
 	assert.notEqual(yes.secret, secret);
 	assert.equal(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s1", KATY_SECRET: secret }).code, "not-katy");
 	assert.equal(cli(hero, "tell", { text: "y", ...PILOT }, { KATY_SESSION: "s1", KATY_SECRET: yes.secret }).ok, true);

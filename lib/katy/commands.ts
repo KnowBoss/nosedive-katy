@@ -461,7 +461,8 @@ export const COMMANDS: Command[] = [
 			const found = pilot && pilot !== "unknown" ? await verifySignature(hero.dir, config?.remote ?? "origin", pilot, digest).catch(() => null) : null;
 			if (!signoff && !found) throw new KatyError(`No sign-off ${digest} here: not in katy's conversation, nor on the pilot's signatures ref.`, 404, "missing");
 			// --verify: the commit's SSH signature, by the pilot's own key, checked against the hero's allowed signers.
-			const ssh = flag(params, "verify") && found ? await checkSshSignature(hero.dir, found.commit, found.signoff.pilot) : undefined;
+			// Only for a record whose digest checks out on this pilot's ref; else there is nothing the pilot signed to check.
+			const ssh = flag(params, "verify") && found ? found.verified ? await checkSshSignature(hero.dir, found.commit, pilot!) : { signed: false, verified: false, signer: null, key: null, why: "the record's digest doesn't check out on the pilot's ref: no signature of theirs to check" } : undefined;
 			return {
 				signoff: signoff ?? { ...found!.signoff, rules: found!.rules },
 				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified, ...(ssh ? { ssh } : {}) } : { commit: null, verified: false, why: "not on the pilot's signatures ref (here or on the hero's origin): nothing proves it", ...(flag(params, "verify") ? { ssh: { signed: false, verified: false, signer: null, key: null, why: "no signature commit to check" } } : {}) },

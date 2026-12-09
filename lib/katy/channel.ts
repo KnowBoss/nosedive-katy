@@ -847,9 +847,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const was = current?.mode ?? "chat";
 				const link = mint();
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
-				// sign-off; any other session starts with none.
-				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(auth ? { secretHash: auth.secretHash } : same && current.secretHash ? { secretHash: current.secretHash } : {}) });
+				// A reconnect of the same session that proves it (its secret, or a trusted in-process call) keeps its current thread
+				// and the pilot's confirmed rules and sign-off. Any other session, and a same-id reconnect that didn't prove it (a
+				// take-over, a stale claim, a claim made before secrets), starts with none: the pilot confirms and signs off again.
+				const proven = same && (!auth || auth.presented === undefined || (!!current.secretHash && auth.presented === current.secretHash));
+				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(proven && current.rules?.length ? { rules: current.rules } : {}), ...(proven && current.signoff ? { signoff: current.signoff } : {}), ...(auth ? { secretHash: auth.secretHash } : same && current.secretHash ? { secretHash: current.secretHash } : {}) });
 				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 				return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };

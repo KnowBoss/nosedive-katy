@@ -259,8 +259,9 @@ credential is a secret (Dan Stace, 2026-12-09, "Merge, fix both next", on #30's 
 
 - **Minted or adopted on `katy:connect`.** A strong secret already in the session's environment (`KATY_SECRET`, at least
   32 characters) is adopted and not printed (`secretFrom: "env"`); otherwise katy mints 32 random bytes and answers them
-  once, as `secret`, to the connecting session only (`secretFrom: "minted"`). Only its hash is kept, with the claim (and on
-  the pilot's state ref's `claim.json`); `status`, `onboard`, errors and the conversation never carry it.
+  once, as `secret`, to the connecting session only (`secretFrom: "minted"`). Only its hash is kept, with this machine's
+  claim (the pilot's state ref's `claim.json` carries neither); `status`, `onboard`, errors and the conversation never carry
+  it.
 - **Presented on every katy-side write.** `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`, `rules <session> <ids>...`
   (the pilot's word and sign-off), `propose`, `close <session>`, `retag` and `thread-assign` naming katy's session present
   `KATY_SECRET`; a pilot-side write katy runs itself presents `KATY_SESSION` and `KATY_SECRET` together. The secret alone
@@ -281,10 +282,16 @@ credential is a secret (Dan Stace, 2026-12-09, "Merge, fix both next", on #30's 
 - **Migration.** A claim made before secrets has no hash: katy-side writes naming it get `reconnect`, and katy's session
   runs `katy:connect <session>` again (no `--take-over`) to get one. The pilot's apps keep writing meanwhile; no one is
   locked out.
-- **What it doesn't stop.** Everything runs as the pilot's OS account. Claude Code keeps `$CLAUDE_ENV_FILE` under
-  `~/.claude/session-env/<session id>/`, and the key slot is one hash away from a transcript path: a same-account
-  program set on reading them can. The secret stops copying an id from output, and accidents; it is not a defence against
-  a deliberate local attacker.
+- **What it doesn't stop.** Everything runs as the pilot's OS account, and Claude Code's hooks get no secret of their own
+  (they don't see the session's environment), only their JSON on stdin. So a same-account program that deliberately
+  calls katy's hook commands with a forged `session_id` and the derivable transcript path
+  (`~/.claude/projects/<hero path>/<session id>.jsonl`) can log a chat turn as the pilot, or have `session-key` export the
+  key to a file it names; and it can read `~/.claude/session-env/<session id>/`. Katy's own subagents share the session's
+  environment, so they hold the secret and can run katy-side commands naming katy's session if told to (the pilot-side
+  writes still need the explicit `KATY_SESSION`). The secret stops copying an id from output, and accidents; it is not a
+  defence against a deliberate local attacker.
+- **Reconnects that don't prove the session drop what it held.** A take-over, a stale-claim reconnect and a migration
+  reconnect keep no confirmed rules and no sign-off: the pilot confirms and signs off again in the new session.
 
 ## Signed sign-offs
 
@@ -298,6 +305,12 @@ The pilot's sign-off commits on `refs/nosedive/pilot/<pilot>/signatures` are sig
   the commit's signature checked with git against the hero's `.nosedive/allowed_signers` (git's `gpg.ssh.allowedSignersFile`
   format, passed with `-c` for that one call). `verified` only when the signature is good and the key is listed for the
   pilot the sign-off names.
+- **Only a record that checks out.** `--verify` checks the SSH signature only when the record's digest checks out on the
+  pilot's ref, against the pilot the ref is for.
+- **Limits.** The allowed-signers file is read from the hero's working tree, so an uncommitted edit counts until the
+  pilot's review catches it. Signing has no timeout of its own: a key that waits on a touch (FIDO `sk-`) or a custom
+  `gpg.ssh.program` can hold `katy:rules` until it answers. Signing is automatic: `verified` proves katy signed with the
+  pilot's key on their machine, in their katy session, not a separate act of the pilot's.
 - **The allowed signers.** `.nosedive/allowed_signers` is committed in the hero, so every clone checks the same list. Each
   pilot adds their own line, `<pilot> namespaces="git" <public key>`, in a change reviewed like any hero rule (a PR, or a
   land the pilot's teammates see). Katy never writes it: when a signed sign-off's key isn't listed, `--verify` answers the

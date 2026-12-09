@@ -138,7 +138,9 @@ function keySlot(env: NodeJS.ProcessEnv, session: string, transcript: string | n
 /** The session's key, or null when its harness never ran session-key for it. */
 export function readSessionKey(env: NodeJS.ProcessEnv, session: string, transcript: string | null): string | null {
 	try {
-		return readFileSync(keySlot(env, session, transcript), "utf8").trim() || null;
+		const key = readFileSync(keySlot(env, session, transcript), "utf8").trim();
+		// Only a key katy minted (32 random bytes, base64url): anything else in the slot is never exported or trusted.
+		return /^[A-Za-z0-9_-]{43}$/.test(key) ? key : null;
 	} catch {
 		return null;
 	}
@@ -163,11 +165,11 @@ export function sessionKey(env: NodeJS.ProcessEnv, input: { session: string | nu
 				writeFileSync(slot, `${mintSecret()}\n`, { mode: 0o600, flag: "wx" });
 			} catch { /* another hook of this session made it first: read theirs */ }
 			key = readSessionKey(env, input.session, input.transcript);
-			if (!key) throw new Error("the session key couldn't be kept");
+			if (!key) throw new Error("the session key slot holds something katy didn't mint: nothing exported");
 		}
 		const file = env.CLAUDE_ENV_FILE;
 		if (!file) return { event: "session-key", kept: true, exported: false, printed: null, why: "no-env-file" };
-		const line = `export KATY_SECRET=${key}`;
+		const line = `export KATY_SECRET='${key}'`;
 		const had = existsSync(file) && readFileSync(file, "utf8").split("\n").includes(line);
 		if (!had) appendFileSync(file, `${line}\n`, { mode: 0o600 });
 		return { event: "session-key", kept: true, exported: true, printed: null };

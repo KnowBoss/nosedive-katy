@@ -35,8 +35,9 @@ export function writerFromEnv(env: NodeJS.ProcessEnv): Writer {
 
 /**
  * The katy-side commands that name their session (`<session>` in their usage) and write: from the process boundary they
- * also present the session's secret. `connect` checks it itself (a reconnect of a live claim), and `rules` only when it
- * confirms ids; `onboard --session` and the reads stay open.
+ * also present the session's secret. `connect` checks it itself (a reconnect of a live claim). `rules <session>` always
+ * does, ids or none: it can make the pilot's sign-off and sign it with their key. `onboard --session` and the reads stay
+ * open.
  */
 export const SESSION_BOUND = new Set(["mode", "disconnect", "wait", "say", "ask", "ack", "rules", "propose", "close", "retag", "thread-assign"]);
 
@@ -76,7 +77,6 @@ export function reconnectError(name: string): KatyError {
 export async function guardSession(name: string, params: Record<string, unknown>, writer: Writer, channel: KatyChannel): Promise<void> {
 	if (!SESSION_BOUND.has(name)) return;
 	if (name === "close" && !(typeof params.session === "string" && params.session)) return;
-	if (name === "rules" && ![params.ids, params.id].some((each) => (Array.isArray(each) ? each.length > 0 : typeof each === "string" && each !== ""))) return;
 	const session = typeof params.session === "string" ? params.session : null;
 	const claim = await channel.claim();
 	if (!claim || !session || claim.session !== session) return;
