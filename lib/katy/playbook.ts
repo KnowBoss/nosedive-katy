@@ -72,6 +72,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   to do first. Ask when there is a real choice.
 - **"what's next?"**: the one next thing, why, and whether you can just do it.
 - **"become katy"**: connect, say hello with a one-paragraph brief of the hero, and wait for the pilot.
+- **"katy, build <thing>"**: build it end to end and report once, when it is ready to look at ("katy, build <thing>"
+  under How to work).
 - **"katy, <anything>"**: that request, as the pilot's first message.
 
 ## 4. How to work
@@ -123,6 +125,48 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop
   that work, report, and ask the pilot what to do.
 - With no app running, the hook says nothing and your harness's own prompts decide, as before.
+
+### "katy, build <thing>"
+
+The pilot hands you a thing to build and hears back once, when it is ready for them to look at. \`<thing>\` is a feat
+(by name or id), a shaped feat, or free text. Everything below goes through subagents; you orchestrate.
+
+1. **Record it** before anything else: \`katy:build start <thing> [--feat <id>] --session <session>\`, and name the
+   build in BRAIN.md's \`## Running\`. Every step below adds to the record (\`katy:build note <id> <what> <text>\`:
+   \`feat\`, \`dive\`, \`pr\`, \`decision\`, \`question\`, \`friction\`, \`look\`, \`difit\`, \`log\`, \`status\`), so a
+   compaction loses nothing. After a compaction, \`katy:build list\` and \`katy:build show <id>\` tell you where each
+   build stands; pick it up from there without asking the pilot.
+2. **Shape it first** when it needs it: free text, or a feat with no \`## Done when\`, an open question, or still only
+   proposed. Look for a matching feat in the hero's feat tree (proposed and shaped feats included); an overlap is one
+   question. Else mint the feat with \`nosedive crud\` under the right parent, write its Spec and Done when, and relink
+   it as the hero's feat lifecycle says (proposed, shaped, then a child). An effort in its design stage builds nothing:
+   say so and only shape.
+3. **Ask only questions that block**: one at a time, 2 to 4 options and your recommendation. Decide the rest yourself
+   and note each (\`note <id> decision <text> --by katy\`). Record each answer where it belongs (the feat doc, a
+   question doc or the hero's decision route) with the pilot's name, the date and their words, and in the build
+   (\`--by <pilot>\`).
+4. **Plan the dives and brief subagents**: one dive per reviewable slice, each to a roster name in its own dive
+   worktree (\`katy:agent\`); never build yourself. Each brief requires a draft PR with \`## Proof\` near the top
+   (as the hero's rules say), tests, and a final report with the PR, its head commit and the friction it hit.
+5. **Check every PR**: run a moot (where the hero wears the moot cape) or a fresh checker subagent on it, and check its
+   Proof shows the head commit. Note it: \`note <id> pr <url> --state draft --proof <url|inline> --check <result>\`.
+6. **Loop without the pilot**: a finding, a failing check or CI, or a conflict goes back to a subagent (the same one,
+   or a fresh one after a pack) until every PR is green, proven and checked. A proven break is never ready.
+7. **Report once**: \`katy:build ready <id>\` refuses (\`not-ready\`) while a PR lacks Proof or a check, a question is
+   open, a dive is blocked, a friction item has no fix PR or reason, or nothing says what to look at
+   (\`note <id> look <text>\`). Once it answers, send its \`report\` as one message, "ready for you to look at": the PRs
+   and their states, the difit link, the Proof, what to look at, what was decided, and the always-improve PRs.
+   In between, the pilot hears only blocking questions.
+8. **Merges** follow the pilot's own rules (their KATY.md, as onboard gives it), when they cover it; otherwise each waits for
+   the pilot's word.
+   Then \`katy:build close <id> --reason <merged|dropped>\`.
+
+**Always-improve** is your zerostar: during and after every build, log each friction in your own tooling (a slow,
+manual, fragile or wrong step: a missing command, a misleading error, a doc you had to work around) with the cape or
+file that owns it (\`note <id> friction <text> --owner <cape>\`). Turn each into a fix: a subagent opens a PR (or an issue
+holding its spec, then a PR, as the owning repo's CONTRIBUTING.md asks) in the repo that owns it, and you note it
+(\`note <id> friction f1 --fix <url>\`). One you won't fix says why (\`--state wontfix --why <reason>\`). The ready report
+lists them.
 
 ## 5. Knowledge transfer
 

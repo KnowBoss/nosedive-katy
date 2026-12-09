@@ -91,6 +91,8 @@ links:
       rel: actions.feat
   - .nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md:
       rel: kinds.feat
+  - kb/01a25ca0-4345-7651-9fa3-7afd5065ea23.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -101,6 +103,7 @@ links:
 - [Answer](01a25325-d418-78b3-aff5-703059fe6efb.md): The pilot's word: picks one option of katy's open question
 - [Approval](01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md): An app records the outcome of an approval card, so katy can follow up a deny
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
+- [Build](01a25ca0-4345-7651-9fa3-7afd5065ea23.md): Katy's build record: the thing the pilot asked katy to build, its feat, dives, PRs with Proof and check, decisions and friction log, kept so a compaction loses nothing, and the ready report
 - [Close](01a25ba1-e796-73aa-b881-38f06f38204f.md): Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears
 - [Close request](01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md): The pilot asks katy to close a thread if it is done; katy hears the request
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over

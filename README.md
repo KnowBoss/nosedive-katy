@@ -61,7 +61,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
-| `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks |
+| `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, open builds |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
 | `katy:braindump` | pilot | Queues a local brain refresh for Katy |
@@ -94,6 +94,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
 | `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
 | `katy:asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]` | app | Who asks for an approval (KATY, the roster name where the command runs, else a subagent of KATY), with the feat and dive, for an app's approve hook |
+| `katy:build start <thing>... [--feat <id>] [--session <id>]` / `list [--all]` / `show <id>` / `note <id> <what> <text>... [--by] [--ref] [--state] [--proof] [--check] [--owner] [--fix] [--why]` / `ready <id>` / `close <id> [--reason]` | agent | "katy, build <thing>": the build record (thing, feat, dives, PRs with Proof and check, decisions, blocking questions, friction and its fixes), kept on the state ref so a compaction loses nothing; `ready` gives the one report, refused (`not-ready`, `details.missing`) while anything is missing |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
 | `katy:state save [--reason <reason>]` | both | Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, merged, never forced |
 | `katy:state restore [--force]` | both | Restores it on this machine: the conversation merged, files the state changed written |
@@ -139,7 +140,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.5.1)
+## Apps: katy over JSON (katy-rpc 1.6.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -176,7 +177,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `build`, katy's build records, and `builds` on `status`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -217,6 +218,7 @@ const call = (method, params = {}) => new Promise((resolve) => {
 | `context/feats/<name>.md`, `context/worktrees/<name>.md` | `.nosedive/local/feats|worktrees/<name>/.nosedive/local/CONTEXT.md` |
 | `context/adhoc/<name>.md` | `~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md` |
 | `katy/log.jsonl` | `.nosedive/local/katy/log.jsonl`, the conversation |
+| `katy/builds/<id>.jsonl` | `.nosedive/local/katy/builds/<id>.jsonl`, a build record (`katy:build`), one event per line |
 
 The files are scrubbed: no `## Machine-local` section, no line naming a pid, a port, a localhost address or a `/tmp/`
 path, no token (brij's and the bridge's link tokens, headers, cookies and token files). A save merges them three ways
@@ -320,7 +322,7 @@ after a compaction runs `katy:onboard` first and reads BRAIN.md before anything 
 ## Where katy keeps things
 
 `.nosedive/local/katy/` in the hero's main checkout (gitignored): `log.jsonl`, the append-only conversation, and
-`claim.json`, which session is katy. A session in any worktree of the hero reaches the same katy. The pilot's word is
+`claim.json`, which session is katy, and `builds/<id>.jsonl`, one record per "katy, build <thing>". A session in any worktree of the hero reaches the same katy. The pilot's word is
 recorded from the app they use. It does not stand against a program running as the same OS account, which could write
 the log itself.
 

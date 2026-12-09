@@ -15,6 +15,7 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
  *   context/feats/<name>.md           <main>/.nosedive/local/feats/<name>/.nosedive/local/CONTEXT.md
  *   context/worktrees/<name>.md       <main>/.nosedive/local/worktrees/<name>/.nosedive/local/CONTEXT.md
  *   context/adhoc/<name>.md           ~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md
+ *   katy/builds/<id>.jsonl            <main>/.nosedive/local/katy/builds/<id>.jsonl (a build record: katy-build)
  *   claim.json                        none: which session is katy (harness, session, host, since, mode, tookOver)
  *
  * Every file is scrubbed (`scrubText`): no `## Machine-local` section, no line naming a pid, a port, a localhost address
@@ -32,7 +33,10 @@ export const OLD_CONTEXT = /^context\/(?:(?!feats\/|worktrees\/|adhoc\/)[^/]+\/)
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Whether katy keeps a state path from this machine's files (else it is carried over untouched). */
-export const managed = (path: string) => path === BRAIN || /^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path) || /^context\/(feats|worktrees|adhoc)\/[^/]+\.md$/.test(path);
+export const managed = (path: string) => path === BRAIN || /^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path) || /^context\/(feats|worktrees|adhoc)\/[^/]+\.md$/.test(path) || BUILD.test(path);
+/** A build record's state path (`katy/builds/<id>.jsonl`), its id in group 1. */
+const BUILD = /^katy\/builds\/([^/]+)\.jsonl$/;
+const buildFileOf = (hero: Hero, id: string) => join(hero.local, "katy", "builds", `${id}.jsonl`);
 
 /** Whether a file system error means only that the file isn't there. Anything else (a directory, no permission, an I/O error) is not "missing". */
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -146,11 +150,13 @@ export function localPath(hero: Hero, path: string, worktrees: Map<string, strin
 	if (path === BRAIN) return brainFile(hero);
 	const effort = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1];
 	if (effort) return NAME.test(effort) ? effortBrainFile(hero, effort) : null;
+	const build = BUILD.exec(path)?.[1];
+	if (build) return NAME.test(build) ? buildFileOf(hero, build) : null;
 	const dir = worktrees.get(path);
 	return dir ? contextOf(dir) : null;
 }
 
-/** This machine's state files, scrubbed: BRAIN.md, other efforts' BRAIN.md and every managed worktree's CONTEXT.md. */
+/** This machine's state files, scrubbed: BRAIN.md, other efforts' BRAIN.md, every managed worktree's CONTEXT.md and the build records. */
 export function gather(hero: Hero, worktrees: Map<string, string>, secrets: readonly string[] = []): Map<string, string> {
 	const files = new Map<string, string>();
 	const add = (path: string, file: string) => {
@@ -166,6 +172,15 @@ export function gather(hero: Hero, worktrees: Map<string, string>, secrets: read
 		if (!missing(error)) unreadable(dir, error);
 	}
 	for (const effort of efforts) add(`katy/efforts/${effort}/BRAIN.md`, effortBrainFile(hero, effort));
+	const builds = join(hero.local, "katy", "builds");
+	try {
+		for (const name of readdirSync(builds)) {
+			const id = /^(.+)\.jsonl$/.exec(name)?.[1];
+			if (id && NAME.test(id)) add(`katy/builds/${id}.jsonl`, buildFileOf(hero, id));
+		}
+	} catch (error) {
+		if (!missing(error)) unreadable(builds, error);
+	}
 	for (const [path, dir] of worktrees) add(path, contextOf(dir));
 	return files;
 }
