@@ -327,8 +327,10 @@ switch is in flight, `katy:efforts` (and the PR, find work) answers where it sta
 call in a switch has a deadline (`KATY_SWITCH_GIT_TIMEOUT_MS`, default 60 s), so a stalled fetch or state push can't hold
 the lock. The switch's own messages are katy's scripted writes, never dropped by the write guard; one it can't write is
 logged and shown on the next `katy:status` (`switchIssues`). katy:rpc lets a switch finish on SIGTERM, SIGINT or SIGHUP
-(brij stopping) before it exits; a switch cut short (SIGKILL) is said in its thread, and the checkout switched back, by
-the next katy:rpc, `effort-switch` or `katy:status` (`reapedSwitch`). From a shell, a failed switch answers `ok:false`
+(brij stopping) before it exits, and writes to an app that is gone are dropped, not fatal. A switch cut short (SIGKILL)
+is said in its thread by the next app's katy:rpc or `effort-switch` (`katy:status` only reports it, `staleSwitch`); the
+checkout is switched back only if HEAD is still on the switch's target and the switch began under 20 minutes ago, never
+over the pilot's own moves. A switching record older than that is stale whatever its pid. From a shell, a failed switch answers `ok:false`
 (exit 1) with its outcome in `details`.
 
 `katy:effort <name>` (katy's session, or a shell) runs this same switchover, as `via katy`: there is no other way the

@@ -8,6 +8,11 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
 import { createEffort, markerFile, readMarker, switchingFile, takeSwitching, watchEffort } from "./efforts.ts";
+const deadPid = async () => {
+	const dead = spawn(process.execPath, ["-e", ""]);
+	await new Promise((r) => dead.on("exit", r));
+	return dead.pid!;
+};
 import { findHero } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { logSwitchIssue, planSwitch, prepareSwitch } from "./switchover.ts";
@@ -242,7 +247,7 @@ test("what a switch couldn't write is shown on the next katy:status, once", asyn
 	}
 });
 
-test("a switch whose rpc died mid-way is said in its thread, and the checkout goes back, on the next katy:status", async () => {
+test("a switch whose rpc died mid-way: katy:status reports it; the next effort-switch says so in its thread and switches back", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
@@ -255,7 +260,9 @@ test("a switch whose rpc died mid-way is said in its thread, and the checkout go
 		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: dead.pid, to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
 		const st = await runCommand("status", {}, { cwd: o.main });
-		assert.deepEqual([(st.reapedSwitch as { back: boolean }).back, sh(o.main, "branch", "--show-current"), existsSync(switchingFile(o.main))], [true, "main", false]);
+		assert.deepEqual([(st.staleSwitch as { to: string }).to, sh(o.main, "branch", "--show-current"), existsSync(switchingFile(o.main))], ["alpha", "alpha", true], "status only reports");
+		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		assert.equal(existsSync(switchingFile(o.main)), false);
 		const notes = await said(o.main, thread);
 		assert.match(notes.at(-1)!, /^I stopped before the switch to the alpha effort finished: katy:rpc ended mid-switch .* I switched it back to `main`/);
 		assert.equal((await items(o.main)).filter((i) => i.kind === "effort" && i.thread === thread).at(-1)!.data!.code, "stopped");
@@ -289,6 +296,79 @@ test("a SIGTERM to katy:rpc mid-switch (brij stopping) lets the switch finish, t
 		await exited;
 		assert.equal(lines.find((l) => l.event === "effort-switch" && l.state !== "preparing")?.state, "ready", JSON.stringify(lines.filter((l) => l.event)));
 		assert.deepEqual([sh(o.main, "branch", "--show-current"), readMarker(o.main)?.effort, existsSync(switchingFile(o.main))], ["alpha", "alpha", false]);
+	} finally {
+		t.done();
+	}
+});
+
+test("a dead switch's record never undoes the pilot's own moves: HEAD elsewhere (or long ago) is left, and said", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const thread = (await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main })).thread as string;
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
+		sh(o.main, "switch", "-q", "-c", "my-work");
+		commit(o.main, "the pilot's own work");
+		await runCommand("status", {}, { cwd: o.main });
+		assert.equal(sh(o.main, "branch", "--show-current"), "my-work", "status moves nothing");
+		await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		const notes = await said(o.main, thread);
+		assert.match(notes.find((n) => n.startsWith("I stopped before"))!, /I didn't switch the checkout back \(HEAD is on `my-work`/);
+		// And a record from long ago, HEAD on its target: left too.
+		sh(o.main, "switch", "-q", "alpha");
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: "2026-11-01T00:00:00.000Z", thread, fromBranch: "main", fromEffort: "main" }));
+		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+	} finally {
+		t.done();
+	}
+});
+
+test("a switching record older than SWITCH_MAX_MS is stale whatever its pid (a pid reused after a reboot)", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: "2026-11-01T00:00:00.000Z", fromBranch: "old-branch" }));
+		const e = await runCommand("efforts", {}, { cwd: o.main });
+		assert.deepEqual([e.branch, e.switching], ["main", null]);
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.equal(r.state, "ready");
+	} finally {
+		t.done();
+	}
+});
+
+test("brij exiting mid-switch (its end of the pipe closed, then SIGTERM): the switch still finishes and says ready", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		slowFetch(o.main, 2);
+		const main = fileURLToPath(new URL("./rpc-main.ts", import.meta.url));
+		const proc = spawn(process.execPath, [main], { cwd: o.main, stdio: ["pipe", "pipe", "pipe"] });
+		const lines: Record<string, any>[] = [];
+		let buffer = "";
+		proc.stdout!.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const parts = buffer.split("\n");
+			buffer = parts.pop()!;
+			for (const part of parts) if (part) lines.push(JSON.parse(part));
+		});
+		const exited = new Promise((r) => proc.on("exit", r));
+		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan" } })}\n`);
+		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
+		const thread = lines.find((l) => l.event === "effort-switch")!.thread;
+		proc.stdout!.destroy(); // brij is gone: every later write hits a closed pipe
+		proc.stdin!.end();
+		proc.kill("SIGTERM");
+		await exited;
+		assert.deepEqual([sh(o.main, "branch", "--show-current"), readMarker(o.main)?.effort, existsSync(switchingFile(o.main))], ["alpha", "alpha", false]);
+		assert.match((await said(o.main, thread)).at(-1)!, /^Ready:/);
+		assert.equal((await items(o.main)).filter((i) => i.kind === "effort" && i.thread === thread).at(-1)!.data!.state, "ready");
 	} finally {
 		t.done();
 	}

@@ -491,10 +491,18 @@ export function readSwitching(main: string): Switching | null {
 	return liveSwitching(read(switchingFile(main)));
 }
 
-/** A switching record's text as the switch in flight, or null: none, unreadable, or its process gone. */
+/**
+ * How long a switch may be in flight before its record counts as stale whatever its pid says (a pid reused after a
+ * reboot): well past a switch's worst case under its git deadlines, and past brij's own wait.
+ */
+export const SWITCH_MAX_MS = 20 * 60_000;
+
+/** A switching record's text as the switch in flight, or null: none, unreadable, its process gone, or too old. */
 function liveSwitching(text: string | null): Switching | null {
 	try {
 		const v = JSON.parse(text ?? "") as Switching;
+		const since = Date.parse(v.since);
+		if (!Number.isFinite(since) || Date.now() - since > SWITCH_MAX_MS) return null;
 		return Number.isInteger(v.pid) && v.pid > 0 && pidAlive(v.pid) ? v : null;
 	} catch {
 		return null;

@@ -363,10 +363,11 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			// A switch whose rpc died mid-way is said in its thread now; what a switch couldn't write is shown here once.
-			const reaped = await reapSwitch(hero, heroChannel(hero, env.now)).catch(() => null);
+			// A switch whose rpc died mid-way is reported (the next effort-switch or app rpc says so in its thread); what a
+			// switch couldn't write is shown here once.
+			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
 			const switchIssues = takeSwitchIssues(hero.dir);
-			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { reapedSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{

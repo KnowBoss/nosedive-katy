@@ -119,7 +119,7 @@ test("the target is checked before any thread opens: unknown, another pilot's, o
 		assert.equal(await code({ to: "theirs" }), "refused");
 		assert.equal(await code({ to: "Bad Name" }), "invalid");
 		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
-		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: "now" }));
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: new Date().toISOString() }));
 		assert.equal(await code({ to: "alpha" }), "switching");
 		assert.equal((await items(o.main)).threads.length, 0, "no thread opened");
 	} finally {

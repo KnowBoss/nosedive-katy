@@ -61,7 +61,19 @@ function alive(pid: number): boolean {
  * gone.
  */
 export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
-	const write = (value: unknown) => void output.write(JSON.stringify(value) + "\n");
+	// The app may be gone (brij exited: EPIPE): writes are best-effort then, so a switch in flight still finishes.
+	let gone = false;
+	output.on("error", () => {
+		gone = true;
+	});
+	const write = (value: unknown) => {
+		if (gone || output.destroyed || output.writableEnded) return;
+		try {
+			output.write(JSON.stringify(value) + "\n");
+		} catch {
+			gone = true;
+		}
+	};
 	const refuse = (error: KatyError) => {
 		write({ event: "refused", code: error.code, error: error.message });
 		return { refused: error.code };
@@ -151,8 +163,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		pending.add(held);
 		deferred.add(held);
 	} };
-	// A switch an earlier katy:rpc died in the middle of: said in its thread now.
-	void reapSwitch(hero, channel).catch(() => undefined);
+	// A switch an earlier katy:rpc died in the middle of: said in its thread now (an app's rpc only; the guard's writer).
+	if (options.app) void reapSwitch(hero, channel).catch(() => undefined);
 	try {
 		for await (const line of lines) {
 			if (!line.trim()) continue;

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SwitchBlocked, type Switching, switchEffort, switchingFile, writeMarker } from "./efforts.ts";
+import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { currentBrainEffort, switchBrain } from "./live-state.ts";
@@ -338,7 +338,7 @@ export function takeSwitchIssues(main: string): SwitchIssue[] {
  * thread and to katy's session, switches the checkout back (never forced) when it moved and the marker never followed,
  * and removes the record. Answers what it found, or null when there was nothing to reap.
  */
-export async function reapSwitch(hero: Hero, channel: KatyChannel): Promise<{ to: string; thread?: string; head: string; back: boolean } | null> {
+export async function reapSwitch(hero: Hero, channel: KatyChannel, opts: { act?: boolean } = {}): Promise<{ to: string; thread?: string; head: string; back: boolean; since?: string } | null> {
 	const file = switchingFile(hero.dir);
 	let rec: Switching;
 	try {
@@ -347,6 +347,8 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel): Promise<{ to
 		return null;
 	}
 	if (readSwitching(hero.dir) || typeof rec?.to !== "string") return null;
+	// Only report (katy:status): reaping writes in the conversation and may move HEAD, so only a guarded path does it.
+	if (opts.act === false) return { to: rec.to, ...(rec.thread ? { thread: rec.thread } : {}), head: await whereHead(hero.dir), back: false, since: rec.since };
 	// Take it, so only one reaper speaks: moved aside, and only if what moved is the record read above.
 	const aside = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.reap`;
 	try {
@@ -368,13 +370,19 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel): Promise<{ to
 	let line: string;
 	if (marked) line = `The switch had finished (the effort marker says ${marker!.effort ?? "main"}); only its last word was lost. HEAD is on ${await whereHead(main)}.`;
 	else if (rec.fromBranch !== undefined && head !== rec.fromBranch && (rec.fromBranch || rec.fromHead)) {
-		const blocked = await canMove(main);
+		// Back only from where the dead switch was going, and only soon after: HEAD anywhere else (or a record from long
+		// ago) is the pilot's own doing since, never undone.
+		const efforts = await readEfforts({ main, pilot: "" }).catch(() => []);
+		const e = efforts.find((x) => x.name === rec.to);
+		const target = rec.to === "main" ? await trunkOf(main) : e ? await localBranchOf(main, e) : null;
+		const recent = Date.now() - Date.parse(rec.since) < SWITCH_MAX_MS;
+		const blocked = !target || head !== target ? `HEAD is on ${await whereHead(main)}, not the switch's \`${target ?? rec.to}\`: moved since, so I leave it` : !recent ? `the switch began at ${rec.since}, too long ago to undo` : await canMove(main);
 		const r = blocked ? null : rec.fromBranch ? await git(main, ["switch", "-q", rec.fromBranch]) : await git(main, ["switch", "-q", "--detach", rec.fromHead!]);
 		back = r?.code === 0;
 		if (back && currentBrainEffort(hero) === rec.to && rec.to !== (rec.fromEffort ?? "main")) await switchBrain(hero, rec.to, rec.fromEffort ?? "main").catch(() => undefined);
 		line = back
 			? `The checkout had moved; I switched it back to ${rec.fromBranch ? `\`${rec.fromBranch}\`` : `the detached ${rec.fromHead!.slice(0, 7)}`}, where it started.`
-			: `The checkout had moved and I couldn't switch it back (${blocked ?? (r ? why(r) : "?")}): HEAD is on ${await whereHead(main)}.`;
+			: `I didn't switch the checkout back (${blocked ?? (r ? why(r) : "?")}): HEAD is on ${await whereHead(main)}.`;
 	} else line = `Nothing had moved: HEAD is on ${await whereHead(main)}.`;
 	const text = `I stopped before the switch to ${rec.to === "main" ? "main" : `the ${rec.to} effort`} finished: katy:rpc ended mid-switch (brij stopped, or the process was killed). ${line} Ask again when you're ready.`;
 	if (rec.thread) {
