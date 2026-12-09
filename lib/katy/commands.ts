@@ -26,7 +26,7 @@ export type Params = Record<string, unknown>;
  * the CLI and `katy:rpc` state it; a guarded write from neither katy's session nor an app's rpc is refused while a session
  * holds katy's claim (lib/katy/guard.ts). In-process callers leave it out.
  */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer };
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void> };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -69,7 +69,7 @@ function pilot(params: Params) {
 
 function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> } {
 	const hero = findHero(env.cwd, env.env);
-	return { hero, channel: heroChannel(hero, env.now, env.key) };
+	return { hero, channel: heroChannel(hero, env.now, env.key, env.gate) };
 }
 
 /**
@@ -593,9 +593,13 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
+	let run = params.key === undefined ? env : { ...env, key: params.key };
 	if (env.writer && GUARDED.has(name)) {
-		const { hero, channel } = open(env);
-		await guardWrite(name, params, env.writer, hero, channel);
+		const writer = env.writer;
+		const { hero, channel } = open({ ...env, gate: undefined });
+		// Checked now, to refuse before any work, and again under the log's lock before each write the command makes.
+		await guardWrite(name, params, writer, hero, channel);
+		run = { ...run, gate: () => guardWrite(name, params, writer, hero, channel) };
 	}
-	return { ok: true, ...await command.run(params, params.key === undefined ? env : { ...env, key: params.key }) };
+	return { ok: true, ...await command.run(params, run) };
 }

@@ -216,16 +216,22 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   `propose`, `close <session>`, `retag`) already name their session, which must hold the claim (`not-connected`,
   `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
 - **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot dan`. Such a
-  write counts as hearing from the session (its `seenAt`).
-- **An app** proves itself by its rpc: every request over its own `katy:rpc` is the app's. A named rpc (`--app <name>`)
-  also mints a token at start and sends it once, as `token` in its `ready` event; the app's other processes (its approve
-  hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc runs: only its
-  sha256 is written down, in `.nosedive/local/katy/rpc/<app>.json` beside the rpc's pid.
+  write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
+  write can't make a stale claim look live.
+- **An app** proves itself by its named rpc (`katy:rpc --app <name>`): a request over it writes while that app runs (its
+  `.nosedive/local/<name>/serve.json`, pid alive) and the rpc holds the app's slot (`.nosedive/local/katy/rpc/<name>.json`,
+  one rpc per app). An unnamed rpc is no app: it reads, and writes only as the CLI does (`KATY_SESSION`, `KATY_TOKEN`).
+  A named rpc also mints a token at start and sends it once, as `token` in its `ready` event; the app's other processes
+  (its approve hook, a script it runs) pass it to the CLI as `KATY_TOKEN=<token>`. The token is good while that rpc runs:
+  only its sha256 is written down, in the app's slot beside the rpc's pid.
 - **Anyone else** fails with code `not-katy` (status 403, exit 1) and nothing is written. The error names the hero's
-  folder and who holds katy, and says why one orchestrator works best, so a command run in the wrong hero is plain.
+  folder and katy's harness, host and mode (never its session id), says a different hero was probably meant
+  (`NOSEDIVE_HERO`) and why one orchestrator works best, and never suggests taking the claim over.
+- **Under the log's lock**: the guard checks the claim again under the log's lock before each write, and `katy:connect`
+  and `katy:disconnect` change the claim under the same lock, so no write lands across a takeover.
 - **No claim** (no session ever connected, or katy disconnected): anyone writes, as before.
 - **Stale claims**: a claim is live while its session is in a wait, or was heard from in the last 30 minutes (any of
-  its commands, or a guarded write it makes); after that it is `stale`. A session that ended without `katy:disconnect`
+  its own commands); after that it is `stale`. A session that ended without `katy:disconnect`
   leaves its claim, so a stale claim still guards: staleness decides only how it is taken over. The pilot is never
   locked out: their apps keep writing through their rpc, and a new session takes a stale claim with a plain
   `katy:connect <session>` (`tookOver` names the old one), a live one only on the pilot's yes with `--take-over`.
@@ -234,7 +240,8 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   itself; it stops accidents, not attacks.
 
 katy-rpc 1.6.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
-over its rpc; only its other processes that run the CLI need `KATY_TOKEN`.
+over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
+run the CLI need `KATY_TOKEN`.
 
 ## Katy's state across machines
 

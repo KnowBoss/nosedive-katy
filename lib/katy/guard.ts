@@ -66,12 +66,25 @@ export function tokenApp(katyDir: string, token: string): string | null {
 	return null;
 }
 
+/** Whether `app`'s katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) is held by process `pid`, alive. */
+export function holdsRpc(katyDir: string, app: string, pid: number): boolean {
+	try {
+		const held = JSON.parse(readFileSync(join(katyDir, "rpc", `${app}.json`), "utf8")) as { pid?: unknown; app?: unknown };
+		return held.pid === pid && held.app === app && alive(pid);
+	} catch {
+		return false;
+	}
+}
+
 /**
- * Refuses a conversation write from anyone but katy's session or an app connected through `katy:rpc`, while a session
- * holds katy's claim (decision refuse-writes, Dan Stace, 2026-12-09: "we want to strongly encourage people to use a single
- * orchestrator session for best results"). No claim: anyone writes, as before. A stale claim still guards: a session that
- * ended never disconnects, and staleness only lets a new session take the claim over without the pilot's yes. A write by
- * katy's own session counts as hearing from it. Throws `not-katy` (403), having written nothing.
+ * Refuses a conversation write from anyone but katy's session or a running app connected through its named `katy:rpc`,
+ * while a session holds katy's claim (decision refuse-writes, Dan Stace, 2026-12-09: "we want to strongly encourage people
+ * to use a single orchestrator session for best results"). No claim: anyone writes, as before. A stale claim still guards:
+ * a session that ended never disconnects, and staleness only lets a new session take the claim over without the pilot's
+ * yes. A guarded write never refreshes the claim (only katy:connect and the claimed session's own commands and hooks do),
+ * so it can't make a stale claim look live. An rpc writes only as a named app (`--app`) that holds its app's rpc slot,
+ * in this process, while that app runs (its `serve.json`, pid alive). Throws `not-katy` (403), having written nothing.
+ * The refusal names the holder's harness, host and mode, never its session id, and points a stray writer at its own hero.
  */
 export async function guardWrite(name: string, params: Record<string, unknown>, writer: Writer, hero: Hero, channel: KatyChannel): Promise<void> {
 	if (!GUARDED.has(name)) return;
@@ -79,28 +92,22 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (name === "close" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
 	const claim = await channel.claim();
 	if (!claim) return;
-	if (writer.rpc) return;
-	if (writer.session && writer.session === claim.session) {
-		await channel.heard(claim.session).catch(() => undefined);
-		return;
-	}
+	const app = writer.rpc?.app;
+	if (app && holdsRpc(channel.dir, app, process.pid) && channel.apps().some((running) => running.name === app)) return;
+	if (writer.session && writer.session === claim.session) return;
 	if (writer.token && tokenApp(channel.dir, writer.token)) return;
 	const presence = await channel.presence();
 	const state = presence.state === "disconnected" ? "gone" : presence.state;
-	const holder = `session ${claim.session} (${claim.harness} on ${claim.host}, ${claim.mode ?? "chat"} mode, ${state}${state === "stale" ? `: not heard from for over ${STALE_AFTER / 60_000} minutes` : ""})`;
-	const why = writer.session
-		? `KATY_SESSION names session ${writer.session}, which is not katy`
-		: writer.token
-			? "KATY_TOKEN is not a token any running katy:rpc issued"
-			: "this command came from neither katy's session nor an app connected through katy:rpc";
+	const holder = `a ${claim.harness} session on ${claim.host}, in ${claim.mode ?? "chat"} mode (${state}${state === "stale" ? `: not heard from for over ${STALE_AFTER / 60_000} minutes` : ""})`;
+	const why = writer.rpc
+		? app ? `${app} is not a running app holding its katy:rpc` : "an unnamed katy:rpc is no app"
+		: "this process is neither katy's session nor a running app";
 	throw new KatyError(
-		`Refused: katy:${name} would write to the pilot's conversation in hero ${hero.name} (${hero.dir}), which ${holder} holds. ` +
-		`Only that session and the apps connected through katy:rpc write it, and ${why}; nothing was written. ` +
-		"One orchestrator session works best: talk to katy in its session or through brij. " +
-		"Meant another hero? Run katy there (NOSEDIVE_HERO=<its checkout>). " +
-		"Are you katy's session? Run the command with KATY_SESSION=<your session id>. " +
-		"An app's own processes pass KATY_TOKEN, the token its named katy:rpc sent in its ready event. " +
-		"Making this session katy instead is the pilot's call: ask them before katy:connect <session> --take-over.",
+		`Refused: katy:${name} would write to the pilot's conversation in hero ${hero.name} (${hero.dir}), whose katy is ${holder}. ` +
+		`Only katy's session and the pilot's running apps (such as brij) write it, and ${why}; nothing was written. ` +
+		"You probably meant a different hero: run katy against your own one with NOSEDIVE_HERO=<its checkout>. " +
+		"One orchestrator session works best: the pilot talks to katy in its session or through brij. " +
+		"Never take katy's claim over to get past this: that is the pilot's call alone.",
 		403, "not-katy",
 	);
 }

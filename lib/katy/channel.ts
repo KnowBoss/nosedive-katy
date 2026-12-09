@@ -403,7 +403,11 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
  * Makes katy's channel in a hero's local dir. `key`, an app's idempotency key for the one item this call writes: a
  * resend with the same key stores nothing and answers with the first item, `duplicate: true`.
  */
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown } = {}) {
+/**
+ * `gate`: run under the log's lock, before the work of each outermost locked call, so a check it makes (katy's write guard:
+ * lib/katy/guard.ts) holds for the write it guards; a claim change (connect, disconnect) takes the same lock.
+ */
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void> } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
@@ -444,7 +448,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 		}
 		try {
-			return await holding.run(new Set([...(held ?? []), lockPath]), work);
+			return await holding.run(new Set([...(held ?? []), lockPath]), async () => {
+				await options.gate?.();
+				return work();
+			});
 		} finally {
 			await rmdir(lockPath).catch(() => undefined);
 		}
@@ -674,8 +681,6 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		claim,
 		presence,
 		apps,
-		/** Marks katy's session heard from now (its seenAt), as each of its own commands does. */
-		heard: (session: string) => touch(session),
 		async items(limit = 200): Promise<KatyItem[]> {
 			return fold(await events()).items.slice(-limit);
 		},
@@ -742,21 +747,24 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
 			const wanted = cleanMode(mode);
 			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
-			const current = await claim();
-			const live = await presence();
-			if (current && current.session !== session && live.state !== "stale" && !takeOver) {
-				throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
-			}
-			const up = wanted === "hook" ? needApp() : apps();
-			const host = options.host ?? "unknown";
-			const same = current?.session === session;
-			const was = current?.mode ?? "chat";
-			const link = mint();
-			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link });
-			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
-			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
-			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+			// Under the log's lock: a guarded write checks the claim under the same lock, so none lands across a takeover.
+			return locked(async () => {
+				const current = await claim();
+				const live = await presence();
+				if (current && current.session !== session && live.state !== "stale" && !takeOver) {
+					throw new KatyError(`Session ${current.session} (${current.harness} on ${current.host}) is katy now. Ask the pilot whether to take over; on their yes run katy:connect again with --take-over.`, 409, "taken");
+				}
+				const up = wanted === "hook" ? needApp() : apps();
+				const host = options.host ?? "unknown";
+				const same = current?.session === session;
+				const was = current?.mode ?? "chat";
+				const link = mint();
+				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
+				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link });
+				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
+				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
+				return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+			});
 		},
 
 		/**
@@ -778,10 +786,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return { mode: wanted, from, changed: true, apps: up };
 		},
 
+		/** Ends the claim, under the log's lock as connect takes it. */
 		async disconnect(session: string) {
-			await holder(session);
-			await unlink(claimPath).catch(() => undefined);
-			await append({ kind: "disconnect", at: iso(), session });
+			await locked(async () => {
+				await holder(session);
+				await unlink(claimPath).catch(() => undefined);
+				await append({ kind: "disconnect", at: iso(), session });
+			});
 		},
 
 		say,

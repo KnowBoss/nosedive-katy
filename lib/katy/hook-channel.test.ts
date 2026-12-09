@@ -54,7 +54,8 @@ const rpc: Transport = {
 			}
 		});
 		const hold = setInterval(() => undefined, 1_000);
-		const done = serveRpc(input, output, { cwd: hero });
+		// The app's own named rpc, as brij runs it: a running app (startApp) writes through it while katy is claimed.
+		const done = serveRpc(input, output, { cwd: hero }, { app: "brij" });
 		let next = 0;
 		const call: Call = (method, params = {}) => new Promise((resolve) => {
 			const id = ++next;

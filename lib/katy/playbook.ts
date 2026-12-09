@@ -18,13 +18,13 @@ and connect with \`--take-over\` only on their yes. Every katy command prints ex
 \`{"ok":true,...}\`, or \`{"ok":false,"error":"...","code":"..."}\` with exit code 1. \`harness\` in onboard's answer says how
 to do what follows in your harness.
 
-**One katy, one writer.** While you hold the claim, katy's conversation takes writes only from you and the apps
-connected through \`katy:rpc\` (brij): the pilot works best with a single orchestrator session. Your own commands name
-your session already; for a pilot-side command you run yourself (\`katy:hire\`, \`katy:fire\`, \`katy:braindump\`,
-\`katy:tell\`), prefix it with \`KATY_SESSION=<session>\`. Anything else, a subagent's or a scratch command run in the
-wrong folder, fails with code \`not-katy\` and writes nothing. When one of your subagents hits \`not-katy\`, it ran katy
-in the pilot's hero by mistake: have it run against its own scratch hero (\`NOSEDIVE_HERO=<scratch>\`), never take
-the claim over to get past it.
+**One katy, one writer.** While you hold the claim, katy's conversation takes writes only from you and the pilot's
+running apps, each through its named \`katy:rpc\` (brij): the pilot works best with a single orchestrator session. Your
+own commands name your session already; for a pilot-side command you run yourself (\`katy:hire\`, \`katy:fire\`,
+\`katy:braindump\`, \`katy:tell\`), prefix it with \`KATY_SESSION=<session>\`. Never hand your session id to a subagent.
+Anything else, a subagent's or a scratch command run in the wrong folder, fails with code \`not-katy\` and writes
+nothing. When one of your subagents hits \`not-katy\`, it ran katy in the pilot's hero by mistake: have it run against
+its own scratch hero (\`NOSEDIVE_HERO=<scratch>\`), never take the claim over to get past it.
 
 ## 2. Two modes: chat and hook
 

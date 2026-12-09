@@ -81,13 +81,12 @@ test("no claim: anyone writes, as before", async () => {
 	assert.match(log(hero), /"text":"hello"/);
 });
 
-test("katy's own session writes, by KATY_SESSION, and that counts as hearing from it", async () => {
+test("katy's own session writes, by KATY_SESSION; the write never refreshes the claim", async () => {
 	const hero = await claimed(Date.parse("2026-12-09T10:00:00Z"));
 	const told = cli(hero, "tell", { text: "braindump please", ...PILOT }, { KATY_SESSION: "s1" });
 	assert.equal(told.ok, true, told.error);
 	const status = cli(hero, "status", {});
-	assert.notEqual(status.katy.seenAt, "2026-12-09T10:00:00.000Z", "the write touched the claim");
-	assert.equal(status.katy.state, "busy");
+	assert.equal(status.katy.seenAt, "2026-12-09T10:00:00.000Z", "a guarded write leaves seenAt alone");
 	assert.equal(cli(hero, "hire", { pilot: "dan", name: "ada-moss" }, { KATY_SESSION: "s1" }).ok, true);
 });
 
@@ -110,17 +109,47 @@ test("an app connected through katy:rpc writes: in band, and by the token its re
 	// The token dies with its rpc.
 	const after = cli(hero, "approval", { approval: "a2", outcome: "deny", command: "git push origin main" }, { KATY_TOKEN: app.ready.token });
 	assert.equal(after.code, "not-katy");
-	assert.match(after.error, /KATY_TOKEN is not a token any running katy:rpc issued/);
+	assert.match(after.error, /neither katy's session nor a running app/);
 });
 
-test("an unnamed katy:rpc writes in band, and gets no token", async () => {
+test("an unnamed katy:rpc is no app: it reads, gets no token, and its writes are refused while katy is claimed", async () => {
 	const hero = await claimed();
+	startApp(hero);
+	const before = log(hero);
 	const app = await rpcFor(hero);
 	try {
 		assert.equal(app.ready.token, undefined);
-		assert.equal((await app.call("tell", { text: "from an rpc", ...PILOT })).ok, true);
+		assert.equal((await app.call("status", {})).ok, true, "reads stay open");
+		const told = await app.call("tell", { text: "from an rpc", ...PILOT });
+		assert.equal(told.code, "not-katy");
+		assert.match(told.error, /an unnamed katy:rpc is no app/);
 	} finally {
 		await app.close();
+	}
+	assert.equal(log(hero), before, "nothing was written");
+});
+
+test("a named katy:rpc writes only while its app runs", async () => {
+	const hero = await claimed();
+	const before = log(hero);
+	// No app named so is running (no serve.json): refused, even named.
+	const ghost = await rpcFor(hero, "ghost");
+	try {
+		const told = await ghost.call("tell", { text: "from a ghost", ...PILOT });
+		assert.equal(told.code, "not-katy");
+		assert.match(told.error, /ghost is not a running app holding its katy:rpc/);
+		assert.equal((await ghost.call("thread", {})).ok, true, "reads stay open");
+	} finally {
+		await ghost.close();
+	}
+	assert.equal(log(hero), before, "nothing was written");
+	// brij up: its named rpc writes.
+	startApp(hero);
+	const brij = await rpcFor(hero, "brij");
+	try {
+		assert.equal((await brij.call("tell", { text: "from brij", ...PILOT })).ok, true);
+	} finally {
+		await brij.close();
 	}
 });
 
@@ -131,12 +160,16 @@ test("anyone else is refused, loudly, and nothing is written", async () => {
 	assert.equal(stray.ok, false);
 	assert.equal(stray.code, "not-katy");
 	assert.equal(stray.status, 403);
-	assert.match(stray.error, /session s1 \(claude-code on .*, chat mode, busy\)/);
+	assert.match(stray.error, /whose katy is a claude-code session on .*, in chat mode \(busy\)/);
+	// It names no session id, and never invites KATY_SESSION: a stray agent gets nothing to copy.
+	assert.doesNotMatch(stray.error, /\bs1\b/);
+	assert.doesNotMatch(stray.error, /KATY_SESSION|KATY_TOKEN/);
+	assert.match(stray.error, /You probably meant a different hero/);
 	assert.match(stray.error, new RegExp(`hero testhero \\(${hero.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`));
 	assert.match(stray.error, /One orchestrator session works best/);
 	assert.match(stray.error, /NOSEDIVE_HERO/);
 	assert.equal(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s2" }).code, "not-katy");
-	assert.match(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s2" }).error, /KATY_SESSION names session s2, which is not katy/);
+	assert.doesNotMatch(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s2" }).error, /\bs[12]\b/);
 	assert.equal(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_TOKEN: "forged" }).code, "not-katy");
 	// Every pilot-side write, not only tell: an answer could read as an approval.
 	assert.equal(cli(hero, "answer", { question: "q", option: "o", pilot: "dan" }).code, "not-katy");
@@ -171,4 +204,31 @@ test("a stale claim still guards; a new session takes it over without --take-ove
 	// Disconnecting drops the claim, and the guard with it.
 	await runCommand("disconnect", { session: "s2" }, later(33));
 	assert.equal((await runCommand("tell", { text: "anyone", ...PILOT }, { ...later(34), writer: {} })).ok, true);
+});
+
+test("a write by katy's session id never revives a stale claim: a new session still takes it over plainly", async () => {
+	const start = Date.parse("2026-12-09T09:00:00Z");
+	const hero = await claimed(start);
+	const later = (minutes: number): Env => ({ cwd: hero, now: () => start + minutes * 60_000 });
+	// 40 minutes on, s1 is stale. A write naming s1 (say, a process that copied its id) lands, but leaves the claim stale.
+	assert.equal((await runCommand("tell", { text: "named s1", ...PILOT }, { ...later(40), writer: { session: "s1" } })).ok, true);
+	assert.equal(((await runCommand("status", {}, later(40))).katy as { state: string }).state, "stale");
+	const took = await runCommand("connect", { session: "s2", harness: "codex" }, later(41));
+	assert.equal(took.tookOver, "s1", "no --take-over needed: the claim stayed stale");
+});
+
+test("the guard checks the claim under the log's lock: a write that waited on a takeover is refused", async () => {
+	const hero = await claimed();
+	// s1 writes as katy, but s2 takes the claim over while that write waits for the log's lock.
+	const lock = join(hero, ".nosedive", "local", "katy", "log.lock");
+	const { mkdirSync, rmdirSync } = await import("node:fs");
+	mkdirSync(lock);
+	const write = runCommand("tell", { text: "across a takeover", ...PILOT }, { cwd: hero, writer: { session: "s1" } }).then(() => "ok", (error: { code?: string }) => error.code);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const claimFile = join(hero, ".nosedive", "local", "katy", "claim.json");
+	const { writeFileSync } = await import("node:fs");
+	writeFileSync(claimFile, JSON.stringify({ ...JSON.parse(readFileSync(claimFile, "utf8")), session: "s2" }));
+	rmdirSync(lock);
+	assert.equal(await write, "not-katy");
+	assert.doesNotMatch(log(hero), /across a takeover/);
 });

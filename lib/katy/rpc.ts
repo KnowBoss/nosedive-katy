@@ -6,7 +6,7 @@ import { KatyError, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
-import { hashToken, mintToken } from "./guard.ts";
+import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -51,8 +51,9 @@ function alive(pid: number): boolean {
  * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
  * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
  * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed. A refused start writes one
- * `{"event":"refused","code","error"}` and ends. Requests over this rpc are the app's own: katy takes its conversation
- * writes while a session holds katy's claim. A named rpc's `ready` also carries `token`, for the app's other processes
+ * `{"event":"refused","code","error"}` and ends. Requests over a named rpc (`--app`) are that app's own: while a session
+ * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
+ * rpc holds its slot; an unnamed rpc writes as the CLI does (KATY_SESSION or KATY_TOKEN), and reads stay open to both. A named rpc's `ready` also carries `token`, for the app's other processes
  * (its approve hook) to pass as `KATY_TOKEN` to the CLI while this rpc runs; only its hash is written down. The process ends when stdin ends, or with `watchParent` when its parent is
  * gone.
  */
@@ -126,7 +127,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				continue;
 			}
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, { ...env, writer: { rpc: { ...(options.app ? { app: options.app } : {}) } } })
+				? runCommand(request.method, params, { ...env, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
 				.finally(() => pending.delete(job));
