@@ -56,6 +56,12 @@ function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
 }
 
+/** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */
+function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean; oldContext: boolean } {
+	const path = join(hero.local, "BRAIN.md");
+	return { path, exists: existsSync(path), oldFolder: existsSync(join(hero.local, "brain")), oldContext: existsSync(join(hero.local, "CONTEXT.md")) };
+}
+
 export const COMMANDS: Command[] = [
 	{
 		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>]",
@@ -75,6 +81,7 @@ export const COMMANDS: Command[] = [
 				playbook: PLAYBOOK,
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				rules: rules(hero),
+				brain: brain(hero),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
 				next: you === "connected"
 					? [`nosedive katy:wait ${session}`]
@@ -164,7 +171,7 @@ export const COMMANDS: Command[] = [
 		gist: "Queues a braindump request for Katy",
 		async run(_params, env) {
 			const { hero, channel } = open(env);
-			return channel.tell("braindump", { user: hero.name });
+			return { ...(await channel.tell("braindump", { user: hero.name })), brain: brain(hero).path };
 		},
 	},
 	{

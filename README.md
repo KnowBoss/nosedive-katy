@@ -88,8 +88,8 @@ before.
 recorded from the app they use. It does not stand against a program running as the same OS account, which could write
 the log itself.
 
-The session holding Katy's claim is the sole writer of the hero's gitignored `.nosedive/local/brain/`. Run
+The session holding Katy's claim is the sole writer of the hero's brain, one gitignored file: `.nosedive/local/BRAIN.md`. Run
 `nosedive katy:braindump` or ask for a braindump in Katy chat. The command acknowledges the queued request immediately.
-Katy reads it on the next wait, updates the brain, and replies with the handoff location.
+Katy reads it on the next wait, rewrites BRAIN.md (folding in an old `.nosedive/local/brain/` folder if there is one), and replies with its path.
 
 Tests: `npm test` (or `nosedive pass --test 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1`). Typecheck: `npm run typecheck`.
