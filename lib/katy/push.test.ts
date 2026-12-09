@@ -211,11 +211,13 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 
 		const fin = await runCommand("push", {}, env);
 		const done = fin.steps as Record<string, any>[];
-		assert.deepEqual(done.map((s) => s.step), ["pushed", "describe", "realign"]);
-		assert.equal(done[1]!.pr.action, "created", "the PR is ensured on the new tip");
+		assert.deepEqual(done.map((s) => s.step), ["pushed", "realign", "describe"]);
+		assert.equal(done[2]!.pr.action, "created", "the PR is ensured on the new tip");
 		assert.equal(host.prs[0]!.branch, "nosedive/effort/alpha");
-		const moved = done[2]!.worktrees as { path: string; result: string }[];
-		assert.deepEqual(moved.map((w) => [w.path, w.result]).sort(), [[h.o.main, "skipped"], [wt, "reset"]].sort(), "the main checkout gained the hero-pr commit after the push: skipped, with how to rebase");
+		const moved = done[1]!.worktrees as { path: string; result: string }[];
+		assert.deepEqual(moved.map((w) => [w.path, w.result]).sort(), [[h.o.main, "reset"], [wt, "reset"]].sort(), "realigned before the PR is described");
+		assert.equal(sh(h.o.main, "rev-parse", "HEAD^"), pending.tip, "the hero-pr commit lands on the new tip");
+		assert.equal(sh(h.o.main, "log", "-1", "--format=%s"), "feat(alpha): record its hero PR 41");
 		assert.equal(sh(wt, "rev-parse", "HEAD"), pending.tip);
 		assert.ok(!existsSync(pendingFile(h.o.main)));
 	} finally {
@@ -248,6 +250,10 @@ test("katy:push refuses while a dive packed on the branch is open: its ref was c
 		assert.deepEqual(refusal.items, [dive]);
 		assert.equal(plan.command, null);
 		assert.deepEqual(plan.packed, [dive]);
+		// katy:push's condense step: the open dive is packed, never reported as landed.
+		const cli = await runCommand("push", { "dry-run": true }, { cwd: h.o.main }).catch((e: { details: { steps: Record<string, any>[] } }) => e);
+		const condense = (cli as { details: { steps: Record<string, any>[] } }).details.steps.find((x) => x.step === "condense")!;
+		assert.deepEqual([condense.ok, condense.landed, condense.packed], [false, [], [dive]]);
 		// Landed (and dropped once condensed): no longer open, so the push may go.
 		h.commit("land(0000aa.chat.x): landed", { [`kb/${dive}.md`]: `---\nkind: dive\nid: ${dive}\nname: 0000aa.chat.x\nmeta:\n  feat: x\n  outcome: landed\n---\n` });
 		h.push();
@@ -281,6 +287,43 @@ test("realign skips a worktree with commits the old tip lacks, and one with unco
 		const r2 = await realign(h.o.main, "nosedive/effort/alpha", old, tip);
 		assert.equal(r2[0]!.result, "skipped");
 		assert.match(r2[0]!.why!, /holds commits the old tip lacks: git -C .* rebase --onto/);
+	} finally {
+		h.t.done();
+	}
+});
+
+test("planPush never drops work resolved in a merge commit: on the trunk's tip the compacted tree must be the branch's own; off it, a range with merges is refused (moot on katy#29)", async () => {
+	const h = await hero();
+	try {
+		h.commit("feat(a.x): call the old name", { "caller.txt": "calls old\n" });
+		h.push();
+		// The trunk renames what the caller calls.
+		const m = join(h.t.root, "m-trunk");
+		sh(h.t.root, "clone", "-q", h.t.remote, m);
+		writeFileSync(join(m, "lib.txt"), "fn new\n");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "add", ".");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qm", "rename old to new");
+		sh(m, "push", "-q", "origin", "main");
+		sh(h.o.main, "fetch", "-q", "origin");
+		// The merge brings the rename in and updates the caller, an edit only the merge commit holds.
+		sh(h.o.main, "merge", "-q", "--no-commit", "origin/main");
+		writeFileSync(join(h.o.main, "caller.txt"), "calls new\n");
+		sh(h.o.main, "add", "-A");
+		sh(h.o.main, "commit", "-q", "-m", "Merge main: callers follow the rename");
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		if (plan.command) assert.equal(sh(h.o.main, "show", `${plan.tip}:caller.txt`), "calls new", "the merge's edit is kept");
+		else assert.ok(plan.refusals.some((r) => /isn't the branch's own tree/.test(r.why)), plan.refusals.map((r) => r.why).join("\n"));
+		assert.equal(plan.tree?.equal, false, "the compacted tree is checked against the branch's tree, which holds the merge's edit");
+
+		// The trunk moves on again: the branch isn't on its tip, and its range holds a merge: refused, never replayed past it.
+		writeFileSync(join(m, "other.txt"), "x\n");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "add", ".");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qm", "more trunk");
+		sh(m, "push", "-q", "origin", "main");
+		const off = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.equal(off.command, null);
+		assert.ok(off.refusals.some((r) => /merge commits .* bring origin\/main in/.test(r.why)), off.refusals.map((r) => r.why).join("\n"));
 	} finally {
 		h.t.done();
 	}

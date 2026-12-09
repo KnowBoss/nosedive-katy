@@ -149,7 +149,7 @@ export type Plan = {
 	/** Dives still packed on the branch: listed, never touched. */
 	packed: string[];
 	refusals: Refusal[];
-	tree: { rebased: string | null; compacted: string | null; equal: boolean } | null;
+	tree: { rebased: string | null; compacted: string | null; equal: boolean; branch?: string } | null;
 	/** The compacted tip, when the plan is clean. */
 	tip: string | null;
 	/** The one plain push command katy runs, with literal values. */
@@ -292,6 +292,15 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 		plan.refusals.push({ step: "compact", why: `${branch} holds nothing ${trunk} lacks: nothing to push` });
 		return plan;
 	}
+	// Merges: the replay below takes each commit's change against its first parent, so what a merge commit itself resolves
+	// (callers updated for a trunk rename) is in no replayed commit. On the trunk's tip the branch's own tree is the truth
+	// the compaction must equal; off it, a range with merges can't be replayed faithfully, so it is refused.
+	const onTip = (await git(main, ["merge-base", "--is-ancestor", plan.base, plan.old])).code === 0;
+	const merges = ((await out1(main, ["rev-list", "--merges", `${plan.base}..${plan.old}`])) ?? "").split("\n").filter(Boolean);
+	if (merges.length && !onTip) {
+		plan.refusals.push({ step: "compact", why: `${branch} holds merge commits and isn't on origin/${trunk}'s tip: bring origin/${trunk} in (merge or rebase) first, so the compaction can check it against the branch's own tree`, items: merges.map((m) => m.slice(0, 10)) });
+		return plan;
+	}
 	// Fixed dates and identity per run, so the plan reads the same however long it takes.
 	const when = new Date().toISOString();
 	const env: Record<string, string> = { GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when };
@@ -311,10 +320,13 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	plan.feats = built.feats;
 	const tip = built.tip;
 	const compactTree = await must(main, ["rev-parse", `${tip}^{tree}`]);
-	const equal = (await git(main, ["diff", "--quiet", rebased.tip, tip])).code === 0 && compactTree === rebased.tree;
-	plan.tree = { rebased: rebased.tree, compacted: compactTree, equal };
+	// On the trunk's tip the branch's own tree is what the push must keep: it holds what merges resolved, which no replayed
+	// commit carries. Off it (no merges, checked above), the rebased tree is.
+	const want = onTip ? await must(main, ["rev-parse", `${plan.old}^{tree}`]) : rebased.tree;
+	const equal = compactTree === want && rebased.tree === want;
+	plan.tree = { rebased: rebased.tree, compacted: compactTree, equal, ...(onTip ? { branch: want } : {}) };
 	if (!equal) {
-		plan.refusals.push({ step: "compact", why: "the compacted tree isn't the rebased tree: nothing pushed" });
+		plan.refusals.push({ step: "compact", why: onTip ? `the compacted tree isn't the branch's own tree: ${merges.length ? `work its merge commits (${merges.map((m) => m.slice(0, 10)).join(", ")}) resolved would be lost` : "something would be lost"}; nothing pushed` : "the compacted tree isn't the rebased tree: nothing pushed", ...(merges.length ? { items: merges.map((m) => m.slice(0, 10)) } : {}) });
 		return plan;
 	}
 	plan.tip = tip;

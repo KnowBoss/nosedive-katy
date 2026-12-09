@@ -304,13 +304,14 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (pending && pending.branch === effort.branch && !dryRun) {
 		const state = await pendingState(o.main, pending, remote);
 		if (state === "pushed") {
-			const pr = await ensureCurrent(hero, o, t);
+			// Realign first: the PR's hero-pr commit, if ensure writes one, then lands on the new tip, not the old history.
 			const moved = await realign(o.main, effort.branch, pending.old, pending.tip);
+			const pr = await ensureCurrent(hero, o, t);
 			clearPending(o.main);
 			const steps = [
 				{ step: "pushed", effort: effort.name, branch: effort.branch, from: pending.old, to: pending.tip },
-				{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
 				{ step: "realign", worktrees: moved },
+				{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
 			];
 			if (pr.action === "failed" || pr.action === "refused") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
 			return { step: "done", steps };
@@ -320,7 +321,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote });
 	const steps: Record<string, unknown>[] = [
 		{ step: "check", ok: !plan.refusals.some((r) => r.step === "check"), refusals: plan.refusals.filter((r) => r.step === "check") },
-		{ step: "condense", ok: !plan.refusals.some((r) => r.step === "condense"), landed: plan.refusals.find((r) => r.step === "condense")?.items ?? [], packed: plan.packed },
+		{ step: "condense", ok: !plan.refusals.some((r) => r.step === "condense"), landed: plan.refusals.find((r) => r.step === "condense" && /^landed dives/.test(r.why))?.items ?? [], packed: plan.packed },
 		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.feats.filter((f) => f.sha).length, feats: plan.feats.map((f) => ({ feat: f.feat, commits: f.commits, records: f.records, files: f.files, subject: f.message.split("\n")[0], subjects: f.subjects })), how: plan.how, notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
 	];
 	if (plan.refusals.length) throw new KatyRefusal(`push refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps });
