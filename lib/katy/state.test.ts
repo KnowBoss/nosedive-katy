@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { KatyEvent } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { CONVERSATION, guardLog, mergeLogs, parseLog, pushFailure, scrubEvents, stateConfig } from "./state.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { makeHero, startApp, TEST_GIT_ENV } from "./test-hero.ts";
 import { findHero } from "./hero.ts";
 
 const sh = (dir: string, ...args: string[]) => {
@@ -57,7 +57,7 @@ test("a save carries every other path on the ref untouched and builds on what an
 	// The team bridge's files already on the pilot's ref.
 	const other = spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: "{\"messages\":[]}\n", encoding: "utf8" }).stdout.trim();
 	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${other}\tbridge-chat.json\n`, encoding: "utf8" }).stdout.trim();
-	const first = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bridge\n", encoding: "utf8" }).stdout.trim();
+	const first = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bridge\n", encoding: "utf8", env: TEST_GIT_ENV }).stdout.trim();
 	sh(a, "push", "-q", "origin", `${first}:refs/nosedive/pilot/dan/state`);
 	await on.b("tell", { text: "b's", pilot: "dan" });
 	await on.a("tell", { text: "a's", pilot: "dan" });
@@ -109,7 +109,7 @@ test("a state copy that isn't valid leaves the local conversation as it is", asy
 	const bad = spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: "{broken\n{also\n", encoding: "utf8" }).stdout.trim();
 	const sub = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${bad}\tlog.jsonl\n`, encoding: "utf8" }).stdout.trim();
 	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `040000 tree ${sub}\tkaty\n`, encoding: "utf8" }).stdout.trim();
-	const commit = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bad\n", encoding: "utf8" }).stdout.trim();
+	const commit = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bad\n", encoding: "utf8", env: TEST_GIT_ENV }).stdout.trim();
 	sh(a, "push", "-q", "origin", `${commit}:refs/nosedive/pilot/dan/state`);
 	const before = log(a);
 	const restored = await on.a("restore-state");
@@ -325,4 +325,29 @@ test("a push the remote refuses for good is reported as refused, not offline, an
 	assert.equal(pushFailure("remote: error: GH006: Protected branch update failed"), "refused");
 	assert.equal(pushFailure("fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com"), "offline");
 	assert.equal(pushFailure("ssh: connect to host github.com port 22: Network is unreachable\nfatal: Could not read from remote repository."), "offline");
+});
+
+test("a save commits with no git identity on the machine (as katy), and with the machine's own when it has one", async () => {
+	const hero = makeHero();
+	const keep = { ...process.env };
+	const home = mkdtempSync(join(tmpdir(), "katy-home-"));
+	try {
+		for (const key of ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL", "XDG_CONFIG_HOME"]) delete process.env[key];
+		Object.assign(process.env, { HOME: home, GIT_CONFIG_NOSYSTEM: "1", KATY_STATE_PILOT: "dan" });
+		await runCommand("tell", { text: "hello", pilot: "dan" }, { cwd: hero });
+		const machineHasOne = spawnSync("git", ["-C", hero, "var", "GIT_AUTHOR_IDENT"]).status === 0;
+		const saved = await runCommand("save-state", {}, { cwd: hero });
+		assert.equal(saved.changed, true);
+		const author = sh(hero, "log", "-1", "--format=%an <%ae>|%cn <%ce>", "refs/nosedive/pilot/dan/state");
+		if (!machineHasOne) assert.equal(author, "katy <katy@nosedive.local>|katy <katy@nosedive.local>");
+		sh(hero, "config", "user.name", "Pilot Dan");
+		sh(hero, "config", "user.email", "dan@example.com");
+		await runCommand("tell", { text: "again", pilot: "dan" }, { cwd: hero });
+		await runCommand("save-state", {}, { cwd: hero });
+		assert.equal(sh(hero, "log", "-1", "--format=%an <%ae>|%cn <%ce>", "refs/nosedive/pilot/dan/state"), "Pilot Dan <dan@example.com>|Pilot Dan <dan@example.com>");
+		assert.equal(spawnSync("git", ["-C", hero, "config", "--get", "user.name"], { env: { ...process.env } }).stdout.toString().trim(), "Pilot Dan", "katy writes no config of its own");
+	} finally {
+		for (const key of Object.keys(process.env)) if (!(key in keep)) delete process.env[key];
+		Object.assign(process.env, keep);
+	}
 });

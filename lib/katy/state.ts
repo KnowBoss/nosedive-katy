@@ -38,9 +38,9 @@ type RawRun = { code: number; out: Buffer; stderr: string };
  * Runs git in `dir`, its output kept as bytes: each stream's chunks are collected and joined at the end, so a character
  * split across chunks (output past 64 KB) is never decoded in halves.
  */
-export function gitBytes(dir: string, args: string[], input?: string | Buffer): Promise<RawRun> {
+export function gitBytes(dir: string, args: string[], input?: string | Buffer, env: Record<string, string> = {}): Promise<RawRun> {
 	return new Promise((done) => {
-		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env } });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
 		let failed = "";
@@ -59,14 +59,31 @@ export function gitBytes(dir: string, args: string[], input?: string | Buffer): 
 	});
 }
 /** Runs git in `dir`; its output decoded as UTF-8 once, whole. */
-export async function git(dir: string, args: string[], input?: string | Buffer): Promise<Run> {
-	const run = await gitBytes(dir, args, input);
+export async function git(dir: string, args: string[], input?: string | Buffer, env?: Record<string, string>): Promise<Run> {
+	const run = await gitBytes(dir, args, input, env);
 	return { code: run.code, stdout: run.out.toString("utf8"), stderr: run.stderr };
 }
-async function ok(dir: string, args: string[], input?: string | Buffer): Promise<string> {
-	const run = await git(dir, args, input);
+async function ok(dir: string, args: string[], input?: string | Buffer, env?: Record<string, string>): Promise<string> {
+	const run = await git(dir, args, input, env);
 	if (run.code !== 0) throw new Error(`git ${args[0]}: ${run.stderr.trim() || `exit ${run.code}`}`);
 	return run.stdout;
+}
+
+/** Who signs a state commit when git knows no one on this machine (a CI runner, a fresh box): katy itself. */
+export const KATY_IDENT = { name: "katy", email: "katy@nosedive.local" };
+
+/**
+ * The identity env a state commit needs: none when git has an author and a committer here (the machine's own identity
+ * signs it), else katy's (`KATY_IDENT`) for whichever is missing, on that one git call only; never written to any config.
+ */
+export async function commitIdentity(dir: string): Promise<Record<string, string>> {
+	const env: Record<string, string> = {};
+	for (const [role, key] of [["AUTHOR", "GIT_AUTHOR_IDENT"], ["COMMITTER", "GIT_COMMITTER_IDENT"]] as const) {
+		if ((await git(dir, ["var", key])).code === 0) continue;
+		env[`GIT_${role}_NAME`] = KATY_IDENT.name;
+		env[`GIT_${role}_EMAIL`] = KATY_IDENT.email;
+	}
+	return env;
 }
 
 // ---- who the pilot is, and where the state lives
@@ -349,7 +366,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		if (!tip && merged.length === 0) return { ...base, commit: null, changed: false, pushed: true, events: 0 };
 		const blob = (await ok(hero.dir, ["hash-object", "-w", "--stdin"], text)).trim();
 		const tree = await setBlob(hero.dir, tip, CONVERSATION.split("/"), blob);
-		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})\n`)).trim();
+		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})\n`, await commitIdentity(hero.dir))).trim();
 		const push = await git(hero.dir, ["push", "-q", config.remote, `${commit}:${config.ref}`]);
 		if (push.code === 0) {
 			await ok(hero.dir, ["update-ref", config.ref, commit]);

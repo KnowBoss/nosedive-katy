@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Args, Ctx } from "nosedive-core";
 
+/** The env a test's own git commits run with, so they never depend on this machine's git identity (CI has none). */
+export const TEST_GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+
 /** A throwaway hero for tests: a git repo seeded just enough for katy (a config naming its id and root doc). */
 export function makeHero(): string {
 	const dir = mkdtempSync(join(tmpdir(), "katy-hero-"));
