@@ -80,7 +80,8 @@ trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or yo
   error and `hook.hint` say), connect in chat mode, and carry on here.
 
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
-connect with `--take-over` only on their yes.
+connect with `--take-over` only on their yes. One session is katy at a time, and only it (and apps such as brij) writes
+the conversation: a pilot-side command from anywhere else fails with code `not-katy`, by design.
 
 Then, on onboard and again after a compaction, run the command in `help.command`:
 `NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`, where `<root>` is the selected root (`help.root`:

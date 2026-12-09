@@ -6,6 +6,7 @@ import { KatyError, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
+import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -13,7 +14,7 @@ import { findHero, heroChannel } from "./hero.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.8.0";
+export const RPC_VERSION = "1.9.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -50,7 +51,10 @@ function alive(pid: number): boolean {
  * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
  * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
  * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed. A refused start writes one
- * `{"event":"refused","code","error"}` and ends. The process ends when stdin ends, or with `watchParent` when its parent is
+ * `{"event":"refused","code","error"}` and ends. Requests over a named rpc (`--app`) are that app's own: while a session
+ * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
+ * rpc holds its slot; an unnamed rpc writes as the CLI does (KATY_SESSION or KATY_TOKEN), and reads stay open to both. A named rpc's `ready` also carries `token`, for the app's other processes
+ * (its approve hook) to pass as `KATY_TOKEN` to the CLI while this rpc runs; only its hash is written down. The process ends when stdin ends, or with `watchParent` when its parent is
  * gone.
  */
 export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
@@ -66,6 +70,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const hero = findHero(env.cwd, env.env);
 	const channel = heroChannel(hero, env.now);
 	let lock: string | undefined;
+	let token: string | undefined;
 	if (options.app !== undefined) {
 		if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(options.app)) return refuse(new KatyError(`--app names the app in lowercase kebab, not ${JSON.stringify(options.app)}.`, 400, "invalid"));
 		lock = join(channel.dir, "rpc", `${options.app}.json`);
@@ -77,7 +82,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${held.pid}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
 		}
 		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
-		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION }), { mode: 0o600 });
+		token = mintToken();
+		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
 	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
@@ -89,7 +95,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		unwatchEffort();
 	};
 	write({
-		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}),
+		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
 		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(),
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
@@ -121,7 +127,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				continue;
 			}
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, env)
+				? runCommand(request.method, params, { ...env, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
 				.finally(() => pending.delete(job));

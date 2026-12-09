@@ -1,6 +1,7 @@
 import type { Args, Ctx } from "nosedive-core";
 import { failure, runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
+import { writerFromEnv } from "./guard.ts";
 
 /**
  * Runs one katy command for `nosedive katy:<name>` and prints its answer as one line of JSON. A failure prints
@@ -11,7 +12,8 @@ export class KatyFailed extends Error {}
 
 export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
 	try {
-		ctx.out(JSON.stringify(await runCommand(name, args as Record<string, unknown>, { cwd: ctx.cwd })));
+		// Who runs it: katy's session (KATY_SESSION) or an app's process (KATY_TOKEN); conversation writes from neither are refused while katy is claimed.
+		ctx.out(JSON.stringify(await runCommand(name, args as Record<string, unknown>, { cwd: ctx.cwd, writer: writerFromEnv(process.env) })));
 	} catch (error) {
 		const failed = failure(error);
 		ctx.out(JSON.stringify(failed));
