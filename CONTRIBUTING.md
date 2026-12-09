@@ -26,3 +26,5 @@ The nosedive team triages issues periodically and reviews those that have a publ
 ## Security
 
 Never put a token, key or password in an issue, a pull request or a commit.
+
+Found a vulnerability? Report it privately: this repo's **Security** tab, **Report a vulnerability** (https://github.com/KnowBoss/nosedive-katy/security/advisories/new). Don't open a public issue or pull request for it.
