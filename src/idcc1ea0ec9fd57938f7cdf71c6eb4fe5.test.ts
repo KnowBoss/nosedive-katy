@@ -56,9 +56,13 @@ test("chat mode has no wait; messages left meanwhile reach the next hook-mode wa
 	await runCommand("tell", { text: "while katy was in chat mode", pilot: "dan", via: "brij" }, cwd);
 	startApp(hero);
 	await runCommand("mode", { session: "s1", mode: "hook" }, cwd);
-	const { inbound } = await runCommand("wait", { session: "s1", timeout: 0 }, cwd) as { inbound: { text: string }[] };
+	const { inbound, hint } = await runCommand("wait", { session: "s1", timeout: 0 }, cwd) as { inbound: { text: string }[]; hint: string };
 	assert.deepEqual(inbound.map(({ text }) => text), ["while katy was away", "while katy was in chat mode"]);
-	assert.deepEqual((await runCommand("wait", { session: "s1", timeout: 0 }, cwd)).inbound, []);
+	// Every wake-up carries the hook-mode rules: answer in the threads, one foreground command at a time, then wait quietly.
+	assert.match(hint, /katy:say --reply-to <id>.*one foreground command at a time.*katy:wait on its own in the background and end your turn with no text/);
+	const empty = await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	assert.deepEqual(empty.inbound, []);
+	assert.match(String(empty.hint), /^Nothing from the pilot: .*end your turn with no text/);
 });
 
 test("a hooked wait that finds the app gone puts katy back in chat mode and says so", async () => {

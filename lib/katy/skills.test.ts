@@ -143,3 +143,9 @@ test("hook mode: katy is quiet in the session, replies to each request in its th
 	assert.match(notes.wait, /never chained into the wait's command/);
 	assert.match(notes.wait, /In hook mode end each turn with no text/);
 });
+
+test("become-katy: in hook mode each command but the wait runs on its own in the foreground, and a turn ends with no text", () => {
+	const text = skill("become-katy");
+	assert.match(text, /In hook mode the pilot reads only the app/);
+	assert.match(text, /run `katy:wait` alone in the background; then end the turn with no text in this session/);
+});
