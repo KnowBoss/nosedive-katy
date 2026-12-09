@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BY_NAME } from "./commands.ts";
+import { harnessNotes } from "./harness.ts";
+import { frontMatter } from "./hero.ts";
+import { makeHero } from "./test-hero.ts";
+
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const skills = join(repo, "skills");
+const skill = (name: string) => readFileSync(join(skills, name, "SKILL.md"), "utf8");
+
+/** Runs one katy command as the skill does, from `cwd`, through the checkout's own runner (no nosedive needed). */
+function katy(cwd: string, name: string, params: Record<string, unknown> = {}) {
+	const res = spawnSync(process.execPath, [join(repo, "lib", "katy", "cli-main.ts"), name, JSON.stringify(params)], { cwd, encoding: "utf8", env: { ...process.env, NOSEDIVE_HERO: "" } });
+	return { status: res.status, json: JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, any> };
+}
+
+test("skills/ has the layout npx skills reads: skills/<name>/SKILL.md, front matter naming the folder", () => {
+	const names = readdirSync(skills, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+	assert.deepEqual(names, ["become-katy", "braindump"]);
+	for (const name of names) {
+		const text = skill(name);
+		assert.equal(frontMatter(text, "name"), name);
+		const description = frontMatter(text, "description") ?? "";
+		assert.ok(description.length > 40 && description.length <= 1024, `${name}'s description is 1 to 1024 characters`);
+	}
+});
+
+test("become-katy triggers on katy by name and the day's openers", () => {
+	const description = frontMatter(skill("become-katy"), "description") ?? "";
+	for (const words of ["katy, join brij", "katy, what's next?", "become katy", "start my day", "let's get to work", "I'm at my desk", "preflight", "focus", "what's next?"]) {
+		assert.ok(description.includes(words), `the description names "${words}"`);
+	}
+});
+
+test("become-katy asks before attaching katy, refuses outside a hero, and names only commands katy has", () => {
+	const text = skill("become-katy");
+	assert.match(text, /Ask the\s+pilot before changing the hero/);
+	assert.match(text, /nosedive pass --attach-cape katy --ref main/);
+	assert.match(text, /not a clone of a hero\s+repo/);
+	assert.match(text, /run nothing else/);
+	for (const [, name] of text.matchAll(/katy:([a-z-]+)/g)) assert.ok(BY_NAME.has(name!), `katy:${name} exists`);
+	for (const [, name] of skill("braindump").matchAll(/katy:([a-z-]+)/g)) assert.ok(BY_NAME.has(name!), `katy:${name} exists`);
+});
+
+test("the README installs the skills with npx skills", () => {
+	assert.match(readFileSync(join(repo, "README.md"), "utf8"), /npx skills add KnowBoss\/nosedive-katy/);
+});
+
+test("onboard gives harness notes, generic for a harness it does not know", () => {
+	const claude = harnessNotes("Claude");
+	assert.equal(claude.name, "claude-code");
+	assert.equal(claude.known, true);
+	assert.match(claude.wait, /background/);
+	const other = harnessNotes("some-new-agent");
+	assert.equal(other.known, false);
+	assert.match(other.wait, /110 s/);
+});
+
+test("the skill's commands, end to end in a scratch hero: status, onboard, then onboard's next", () => {
+	const hero = makeHero();
+	// Step 1: the hero check the skill describes.
+	assert.equal(spawnSync("git", ["-C", hero, "rev-parse", "--show-toplevel"]).status, 0);
+	const config = readFileSync(join(hero, ".nosedive", "config.yaml"), "utf8");
+	const root = /^roots:\s*\n\s*-\s*(\S+)/m.exec(config)?.[1];
+	assert.equal(frontMatter(readFileSync(join(hero, root!), "utf8"), "kind"), "hero");
+	// Step 2: katy is worn.
+	assert.equal(katy(hero, "status").json.ok, true);
+	// Step 3: onboard, then what next lists.
+	const onboard = katy(hero, "onboard", { session: "codex-0badc0de", harness: "codex" });
+	assert.equal(onboard.json.ok, true);
+	assert.equal(onboard.json.harness.name, "codex");
+	assert.match(onboard.json.next[0], /^nosedive katy:connect codex-0badc0de --harness codex/);
+	assert.equal(katy(hero, "connect", { session: "codex-0badc0de", harness: "codex" }).json.ok, true);
+	const status = katy(hero, "status").json;
+	assert.equal(status.katy.session, "codex-0badc0de");
+	assert.equal(katy(hero, "onboard", { session: "codex-0badc0de" }).json.you, "connected");
+});
+
+test("outside a hero katy's commands refuse with no-hero and write nothing", () => {
+	const plain = mkdtempSync(join(tmpdir(), "katy-not-a-hero-"));
+	const res = katy(plain, "status");
+	assert.equal(res.status, 1);
+	assert.equal(res.json.code, "no-hero");
+	assert.equal(existsSync(join(plain, ".nosedive")), false);
+});
