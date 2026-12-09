@@ -6,7 +6,7 @@ import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
-import { vendoredZerostars, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
+import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
@@ -302,7 +302,7 @@ export const COMMANDS: Command[] = [
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
 				coreRules: CORE_RULES + zerostarsBlock(zerostars),
-				zerostars: { file: "lib/katy/zerostars-list.ts", digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
+				zerostars: { file: ZEROSTARS_FILE, digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				playbook: PLAYBOOK,

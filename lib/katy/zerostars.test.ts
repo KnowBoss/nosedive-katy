@@ -228,3 +228,27 @@ test("the refresh script: one deadline for the whole fetch; a doc it can't take 
 	await assert.rejects(fetchSnapshot(), /isn't a zerostar katy can take/);
 	docs[ZS.always] = kept;
 });
+
+test("the refresh script runs when node is given it through a path with spaces or a symlink (the --check guard)", async () => {
+	const { invokedDirectly } = await import("../../scripts/zerostars-refresh.ts");
+	const { symlinkSync, mkdirSync } = await import("node:fs");
+	const script = new URL("../../scripts/zerostars-refresh.ts", import.meta.url);
+	const { fileURLToPath } = await import("node:url");
+	const real = fileURLToPath(script);
+	const dir = join(tempDir("katy-zs-guard-"), "a dir with spaces");
+	mkdirSync(dir);
+	const spaced = join(dir, "refresh.ts");
+	symlinkSync(real, spaced);
+	assert.equal(invokedDirectly(real, script.href), true);
+	assert.equal(invokedDirectly(spaced, script.href), true, "a symlink in a path with spaces");
+	assert.equal(invokedDirectly(join(dir, "missing.ts"), script.href), false);
+	assert.equal(invokedDirectly(undefined, script.href), false);
+	// And for real: --check through that path runs the check (here against no network: it fails loudly, never a silent 0).
+	const run = spawnSync(process.execPath, [spaced, "--check"], { encoding: "utf8", env: { ...process.env, HTTPS_PROXY: "", NODE_USE_ENV_PROXY: "" }, timeout: 60000 });
+	assert.ok(run.status !== 0 || run.stdout.includes("export const ZEROSTARS"), `ran: status ${run.status}`);
+});
+
+test("vendoredZerostars refuses a list that isn't in NFKC form", () => {
+	assert.throws(() => vendoredZerostars("- [ｚ](00000000-0000-7000-8000-000000000001): ok"), /NFKC|every line/);
+	assert.throws(() => vendoredZerostars("- [z](00000000-0000-7000-8000-000000000001): ﬁne"), /NFKC/);
+});

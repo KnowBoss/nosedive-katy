@@ -18,9 +18,11 @@ export const LINE = /^- \[[A-Za-z0-9][A-Za-z0-9._-]*\]\((00000000-0000-[0-9a-f]{
 export function vendoredZerostars(list: string = ZEROSTARS): string {
 	const file = ZEROSTARS_FILE;
 	const text = list.replace(/\n$/, "");
+	// In NFKC form already, so no compatibility lookalike passes the line check as its plain twin.
+	if (text !== text.normalize("NFKC")) throw new Error(`${file}: the list must be in NFKC form`);
 	const lines = text.split("\n");
 	const ids = lines.map((line) => LINE.exec(line)?.[1]);
-	if (!lines.length || ids.some((id) => !id) || /zerostars/i.test(text)) throw new Error(`${file}: every line must be \`- [<name>](<id>): <gist>\``);
+	if (ids.some((id) => !id) || /zerostars/i.test(text)) throw new Error(`${file}: every line must be \`- [<name>](<id>): <gist>\``);
 	if (ids.some((id, i) => i > 0 && ids[i - 1]! >= id!)) throw new Error(`${file}: the lines must be sorted by id, each once`);
 	return text;
 }
