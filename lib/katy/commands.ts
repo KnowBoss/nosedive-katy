@@ -793,6 +793,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		}
 		const job = prepareSwitch(hero, plan, {
 			gitTimeoutMs: switchGitTimeout({}, vars),
+			lock: held,
 			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
 		}).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));

@@ -592,7 +592,7 @@ export function assertNotSwitching(main: string, held = false) {
  * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
  * and records the marker (the rpc's `effort` event).
  */
-export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean } = {}): Promise<Switched> {
+export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
 	assertNotSwitching(o.main, opts.held);
 	const mark = opts.mark ?? true;
 	const remote = o.remote ?? "origin";
@@ -631,7 +631,8 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
-		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
+		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
+		if (!opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
 		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
 		const local = effort ? effort.name : trunk;
 		if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`])) {

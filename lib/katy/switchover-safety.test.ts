@@ -445,3 +445,32 @@ test("a failure after the thread opens still ends it: a failed note and outcome,
 		t.done();
 	}
 });
+
+test("the first switch on a machine with no local branch never fetches without the deadline", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		await createEffort(a, "alpha");
+		sh(b.main, "fetch", "-q", "origin");
+		slowFetch(b.main, 12);
+		const began = Date.now();
+		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: b.main, env: { ...process.env, KATY_SWITCH_GIT_TIMEOUT_MS: "400" } }).catch(() => undefined);
+		assert.ok(Date.now() - began < 8_000, `took ${Date.now() - began} ms`);
+		assert.equal(existsSync(switchingFile(b.main)), false);
+	} finally {
+		t.done();
+	}
+});
+
+test("a switch whose lock was taken over stops before it moves the checkout or writes the marker", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const plan = await planSwitch(o, "alpha");
+		const outcome = await prepareSwitch(findHero(o.main), plan, { lock: { ours: () => false } });
+		assert.deepEqual([outcome.state, outcome.code, sh(o.main, "branch", "--show-current"), readMarker(o.main)], ["failed", "taken-over", "main", null]);
+	} finally {
+		t.done();
+	}
+});

@@ -78,7 +78,7 @@ class Failed extends Error {
 /** The checkout's changed tracked files (what blocks a switch), at most 20. */
 async function dirtyFiles(main: string): Promise<string[]> {
 	const r = await git(main, ["status", "--porcelain", "--untracked-files=no"]);
-	return r.stdout.split("\n").filter(Boolean).map((l) => l.slice(3)).slice(0, 20);
+	return r.stdout.split("\n").filter(Boolean).map((l) => l.slice(3).replace(/^.* -> /, "")).slice(0, 20);
 }
 
 /** The git config keys the switchover sets or checks, as they are now. */
@@ -121,6 +121,8 @@ export type PrepareOptions = {
 	 * or state push fails that step instead of holding the switch, and its lock.
 	 */
 	gitTimeoutMs?: number;
+	/** The switch's lock: checked before the checkout moves and before the marker, so a switch whose lock was taken over (it ran past SWITCH_MAX_MS) stops instead of racing the new one. */
+	lock?: { ours: () => boolean };
 };
 
 /** The git deadline a switch runs under. */
@@ -173,7 +175,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			const blocked = await canMove(main);
 			if (blocked) {
 				const files = /uncommitted/.test(blocked) ? await dirtyFiles(main) : [];
-				throw new Failed(blocked.replace(/: commit or stash them first$/, ""), files.length ? "dirty" : "busy", files.length ? [`Uncommitted changes in: ${files.map((f) => `\`${f}\``).join(", ")}.`, "Commit them on their branch (or set them aside yourself), then ask again. Or tell me here how you want them kept: I never stash on my own."] : ["Finish or abort it, then ask again."]);
+				throw new Failed(blocked.replace(/: commit or stash them first$/, ""), files.length ? "dirty" : "busy", files.length ? [`Uncommitted changes in: ${files.map((f) => `\`${f}\``).join(", ")}.`, "Commit them on their branch (or set them aside yourself), then ask again. Or tell me here how you want them kept: I never stash on my own."] : [/dive is on deck/.test(blocked) ? "Pack or land the dive, then ask again." : /isn't a git checkout/.test(blocked) ? "Check the hero's main checkout is a git repository, then ask again." : "Finish or abort it, then ask again."]);
 			}
 		}
 		// Set once the checkout may move, before anything moves: a checkout that moved with the config unset would disagree with the marker.
@@ -198,9 +200,10 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
 		}
 		// 4. The switch, the marker held back until the end.
+		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		let s;
 		try {
-			s = await switchEffort(o, to, { mark: false, forward: true, held: true });
+			s = await switchEffort(o, to, { mark: false, forward: true, held: true, fetched: true });
 		} catch (error) {
 			if (error instanceof SwitchBlocked) throw new Failed(error.message.replace(/^can't switch to \S+: /, ""), error.code, [`Untracked files in the way: ${error.files.map((f) => `\`${f}\``).join(", ")}.`, "Move or delete them (or commit them on their branch), then ask again. I never delete or overwrite them myself."]);
 			throw new Failed((error as Error).message.replace(/^can't switch to \S+: /, ""), (error as { code?: unknown }).code === "worktree" ? "worktree" : "refused");
@@ -241,6 +244,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
 		const worktrees = now ? await worktreesOf(main, now.branch) : [];
 		// 8. Last, the marker: the `effort` event, and the app, follow now.
+		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		writeMarker(main, now ? now.name : null, branch);
 		const config = await configOf(main, branch);
 		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
@@ -250,7 +254,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		const head = await headBranch(main).catch(() => branch);
 		const headSha = await out1(main, ["rev-parse", "HEAD"]);
 		let back: string | null = null;
-		if (head !== start || (start === null && headSha !== startSha)) {
+		// Taken over: the checkout is the other switch's now; never move it from here.
+		if (f.code !== "taken-over" && (head !== start || (start === null && headSha !== startSha))) {
 			moved = true;
 			const r = start ? await git(main, ["switch", "-q", start]) : startSha ? await git(main, ["switch", "-q", "--detach", startSha]) : { code: 1, stdout: "", stderr: "no start to go back to" };
 			if (r.code === 0) {
@@ -373,14 +378,17 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel, opts: { act?:
 		rmSync(aside, { force: true });
 		return null;
 	}
-	rmSync(aside, { force: true });
-	// Undo under the lock, so no new switch moves HEAD or the brain while this one does.
+	// Undo under the lock (taken while the dead record is still aside), so no new switch moves HEAD or the brain meanwhile.
 	let lock: ReturnType<typeof takeSwitching>;
 	try {
 		lock = takeSwitching(hero.dir, rec.to, {});
 	} catch {
+		// A new switch got in first: the dead one's thread is still told, nothing else is touched.
+		logSwitchIssue(hero.dir, { ...(rec.thread ? { thread: rec.thread } : {}), to: rec.to, what: "the stopped switch's note (a new switch began first)", error: "katy:rpc ended mid-switch" });
+		rmSync(aside, { force: true });
 		return null;
 	}
+	rmSync(aside, { force: true });
 	try {
 		return await reap(hero, channel, rec);
 	} finally {

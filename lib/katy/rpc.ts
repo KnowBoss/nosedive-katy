@@ -138,8 +138,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	let signalled: NodeJS.Signals | null = null;
 	const SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 	const onSignal = (signal: NodeJS.Signals) => {
-		// A second one (Ctrl-C again at a terminal) means it: exit now, the switch cut short (the next katy reaps it).
-		if (signalled === signal) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
+		// A second one (Ctrl-C again at a terminal, or any other) means it: exit now, the switch cut short (the next katy reaps it).
+		if (signalled) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
 		signalled = signal;
 	};
 	// Shielded from the request's arrival (before its first event) until its switch is done.
