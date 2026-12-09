@@ -194,8 +194,8 @@ it), and a hooked wait hands you each switch as a \`presence\` inbound. Read it 
   linked), then serve the Decides one at a time.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
-  commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --retire\`, \`hire\`, \`agent --worktree\`) refuse with
-  code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
+  commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,
+  and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
   say where everything stands and wait.
 
 ### Approvals

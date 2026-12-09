@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { KatyError, cleanPresence, type KatyChannel, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
@@ -240,20 +240,40 @@ function presenceView(value: PilotPresence) {
 	return { ...value, rules: PRESENCE_RULES[value.presence] };
 }
 
+/** A writer that is katy's own session: a session id, and no app's rpc or token. */
+function katySession(writer: Writer | undefined): boolean {
+	return Boolean(writer?.session && !writer.rpc?.app && !writer.token);
+}
+
 /**
  * The commands that publish or start work, each refused with code `stopped` while the pilot's presence is stop, whatever
- * turn katy is in: `params` tells a dry run or a read form, which stays allowed.
+ * turn katy is in: `params` tells a dry run or a read form, which stays allowed. Hire and fire are the pilot's word from
+ * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself.
  */
-export function publishes(name: string, params: Params): boolean {
+export function publishes(name: string, params: Params, writer?: Writer): boolean {
 	const dry = flag(params, "dry-run");
 	switch (name) {
 		case "push": return !dry;
 		case "pr": return !dry && (flag(params, "ensure") || given(param(params, "attach")) || given(param(params, "upload")));
-		case "effort": return !dry && given(param(params, "retire"));
-		case "hire": return true;
+		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
+		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")));
+		case "hire": case "fire": return katySession(writer);
 		case "agent": return !flag(params, "done");
+		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
+}
+
+/**
+ * The pilot's presence as the stop gate and readers take it: the local log's, else (no presence signal there) the one the
+ * state ref last saved, so a log that lost its stop (a fresh machine, a reset) fails closed. Neither: here.
+ */
+async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Promise<PilotPresence> {
+	const local = await channel.pilotPresence();
+	if (local.since) return local;
+	const config = await stateOf(hero, env);
+	const saved = config ? await readStatePresence(hero, config).catch(() => null) : null;
+	return saved ?? local;
 }
 
 export const COMMANDS: Command[] = [
@@ -384,9 +404,9 @@ export const COMMANDS: Command[] = [
 		name: "presence", side: "both", usage: "presence | presence <presence> [--pilot <user>] [--device <id>] [--via <app>]",
 		gist: "The pilot's presence: here (katy serves Decides one at a time), away (katy works on and queues Decides) or stop (the kill switch: no new subagents, pushes, merges, lands or PRs). Reading is open; only the pilot sets it, through an app",
 		async run(params, env) {
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
 			const value = param(params, "presence");
-			if (!given(value)) return { presence: presenceView(await channel.pilotPresence()) };
+			if (!given(value)) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
 			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
 			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
 				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
@@ -403,7 +423,7 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			return { ...await status(hero, channel), presence: presenceView(await channel.pilotPresence()), newByEffort: newByEffort(await channel.threads()), signoff };
+			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), newByEffort: newByEffort(await channel.threads()), signoff };
 		},
 	},
 	{
@@ -781,8 +801,9 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
-	if (publishes(name, params)) {
-		const now = await open({ ...env, gate: undefined }).channel.pilotPresence();
+	if (publishes(name, params, env.writer)) {
+		const { hero, channel } = open({ ...env, gate: undefined });
+		const now = await pilotPresenceOf(hero, channel, env);
 		if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
 		}

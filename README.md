@@ -262,7 +262,7 @@ in its log (so it travels with the state ref); no signal is `here`.
   `presence` inbound; status, onboard, thread and every wait carry it. A named rpc sends `{"event":"presence",...}` on
   each change.
 - While `stop` holds, katy's publishing commands refuse with code `stopped` (status 423), whatever turn katy is in:
-  `push`, `pr --ensure|--attach|--upload`, `effort --retire` (dry runs pass), `hire` and `agent <name> --worktree`.
+  `push`, `pr --ensure|--attach|--upload`, `effort --new|--retire` (dry runs pass), `state compact`, `agent <name> --worktree`, and `hire` and `fire` from katy's own session (the pilot's, from an app, still go through). `state save` stays allowed: it persists the stop. A log with no presence signal takes the one the state ref last saved (the local copy, no fetch), so a fresh or reset log fails closed; none there either is here.
 - `katy:say` and `katy:ask` take `--kind decide|look|fyi`, kept on the item as `attention`: apps list open Decides.
 
 katy-rpc 1.9.0 added the pilot's presence and message kinds (above). Others may take 1.9.0 in parallel: whichever merges

@@ -1296,7 +1296,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const wanted = cleanPresence(value);
 			return locked(async () => {
 				const was = presenceOf(await events());
-				if (was.presence === wanted) return { ...was, changed: false };
+				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
+				if (was.since && was.presence === wanted) return { ...was, changed: false };
 				const result = await signal("presence", { presence: wanted, from: was.presence }, pilot?.user ? pilot : undefined);
 				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
 			});
