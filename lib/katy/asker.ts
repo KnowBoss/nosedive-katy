@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { KatyPresence } from "./channel.ts";
 import { frontMatter, git, mainCheckout, type Hero } from "./hero.ts";
+import { worktreeAgent } from "./roster.ts";
 
 // Who asks for an approval, ported from team-nosedive's approve hook (Dan Stace, 2026-12-08: "can we have the approvals say
 // the name of the subagent (or KATY if it's you) asking for the thing? and also list the feat in question, if there is
@@ -58,12 +59,6 @@ export function heroWorktreeOf(hero: Pick<Hero, "dir">, dir: string): string | n
 	return null;
 }
 
-/** A worktree's own git config value, as `katy:agent` writes it (`--worktree`: the repo's own config when that is off). */
-function own(dir: string, key: string): string | null {
-	const r = git(dir, "config", "--worktree", "--get", key);
-	return r.ok && r.out ? r.out : null;
-}
-
 /** A kb doc by id: its name and path, from the first checkout that has it. */
 export function docRef(id: string, checkouts: (string | null)[]): DocRef & { feat: string | null } {
 	for (const dir of checkouts) {
@@ -86,13 +81,15 @@ export function docRef(id: string, checkouts: (string | null)[]): DocRef & { fea
 export function asker(hero: Hero, presence: KatyPresence, input: { cwd: string; session?: string; agentId?: string; agentType?: string; dive?: string }): Asker {
 	const katy = "session" in presence ? { session: presence.session, harness: presence.harness } : null;
 	const worktree = heroWorktreeOf(hero, input.cwd);
-	const agent = worktree ? own(worktree, "nosedive.agent") : null;
+	// The worktree's own config, as `katy:agent` writes it (roster.ts reads it for both).
+	const own = worktree ? worktreeAgent(worktree) : null;
+	const agent = own?.agent ?? null;
 	const checkouts = [worktree, hero.dir];
 	let diveId = input.dive && UUID.test(input.dive) ? input.dive : null;
-	if (!diveId && worktree) diveId = own(worktree, "nosedive.dive") ?? DIVE_BRANCH.exec(git(worktree, "symbolic-ref", "-q", "--short", "HEAD").out)?.[1] ?? null;
+	if (!diveId && worktree) diveId = own?.dive ?? DIVE_BRANCH.exec(git(worktree, "symbolic-ref", "-q", "--short", "HEAD").out)?.[1] ?? null;
 	if (diveId && !UUID.test(diveId)) diveId = null;
 	const dive = diveId ? docRef(diveId, checkouts) : null;
-	let featId = (worktree ? own(worktree, "nosedive.feat") : null) ?? dive?.feat ?? null;
+	let featId = own?.feat ?? dive?.feat ?? null;
 	// A land or bail naming another dive is about that dive's feat.
 	if (input.dive && dive?.feat) featId = dive.feat;
 	if (featId && !UUID.test(featId)) featId = null;
