@@ -46,7 +46,7 @@ test("a build record rides the pilot's state ref: saved on one machine, restored
 
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
-	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Dan Stace", "http://<machine-local>/"], "the difit event kept, its port redacted");
+	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Dan Stace", "<machine-local>"], "the difit event kept, its value redacted");
 	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
 
 	// Removed here once closed and pruned: the next save drops it from the ref, as with a removed worktree's context.
@@ -88,9 +88,9 @@ test("a build whose text names a port survives the state ref whole: scrubbed fie
 	assert.doesNotMatch(onRef, /8080|4242|\/tmp\//, "no machine-local value reaches the ref");
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
-	assert.equal(there.thing, "serve hello on port <machine-local>");
-	assert.deepEqual([there.decisions[0].text, there.decisions[0].by], ["keep port <machine-local>, the app's", "Dan Stace"]);
-	assert.deepEqual(there.log.map((one: { text: string }) => one.text), ["ran it from <machine-local>, pid <machine-local>"]);
+	assert.equal(there.thing, "<machine-local>", "the value naming a port is redacted whole; the start event stays");
+	assert.deepEqual([there.decisions[0].text, there.decisions[0].by], ["<machine-local>", "Dan Stace"]);
+	assert.deepEqual(there.log.map((one: { text: string }) => one.text), ["<machine-local>"]);
 	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
 });
 
@@ -134,7 +134,7 @@ test("an older katy restores and saves a ref holding katy/builds/: it leaves the
 	const B = on(b, "b");
 	await B("state", { step: "restore" });
 	const back = (await B("build", { step: "show", id })).build;
-	assert.deepEqual([back.thing, back.decisions[0].text], ["serve hello on port <machine-local>", "call it hello"]);
+	assert.deepEqual([back.thing, back.decisions[0].text], ["<machine-local>", "call it hello"]);
 	await B("state", { step: "save", reason: "test" });
 	assert.equal(sh(remote, "rev-parse", `${REF}:katy/builds/${id}.jsonl`), before);
 });
@@ -269,6 +269,52 @@ test("the scrub catches file:///tmp, path=/tmp and 0.0.0.0:port too", () => {
 	assert.doesNotMatch(out, /\/tmp\/|5173/);
 	assert.match(out, /<machine-local>/);
 	assert.equal(scrubText("served at 0.0.0.0:8080\nkeep\nsee file:///tmp/a\npath=/tmp/b"), "keep");
+});
+
+test("after two machines' notes merge, a note on a key stays on its item, and ready re-checks the merged record", async () => {
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	const url = "https://github.com/o/r/pull/1";
+	await A("build", { step: "note", id, what: "pr", text: url, state: "draft", proof: "inline", check: "pass: green" });
+	await A("build", { step: "note", id, what: "look", text: "the output" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	await A("build", { step: "note", id, what: "friction", text: "A-friction", owner: "katy" });
+	await B("build", { step: "note", id, what: "friction", text: "B-friction", owner: "katy" });
+	await B("build", { step: "note", id, what: "friction", text: "f1", fix: "https://github.com/o/r/pull/B" });
+	await A("build", { step: "note", id, what: "friction", text: "f1", state: "wontfix", why: "A's reason" });
+	await B("build", { step: "note", id, what: "question", text: "rename it?" });
+	// A thinks nothing is missing and marks it ready before B's question reaches it.
+	await A("build", { step: "note", id, what: "friction", text: "f1", fix: "https://github.com/o/r/pull/A" });
+	assert.equal((await A("build", { step: "ready", id })).build.status, "ready");
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "save", reason: "test" });
+	await A("state", { step: "save", reason: "test" });
+	for (const side of [A, B]) {
+		const build = (await side("build", { step: "show", id })).build;
+		const byText = Object.fromEntries(build.friction.map((f: { text: string; fix: string | null }) => [f.text, f.fix]));
+		assert.deepEqual(byText, { "A-friction": "https://github.com/o/r/pull/A", "B-friction": "https://github.com/o/r/pull/B" });
+		assert.equal(build.status, "checking", "B's open question takes the merged build out of ready");
+	}
+});
+
+test("a closed build stays done whatever events come after its close; a decision may start with another kind's key", async () => {
+	const at = (n: number) => `2026-12-09T00:00:0${n}.000Z`;
+	const build = fold("x", [{ at: at(0), op: "start", thing: "t" }, { at: at(1), op: "close", reason: "merged" }, { at: at(2), op: "note", what: "status", text: "building" }, { at: at(3), op: "note", what: "log", text: "late" }]);
+	assert.deepEqual([build.status, build.log.length, build.closed?.reason], ["done", 0, "merged"]);
+	const hero = makeHero();
+	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
+	const { id } = (await run({ step: "start", thing: "x" })).build;
+	assert.equal((await run({ step: "note", id, what: "decision", text: "q1 2027 is the target quarter" })).build.decisions[0].text, "q1 2027 is the target quarter");
+});
+
+test("the scrub redacts a whole value that names this machine, however it lists it", () => {
+	for (const text of ["ports 3000 and 3001", "pids 123 456", "port: 8080/tcp and :9090", "open file:///tmp/a b"]) {
+		assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text }))).text, "<machine-local>", text);
+	}
+	assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "call it hello in 2026" }))).text, "call it hello in 2026");
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {

@@ -20,9 +20,12 @@ export const STATUSES = ["shaping", "building", "checking", "ready", "done"] as 
 /** The statuses a note may set: `ready` is `katy:build ready`'s alone, `done` is `katy:build close`'s. */
 export const NOTED_STATUSES = ["shaping", "building", "checking"] as const;
 
-/** A decision, question or friction key (`d1`, `q2`, `f3`) at the start of a note's text, and the text after it, if any. */
-export function splitKey(text: string): { key: string | null; rest: string | null } {
-	const m = /^([dqf]\d+)(?:\s+([\s\S]*\S))?\s*$/.exec(text);
+/**
+ * A decision, question or friction key (`d1`, `q2`, `f3`) at the start of a note's text, and the text after it, if any:
+ * only the note kind's own letter (`letter`), so a decision may start "q1 2027 is the target".
+ */
+export function splitKey(text: string, letter: "d" | "q" | "f"): { key: string | null; rest: string | null } {
+	const m = new RegExp(`^(${letter}\\d+)(?:\\s+([\\s\\S]*\\S))?\\s*$`).exec(text);
 	return m ? { key: m[1]!, rest: m[2] ?? null } : { key: null, rest: null };
 }
 
@@ -35,9 +38,11 @@ const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
 export const WHATS = ["status", "feat", "dive", "pr", "decision", "question", "friction", "look", "difit", "log"] as const;
 export type What = (typeof WHATS)[number];
 
-export type BuildEvent = { id?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
+export type BuildEvent = { id?: string; target?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
 
-type Keyed = { key: string; text: string; at: string };
+/** A keyed item: `key` (`d1`) is its place in the record, `eid` the id of the event that made it, which notes target. */
+type Keyed = { key: string; text: string; at: string; eid?: string | null };
+const LETTER = { decision: "d", question: "q", friction: "f" } as const;
 export type Build = {
 	id: string;
 	thing: string;
@@ -130,17 +135,21 @@ export function fold(id: string, list: BuildEvent[]): Build {
 		dives: [], prs: [], decisions: [], questions: [], friction: [], look: null, difit: null, log: [], closed: null, updated: start.at,
 	};
 	// An item's key (`d1`), alone or with text after it, updates that item (the text, when given); other text adds one.
-	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, make: (text: string) => T, update: (item: T, text: string | null) => void) => {
-		const { key, rest } = splitKey(event.text ?? "");
-		const found = key ? items.find((item) => item.key === key) : undefined;
+	// A note that names the event which made its item (`target`, as noteBuild records it) updates that item whatever its
+	// key is now: two machines' records merged by time can renumber keys, never move a note to another item.
+	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, letter: "d" | "q" | "f", make: (text: string) => T, update: (item: T, text: string | null) => void) => {
+		const { key, rest } = splitKey(event.text ?? "", letter);
+		const found = event.target ? items.find((item) => item.eid === event.target) : key ? items.find((item) => item.key === key) : undefined;
 		if (found) update(found, rest);
 		else {
-			const item = make(event.text ?? "");
+			const item = { ...make(event.text ?? ""), eid: event.id ?? null };
 			items.push(item);
 			update(item, null);
 		}
 	};
 	for (const event of list.slice(1)) {
+		// A closed build is done: an event after its close (another machine's, merged in by time) changes nothing.
+		if (build.closed) continue;
 		build.updated = event.at;
 		if (event.op === "close") {
 			build.closed = { at: event.at, reason: event.reason ?? null };
@@ -148,10 +157,7 @@ export function fold(id: string, list: BuildEvent[]): Build {
 			continue;
 		}
 		// Only `katy:build ready` marks a build ready, once nothing is missing: its own event, never a status note.
-		if (event.op === "ready") {
-			if (!build.closed) build.status = "ready";
-			continue;
-		}
+		if (event.op === "ready") build.status = "ready";
 		const text = event.text ?? "";
 		switch (event.what) {
 			case "status":
@@ -178,20 +184,20 @@ export function fold(id: string, list: BuildEvent[]): Build {
 				break;
 			}
 			case "decision":
-				keyed(build.decisions, event, (text) => ({ key: `d${build.decisions.length + 1}`, text, at: event.at, by: null }), (item, text) => {
+				keyed(build.decisions, event, "d", (text) => ({ key: `d${build.decisions.length + 1}`, text, at: event.at, by: null }), (item, text) => {
 					if (text) item.text = text;
 					if (event.by) item.by = event.by;
 				});
 				break;
 			case "question":
-				keyed(build.questions, event, (text) => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open" }), (item, text) => {
+				keyed(build.questions, event, "q", (text) => ({ key: `q${build.questions.length + 1}`, text, at: event.at, by: null, state: "open" }), (item, text) => {
 					if (text) item.text = text;
 					if (event.by) item.by = event.by;
 					if (event.state) item.state = event.state;
 				});
 				break;
 			case "friction":
-				keyed(build.friction, event, (text) => ({ key: `f${build.friction.length + 1}`, text, at: event.at, owner: null, fix: null, state: null, why: null }), (item, text) => {
+				keyed(build.friction, event, "f", (text) => ({ key: `f${build.friction.length + 1}`, text, at: event.at, owner: null, fix: null, state: null, why: null }), (item, text) => {
 					if (text) item.text = text;
 					if (event.owner) item.owner = event.owner;
 					if (event.fix) item.fix = event.fix;
@@ -246,18 +252,22 @@ export function noteBuild(hero: Hero, id: string, what: string, text: string, op
 	if (options.check !== undefined && options.check !== "" && !CHECK.test(options.check)) throw new KatyError(`A PR's check starts with its verdict, pass or fail: ${cmd(id, `pr <url> --check "pass: <what ran>"`)} (or "fail: <what failed>").`, 400, "invalid");
 	const before = readBuild(hero, id);
 	if (before.closed) throw new KatyError(`Build ${id} is closed (${before.closed.reason ?? "done"}): start a new one.`, 409, "closed");
-	const { key } = splitKey(text);
+	const letter = what === "decision" || what === "question" || what === "friction" ? LETTER[what] : null;
+	const { key } = letter ? splitKey(text, letter) : { key: null };
+	let target: string | undefined;
 	if (key) {
-		const items = what === "decision" ? before.decisions : what === "question" ? before.questions : what === "friction" ? before.friction : null;
-		if (items && !items.some((item) => item.key === key)) throw new KatyError(`Build ${id} has no ${what} ${key}.`, 404, "missing");
+		const items = what === "decision" ? before.decisions : what === "question" ? before.questions : before.friction;
+		const item = (items as Keyed[]).find((one) => one.key === key);
+		if (!item) throw new KatyError(`Build ${id} has no ${what} ${key}.`, 404, "missing");
+		if (item.eid) target = item.eid;
 	}
 	const now = options.now ?? new Date();
 	const { now: _now, ...rest } = options;
 	const extra = Object.fromEntries(Object.entries(rest).filter(([, value]) => typeof value === "string" && value));
-	append(hero, id, { at: now.toISOString(), op: "note", what: what as What, text, ...extra });
+	append(hero, id, { at: now.toISOString(), op: "note", what: what as What, text, ...extra, ...(target ? { target } : {}) });
 	const build = readBuild(hero, id);
 	const items = what === "decision" ? build.decisions : what === "question" ? build.questions : what === "friction" ? build.friction : null;
-	const found = items ? (items.find((item) => item.key === key) ?? items[items.length - 1])!.key : null;
+	const found = items ? ((target ? (items as Keyed[]).find((item) => item.eid === target) : undefined) ?? items.find((item) => item.key === key) ?? items[items.length - 1])!.key : null;
 	return { build, key: found };
 }
 

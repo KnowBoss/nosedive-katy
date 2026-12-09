@@ -106,12 +106,15 @@ const LOCAL_SPANS: [RegExp, string][] = [
 	[/(^|[\s(`'"=:/])\/tmp\/[^\s)`'",;]*/gi, "$1<machine-local>"],
 ];
 
-/** A value with what names this machine replaced by `<machine-local>`, the rest kept. */
-export const scrubValue = (text: string) => LOCAL_SPANS.reduce((out, [re, to]) => out.replace(re, to), text);
+/**
+ * A value as the state keeps it: `<machine-local>` whole when it names this machine (as BRAIN.md's line is dropped
+ * whole: a span can't be bounded safely, "ports 3000 and 3001"), else as it is.
+ */
+export const scrubValue = (text: string) => (LOCAL_LINE.test(text) || LOCAL_SPANS.some(([re]) => (re.lastIndex = 0, re.test(text))) ? "<machine-local>" : text);
 
 /**
- * A JSON-lines file (a build record) as the state keeps it: every line kept, scrubbed field by field (each string value's
- * pid, port, localhost address or /tmp/ path redacted, as `<machine-local>`), so no event is lost to a port in its text;
+ * A JSON-lines file (a build record) as the state keeps it: every line kept, scrubbed field by field (a string value
+ * naming a pid, a port, a localhost address or a /tmp/ path is `<machine-local>`), so no event is lost to a port in its text;
  * a line that isn't JSON (cut short by a crash) is dropped; tokens and secrets redacted.
  */
 export function scrubJsonl(text: string, secrets: readonly string[] = []): string {
