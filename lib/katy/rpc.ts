@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { KatyError, watchKatyChannel } from "./channel.ts";
+import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 
@@ -12,7 +13,7 @@ import { findHero, heroChannel } from "./hero.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.2.0";
+export const RPC_VERSION = "1.3.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -78,9 +79,15 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
 		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION }), { mode: 0o600 });
 	}
-	const unwatch = await watchKatyChannel(channel, () => {
+	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
 	});
+	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
+	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
+	const unwatch = () => {
+		unwatchChannel();
+		unwatchEffort();
+	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}),
 		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(),

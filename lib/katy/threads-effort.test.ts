@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { runCommand } from "./commands.ts";
+import { createEffort, switchEffort } from "./efforts.ts";
+import { serveRpc } from "./rpc.ts";
+import { startApp } from "./test-hero.ts";
+import { commit, sh, team } from "./test-team.ts";
+
+// Threads by effort (Dan Stace, 2026-12-09: "group chats by effort (or lack thereof == main)"): a thread's effort is set
+// once when it starts, from its feat's effort else the one current then; katy may retag it; untagged is main.
+
+type Thread = { id: string; effort: string | null; new: boolean };
+
+test("a thread takes the app's effort when it starts, else the current one; later writes never retag it; retag moves it, idempotently", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		startApp(o.main);
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, env);
+		const threads = async () => (await runCommand("thread", {}, env)).threads as Thread[];
+		const effortOf = async (id: string) => (await threads()).find((x) => x.id === id)!.effort;
+
+		// In main mode, a tell with no effort: main (null).
+		const a = (await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij" }, env)).thread as string;
+		assert.equal(await effortOf(a), null);
+		// The app's selected effort wins.
+		const b = (await runCommand("tell", { text: "push alpha", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
+		assert.equal(await effortOf(b), "alpha");
+		// On beta now: a new thread takes beta; a later message in b keeps b's.
+		await switchEffort(o, "beta");
+		const said = await runCommand("say", { session: "s1", text: "a new line of work", title: "Beta work" }, env);
+		const cId = String(said.thread ?? said.id);
+		assert.equal(await effortOf(cId), "beta");
+		await runCommand("tell", { text: "more on alpha", pilot: "dan", via: "brij", thread: b, effort: "beta" }, env);
+		assert.equal(await effortOf(b), "alpha", "a thread's effort is set once, when it starts");
+
+		// katy retags: a tag event only when it changes.
+		const moved = await runCommand("retag", { session: "s1", thread: a, effort: "alpha" }, env);
+		assert.deepEqual([moved.effort, moved.changed], ["alpha", true]);
+		assert.equal((await runCommand("retag", { session: "s1", thread: a, effort: "alpha" }, env)).changed, false);
+		assert.equal((await runCommand("retag", { session: "s1", thread: a, effort: "main" }, env)).effort, null);
+		await assert.rejects(runCommand("retag", { session: "s1", thread: a, effort: "Not An Effort" }, env), /isn't an effort name/);
+		await assert.rejects(runCommand("retag", { session: "s2", thread: a, effort: "alpha" }, env), /is katy now, not s2/);
+
+		// What a wait hands over carries its thread's effort.
+		const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, env)).inbound as { thread?: string; id: string; threadEffort?: string | null }[];
+		const fromB = inbound.filter((i) => (i.thread ?? i.id) === b);
+		assert.ok(fromB.length && fromB.every((i) => i.threadEffort === "alpha"), JSON.stringify(inbound));
+	} finally {
+		t.done();
+	}
+});
+
+test("retag --feat moves a thread to the effort whose root links the feat, or an ancestor; newByEffort counts New threads per effort", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		const goal = "01a25000-0000-7000-8000-00000000a0a1";
+		const child = "01a25000-0000-7000-8000-00000000a0a2";
+		const root = sh(o.main, "show", "--name-only", "--format=", c.commit).split("\n").find((p) => p.startsWith("efforts/"))!;
+		const text = sh(o.main, "show", `HEAD:${root}`);
+		commit(o.main, "goals", {
+			[root]: `${text.replace("\n---", `\nlinks:\n  - kb/${goal}.md:\n      rel: goals.feat\n---`)}\n`,
+			[`kb/${goal}.md`]: `---\nkind: goal\nid: ${goal}\nname: g\n---\n`,
+			[`kb/${child}.md`]: `---\nkind: goal\nid: ${child}\nname: h\nlinks:\n  - kb/${goal}.md:\n      rel: parent.feat\n---\n`,
+		});
+		await switchEffort(o, "main");
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex" }, env);
+		const asked = await runCommand("ask", { session: "s1", question: "which?", options: ["a", "b"] }, env);
+		const thread = String(asked.thread ?? asked.id);
+		const listed = await runCommand("thread", {}, env);
+		assert.deepEqual(listed.newByEffort, { main: 1 }, "an ask marks its thread New, untagged is main");
+		// HEAD is main now, but the effort root is still on alpha's branch: found there.
+		const r = await runCommand("retag", { session: "s1", thread, feat: child }, env);
+		assert.deepEqual([r.effort, r.changed], ["alpha", true]);
+		assert.deepEqual((await runCommand("thread", {}, env)).newByEffort, { alpha: 1 });
+		assert.deepEqual((await runCommand("status", {}, env)).newByEffort, { alpha: 1 });
+		assert.equal((await runCommand("retag", { session: "s1", thread, feat: "01a25000-0000-7000-8000-00000000dead" }, env)).effort, null, "a feat no effort reaches: main");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:rpc writes an effort event when the main checkout's effort changes", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const input = new PassThrough();
+		const output = new PassThrough();
+		const lines: Record<string, unknown>[] = [];
+		let buffer = "";
+		output.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const parts = buffer.split("\n");
+			buffer = parts.pop()!;
+			for (const part of parts) if (part) lines.push(JSON.parse(part));
+		});
+		const hold = setInterval(() => undefined, 1_000);
+		const done = serveRpc(input, output, { cwd: o.main });
+		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
+		await new Promise((r) => setTimeout(r, 1_200));
+		input.write(`${JSON.stringify({ id: 1, method: "effort", params: { name: "alpha" } })}\n`);
+		const deadline = Date.now() + 5_000;
+		while (!lines.some((l) => l.event === "effort") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+		input.end();
+		await done;
+		clearInterval(hold);
+		const effort = lines.find((l) => l.event === "effort");
+		assert.ok(effort, JSON.stringify(lines));
+		assert.deepEqual([effort.effort, effort.branch, effort.via], ["alpha", "alpha", "katy"]);
+		assert.equal((lines.find((l) => l.id === 1) as { ok: boolean }).ok, true);
+	} finally {
+		t.done();
+	}
+});

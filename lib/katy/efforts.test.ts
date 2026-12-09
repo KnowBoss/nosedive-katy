@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { runCommand } from "./commands.ts";
+import { addRootsLine, assignEfforts, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, modeOf, parseEffort, readEfforts, readMarker, retireEffort, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { DIVE_BRANCH } from "./gitx.ts";
+import { commit, EMAIL, sh, team } from "./test-team.ts";
+
+// Ported from team-nosedive's bridge cape (i491e640, i56d3719, i79f0d8a). Every remote is a temp bare repo.
+
+const legacy = `---\nkind: bridge:effort\nid: 01a2\nname: team-bridge\ngist: "g"\nmeta:\n  pilot: dan-stace\n  branch: nosedive/pilot/dan-stace\n  hero-pr: 238644\n  find-work:\n    - key: a\n      label: A thing\n      hint: Do it\nlinks:\n  - kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md:\n      rel: goals.feat\n---\n\n# x\n`;
+
+test("parseEffort reads the kind's meta (katy's, and team-nosedive's bridge:effort unchanged), and effortName refuses bad names", () => {
+	const e = parseEffort(legacy, "efforts/team-bridge/01a2.md")!;
+	assert.deepEqual({ name: e.name, pilot: e.pilot, branch: e.branch, heroPr: e.heroPr, stage: e.stage, findWork: e.findWork, goals: e.goals }, { name: "team-bridge", pilot: "dan-stace", branch: "nosedive/pilot/dan-stace", heroPr: 238644, stage: "design", findWork: [{ key: "a", label: "A thing", hint: "Do it" }], goals: ["kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md"] });
+	for (const kind of ["katy:effort", "effort", "bridge:effort"]) assert.equal(parseEffort(legacy.replace("kind: bridge:effort", `kind: ${kind}`), "p")?.name, "team-bridge", kind);
+	assert.equal(parseEffort(legacy.replace("kind: bridge:effort", "kind: other:effort"), "p"), null, "another cape's effort kind isn't katy's");
+	const doc = (stage: string) => parseEffort(`---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n  branch: b\n  stage: ${stage}\n---\n`, "p")!.stage;
+	assert.deepEqual(["design", "implement", "verify", "evaluate", "bogus"].map(doc), ["design", "implement", "verify", "evaluate", "design"], "a stage, design when unknown");
+	assert.equal(parseEffort("---\nkind: memo\nid: x\nname: n\n---\n", "p"), null);
+	assert.equal(parseEffort("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n---\n", "p"), null, "no branch");
+	for (const bad of ["Bad", "state", "main", "-x", "x".repeat(41), "01a25154-20db-7d9a-b81d-347938f7b1b9", "nosedive-0123456789ab-x"]) assert.ok(effortName(bad), bad);
+	assert.equal(effortName("team-bridge"), null);
+	assert.match(effortDoc({ id: "i", name: "x-y", pilot: "p", branch: "b", gist: "g" }), /^---\nkind: katy:effort\n/);
+});
+
+test("addRootsLine keeps the effort lines sorted and is idempotent; dropRootsLine takes one out; rootsOf reads block and flow styles", () => {
+	const base = "id: h\nroots:\n  - kb/a.md\n  - capes/x.md\n";
+	const one = addRootsLine(base, "efforts/b/2.md");
+	assert.equal(one, "id: h\nroots:\n  - kb/a.md\n  - capes/x.md\n  - efforts/b/2.md\n");
+	const two = addRootsLine(one, "efforts/a/1.md");
+	assert.match(two, /- efforts\/a\/1\.md\n {2}- efforts\/b\/2\.md\n$/);
+	assert.equal(addRootsLine(two, "efforts/a/1.md"), two);
+	assert.equal(addRootsLine("", "efforts/a/1.md"), "roots:\n  - efforts/a/1.md\n");
+	assert.equal(dropRootsLine(two, "efforts/a/1.md"), one);
+	assert.deepEqual(rootsOf(two), ["kb/a.md", "capes/x.md", "efforts/a/1.md", "efforts/b/2.md"]);
+	assert.deepEqual(rootsOf("id: h\nroots: [kb/a.md, 'efforts/b/2.md']\n"), ["kb/a.md", "efforts/b/2.md"]);
+});
+
+test("setMeta sets, adds and removes one meta key, leaving the rest", () => {
+	const t = setMeta(legacy, "hero-pr", "7");
+	assert.match(t, /^ {2}hero-pr: 7$/m);
+	assert.ok(t.includes("    - key: a\n      label: A thing"));
+	const added = setMeta("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n  branch: b\n  find-work:\n    - key: k\n      label: L\n      hint: H\nlinks:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# N\n", "hero-pr", "9");
+	assert.match(added, /find-work:\n {4}- key: k\n {6}label: L\n {6}hint: H\n {2}hero-pr: 9\nlinks:/);
+	assert.doesNotMatch(setMeta(t, "hero-pr", null), /hero-pr/);
+	assert.match(setMeta("---\nkind: katy:effort\nid: x\n---\n", "pilot", "q"), /^meta:\n {2}pilot: q$/m);
+});
+
+test("a switch refuses, naming why: dirty, mid-rebase, on a dive branch", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		assert.equal(await canMove(o.main), null);
+		writeFileSync(join(o.main, "kb", "x.md"), "dirty\n");
+		sh(o.main, "add", "kb/x.md");
+		assert.match((await canMove(o.main))!, /uncommitted changes/);
+		sh(o.main, "commit", "-qm", "x");
+		writeFileSync(join(o.main, "untracked.txt"), "fine\n");
+		assert.equal(await canMove(o.main), null, "untracked files don't block");
+		const gitDir = sh(o.main, "rev-parse", "--path-format=absolute", "--git-dir");
+		mkdirSync(join(gitDir, "rebase-merge"));
+		assert.match((await canMove(o.main))!, /a rebase in progress/);
+		rmSync(join(gitDir, "rebase-merge"), { recursive: true });
+		const dive = `nosedive-${diverToken(sh(o.main, "rev-parse", "--show-toplevel"), "main", EMAIL)}-01a2519b-fbb4-7bfd-85a7-3b16688b68e5`;
+		assert.match(dive, DIVE_BRANCH);
+		sh(o.main, "switch", "-q", "-c", dive);
+		assert.match((await canMove(o.main))!, /on the dive branch/);
+	} finally {
+		t.done();
+	}
+});
+
+test("--new makes the root, its roots line and the branch; takes --branch, --pilot and --from; refuses bad names, the trunk and duplicates", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		assert.equal(c.branch, "nosedive/effort/alpha");
+		assert.ok(c.pushed);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], c.commit);
+		assert.match(sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`), /roots:\n {2}- kb\/[0-9a-f-]+\.md\n {2}- efforts\/alpha\/[0-9a-f-]+\.md/);
+		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: katy:effort\n/);
+		const e = (await listEfforts(o)).efforts;
+		assert.deepEqual(e.map((x) => [x.name, x.pilot, x.branch, x.local, x.heroPr]), [["alpha", o.pilot, "nosedive/effort/alpha", "alpha", null]]);
+		assert.equal(sh(o.main, "rev-parse", "alpha@{upstream}"), c.commit);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], sh(o.main, "rev-parse", "origin/main"), "the trunk is untouched");
+		await assert.rejects(createEffort(o, "alpha"), /already an effort named alpha/);
+		await assert.rejects(createEffort(o, "Bad Name"), /isn't an effort name/);
+		await assert.rejects(createEffort(o, "beta", { branch: "main" }), /is the trunk/);
+		await assert.rejects(createEffort(o, "beta", { branch: "nosedive/effort/alpha" }), /already has the branch/);
+		// Any branch: an existing origin branch is built on and not pushed.
+		sh(o.main, "push", "-q", t.remote, "origin/main:refs/heads/nosedive/pilot/test-pilot");
+		const b = await createEffort(o, "beta", { branch: "nosedive/pilot/test-pilot" });
+		assert.equal(b.pushed, false);
+		assert.equal(sh(o.main, "rev-parse", "beta@{upstream}"), sh(o.main, "rev-parse", "origin/nosedive/pilot/test-pilot"));
+		assert.notEqual(sh(o.main, "rev-parse", "beta"), sh(o.main, "rev-parse", "origin/nosedive/pilot/test-pilot"), "the root is a local commit on it");
+		// --from another effort's tip, --pilot another pilot.
+		const g = await createEffort(o, "gamma", { from: "alpha", pilot: "someone-else" });
+		assert.equal(g.base, c.commit, "gamma starts at alpha's tip");
+		assert.equal(g.pilot, "someone-else");
+		await assert.rejects(createEffort(o, "delta", { from: "nope" }), /no effort named nope/);
+	} finally {
+		t.done();
+	}
+});
+
+test("the picker lists effort roots and main only: a root of another kind, or a bare nosedive/effort branch with no root, is no effort; a root lives anywhere", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		// A bare effort-looking branch with no root on it: never a row (Dan Stace, 2026-12-09: "no effort (main), or a root pointing to an effort kind").
+		sh(o.main, "push", "-q", t.remote, "main:refs/heads/nosedive/effort/ghost");
+		// A root that isn't an effort, and an effort root outside efforts/.
+		commit(o.main, "roots", {
+			"kb/memo-root.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000aaaa\nname: not-an-effort\n---\n",
+			"teams/omega/01a25000-0000-7000-8000-00000000bbbb.md": "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-00000000bbbb\nname: omega\ngist: \"o\"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/omega\n---\n",
+			".nosedive/config.yaml": `${readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8")}  - kb/memo-root.md\n  - teams/omega/01a25000-0000-7000-8000-00000000bbbb.md\n`,
+		});
+		sh(o.main, "fetch", "-q", "origin");
+		const rows = (await listEfforts(o)).efforts;
+		assert.deepEqual(rows.map((r) => r.name), ["omega"]);
+		const j = await runCommand("efforts", {}, { cwd: o.main });
+		assert.deepEqual((j.efforts as { name: string }[]).map((r) => r.name), ["omega"]);
+		assert.equal(j.mode, "main");
+		assert.match(String(j.markdown), /\*\*main\*\* \(current\)/);
+		assert.doesNotMatch(String(j.markdown), /ghost|not-an-effort/);
+	} finally {
+		t.done();
+	}
+});
+
+test("the current effort follows the branch; main mode has no effort; a switch records the marker the rpc's effort event reads", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "gamma");
+		assert.equal((await modeOf(o)).mode, "main", "on the trunk: main mode");
+		const seen: { effort: string | null; via: string }[] = [];
+		const stop = watchEffort(o.main, (e) => seen.push(e), 50);
+		await new Promise((r) => setTimeout(r, 120));
+		const a = await switchEffort(o, "alpha");
+		assert.deepEqual([a.from, a.to, a.branch, a.switched], [null, "alpha", "alpha", true]);
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+		const m = await modeOf(o);
+		assert.equal(m.mode === "effort" && m.effort.name, "alpha");
+		assert.equal(readMarker(o.main)?.effort, "alpha");
+		await new Promise((r) => setTimeout(r, 200));
+		stop();
+		assert.ok(seen.some((e) => e.effort === "alpha" && e.via === "katy"), JSON.stringify(seen));
+		const g = await switchEffort(o, "gamma");
+		assert.equal(g.from, "alpha");
+		const main = await switchEffort(o, "main");
+		assert.deepEqual([main.from, main.to, main.branch], ["gamma", null, "main"]);
+		assert.equal((await modeOf(o)).mode, "main");
+		assert.equal(readMarker(o.main)?.effort, null);
+		await assert.rejects(switchEffort(o, "nope"), /no effort named nope/);
+		writeFileSync(join(o.main, "kb", "x.md"), "dirty\n");
+		sh(o.main, "add", "kb/x.md");
+		await assert.rejects(switchEffort(o, "alpha"), /uncommitted changes/);
+		assert.equal(sh(o.main, "branch", "--show-current"), "main", "a refused switch moves nothing");
+		assert.ok(markerFile(o.main).endsWith(join(".nosedive", "local", "katy", "effort.json")));
+	} finally {
+		t.done();
+	}
+});
+
+test("a switch refuses a local branch of the effort's name that records elsewhere with commits it would strand, and repoints one behind", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		sh(o.main, "branch", "-D", "alpha");
+		sh(o.main, "branch", "--track", "alpha", "origin/main");
+		sh(o.main, "switch", "-q", "alpha");
+		commit(o.main, "local work");
+		sh(o.main, "switch", "-q", "main");
+		await assert.rejects(switchEffort(o, "alpha"), /records to main and holds 1 commit it lacks/);
+		sh(o.main, "branch", "-f", "alpha", "origin/main");
+		const s = await switchEffort(o, "alpha");
+		assert.equal(s.branch, "alpha");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), c.commit);
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), "origin/nosedive/effort/alpha");
+	} finally {
+		t.done();
+	}
+});
+
+test("an effort of another pilot is refused, naming its pilot; a branch only origin has gets a local branch", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [(typeof t.machines)[0], (typeof t.machines)[0]];
+		await createEffort(a, "alpha");
+		sh(a.main, "switch", "-q", "alpha");
+		const root = sh(a.main, "ls-files", "efforts").split("\n")[0]!;
+		writeFileSync(join(a.main, root), readFileSync(join(a.main, root), "utf8").replace(`pilot: ${a.pilot}`, "pilot: someone-else"));
+		sh(a.main, "commit", "-qam", "handover");
+		sh(a.main, "push", "-q", t.remote, "alpha:refs/heads/main");
+		sh(b.main, "pull", "-q");
+		await assert.rejects(switchEffort(b, "alpha"), /someone-else's this week/);
+		assert.equal((await listEfforts(b)).efforts[0]!.mine, false);
+		// Back to b's pilot: b has no local branch, only origin's; the switch makes one recording to it.
+		await createEffort(a, "beta");
+		sh(b.main, "fetch", "-q", "origin");
+		const s = await switchEffort(b, "beta");
+		assert.equal(s.branch, "beta");
+		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/effort/beta");
+	} finally {
+		t.done();
+	}
+});
+
+test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [] });
+	const own = [{ key: "a", label: "A", hint: "h" }];
+	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
+	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
+	assert.deepEqual(keys("design"), ["shape", "tidy", "pick"]);
+	assert.deepEqual(keys("implement"), ["finish", "bugs", "tests", "tidy", "pick"]);
+	assert.deepEqual(keys("verify"), ["live-checks", "review", "gates", "pick"]);
+	assert.deepEqual(keys("evaluate"), ["friction", "defects", "tidy", "pick"]);
+	for (const s of STAGES) for (const c of findWorkFor({ mode: "effort", effort: e([], s), branch: "b" }).categories) assert.ok(/^[a-z][a-z0-9-]*$/.test(c.key) && c.label && c.hint, `${s}: ${c.key}`);
+	assert.deepEqual(findWorkFor({ mode: "main", branch: "main" }).categories.map((c) => c.key), ["tidy"]);
+	assert.equal(findWorkFor({ mode: "none", branch: "x" }).categories.length, 6);
+});
+
+test("--assign applies a dash's meta.efforts: one commit per effort whose pilot differs, on its branch, and the plain push for katy to run", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		commit(o.main, "dash", { "kb/dash.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000da5h\nname: dash-week-50\nmeta:\n  efforts:\n    alpha: someone-else\n    beta: test-pilot\n    nope: x\n---\n" });
+		assert.deepEqual([...dashEfforts(readFileSync(join(o.main, "kb", "dash.md"), "utf8"))], [["alpha", "someone-else"], ["beta", "test-pilot"], ["nope", "x"]]);
+		const before = sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0];
+		const dry = await assignEfforts(o, "dash-week-50", true);
+		assert.deepEqual(dry.assigned.map((a) => [a.effort, a.from, a.to, a.commit]), [["alpha", "test-pilot", "someone-else", null], ["nope", "", "x", null]]);
+		const r = await assignEfforts(o, "kb/dash.md");
+		const a = r.assigned[0]!;
+		assert.match(a.command!, new RegExp(`^git -C \\S+ push origin ${a.commit}:refs/heads/nosedive/effort/alpha$`));
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "nothing pushed");
+		const path = (await readEfforts(o)).find((e) => e.name === "alpha")!.path;
+		assert.match(sh(o.main, "show", `${a.commit}:${path}`), /^ {2}pilot: someone-else$/m);
+		assert.deepEqual(sh(o.main, "diff", "--name-only", `${a.commit}^`, a.commit!), path, "only the root changes");
+		await assert.rejects(assignEfforts(o, "kb/none.md"), /no doc/);
+	} finally {
+		t.done();
+	}
+});
+
+test("--retire needs a merged PR and the root on the trunk; it builds the trunk commit and the commands, pushing nothing", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		await assert.rejects(retireEffort(o, "alpha", { merged: false, pr: null }), /hasn't merged/);
+		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /doesn't hold alpha's root yet/);
+		sh(o.main, "push", "-q", t.remote, `${c.commit}:refs/heads/main`);
+		const before = sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0];
+		const r = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.equal(sh(o.main, "ls-tree", "-r", "--name-only", r.commit!).includes("efforts/"), false, "its directory goes");
+		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\//, "and its roots line");
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/main`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "nothing pushed");
+	} finally {
+		t.done();
+	}
+});
+
+test("effortOfFeat: the effort whose root links the feat, or an ancestor, goals.feat", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const goal = "01a25000-0000-7000-8000-0000000000a1";
+		const child = "01a25000-0000-7000-8000-0000000000c1";
+		writeFileSync(join(o.main, "kb", `${child}.md`), `---\nkind: goal\nid: ${child}\nname: child\nlinks:\n  - kb/${goal}.md:\n      rel: parent.feat\n---\n`);
+		const e = parseEffort(legacy.replace("kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md", `kb/${goal}.md`), "efforts/x.md")!;
+		assert.equal((await effortOfFeat(o.main, [e], goal))?.name, "team-bridge");
+		assert.equal((await effortOfFeat(o.main, [e], child))?.name, "team-bridge", "through its parent");
+		assert.equal(await effortOfFeat(o.main, [e], "01a25000-0000-7000-8000-00000000dead"), null);
+	} finally {
+		t.done();
+	}
+});
+
+// The effort kind katy declares, checked as text: katy has no YAML parser, and core enforces the kind's schema.
+const capeDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const front = (text: string) => text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? "";
+test("katy declares the effort kind: pilot and branch required, hero-pr, stage and find-work optional, with Drop when; the cape root links it", () => {
+	const dir = join(capeDir, ".nosedive", "kinds");
+	const f = readdirSync(dir).find((n) => /^name: effort$/m.test(front(readFileSync(join(dir, n), "utf8"))));
+	assert.ok(f, "katy declares a kind named effort");
+	const doc = readFileSync(join(dir, f), "utf8");
+	const fm = front(doc);
+	assert.match(fm, /^kind: kind$/m);
+	assert.match(fm, /required:\n\s+- pilot\n\s+- branch\n/);
+	for (const p of ["hero-pr:", "find-work:", "key:", "label:", "hint:"]) assert.ok(fm.includes(p), p);
+	assert.match(fm, /stage:\n\s+type: string\n\s+enum:\n\s+- design\n\s+- implement\n\s+- verify\n\s+- evaluate\n\s+default: design\n/);
+	assert.match(doc, /^## Drop when$/m);
+	assert.ok(readFileSync(join(capeDir, "kb", "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1.md"), "utf8").includes(`.nosedive/kinds/${f}:\n      rel: kinds.feat`));
+});

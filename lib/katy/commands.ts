@@ -6,9 +6,11 @@ import { harnessNotes } from "./harness.ts";
 import { importEvents, readStateFile, restoreState, saveState, stateConfig } from "./state.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
+import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { findWorkIn } from "./find-work.ts";
+import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -17,7 +19,7 @@ import { findWorkIn } from "./find-work.ts";
  */
 export type Params = Record<string, unknown>;
 /** `key`: an app's idempotency key for the item this call writes (rpc `params.key`). */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown };
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -61,6 +63,20 @@ function pilot(params: Params) {
 function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> } {
 	const hero = findHero(env.cwd, env.env);
 	return { hero, channel: heroChannel(hero, env.now, env.key) };
+}
+
+/**
+ * Tags the thread a call started (or wrote in) with its effort, only when nothing tagged it yet: the call's `effort`
+ * param (an app's current effort; `main` for none), else the effort current now.
+ */
+async function tagThread(env: Env, params: Params, result: Record<string, unknown>, by: "pilot" | "katy") {
+	const thread = typeof result.thread === "string" ? result.thread : typeof result.id === "string" && !params.thread ? result.id : null;
+	if (!thread || result.duplicate) return result;
+	const { hero, channel } = open(env);
+	const given = effortParam(params);
+	const effort = given !== undefined ? given : await currentEffortName(hero.dir);
+	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
+	return { ...result, ...(tag ? { effort: tag.effort } : {}) };
 }
 
 /** The hero's own rules for agents, and what its pilot taught katy before, that exist. */
@@ -179,7 +195,7 @@ export const COMMANDS: Command[] = [
 		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
-			return open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") });
+			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
 		},
 	},
 	{
@@ -187,7 +203,7 @@ export const COMMANDS: Command[] = [
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
-			return open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") });
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") }), "katy");
 		},
 	},
 	{
@@ -205,7 +221,7 @@ export const COMMANDS: Command[] = [
 		gist: "The hero at a glance: katy's connection, what waits for katy, worktrees and docks",
 		async run(_params, env) {
 			const { hero, channel } = open(env);
-			return status(hero, channel);
+			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()) };
 		},
 	},
 	{
@@ -215,7 +231,8 @@ export const COMMANDS: Command[] = [
 			const { channel } = open(env);
 			const limit = params.limit === undefined || params.limit === "" ? 200 : Number(params.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new KatyError("--limit takes 1 to 5000.", 400, "invalid");
-			return { katy: await channel.presence(), threads: await channel.threads(), items: await channel.items(limit) };
+			const threads = await channel.threads();
+			return { katy: await channel.presence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
 		},
 	},
 	{
@@ -224,7 +241,7 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.
 			const images = list(params, "images").concat(list(params, "image")).flatMap((names) => names.split(",")).map((name) => name.trim()).filter(Boolean);
-			return open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction") });
+			return tagThread(env, params, await open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction") }), "pilot");
 		},
 	},
 	{
@@ -293,7 +310,7 @@ export const COMMANDS: Command[] = [
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "main" ? " (main mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
 				return { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined };
 			};
-			return channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") }, check);
+			return tagThread(env, params, await channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") }, check), "pilot");
 		},
 	},
 	{
@@ -313,14 +330,14 @@ export const COMMANDS: Command[] = [
 		name: "push-request", side: "app", usage: "push-request --pilot <user> [--effort <name>] [--branch <branch>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to push the effort's branch, in a thread of its own",
 		async run(params, env) {
-			return open(env).channel.pushRequest(pilot(params), { effort: param(params, "effort"), branch: param(params, "branch") });
+			return tagThread(env, params, await open(env).channel.pushRequest(pilot(params), { effort: param(params, "effort"), branch: param(params, "branch") }), "pilot");
 		},
 	},
 	{
 		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to switch to another effort, or main",
 		async run(params, env) {
-			return open(env).channel.effortSwitch(str(params, "to"), pilot(params), { from: param(params, "from"), branch: param(params, "branch") });
+			return tagThread(env, { ...params, effort: params.from ?? params.effort }, await open(env).channel.effortSwitch(str(params, "to"), pilot(params), { from: param(params, "from"), branch: param(params, "branch") }), "pilot");
 		},
 	},
 	{
@@ -423,18 +440,54 @@ export const COMMANDS: Command[] = [
 			return readStateFile(hero, await stateConfig(hero, env.env ?? process.env), str(params, "path"));
 		},
 	},
+	{
+		name: "retag", side: "katy", usage: "retag <session> <thread> <effort> | retag <session> <thread> --feat <feat>",
+		gist: "Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const feat = str(params, "feat", false);
+			const effort = feat ? await effortOfFeatId(hero.dir, feat) : (() => {
+				const name = str(params, "effort");
+				return name === "main" ? null : name;
+			})();
+			return channel.tag(str(params, "thread"), effort, { by: "katy", session: str(params, "session"), ...(feat ? { feat } : {}) });
+		},
+	},
+	{
+		name: "efforts", side: "both", usage: "efforts",
+		gist: "The efforts: each effort root with its pilot, branch, PR, stage and local branch, main mode, the current one and its Find work",
+		run: (params, env) => effortsCommand(params, env),
+	},
+	{
+		name: "effort", side: "both",
+		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --check <dive>",
+		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
+		run: (params, env) => effortCommand(params, env),
+	},
+	{
+		name: "pr", side: "both",
+		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file>",
+		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it",
+		run: (params, env) => prCommand(params, env),
+	},
+	{
+		name: "push", side: "katy", usage: "push [--dry-run]",
+		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
+		run: (params, env) => pushCommand(params, env),
+	},
 ];
 
 export const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
 
 /** What a failure prints: its message, a stable code an app can branch on, and an HTTP-like status. */
 export function failure(error: unknown) {
-	const known = error as { code?: unknown; status?: unknown };
+	const known = error as { code?: unknown; status?: unknown; details?: unknown };
 	return {
 		ok: false as const,
 		error: error instanceof Error ? error.message : String(error),
 		code: typeof known?.code === "string" ? known.code : "error",
 		status: typeof known?.status === "number" ? known.status : 500,
+		...(known?.details && typeof known.details === "object" ? { details: known.details as Record<string, unknown> } : {}),
 	};
 }
 

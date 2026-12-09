@@ -1,0 +1,468 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { diverToken } from "./efforts.ts";
+import { DIVE_BRANCH, git, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
+
+// katy:push (goal katy-push, ported from team-nosedive's bridge --push; Dan Stace, 2026-12-08: "it will compact the
+// commit history since main locally, then push, then update the pr description"): it checks that nothing is on deck,
+// refuses landed dives not yet dropped (katy condenses them first), rebuilds the effort branch's history on the trunk as
+// one commit per feat (in memory: git merge-tree and commit-tree, never a working tree), checks the compacted tree equals
+// the rebased one, and prints the one plain force push with a lease for katy to run (the force-push ask rule prompts the
+// pilot). Run again once pushed, it ensures the PR's text and realigns the hero's clean worktrees on the new tip.
+
+const parseWorktrees = parseWorktreeList;
+
+/** nosedive's own record commits: their subjects say nothing about the change, and their content lives in the kb. */
+export const isRecordCommit = (subject: string) => /^(jump|land|pack|bail)\(/.test(subject) || /^feat\([^)]*\):\s*pass turn\b/.test(subject);
+/** Bookkeeping subjects (crud, seed, dive drops and plans) kept out of a feat commit's summary, though their changes stay. */
+export const isBookkeeping = (subject: string) => /^seed:/.test(subject) || /^crud:/.test(subject) || /^feat\([^)]*\):\s*(crud\b|seed\b|drop its landed dive|plan dive\b)/.test(subject);
+
+/** The feat a commit's subject labels (`feat(<feat>)`, `jump(<6hex>.<feat>)`, …), its dive token dropped; null: none. */
+export function featLabel(subject: string): string | null {
+	const m = subject.match(/^(?:feat|jump|land|pack|bail)\(([^)]+)\)/);
+	return m ? m[1]!.trim().replace(/^[0-9a-f]{6}\./, "") || null : null;
+}
+
+export type Commit = { sha: string; subject: string; files: string[] };
+export type Group = { feat: string; commits: Commit[] };
+export type Grouped = { groups: Group[]; records: number; unclear: Commit[] };
+
+/**
+ * One group per feat, in order of first appearance: each commit goes to the feat its subject labels; an unlabelled one
+ * (`crud:`, `seed:`, a plain subject) to the one feat whose labelled commits touch its files, else it is unclear (listed,
+ * and the push refused). Records (jump, land, pack, bail, pass turn) go to their feat too: their subjects are dropped, not
+ * their changes, so the compacted tree stays the rebased one.
+ */
+export function groupCommits(commits: Commit[]): Grouped {
+	const byFile = new Map<string, Set<string>>();
+	for (const c of commits) {
+		const f = featLabel(c.subject);
+		if (f) for (const p of c.files) byFile.set(p, (byFile.get(p) ?? new Set()).add(f));
+	}
+	const groups = new Map<string, Group>();
+	const unclear: Commit[] = [];
+	let records = 0;
+	for (const c of commits) {
+		if (isRecordCommit(c.subject)) records++;
+		let f = featLabel(c.subject);
+		if (!f) {
+			const owners = new Set<string>();
+			for (const p of c.files) for (const o of byFile.get(p) ?? []) owners.add(o);
+			if (owners.size === 1) f = [...owners][0]!;
+			else if (!c.files.length) continue; // an empty unlabelled commit: nothing to place, and nothing lost
+			else {
+				unclear.push(c);
+				continue;
+			}
+		}
+		const g = groups.get(f) ?? { feat: f, commits: [] };
+		g.commits.push(c);
+		groups.set(f, g);
+	}
+	return { groups: [...groups.values()], records, unclear };
+}
+
+const MSG_SUBJECTS = 40;
+/** A feat commit's message: `feat(<name>): <summary>`, then its subjects briefly, then a trailer saying what it compacts. */
+export function featMessage(g: Group, o: { branch: string; old: string }): string {
+	const texts: string[] = [];
+	for (const c of g.commits) {
+		if (isRecordCommit(c.subject) || isBookkeeping(c.subject)) continue;
+		const t = c.subject.replace(/^feat\([^)]*\):\s*/, "").trim();
+		if (t && !texts.includes(t)) texts.push(t);
+	}
+	// Lead with what the feat did, not its mint or shaping.
+	const first = texts.find((t) => !/^(mint|shape|reshape|plan)\b/i.test(t)) ?? texts[0] ?? "kb bookkeeping";
+	let summary = first.length > 90 ? `${first.slice(0, 87)}...` : first;
+	if (texts.length > 1) summary += ` (and ${texts.length - 1} more)`;
+	const lines = [`feat(${g.feat}): ${summary}`, ""];
+	for (const t of texts.slice(0, MSG_SUBJECTS)) lines.push(`- ${t.length > 120 ? `${t.slice(0, 117)}...` : t}`);
+	if (texts.length > MSG_SUBJECTS) lines.push(`- ...and ${texts.length - MSG_SUBJECTS} more`);
+	if (texts.length) lines.push("");
+	lines.push(`Compacted-From: ${g.commits.length} commit${g.commits.length === 1 ? "" : "s"} on ${o.branch} at ${o.old.slice(0, 12)}`);
+	return `${lines.join("\n")}\n`;
+}
+
+// ---- git
+
+const must = async (dir: string, args: string[], input?: string, env?: Record<string, string>) => {
+	const r = await git(dir, args, input, env);
+	if (r.code !== 0) throw new Error(`git ${args.slice(0, 3).join(" ")}: ${r.stderr.trim().split("\n").pop() || `exit ${r.code}`}`);
+	return r.stdout.trim();
+};
+const out1 = async (dir: string, args: string[]) => {
+	const r = await git(dir, args);
+	return r.code === 0 ? r.stdout.trim() : null;
+};
+
+/** The commits on a range, oldest first, no merges, each with the files it touches. */
+export async function commitsOf(main: string, range: string): Promise<Commit[]> {
+	const log = await must(main, ["log", "--reverse", "--no-merges", "--no-renames", "--name-only", "--format=%x01%H%x00%s", range]);
+	const out: Commit[] = [];
+	for (const chunk of log.split("\x01").filter((c) => c.trim())) {
+		const [head, ...rest] = chunk.split("\n");
+		const [sha, subject] = head!.split("\0") as [string, string];
+		out.push({ sha, subject: subject ?? "", files: rest.map((l) => l.trim()).filter(Boolean) });
+	}
+	return out;
+}
+
+/**
+ * Replays commits onto a base, in memory, as a rebase would: each commit's change (against its first parent) merged onto
+ * the running tip with `git merge-tree --write-tree`, then a commit object for it. Writes objects, never a ref or a working
+ * tree. Returns the new tip, or the commit that didn't apply.
+ */
+async function replay(main: string, base: string, commits: Commit[], env: Record<string, string>): Promise<{ tip: string; tree: string } | { conflict: Commit; why: string }> {
+	let tip = base;
+	let tree = await must(main, ["rev-parse", `${base}^{tree}`]);
+	for (const c of commits) {
+		const r = await git(main, ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${c.sha}^`, tip, c.sha]);
+		const next = r.stdout.split("\n")[0]?.trim() ?? "";
+		if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(next)) {
+			const files = r.stdout.split("\n").slice(1).map((l) => l.split("\t")[1]).filter(Boolean);
+			return { conflict: c, why: r.code === 1 ? `conflicts in ${[...new Set(files)].slice(0, 5).join(", ") || "its files"}` : r.stderr.trim().split("\n").pop() || `exit ${r.code}` };
+		}
+		if (next === tree) continue;
+		tree = next;
+		tip = await must(main, ["commit-tree", tree, "-p", tip, "-m", c.subject], undefined, env);
+	}
+	return { tip, tree };
+}
+
+// ---- the plan
+
+export type Refusal = { step: "check" | "condense" | "compact"; why: string; items?: string[] };
+export type WorktreeNote = { path: string; branch: string | null; dive?: string | null };
+export type FeatCommit = { feat: string; commits: number; records: number; subjects: string[]; files: number; message: string; sha?: string };
+export type Plan = {
+	effort: string;
+	branch: string;
+	trunk: string;
+	/** origin/<branch> before the push: the lease. */
+	old: string | null;
+	base: string | null;
+	/** Commits on the branch the trunk lacks, records included. */
+	commits: number;
+	records: number;
+	feats: FeatCommit[];
+	/** Dives still packed on the branch: listed, never touched. */
+	packed: string[];
+	refusals: Refusal[];
+	tree: { rebased: string | null; compacted: string | null; equal: boolean; branch?: string } | null;
+	/** The compacted tip, when the plan is clean. */
+	tip: string | null;
+	/** The one plain push command katy runs, with literal values. */
+	command: string | null;
+	/** How the feat commits were built: by replaying each feat's commits, or by files when feats' commits interleave. */
+	how: "by-commits" | "by-files";
+	notes: string[];
+};
+
+export type PlanOpts = {
+	main: string;
+	pilot: string;
+	effort: { name: string; branch: string };
+	remote?: string;
+	/** Skips the fetch (tests that set the remote refs themselves). */
+	noFetch?: boolean;
+};
+
+/** The worktrees of the hero (the main checkout included) whose branch records to `branch`, with any dive on deck there. */
+export async function worktreesOn(main: string, branch: string): Promise<{ path: string; branch: string | null; dive: string | null; home: string | null }[]> {
+	const targets = await recordTargets(main);
+	const target = `refs/heads/${branch}`;
+	const homes = [...targets].filter(([b, t]) => !DIVE_BRANCH.test(b) && (t === target || b === branch)).map(([b]) => b);
+	const out: { path: string; branch: string | null; dive: string | null; home: string | null }[] = [];
+	for (const w of parseWorktrees((await git(main, ["worktree", "list", "--porcelain"])).stdout)) {
+		if (w.prunable || !existsSync(w.path)) continue;
+		const b = w.branch;
+		if (!b) continue;
+		const dive = b.match(DIVE_BRANCH);
+		if (dive) {
+			// A dive branch's token is sha256(<toplevel>/<home branch>/<email>): it records to whichever home matches.
+			const email = (await out1(w.path, ["config", "user.email"])) ?? "";
+			const top = (await out1(w.path, ["rev-parse", "--show-toplevel"])) ?? w.path;
+			const home = homes.find((h) => diverToken(top, h, email) === dive[1] || diverToken(w.path, h, email) === dive[1]);
+			if (home) out.push({ path: resolve(w.path), branch: b, dive: b.slice(-36), home });
+			continue;
+		}
+		if (homes.includes(b)) out.push({ path: resolve(w.path), branch: b, dive: null, home: b });
+	}
+	return out;
+}
+
+/**
+ * Dives whose docs are still in the tree at `rev` (`kb/<id>.md` anywhere), landed or not: legacy's, by the `landed.dive`
+ * and `packed.dive` links their feats hold; work's (`kind: dive`), by `meta.outcome` (landed; absent: still open).
+ */
+export async function divesAt(main: string, rev: string): Promise<{ landed: string[]; packed: string[] }> {
+	const files = new Set((await must(main, ["ls-tree", "-r", "--name-only", rev])).split("\n").filter((p) => /(^|\/)kb\/[0-9a-f-]{36}\.md$/.test(p)).map((p) => p.replace(/^.*\//, "").replace(/\.md$/, "")));
+	const grep = await git(main, ["grep", "-h", "-B1", "-E", "^\\s+rel:\\s*(landed|packed)\\.dive\\s*$", rev, "--", "*.md"]);
+	const landed = new Set<string>();
+	const packed = new Set<string>();
+	let last: string | null = null;
+	for (const line of grep.stdout.split("\n")) {
+		const key = line.match(/kb\/([0-9a-f-]{36})\.md:\s*$/);
+		if (key) {
+			last = key[1]!;
+			continue;
+		}
+		const rel = line.match(/rel:\s*(landed|packed)\.dive/);
+		if (rel && last && files.has(last)) (rel[1] === "landed" ? landed : packed).add(last);
+		last = null;
+	}
+	// work's dives: `kind: dive` with an `outcome` once over.
+	const kinds = await git(main, ["grep", "-l", "-E", "^kind: (work:)?dive$", rev, "--", "*.md"]);
+	for (const hit of kinds.stdout.split("\n").filter(Boolean)) {
+		const path = hit.slice(rev.length + 1);
+		const id = path.match(/(?:^|\/)kb\/([0-9a-f-]{36})\.md$/)?.[1];
+		if (!id || landed.has(id) || packed.has(id)) continue;
+		const text = (await git(main, ["show", `${rev}:${path}`])).stdout;
+		const fm = text.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+		const outcome = fm.match(/^ {2}outcome: (\S+)/m)?.[1];
+		if (outcome === "landed") landed.add(id);
+		else if (!outcome) packed.add(id);
+	}
+	return { landed: [...landed].sort(), packed: [...packed].sort() };
+}
+
+/**
+ * The whole plan, changing no ref and no working tree: the check (no dive on deck, no dirty or ahead worktree recording to
+ * the branch), the condense check (no landed dive left undropped), and the compaction (the commits replayed onto the trunk
+ * as a rebase would, then rebuilt as one commit per feat), with the tree check. Writes commit objects only.
+ */
+export async function planPush(o: PlanOpts): Promise<Plan> {
+	const { main } = o;
+	const branch = o.effort.branch;
+	const remote = o.remote ?? "origin";
+	const trunk = await trunkOf(main);
+	const plan: Plan = { effort: o.effort.name, branch, trunk, old: null, base: null, commits: 0, records: 0, feats: [], packed: [], refusals: [], tree: null, tip: null, command: null, how: "by-commits", notes: [] };
+	if (!o.noFetch) {
+		const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+		if (f.code !== 0) {
+			plan.refusals.push({ step: "check", why: `couldn't fetch ${trunk} and ${branch} from ${remote}: ${f.stderr.trim().split("\n").pop() ?? ""}` });
+			return plan;
+		}
+	}
+	plan.old = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${branch}^{commit}`]);
+	plan.base = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
+	if (!plan.old || !plan.base) {
+		plan.refusals.push({ step: "check", why: `origin has no ${plan.old ? trunk : branch}` });
+		return plan;
+	}
+
+	// 1. The check: nothing on deck, nothing uncommitted or unpushed, in any worktree recording to the branch.
+	const on = await worktreesOn(main, branch);
+	const decks = on.filter((w) => w.dive);
+	if (decks.length) plan.refusals.push({ step: "check", why: `a dive is on deck recording to ${branch}: pack or land it first`, items: decks.map((w) => `${w.path}: dive ${w.dive}`) });
+	const dirty: string[] = [];
+	const ahead: string[] = [];
+	for (const w of on) {
+		const st = await out1(w.path, ["status", "--porcelain", "--untracked-files=no"]);
+		if (st === null || st) dirty.push(w.path);
+		const n = Number((await out1(w.path, ["rev-list", "--count", "HEAD", `^${plan.old}`])) ?? "0");
+		if (!w.dive && n > 0) ahead.push(`${w.path} (${w.branch}): ${n} commit${n === 1 ? "" : "s"} not on origin/${branch}`);
+	}
+	if (dirty.length) plan.refusals.push({ step: "check", why: "uncommitted changes in a worktree recording to the branch: commit or stash them first", items: dirty });
+	if (ahead.length) plan.refusals.push({ step: "check", why: `a worktree holds commits origin/${branch} lacks: push them (or drop them) first`, items: ahead });
+
+	// 2. Condense: katy records finished dives' learnings in their docs and drops them before Push; this only checks.
+	// Only the branch's own: a dive the trunk already holds landed and undropped is the trunk's to tidy.
+	const dives = await divesAt(main, plan.old);
+	const onTrunk = await divesAt(main, plan.base);
+	dives.landed = dives.landed.filter((d) => !onTrunk.landed.includes(d));
+	// An open (packed or held) dive whose doc the branch changed: its ref was cut from the branch's history, which the
+	// compaction rewrites, so jumping it after the push would replay commits that live on under other hashes and conflict
+	// (team-nosedive, 2026-12-09: dives 0eceb0, 338b7b and abb3cf). Refused, listed: land, bail or drop them first.
+	const blobs = async (rev: string) => new Map((await must(main, ["ls-tree", "-r", rev])).split("\n").map((l) => l.match(/^\S+ blob (\S+)\t(?:.*\/)?kb\/([0-9a-f-]{36})\.md$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => [m[2]!, m[1]!]));
+	const [onBranch, onBase] = [await blobs(plan.old), await blobs(plan.base)];
+	dives.packed = dives.packed.filter((d) => !onTrunk.packed.includes(d) || onBranch.get(d) !== onBase.get(d));
+	plan.packed = dives.packed;
+	if (dives.landed.length) plan.refusals.push({ step: "condense", why: "landed dives not yet dropped: drop them first (katy condenses)", items: dives.landed });
+	if (dives.packed.length) plan.refusals.push({ step: "condense", why: `open dives recorded on ${branch}: their refs were cut from the history the push rewrites, so none could be jumped after it; land, bail or drop them first`, items: dives.packed });
+
+	// 3. Compact: replay onto the trunk (the rebase), then rebuild per feat; the two trees must match.
+	const commits = await commitsOf(main, `${plan.base}..${plan.old}`);
+	plan.commits = commits.length;
+	const grouped = groupCommits(commits);
+	plan.records = grouped.records;
+	if (grouped.unclear.length) plan.refusals.push({ step: "compact", why: "commits with no feat label whose files no one feat owns: label them (reword) first", items: grouped.unclear.map((c) => `${c.sha.slice(0, 10)} ${c.subject}`) });
+	if (!commits.length) {
+		plan.refusals.push({ step: "compact", why: `${branch} holds nothing ${trunk} lacks: nothing to push` });
+		return plan;
+	}
+	// Merges: the replay below takes each commit's change against its first parent, so what a merge commit itself resolves
+	// (callers updated for a trunk rename) is in no replayed commit. On the trunk's tip the branch's own tree is the truth
+	// the compaction must equal; off it, a range with merges can't be replayed faithfully, so it is refused.
+	const onTip = (await git(main, ["merge-base", "--is-ancestor", plan.base, plan.old])).code === 0;
+	const merges = ((await out1(main, ["rev-list", "--merges", `${plan.base}..${plan.old}`])) ?? "").split("\n").filter(Boolean);
+	if (merges.length && !onTip) {
+		plan.refusals.push({ step: "compact", why: `${branch} holds merge commits and isn't on origin/${trunk}'s tip: bring origin/${trunk} in (merge or rebase) first, so the compaction can check it against the branch's own tree`, items: merges.map((m) => m.slice(0, 10)) });
+		return plan;
+	}
+	// Fixed dates and identity per run, so the plan reads the same however long it takes.
+	const when = new Date().toISOString();
+	const env: Record<string, string> = { GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when };
+	const rebased = await replay(main, plan.base, commits, env);
+	if ("conflict" in rebased) {
+		plan.refusals.push({ step: "compact", why: `${branch} doesn't rebase cleanly onto origin/${trunk}: rebase it by hand first`, items: [`${rebased.conflict.sha.slice(0, 10)} ${rebased.conflict.subject}: ${rebased.why}`] });
+		return plan;
+	}
+	// First by commits: each feat's commits replayed together. When feats' commits interleave on shared files so that one
+	// feat's can't move ahead of another's, by files: each changed file's end state goes in the feat that changed it most.
+	let built = await byCommits(main, plan.base, grouped.groups, env, { branch, old: plan.old });
+	if ("conflict" in built) {
+		plan.how = "by-files";
+		plan.notes.push(`feats' commits interleave on shared files (${built.conflict}), so each changed file's end state goes in the feat whose commits changed it most`);
+		built = await byFiles(main, plan.base, rebased.tip, grouped.groups, env, { branch, old: plan.old });
+	}
+	plan.feats = built.feats;
+	const tip = built.tip;
+	const compactTree = await must(main, ["rev-parse", `${tip}^{tree}`]);
+	// On the trunk's tip the branch's own tree is what the push must keep: it holds what merges resolved, which no replayed
+	// commit carries. Off it (no merges, checked above), the rebased tree is.
+	const want = onTip ? await must(main, ["rev-parse", `${plan.old}^{tree}`]) : rebased.tree;
+	const equal = compactTree === want && rebased.tree === want;
+	plan.tree = { rebased: rebased.tree, compacted: compactTree, equal, ...(onTip ? { branch: want } : {}) };
+	if (!equal) {
+		plan.refusals.push({ step: "compact", why: onTip ? `the compacted tree isn't the branch's own tree: ${merges.length ? `work its merge commits (${merges.map((m) => m.slice(0, 10)).join(", ")}) resolved would be lost` : "something would be lost"}; nothing pushed` : "the compacted tree isn't the rebased tree: nothing pushed", ...(merges.length ? { items: merges.map((m) => m.slice(0, 10)) } : {}) });
+		return plan;
+	}
+	plan.tip = tip;
+	// The push is offered only for a clean plan: any refusal leaves nothing to run.
+	if (!plan.refusals.length) plan.command = `git -C ${main} push --force-with-lease=${branch}:${plan.old} ${remote} ${tip}:refs/heads/${branch}`;
+	return plan;
+}
+
+const featCommit = (g: Group, message: string): FeatCommit => ({
+	feat: g.feat,
+	commits: g.commits.length,
+	records: g.commits.filter((c) => isRecordCommit(c.subject)).length,
+	subjects: g.commits.filter((c) => !isRecordCommit(c.subject) && !isBookkeeping(c.subject)).map((c) => c.subject),
+	files: new Set(g.commits.flatMap((c) => c.files)).size,
+	message,
+});
+
+type Built = { tip: string; feats: FeatCommit[] };
+
+/** One commit per feat, each its commits' changes replayed together in order; a conflict names the commit that didn't apply. */
+async function byCommits(main: string, base: string, groups: Group[], env: Record<string, string>, o: { branch: string; old: string }): Promise<Built | { conflict: string }> {
+	let tip = base;
+	let tree = await must(main, ["rev-parse", `${base}^{tree}`]);
+	const feats: FeatCommit[] = [];
+	for (const g of groups) {
+		const r = await replay(main, tip, g.commits, env);
+		if ("conflict" in r) return { conflict: `${r.conflict.sha.slice(0, 10)} ${r.conflict.subject}: ${r.why}` };
+		const fc = featCommit(g, featMessage(g, o));
+		feats.push(fc);
+		if (r.tree === tree) continue; // records only, no change of its own: no commit
+		tree = r.tree;
+		tip = await must(main, ["commit-tree", r.tree, "-p", tip, "-F", "-"], fc.message, env);
+		fc.sha = tip;
+	}
+	return { tip, feats };
+}
+
+/**
+ * One commit per feat, by files: each file the branch changes (base to the rebased tip) belongs to the feat whose commits
+ * touch it most (ties: the later); feat k's commit sets its files to their end state. Built in a temporary index, never a
+ * working tree. A feat left with no file of its own still gets its commit (empty), so the history reads by feat.
+ */
+async function byFiles(main: string, base: string, rebasedTip: string, groups: Group[], env: Record<string, string>, o: { branch: string; old: string }): Promise<Built> {
+	const raw = await must(main, ["diff", "--no-renames", "--raw", "--no-abbrev", "-z", base, rebasedTip]);
+	const parts = raw.split("\0");
+	const entries = new Map<string, string>(); // path -> "mode sha"
+	for (let k = 0; k + 1 < parts.length; k += 2) {
+		const head = parts[k]!.replace(/^:/, "").split(" ");
+		const path = parts[k + 1]!;
+		if (!path || head.length < 5) continue;
+		entries.set(path, head[4]!.startsWith("D") ? "0 0000000000000000000000000000000000000000" : `${head[1]} ${head[3]}`);
+	}
+	const count = new Map<string, Map<number, number>>();
+	groups.forEach((g, i) => {
+		for (const c of g.commits) for (const p of c.files) if (entries.has(p)) count.set(p, (count.get(p) ?? new Map()).set(i, (count.get(p)?.get(i) ?? 0) + 1));
+	});
+	const owner = new Map<string, number>();
+	for (const p of entries.keys()) {
+		let best = groups.length - 1;
+		let n = -1;
+		for (const [i, c] of count.get(p) ?? []) if (c > n || (c === n && i > best)) [best, n] = [i, c];
+		owner.set(p, best);
+	}
+	const dir = mkdtempSync(join(tmpdir(), "katy-push-"));
+	const index = join(dir, "index");
+	const env2 = { ...env, GIT_INDEX_FILE: index };
+	let tip = base;
+	const feats: FeatCommit[] = [];
+	try {
+		await must(main, ["read-tree", base], undefined, env2);
+		for (let i = 0; i < groups.length; i++) {
+			const g = groups[i]!;
+			const mine = [...owner].filter(([, k]) => k === i).map(([p]) => p);
+			const lines = mine.map((p) => `${entries.get(p)}\t${p}`);
+			if (lines.length) await must(main, ["update-index", "--index-info"], `${lines.join("\n")}\n`, env2);
+			const tree = await must(main, ["write-tree"], undefined, env2);
+			const note = mine.length ? "" : "\n(No file of its own: its changes are in files shared with other feats, carried by the feat that changed each most.)\n";
+			const fc = featCommit(g, featMessage(g, o) + note);
+			fc.files = mine.length;
+			tip = await must(main, ["commit-tree", tree, "-p", tip, "-F", "-"], fc.message, env);
+			fc.sha = tip;
+			feats.push(fc);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	return { tip, feats };
+}
+export type Realigned = { path: string; branch: string; result: "reset" | "current" | "skipped"; from?: string; why?: string };
+
+/** Moves each clean worktree recording to the branch, whose branch is at or behind the old tip, onto the new tip (`git reset --keep`). */
+export async function realign(main: string, branch: string, old: string, tip: string): Promise<Realigned[]> {
+	const out: Realigned[] = [];
+	for (const w of await worktreesOn(main, branch)) {
+		if (w.dive || !w.branch) continue;
+		const head = (await out1(w.path, ["rev-parse", "HEAD"])) ?? "";
+		if (head === tip) {
+			out.push({ path: w.path, branch: w.branch, result: "current" });
+			continue;
+		}
+		const st = await out1(w.path, ["status", "--porcelain", "--untracked-files=no"]);
+		if (st) {
+			out.push({ path: w.path, branch: w.branch, result: "skipped", from: head, why: "uncommitted changes" });
+			continue;
+		}
+		if ((await git(w.path, ["merge-base", "--is-ancestor", head, old])).code !== 0) {
+			out.push({ path: w.path, branch: w.branch, result: "skipped", from: head, why: `holds commits the old tip lacks: git -C ${w.path} rebase --onto ${tip.slice(0, 12)} ${old.slice(0, 12)}` });
+			continue;
+		}
+		const r = await git(w.path, ["reset", "-q", "--keep", tip]);
+		out.push(r.code === 0 ? { path: w.path, branch: w.branch, result: "reset", from: head } : { path: w.path, branch: w.branch, result: "skipped", from: head, why: r.stderr.trim().split("\n").pop() ?? "reset failed" });
+	}
+	return out;
+}
+
+// ---- the two runs: plan and print, then finish once origin has it
+
+/** Where a prepared push is kept between `katy:push` (prepare) and `katy:push` (finish, once origin has it). */
+export const pendingFile = (main: string) => join(main, ".nosedive", "local", "katy", "push.json");
+export type Pending = { effort: string; branch: string; old: string; tip: string; at: string };
+export function readPending(main: string): Pending | null {
+	try {
+		return JSON.parse(readFileSync(pendingFile(main), "utf8")) as Pending;
+	} catch {
+		return null;
+	}
+}
+export function writePending(main: string, p: Pending) {
+	mkdirSync(dirname(pendingFile(main)), { recursive: true });
+	writeFileSync(pendingFile(main), `${JSON.stringify(p, null, 2)}\n`);
+}
+export const clearPending = (main: string) => rmSync(pendingFile(main), { force: true });
+
+/** Whether origin now has the prepared tip (`pushed`), still the old one (`waiting`), or moved on (`moved`: plan again). */
+export async function pendingState(main: string, pending: Pending, remote = "origin"): Promise<"pushed" | "waiting" | "moved"> {
+	await git(main, ["fetch", "-q", remote, `+refs/heads/${pending.branch}:refs/remotes/origin/${pending.branch}`]);
+	const now = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${pending.branch}^{commit}`]);
+	return now === pending.tip ? "pushed" : now === pending.old ? "waiting" : "moved";
+}

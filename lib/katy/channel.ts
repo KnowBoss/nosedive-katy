@@ -90,7 +90,9 @@ export type KatyEvent =
 	 * An app imported its old conversation (`katy:import`): which events, which of them the old store had heard (so they
 	 * are not handed to katy again), and the state-ref paths of the old store the next save drops.
 	 */
-	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] };
+	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] }
+	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
+	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string };
 
 /** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
 export type Delivery = "queued" | "delivered" | "heard";
@@ -109,15 +111,15 @@ export type KatyItem =
 	| { kind: "disconnect"; at: string; session: string };
 
 /** A thread as an app lists it: open, resolved (closed) or deleted (a tombstone), whether katy is checking a close request, and New. */
-export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string };
+export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string; effort: string | null };
 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
-export type KatyInbound = { redelivered?: true } & (
+export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
 	| { kind: "message"; id: string; at: string; text: string; thread?: string; images?: string[]; command?: KatyCommand }
 	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string }
 	| { kind: "thread"; id: string; at: string; thread: string; action: "closed" | "reopened" | "deleted" }
-	| ({ kind: "request" | "roster" | "effort" | "approval"; id: string; at: string; thread?: string } & Record<string, string | boolean | undefined>)
+	| ({ kind: "request" | "roster" | "effort" | "approval"; id: string; at: string; thread?: string } & Record<string, string | boolean | null | undefined>)
 	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string }
 );
 
@@ -145,6 +147,8 @@ type Folded = {
 	threads: Map<string, KatyThread>;
 	/** Each item for katy: where it is, on which link it was last delivered, and whether it ever was. */
 	delivery: Map<string, { status: Delivery; link?: string; delivered: boolean }>;
+	/** Threads with a tag event: the rest are untagged (main). */
+	tagged: Set<string>;
 };
 
 function fold(events: readonly KatyEvent[]): Folded {
@@ -158,7 +162,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 		if (!id) return undefined;
 		let thread = threads.get(id);
 		if (!thread) {
-			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, ...(title ? { title } : {}) };
+			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, effort: null, ...(title ? { title } : {}) };
 			threads.set(id, thread);
 		}
 		thread.updatedAt = at;
@@ -173,7 +177,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 		if (item && (item.status === "queued" || item.status === "delivered" || item.status === "heard")) item.status = status;
 	};
 
+	const tags = new Map<string, string | null>();
 	for (const event of events) {
+		if (event.kind === "tag") {
+			tags.set(event.thread, event.effort);
+			continue;
+		}
 		if (event.kind === "read") {
 			for (const id of event.ids) {
 				const state = delivery.get(id);
@@ -305,7 +314,11 @@ function fold(events: readonly KatyEvent[]): Folded {
 		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
 		else if (event.kind === "disconnect") items.push({ kind: "disconnect", at: event.at, session: event.session });
 	}
-	return { items, threads, delivery };
+	for (const [id, effort] of tags) {
+		const thread = threads.get(id);
+		if (thread) thread.effort = effort;
+	}
+	return { items, threads, delivery, tagged: new Set(tags.keys()) };
 }
 
 function given(value: unknown): boolean {
@@ -370,7 +383,7 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
 	return (event) => {
 		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return ids.has(event.id) || event.thread === thread;
 		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
-		if (event.kind === "thread") return event.thread === thread;
+		if (event.kind === "thread" || event.kind === "tag") return event.thread === thread;
 		if (event.kind === "withdraw") return ids.has(event.id);
 		return false;
 	};
@@ -528,7 +541,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return folded.items.flatMap((item): KatyInbound[] => {
 			const id = (item as { id?: string }).id;
 			if (!id || !wanted.has(id)) return [];
-			const again = redelivered.has(id) ? { redelivered: true as const } : {};
+			const tagged = "thread" in item && item.thread ? folded.threads.get(item.thread) : item.kind === "message" ? folded.threads.get(id) : undefined;
+			const again = { ...(redelivered.has(id) ? { redelivered: true as const } : {}), ...(tagged ? { threadEffort: tagged.effort } : {}) };
 			const thread = "thread" in item && item.thread ? { thread: item.thread } : {};
 			if (item.kind === "message" && item.from === "pilot") {
 				return [{
@@ -651,6 +665,27 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		async threads(): Promise<KatyThread[]> {
 			return [...fold(await events()).threads.values()];
+		},
+		/**
+		 * Tags a thread with its effort (null: main): idempotent, a `tag` event only when it changes. `ifUntagged` tags a
+		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one).
+		 */
+		async tag(thread: unknown, effort: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean }) {
+			const name = cleanId(thread, "A thread");
+			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or main).`, 400, "invalid");
+			if (o.session) await holder(o.session);
+			return locked(async () => {
+				const folded = fold(await events());
+				const found = folded.threads.get(name);
+				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
+				const tagged = folded.tagged.has(name);
+				if ((tagged && o.ifUntagged) || (tagged && found.effort === effort)) return { thread: name, effort: found.effort, changed: false };
+				// Untagged is main already: a thread starting in main mode writes nothing.
+				if (!tagged && effort === null && o.ifUntagged) return { thread: name, effort: null, changed: false };
+				const event: KatyEvent = { kind: "tag", id: mint(), at: iso(), thread: name, effort, by: o.by, ...(o.session ? { session: o.session } : {}), ...(o.feat ? { feat: o.feat } : {}) };
+				await appendNow(event);
+				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };
+			});
 		},
 		/**
 		 * Rewrites the log under its lock (katy's state restore): `change` gets its text and gives the new one; with `aside`,

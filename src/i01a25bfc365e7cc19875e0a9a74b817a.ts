@@ -1,0 +1,23 @@
+import type { ActionCall } from "nosedive-core";
+import { i8506f2276d5b5402826558811355be54 } from "./i8506f2276d5b5402826558811355be54.ts";
+import { id0ea61a5763650daa5b9332ae8c9bdc7 } from "./id0ea61a5763650daa5b9332ae8c9bdc7.ts";
+import { i97001357faef5d36813461d632b46ad5 } from "./i97001357faef5d36813461d632b46ad5.ts";
+import { i4eae3605ac4d54b6a64fb49e5cee8d5a } from "./i4eae3605ac4d54b6a64fb49e5cee8d5a.ts";
+import { i7b82416f27b35e408a6cfde0ca4fe52f } from "./i7b82416f27b35e408a6cfde0ca4fe52f.ts";
+
+export async function i01a25bfc365e7cc19875e0a9a74b817a(call: ActionCall): Promise<void> {
+	switch (call.usage) {
+		case "u8506f2276d5b5402826558811355be54": // pr [--refresh]
+			return i8506f2276d5b5402826558811355be54(call.args, call.ctx);
+		case "ud0ea61a5763650daa5b9332ae8c9bdc7": // pr --ensure [--dry-run] [--overview <file>]
+			return id0ea61a5763650daa5b9332ae8c9bdc7(call.args, call.ctx);
+		case "u97001357faef5d36813461d632b46ad5": // pr --list
+			return i97001357faef5d36813461d632b46ad5(call.args, call.ctx);
+		case "u4eae3605ac4d54b6a64fb49e5cee8d5a": // pr --attach <number> [--effort <name>]
+			return i4eae3605ac4d54b6a64fb49e5cee8d5a(call.args, call.ctx);
+		case "u7b82416f27b35e408a6cfde0ca4fe52f": // pr --upload <file>
+			return i7b82416f27b35e408a6cfde0ca4fe52f(call.args, call.ctx);
+		default:
+			throw new Error(`pr has no impl for ${call.usage}`);
+	}
+}

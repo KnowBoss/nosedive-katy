@@ -1,0 +1,285 @@
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { basename, extname } from "node:path";
+import { git, why } from "./gitx.ts";
+
+// The PR provider (goal katy-pr-provider; decision team-parts-are-providers): katy reaches hero and feat PRs through one
+// interface, with gh for a GitHub origin and az repos for an Azure DevOps one, chosen by the origin's URL (overridable).
+// A missing or logged-out CLI is a status with a hint, never a thrown error, so an app keeps working without it.
+
+/** Runs a CLI (tests pass a fake): a missing CLI is code ENOENT, a timeout TIMEOUT. */
+export type Runner = (cmd: string, args: string[]) => Promise<{ code: number | string; stdout: string; stderr: string }>;
+
+export const runCmd: Runner = (cmd, args) =>
+	new Promise((done) => {
+		execFile(cmd, args, { timeout: 30_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
+			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
+			done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+		});
+	});
+
+export type Origin = { host: "ado"; org: string; project: string; repo: string } | { host: "github"; owner: string; repo: string; hostname?: string };
+
+/** An origin URL's Azure DevOps org, project and repo, or GitHub owner and repo; null for anything else. */
+export function parseOrigin(url: string | null | undefined): Origin | null {
+	const u = (url ?? "").trim().replace(/\.git$/, "");
+	const dec = (x: string) => {
+		try {
+			return decodeURIComponent(x);
+		} catch {
+			return x;
+		}
+	};
+	let m = u.match(/^(?:[^@]+@)?(?:vs-ssh\.visualstudio\.com|ssh\.dev\.azure\.com):v3\/([^/]+)\/([^/]+)\/([^/]+)$/);
+	if (m) return { host: "ado", org: dec(m[1]!), project: dec(m[2]!), repo: dec(m[3]!) };
+	m = u.match(/^https?:\/\/(?:[^@/]+@)?dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/?#]+)/);
+	if (m) return { host: "ado", org: dec(m[1]!), project: dec(m[2]!), repo: dec(m[3]!) };
+	m = u.match(/^https?:\/\/(?:[^@/]+@)?([^./]+)\.visualstudio\.com\/(?:DefaultCollection\/)?([^/]+)\/_git\/([^/?#]+)/);
+	if (m) return { host: "ado", org: dec(m[1]!), project: dec(m[2]!), repo: dec(m[3]!) };
+	m = u.match(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https?:\/\/(?:[^@/]+@)?github\.com\/)([^/]+)\/([^/]+)$/);
+	if (m) return { host: "github", owner: m[1]!, repo: m[2]! };
+	return null;
+}
+
+/** Any `host/owner/repo` URL as GitHub's, for a GitHub Enterprise origin when the provider is set to gh. */
+function anyGithub(url: string): Origin | null {
+	const u = url.trim().replace(/\.git$/, "");
+	const m = u.match(/^(?:[^@/]+@([^:/]+):|(?:ssh|https?):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/)([^/]+)\/([^/]+)$/);
+	if (!m) return null;
+	const hostname = m[1] ?? m[2]!;
+	return { host: "github", owner: m[3]!, repo: m[4]!, ...(hostname === "github.com" ? {} : { hostname }) };
+}
+
+/**
+ * The hero's origin as az and gh are asked about it: the raw `remote.origin.url`, before any `url.<base>.insteadOf`
+ * rewrite (`git remote get-url` applies those). Null with no origin.
+ */
+export async function originUrl(dir: string): Promise<string | null> {
+	const r = await git(dir, ["config", "--get", "remote.origin.url"]);
+	return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+}
+
+export type PrState = "open" | "merged" | "closed";
+export type Pr = { status: "open" | "none" | "unknown"; id?: string; title?: string; body?: string; draft?: boolean; url?: string; branch?: string; target?: string; hint?: string; provider?: string; checkedAt: string };
+/** One PR read by its id. */
+export type PrInfo = { id: string; state: PrState; title: string; body: string; draft: boolean; url: string; branch: string; target: string };
+export type Done = { ok: true; id?: string; url?: string } | { ok: false; hint: string };
+export type Attached = { name: string; url: string; markdown: string; reused?: boolean };
+
+/** What katy asks of a PR host. Every method answers, never throws, but `upload`, which throws with the fix. */
+export interface PrProvider {
+	readonly name: "gh" | "az";
+	readonly origin: Origin;
+	/** The open PR from `branch` into `target`: `none` when there's none, `unknown` with a hint when the CLI can't say. */
+	find(branch: string, target: string): Promise<Pr>;
+	/** The whole description of a PR (a list may cut it). */
+	description(id: string): Promise<{ ok: true; body: string } | { ok: false; hint: string }>;
+	/** A PR by its id, open or not. */
+	get(id: string): Promise<{ ok: true; pr: PrInfo } | { ok: false; hint: string }>;
+	/** Whether a PR from `branch` into `target` merged: null when the CLI can't say. */
+	merged(branch: string, target: string): Promise<{ merged: boolean | null; id?: string; hint?: string }>;
+	/** Opens a draft PR. */
+	create(branch: string, target: string, title: string, body: string): Promise<Done>;
+	/** Sets an open PR's title and description. */
+	update(id: string, title: string, body: string): Promise<Done>;
+	/** Uploads a file to the PR for its description; throws with a hint where the host has no way to. */
+	upload(id: string, file: string, bytes: Buffer): Promise<Attached>;
+}
+
+const login = (name: "gh" | "az") => (name === "az" ? "run az login (and az extension add -n azure-devops)" : "run gh auth login");
+const missing = (name: "gh" | "az") => (name === "az" ? "the az CLI isn't installed: install it, then az extension add -n azure-devops" : "the gh CLI isn't installed: install it (https://cli.github.com), then gh auth login");
+
+/** A failed CLI call as a hint: not installed, logged out, timed out, or what it said. */
+export function cliHint(name: "gh" | "az", r: { code: number | string; stderr: string }): string {
+	if (r.code === "ENOENT") return missing(name);
+	if (r.code === "TIMEOUT") return `${name} timed out`;
+	const loggedOut = /az login|not logged in|auth login|authenticat|credentials|unauthori[sz]ed|TF400813/i.test(r.stderr);
+	return loggedOut ? `${name} isn't logged in: ${login(name)}` : `${name} failed: ${why(r).slice(0, 200)}`;
+}
+
+/** What a failed write says: not installed, logged out or timed out as cliHint, else the CLI's own last line. */
+const said = (name: "gh" | "az", r: { code: number | string; stderr: string }) => {
+	const h = cliHint(name, r);
+	return h.startsWith(`${name} failed: `) ? why(r).slice(0, 200) : h;
+};
+
+async function call(run: Runner, cmd: string, args: string[]) {
+	try {
+		return await run(cmd, args);
+	} catch (e) {
+		return { code: 1 as number | string, stdout: "", stderr: (e as Error).message };
+	}
+}
+
+function parseJson<T>(text: string): T | undefined {
+	try {
+		return JSON.parse(text || "null") as T;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Azure DevOps's resource id, for an az access token to its REST API. */
+export const ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
+const IMAGE = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"]);
+/** The attachment's name: the file's, made URL-safe, after a short hash of its bytes, so a new version never clashes. */
+export const attachmentName = (file: string, bytes: Buffer) => `${createHash("sha256").update(bytes).digest("hex").slice(0, 8)}-${basename(file).replace(/[^\w.-]+/g, "-")}`;
+/** The markdown that shows it: an image for an image, else a link (a clip opens from it). */
+export const attachmentMarkdown = (name: string, url: string) => (IMAGE.has(extname(name).toLowerCase()) ? `![${name}](${url})` : `[${name}](${url})`);
+
+/** gh, for a GitHub origin (github.com, or a GitHub Enterprise host with `--hostname`'s `HOST/OWNER/REPO`). */
+export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Runner = runCmd): PrProvider {
+	const repo = origin.hostname ? `${origin.hostname}/${origin.owner}/${origin.repo}` : `${origin.owner}/${origin.repo}`;
+	const info = (p: Record<string, unknown>): PrInfo => ({
+		id: String(p.number ?? ""),
+		state: p.state === "MERGED" ? "merged" : p.state === "CLOSED" ? "closed" : "open",
+		title: String(p.title ?? ""),
+		body: String(p.body ?? ""),
+		draft: p.isDraft === true,
+		url: String(p.url ?? ""),
+		branch: String(p.headRefName ?? ""),
+		target: String(p.baseRefName ?? ""),
+	});
+	return {
+		name: "gh",
+		origin,
+		async find(branch, target) {
+			const base = { checkedAt: new Date().toISOString(), branch, target, provider: "gh" };
+			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--base", target, "--state", "open", "--json", "number,title,body,isDraft,url", "--limit", "5"]);
+			if (r.code !== 0) return { status: "unknown", ...base, hint: cliHint("gh", r) };
+			const list = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(list)) return { status: "unknown", ...base, hint: "gh printed something that isn't JSON" };
+			const p = list[0];
+			if (!p) return { status: "none", ...base, hint: `no open PR from ${branch} into ${target}` };
+			return { status: "open", ...base, id: String(p.number ?? ""), title: String(p.title ?? ""), body: String(p.body ?? ""), draft: p.isDraft === true, url: String(p.url ?? "") };
+		},
+		async description(id) {
+			const got = await this.get(id);
+			return got.ok ? { ok: true, body: got.pr.body } : got;
+		},
+		async get(id) {
+			const r = await call(run, "gh", ["pr", "view", id, "--repo", repo, "--json", "number,title,body,isDraft,url,state,headRefName,baseRefName"]);
+			if (r.code !== 0) return { ok: false, hint: /no pull requests? found|could not resolve/i.test(r.stderr) ? `no PR ${id} in ${repo}` : cliHint("gh", r) };
+			const p = parseJson<Record<string, unknown>>(r.stdout);
+			return p && typeof p === "object" ? { ok: true, pr: info(p) } : { ok: false, hint: "gh printed something that isn't JSON" };
+		},
+		async merged(branch, target) {
+			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--base", target, "--state", "merged", "--json", "number", "--limit", "1"]);
+			if (r.code !== 0) return { merged: null, hint: cliHint("gh", r) };
+			const list = parseJson<{ number?: number }[]>(r.stdout);
+			if (!Array.isArray(list)) return { merged: null, hint: "gh printed something that isn't JSON" };
+			return list[0] ? { merged: true, id: String(list[0].number ?? "") } : { merged: false };
+		},
+		async create(branch, target, title, body) {
+			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body", body, "--draft"]);
+			if (r.code !== 0) return { ok: false, hint: `gh couldn't create the PR: ${said("gh", r)}` };
+			const url = r.stdout.trim().split("\n").pop() ?? "";
+			return { ok: true, url, id: url.match(/\/pull\/(\d+)/)?.[1] ?? "" };
+		},
+		async update(id, title, body) {
+			const r = await call(run, "gh", ["pr", "edit", id, "--repo", repo, "--title", title, "--body", body]);
+			return r.code === 0 ? { ok: true, id } : { ok: false, hint: `gh couldn't update PR ${id}: ${said("gh", r)}` };
+		},
+		async upload() {
+			throw new Error("GitHub has no API to attach a file to a PR: commit the image to the branch and link it, or paste it in the PR's page");
+		},
+	};
+}
+
+/** az repos, for an Azure DevOps origin. Its PR list cuts a description at 400 characters: `description` reads it whole. */
+export function azProvider(origin: Extract<Origin, { host: "ado" }>, run: Runner = runCmd, fetcher: typeof fetch = fetch): PrProvider {
+	const org = `https://dev.azure.com/${origin.org}`;
+	const web = (id: string) => `https://dev.azure.com/${encodeURIComponent(origin.org)}/${encodeURIComponent(origin.project)}/_git/${encodeURIComponent(origin.repo)}/pullrequest/${id}`;
+	const info = (p: Record<string, unknown>): PrInfo => {
+		const id = String(p.pullRequestId ?? "");
+		return {
+			id,
+			state: p.status === "completed" ? "merged" : p.status === "abandoned" ? "closed" : "open",
+			title: String(p.title ?? ""),
+			body: String(p.description ?? ""),
+			draft: p.isDraft === true,
+			url: web(id),
+			branch: String(p.sourceRefName ?? "").replace(/^refs\/heads\//, ""),
+			target: String(p.targetRefName ?? "").replace(/^refs\/heads\//, ""),
+		};
+	};
+	const list = (branch: string, target: string, status: string, top: string) => ["repos", "pr", "list", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--target-branch", target, "--status", status, "--top", top, "-o", "json"];
+	return {
+		name: "az",
+		origin,
+		async find(branch, target) {
+			const base = { checkedAt: new Date().toISOString(), branch, target, provider: "az" };
+			const r = await call(run, "az", list(branch, target, "active", "5"));
+			if (r.code !== 0) return { status: "unknown", ...base, hint: cliHint("az", r) };
+			const all = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(all)) return { status: "unknown", ...base, hint: "az printed something that isn't JSON" };
+			const p = all[0];
+			if (!p) return { status: "none", ...base, hint: `no open PR from ${branch} into ${target}` };
+			const i = info(p);
+			return { status: "open", ...base, id: i.id, title: i.title, body: i.body, draft: i.draft, url: i.url };
+		},
+		async description(id) {
+			const r = await call(run, "az", ["repos", "pr", "show", "--organization", org, "--id", id, "--query", "description", "-o", "json"]);
+			if (r.code !== 0) return { ok: false, hint: `az couldn't read PR ${id}'s description: ${cliHint("az", r)}` };
+			const v = parseJson<unknown>(r.stdout);
+			return v === undefined ? { ok: false, hint: `az printed PR ${id}'s description as something that isn't JSON` } : { ok: true, body: String(v ?? "") };
+		},
+		async get(id) {
+			const r = await call(run, "az", ["repos", "pr", "show", "--organization", org, "--id", id, "-o", "json"]);
+			if (r.code !== 0) return { ok: false, hint: /does not exist|not found|TF401180/i.test(r.stderr) ? `no PR ${id} in ${origin.project}/${origin.repo}` : cliHint("az", r) };
+			const p = parseJson<Record<string, unknown>>(r.stdout);
+			return p && typeof p === "object" ? { ok: true, pr: info(p) } : { ok: false, hint: "az printed something that isn't JSON" };
+		},
+		async merged(branch, target) {
+			const r = await call(run, "az", list(branch, target, "completed", "1"));
+			if (r.code !== 0) return { merged: null, hint: cliHint("az", r) };
+			const all = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(all)) return { merged: null, hint: "az printed something that isn't JSON" };
+			return all[0] ? { merged: true, id: String(all[0].pullRequestId ?? "") } : { merged: false };
+		},
+		async create(branch, target, title, body) {
+			// Squash on merge: an effort's branch reaches the trunk as one commit, as the team merges.
+			const r = await call(run, "az", ["repos", "pr", "create", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--target-branch", target, "--title", title, "--description", body, "--draft", "true", "--squash", "true", "-o", "json"]);
+			if (r.code !== 0) return { ok: false, hint: `az couldn't create the PR: ${said("az", r)}` };
+			const v = parseJson<{ pullRequestId?: number }>(r.stdout);
+			const id = String(v?.pullRequestId ?? "");
+			return { ok: true, id, url: id ? web(id) : "" };
+		},
+		async update(id, title, body) {
+			const r = await call(run, "az", ["repos", "pr", "update", "--organization", org, "--id", id, "--title", title, "--description", body, "-o", "json"]);
+			return r.code === 0 ? { ok: true, id } : { ok: false, hint: `az couldn't update PR ${id}: ${said("az", r)}` };
+		},
+		async upload(id, file, bytes) {
+			const tok = await call(run, "az", ["account", "get-access-token", "--resource", ADO_RESOURCE, "--query", "accessToken", "-o", "tsv"]);
+			if (tok.code !== 0 || !tok.stdout.trim()) throw new Error(`az has no Azure DevOps token (run az login): ${why(tok)}`);
+			const name = attachmentName(file, bytes);
+			const at = `https://dev.azure.com/${encodeURIComponent(origin.org)}/${encodeURIComponent(origin.project)}/_apis/git/repositories/${encodeURIComponent(origin.repo)}/pullRequests/${id}/attachments/${encodeURIComponent(name)}`;
+			const r = await fetcher(`${at}?api-version=7.1`, { method: "POST", headers: { Authorization: `Bearer ${tok.stdout.trim()}`, "Content-Type": "application/octet-stream" }, body: new Uint8Array(bytes) });
+			if (r.status === 409) return { name, url: at, markdown: attachmentMarkdown(name, at), reused: true };
+			if (!r.ok) throw new Error(`Azure DevOps refused the attachment: HTTP ${r.status} ${(await r.text()).slice(0, 200)}`);
+			const v = (await r.json()) as { url?: string };
+			const url = v.url || at;
+			return { name, url, markdown: attachmentMarkdown(name, url) };
+		},
+	};
+}
+
+export type ProviderChoice = { provider: PrProvider } | { provider: null; hint: string };
+
+/**
+ * The provider for an origin URL: `gh` for GitHub, `az` for Azure DevOps, by the URL, unless `override` names one (a
+ * GitHub Enterprise host, read as `host/owner/repo`). Null with a hint for anything else.
+ */
+export function providerFor(url: string | null, opts: { override?: string | null; run?: Runner; fetch?: typeof fetch } = {}): ProviderChoice {
+	if (!url) return { provider: null, hint: "the hero has no origin remote" };
+	const o = parseOrigin(url);
+	const want = opts.override?.trim() || null;
+	if (want && want !== "gh" && want !== "az") return { provider: null, hint: `pr-provider ${want} isn't one katy knows: gh or az` };
+	if (want === "gh" || (!want && o?.host === "github")) {
+		const g = o?.host === "github" ? o : anyGithub(url);
+		return g && g.host === "github" ? { provider: ghProvider(g, opts.run) } : { provider: null, hint: `origin ${url} isn't a host/owner/repo URL gh can use` };
+	}
+	if (want === "az" || (!want && o?.host === "ado")) return o?.host === "ado" ? { provider: azProvider(o, opts.run, opts.fetch) } : { provider: null, hint: `origin ${url} isn't an Azure DevOps URL az can use` };
+	return { provider: null, hint: "origin is neither Azure DevOps nor GitHub (set katy: pr-provider: gh|az in .nosedive/local/config.yaml for another host)" };
+}
