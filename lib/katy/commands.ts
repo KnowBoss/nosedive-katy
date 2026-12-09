@@ -87,6 +87,18 @@ function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
 }
 
+/**
+ * The help a session checks its commands against: core's `--help --more` at the hero's primary root (as core picks it: the
+ * root the config's id names, else the first), whose capes are what it may run. `--at` must come first on nosedive's line.
+ */
+function helpAt(hero: Hero): { root: string; command: string } {
+	const text = readFileSync(join(hero.dir, ".nosedive", "config.yaml"), "utf8");
+	const roots = [...(/^roots:\s*\r?\n((?:[ \t]*-.*\r?\n?|[ \t]+.*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md/gi)].map((match) => match[1]!.toLowerCase());
+	const root = roots.find((id) => id === hero.id.toLowerCase()) ?? roots[0] ?? hero.id;
+	const quote = (value: string) => (/^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
+	return { root, command: `NOSEDIVE_HERO=${quote(hero.dir)} npx -y nosedive@dev --at ${root} --help --more` };
+}
+
 /** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */
 function brain(hero: Hero): { path: string; exists: boolean; oldFolder: boolean; oldContext: boolean } {
 	const path = join(hero.local, "BRAIN.md");
@@ -196,6 +208,8 @@ export const COMMANDS: Command[] = [
 				queue: queue(await channel.items(1000)),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				coreRules: CORE_RULES,
+				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
+				help: helpAt(hero),
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,

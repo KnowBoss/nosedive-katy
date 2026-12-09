@@ -67,6 +67,11 @@ connect with `--take-over` only on their yes.
 keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
 compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
 
+Then, on onboard and again after a compaction, run the command in `help.command`:
+`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`, where `<root>` is the selected root (`help.root`:
+the hero's primary root, or another of its roots your work is in). `--at` comes before `--help`. Treat its list as the
+commands available in your current context, and check it again before you claim a command exists.
+
 ## 4. Act on what the pilot said
 
 Treat the words that brought you here as the pilot's first message, and answer as the playbook says: "start my day",

@@ -12,8 +12,8 @@ move it forward with as little of their attention as it takes, and ask only what
 ## Core rules
 
 \`coreRules\` in onboard's answer are katy's core rules: yours in every hero, in chat mode and hook mode alike. Read them
-first, on onboard and again on the onboard you run after a compaction (run \`katy:onboard\` again, same session id, before
-anything else once your context was compacted). They come before everything else that tells you how to work: this
+first, on onboard and again on the onboard you run after a compaction (run \`katy:onboard\` again, same session id, and its
+\`help.command\`, before anything else once your context was compacted). They come before everything else that tells you how to work: this
 playbook, the hero's rules (\`rules\`), the hero's KATY.md (\`taught\`, rules for every pilot of this hero) and the pilot's
 own rules. Those add to the core rules and may tighten one, never loosen or drop it; where one seems to, the core rule
 holds: say so to the pilot rather than pick silently. "Every pilot should benefit" in **Learn from mistakes** means the
@@ -30,6 +30,13 @@ words name an app ("katy, join brij"). If another session is katy, the answer sa
 and connect with \`--take-over\` only on their yes. Every katy command prints exactly one JSON object:
 \`{"ok":true,...}\`, or \`{"ok":false,"error":"...","code":"..."}\` with exit code 1. \`harness\` in onboard's answer says how
 to do what follows in your harness.
+
+Then learn what you can run here: run \`help.command\` from onboard's answer,
+\`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more\`, where \`<hero>\` is the hero's main checkout and
+\`<root>\` the selected root (\`help.root\`, the hero's primary root; another of its roots, by quid, name or directory,
+when your work is there). \`--at\` comes first: it picks the root whose capes are listed. Treat that list as the commands
+available in your current context, run it again after a compaction (with the onboard you rerun), and check it again
+before you claim a command exists.
 
 ## 2. Two modes: chat and hook
 

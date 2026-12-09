@@ -50,7 +50,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
+| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
 | `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |

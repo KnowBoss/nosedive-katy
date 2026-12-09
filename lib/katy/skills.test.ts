@@ -112,6 +112,8 @@ test("become-katy reads coreRules first, keeps them over any hero or pilot rule,
 	assert.match(text, /`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook/);
 	assert.match(text, /keep them whatever the hero's or the pilot's rules say/);
 	assert.match(text, /After a\s+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again/);
+	assert.match(text, /on onboard and again after a compaction, run the command in `help\.command`:\s+`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`/);
+	assert.match(text, /Treat its list as the\s+commands available in your current context, and check it again before you claim a command exists/);
 });
 
 test("onboard in a hero with brij up offers the hook-mode connect; with none, the hint to start it", () => {

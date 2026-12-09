@@ -79,9 +79,27 @@ test("the playbook opens with the core rules: in both modes, re-read after a com
 	const core = PLAYBOOK.indexOf("## Core rules");
 	assert.ok(core > 0 && core < PLAYBOOK.indexOf("## 1. Connect"), "the Core rules section comes before Connect");
 	assert.match(PLAYBOOK, /`coreRules` in onboard's answer are katy's core rules: yours in every hero, in chat mode and hook mode alike/);
-	assert.match(PLAYBOOK, /run `katy:onboard` again, same session id, before\s+anything else once your context was compacted/);
+	assert.match(PLAYBOOK, /run `katy:onboard` again, same session id, and its\s+`help\.command`, before anything else once your context was compacted/);
 	assert.match(PLAYBOOK, /the hero's KATY\.md \(`taught`, rules for every pilot of this hero\) and the pilot's\s+own rules/);
 	assert.match(PLAYBOOK, /may tighten one, never loosen or drop it; where one seems to, the core rule\s+holds/);
 	assert.match(PLAYBOOK, /lesson goes where every pilot gets it \(the hero's KATY\.md, or katy's own cape through a pull request\), not only into\s+your private memory/);
 	assert.match(PLAYBOOK, /\*\*Record decisions\*\* goes through nosedive[^]*`nosedive pass --ask\|--answer\|--decide`[^]*naming the pilot who decided/);
+});
+
+test("onboard hands the help to check commands against: --at the primary root, first, then --help --more", async () => {
+	const plain = makeHero();
+	const { json } = await runImpl(onboard, plain);
+	assert.deepEqual(json.help, { root: json.hero.id, command: `NOSEDIVE_HERO=${json.hero.dir} npx -y nosedive@dev --at ${json.hero.id} --help --more` });
+	// A hero whose roots are quid-named docs: the root the config's id names, else the first, as core picks it.
+	const quid = "01a25325-0000-7000-8000-0000000000aa";
+	const cape = "01a25325-0000-7000-8000-0000000000bb";
+	const named = makeHero();
+	writeFileSync(join(named, ".nosedive", "config.yaml"), `id: ${quid}\nroots:\n  - kb/${cape}.md\n  - { root: kb/${quid}.md, capes: own }\n`);
+	assert.equal((await runImpl(onboard, named)).json.help.root, quid);
+	writeFileSync(join(named, ".nosedive", "config.yaml"), `id: 01a25325-0000-7000-8000-0000000000cc\nroots:\n- kb/${cape}.md\n`);
+	assert.equal((await runImpl(onboard, named)).json.help.root, cape);
+	assert.match(PLAYBOOK, /run `help\.command` from onboard's answer/);
+	assert.match(PLAYBOOK, /`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`/);
+	assert.match(PLAYBOOK, /Treat that list as the commands\s+available in your current context, run it again after a compaction[^]*check it again\s+before you claim a command exists/);
+	assert.match(PLAYBOOK, /run `katy:onboard` again, same session id, and its\s+`help\.command`, before anything else once your context was compacted/);
 });
