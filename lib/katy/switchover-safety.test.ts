@@ -83,7 +83,8 @@ test("a failure after the checkout moved switches it back, and the brain with it
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		const text = (await said(o.main, r.thread))[1]!;
 		assert.match(text, /I switched it back to `main`, so you're still on main/);
-		assert.ok(!existsSync(brain) || !/effort alpha/.test(readFileSync(brain, "utf8")), "BRAIN.md is main mode's again");
+		assert.ok(existsSync(brain), "BRAIN.md is there");
+		assert.doesNotMatch(readFileSync(brain, "utf8"), /effort alpha/, "BRAIN.md is main mode's again");
 	} finally {
 		t.done();
 	}
@@ -399,6 +400,47 @@ test("a switch refused for a dirty tree leaves the git config alone (nosedive.he
 		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
 		assert.equal(r.code, "dirty");
 		assert.throws(() => sh(o.main, "config", "--local", "--get", "nosedive.hero"), "unset");
+	} finally {
+		t.done();
+	}
+});
+
+test("a dead switch is reaped before the next one plans: its from is where the checkout really is, and the brains stay apart", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		writeFileSync(join(o.main, ".nosedive", "local", "BRAIN.md"), "# main mode's brain\n");
+		const thread = (await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main })).thread as string;
+		sh(o.main, "switch", "-q", "alpha");
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
+		const r = await runCommand("effort-switch", { to: "beta", pilot: "dan" }, { cwd: o.main });
+		assert.deepEqual([r.state, r.from], ["ready", "main"]);
+		const kept = join(o.main, ".nosedive", "local", "katy", "efforts", "alpha", "BRAIN.md");
+		assert.ok(!existsSync(kept) || !/main mode's brain/.test(readFileSync(kept, "utf8")), "main mode's brain isn't filed under alpha");
+	} finally {
+		t.done();
+	}
+});
+
+test("a failure after the thread opens still ends it: a failed note and outcome, never stuck at preparing", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		// The request's own writes pass the gate once (the request item), then it refuses (the thread's tag).
+		let gated = 0;
+		const gate = async () => {
+			if (++gated >= 2) throw new Error("the guard said no mid-way");
+		};
+		await assert.rejects(runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main, gate }), /the guard said no mid-way/);
+		const all = await items(o.main);
+		const thread = all.find((i) => i.kind === "effort" && i.data?.state === "preparing")!.thread;
+		assert.ok(thread, "the thread opened");
+		assert.match((await said(o.main, thread)).at(-1)!, /^I couldn't start preparing your environment for the alpha effort: the guard said no mid-way\. Nothing moved/);
+		assert.equal(all.filter((i) => i.kind === "effort" && i.thread === thread).at(-1)!.data!.state, "failed");
+		assert.deepEqual([sh(o.main, "branch", "--show-current"), existsSync(switchingFile(o.main))], ["main", false]);
 	} finally {
 		t.done();
 	}

@@ -495,7 +495,7 @@ export function readSwitching(main: string): Switching | null {
  * How long a switch may be in flight before its record counts as stale whatever its pid says (a pid reused after a
  * reboot): well past a switch's worst case under its git deadlines, and past brij's own wait.
  */
-export const SWITCH_MAX_MS = 20 * 60_000;
+export const SWITCH_MAX_MS = 30 * 60_000;
 
 /** A switching record's text as the switch in flight, or null: none, unreadable, its process gone, or too old. */
 function liveSwitching(text: string | null): Switching | null {

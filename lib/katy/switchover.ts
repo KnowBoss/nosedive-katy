@@ -149,8 +149,8 @@ export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareO
 }
 
 async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Promise<Outcome> {
-	// The deadline is for the network only (fetch, set-head, the state's fetch and push): a local git call (the checkout
-	// itself) is never killed half-way.
+	// The deadline is for the network steps (the fetches, set-head, the state's read and its save, whose fetch and push it
+	// bounds, its local plumbing with them): the checkout itself is never killed half-way.
 	const net = <T>(fn: () => Promise<T>) => withGitTimeout(switchGitTimeout(opts), fn);
 	const { o, to, effort, from } = plan;
 	const main = o.main;

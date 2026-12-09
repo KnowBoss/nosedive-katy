@@ -324,13 +324,13 @@ it re-reads BRAIN.md and starts the worktrees' difits; on a dirty tree it asks t
 If any step fails after the checkout moved, katy switches it back (never forced) and puts BRAIN.md back; if that fails
 too, the message says exactly where HEAD is. A branch strictly behind is fast-forwarded by its ref before the one
 checkout, so untracked files in the way fail the switch (code `untracked`, files listed) before anything moves. While a
-switch is in flight, `katy:efforts` (and the PR, find work) answers where it started, with `switching: {to}`. Every git
-call in a switch has a deadline (`KATY_SWITCH_GIT_TIMEOUT_MS`, default 60 s), so a stalled fetch or state push can't hold
+switch is in flight, `katy:efforts` (and the PR, find work) answers where it started, with `switching: {to}`. Every network
+git call in a switch has a deadline (`KATY_SWITCH_GIT_TIMEOUT_MS`, default 60 s), so a stalled fetch or state push can't hold
 the lock. The switch's own messages are katy's scripted writes, never dropped by the write guard; one it can't write is
 logged and shown on the next `katy:status` (`switchIssues`). katy:rpc lets a switch finish on SIGTERM, SIGINT or SIGHUP
 (brij stopping) before it exits, and writes to an app that is gone are dropped, not fatal. A switch cut short (SIGKILL)
 is said in its thread by the next app's katy:rpc or `effort-switch` (`katy:status` only reports it, `staleSwitch`); the
-checkout is switched back only if HEAD is still on the switch's target and the switch began under 20 minutes ago, never
+checkout is switched back only if HEAD is still on the switch's target and the switch began under 30 minutes ago, never
 over the pilot's own moves. A switching record older than that is stale whatever its pid. From a shell, a failed switch answers `ok:false`
 (exit 1) with its outcome in `details`.
 

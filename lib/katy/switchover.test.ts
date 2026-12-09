@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
@@ -182,6 +183,8 @@ test("katy:rpc answers at once, then writes effort-switch preparing and ready, a
 		await done;
 		clearInterval(hold);
 		const order = lines.filter((l) => l.id === 1 || l.event === "effort-switch" || l.event === "effort").map((l) => (l.id === 1 ? `answer:${l.result.state}` : l.event === "effort" ? `effort:${l.effort}:${l.via}` : `switch:${l.state}`));
+		assert.ok(order.includes("switch:preparing"), `the preparing event: ${JSON.stringify(order)}`);
+		assert.ok(order.indexOf("switch:preparing") < order.indexOf("switch:ready"), JSON.stringify(order));
 		assert.deepEqual(order.filter((x) => x !== "switch:preparing").slice(-2), ["switch:ready", "effort:alpha:katy"], JSON.stringify(order));
 		assert.ok(order.indexOf("answer:preparing") >= 0 && order.indexOf("answer:preparing") < order.indexOf("switch:ready"), JSON.stringify(order));
 		assert.equal(order.filter((x) => x.startsWith("effort:")).length, 1, "HEAD moving mid-switch doesn't make an early effort event");
@@ -322,7 +325,9 @@ test("takeSwitching is atomic: a second request landing mid-take loses, and a st
 		assert.deepEqual([outer, nested].sort(), ["switching", "won"], `outer ${outer}, nested ${nested}`);
 		rmSync(file, { force: true });
 		// A stale record (its process gone, or half-written) is taken over.
-		writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 12345, to: "gone", since: "long ago" }));
+		const dead = spawn(process.execPath, ["-e", ""]);
+		await new Promise((r) => dead.on("exit", r));
+		writeFileSync(file, JSON.stringify({ pid: dead.pid, to: "gone", since: new Date().toISOString() }));
 		const taken = takeSwitching(o.main, "alpha");
 		assert.equal(JSON.parse(readFileSync(file, "utf8")).to, "alpha");
 		taken.release();

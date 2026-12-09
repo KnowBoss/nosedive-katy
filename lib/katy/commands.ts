@@ -746,12 +746,13 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		if (to !== "main") throw error;
 		o = { main: hero.dir, pilot: "" };
 	}
-	const plan = await planSwitch(o, to);
 	// The switch's own scripted writes (stand-by, ready or failed, the session's outcome): katy's, under the switch's lock,
 	// so the write guard (checked for this request already, above and on the request item) never drops them mid-switch.
 	const scripted = heroChannel(hero, env.now);
-	// A switch whose katy:rpc died mid-way: say so in its thread (and switch the checkout back) before taking the lock.
+	// A switch whose katy:rpc died mid-way: say so in its thread (and switch the checkout back) before planning, so this
+	// switch's `from` is where the checkout really is.
 	await reapSwitch(hero, scripted);
+	const plan = await planSwitch(o, to);
 	let held: ReturnType<typeof takeSwitching>;
 	try {
 		held = takeSwitching(hero.dir, plan.to, { fromBranch: await headBranch(hero.dir), fromHead: await out1(hero.dir, ["rev-parse", "HEAD"]), fromEffort: plan.from });
@@ -766,11 +767,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		if ("duplicate" in asked && asked.duplicate) return asked;
 		const thread = asked.thread!;
 		held.record(thread);
-		await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
-		await scripted.note(standBy(plan.to), thread);
 		const head = { thread, to: plan.to, from: plan.from };
-		env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
-		const state = await stateOf(hero, env);
 		// Never silent: a scripted write that fails is logged and shown on the next katy:status.
 		const say = async (what: string, write: () => Promise<unknown>) => {
 			if (!held.ours()) return logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: "the switch's lock was no longer its own" });
@@ -780,6 +777,20 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 				logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: (error as Error).message });
 			}
 		};
+		let state: Awaited<ReturnType<typeof stateOf>>;
+		try {
+			await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
+			await scripted.note(standBy(plan.to), thread);
+			env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
+			state = await stateOf(hero, env);
+		} catch (error) {
+			// The thread is open and katy's session was told: it never hangs at "preparing".
+			const why = (error as Error).message;
+			await say("katy's failed message", () => scripted.note(`I couldn't start preparing your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${why}. Nothing moved. Ask again when you're ready.`, thread));
+			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: "", state: "failed", error: why, code: "failed", worktrees: "" }));
+			env.emit?.({ event: "effort-switch", ...head, state: "failed", error: why, code: "failed" });
+			throw error;
+		}
 		const job = prepareSwitch(hero, plan, {
 			gitTimeoutMs: switchGitTimeout({}, vars),
 			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
