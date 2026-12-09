@@ -101,18 +101,26 @@ heads-down and for how long. Reply to every message, even if only "on it".
   (committed, hero-level, for every pilot), \`pilotRules\` is the pilot's \`.nosedive/local/KATY.md\` (gitignored,
   this machine's, this pilot's only), and \`katyRules\` is the two as one ordered set, the hero's first, each rule tagged
   with its \`source\`. The core rules rank above both. On onboard, and again after a compaction, read the hero's KATY.md,
-  then the pilot's, and work by \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only and
-  fail closed: while the hero has any rule, none of theirs is in force until they have settled it, once, as written; no
-  reading of the words decides it for them. \`katyRules.conflicts\` has one entry for each pilot rule, citing the hero
-  rules its words touch (\`hero\`); one marked \`unresolved\` is the pilot's to settle: work by the hero's rules and ask
-  them, once, about that rule, showing it and the hero rules cited. If theirs holds, append the entry's \`settle\` marker
-  to it in their \`.nosedive/local/KATY.md\` (the next fold marks it settled); if the hero's holds, drop or narrow it. A
-  marker pins the rule's text and heading and the hero's rules: an edit to either asks again, and only the one marker
-  the fold issues counts, never one in code. A \`hidden characters\` entry has no marker: ask the pilot to remove the
-  invisible characters from their file; none of their rules holds meanwhile. A settled pilot rule may tighten, never
-  loosen a hero rule's safety guard (never, don't, must, needs the pilot's word, sign-off, wait for, without,
-  permission, approvals, merges, pushes, lands, force pushes, secrets, deleting, hiding, private or confidential,
-  redacting, "no <thing>", check with, alone, Azure resources).
+  then the pilot's, and work by \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only.
+  At every katy start, before you act under any of the pilot's rules, ask them about every one: none is in force until
+  they confirm it in this session, and no reading of the words decides it for them. \`katyRules.conflicts\` lists each
+  pilot rule with its \`id\`, the hero and core rules it touches (\`hero\`) and \`ask\`: ask about each rule marked
+  \`ask\` own on its own, citing the hero and core rules it touches, and the rest (\`ask\` together) in one question.
+  Record their yes with \`katy:rules <session> --confirm <id>...\`; if the hero's rule should hold instead, drop or narrow
+  theirs. The pilot's word lasts for this katy session only, kept with the claim, never in a file: a compaction's
+  re-onboard of the same session keeps them; a new session asks again, and so does a rule (theirs or the hero's)
+  edited since. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
+  set, with a digest over the whole record, their signature for the session (onboard's and \`katy:status\`'s
+  \`signoff\`), kept for audit on their signatures ref (\`refs/nosedive/pilot/<pilot>/signatures\` on the hero's origin,
+  with the rule texts that prove it: anyone who can read the origin can read them). Whatever you do on their standing
+  rules in the session (a merge under their KATY.md, a no-ask push, a decision you record), cite it (pilot and digest).
+  Every commit you or your subagents make in a signed session carries its trailer, \`Nosedive-Katy: <digest>\`
+  (\`signoff.trailer\`), beside the DCO's \`Signed-off-by\` and never in it; \`katy:signoff <digest>\` shows and verifies
+  the record a trailer names. No sign-off, no acting on their rules: ask per act instead. A \`hidden characters\` entry can't be
+  confirmed: ask the pilot to remove the invisible characters from their file; none of their rules holds meanwhile. A
+  confirmed pilot rule may tighten, never loosen a hero or core rule's safety guard (never, don't, must, needs the
+  pilot's word, sign-off, wait for, without, permission, approvals, merges, pushes, lands, force pushes, secrets,
+  deleting, hiding, private or confidential, redacting, "no <thing>", check with, alone, Azure resources).
 - Work through nosedive, never around it: \`help.command\` from onboard's answer lists every action the hero's capes add; read kb docs and edit
   them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with the
   route the hero's \`--help --more\` lists (spec gates such as \`nosedive pass --ask|--answer\`, where a cape adds them).
@@ -139,7 +147,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
 - Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
   name, the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
-  hero's agent rules, commits and pushes), what you already ruled out, and what its final report holds: what changed,
+  hero's agent rules, commits and pushes, and in a signed session the commit trailer: \`signoff.trailer\`, on every
+  commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
 - Course corrections go to the running subagent; work after its pack, land or bail goes to a new one. One that needs
   correcting again and again is replaced: stop it, release its name, start a fresh one with a better brief, and tell

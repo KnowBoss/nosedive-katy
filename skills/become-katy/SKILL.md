@@ -63,12 +63,15 @@ Your own rules come in three more fields:
 - `taught`: the hero root's KATY.md (committed, for every pilot), raw, or null.
 - `pilotRules`: the pilot's `.nosedive/local/KATY.md` (gitignored, theirs only), raw, or null.
 - `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
-  `conflicts`, one for each pilot rule, citing the hero rules its words touch.
+  `conflicts`, one for each pilot rule, citing the hero and core rules it touches.
 
-Work by `katyRules`, not the raw files; the core rules rank above both. While the hero has any rule, every pilot rule
-is asked once: one marked `unresolved` is out of force, so ask the pilot (one question per rule) before working by it,
-and record their answer with its `settle` marker (the playbook says how). A marker pins both sides: an edit to the rule
-or the hero's rules asks again. Then connect:
+Work by `katyRules`, not the raw files; the core rules rank above both. At every katy start, ask the pilot about their
+rules before acting under any of them: each rule marked `ask` own as its own question, the rest together in one. None
+is in force until they confirm it in this session (`katy:rules <session> --confirm <id>...`); a compaction's re-onboard
+of the same session keeps their word, a new session asks again. Once every rule is resolved, `katy:rules` records their
+sign-off, their signature for the session: cite it (pilot and digest) whenever you act on their rules, and put its
+trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or your subagents make, beside the DCO's
+`Signed-off-by` (the playbook says how). Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { signoffDigest } from "./signatures.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
@@ -57,7 +58,27 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  * absent). `link` is new on every connect, reconnects included: what a wait handed over and katy never acked is handed
  * over again, `redelivered`, on the next link.
  */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string };
+/** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules --confirm`): a new session starts with none. */
+export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff };
+
+/**
+ * The pilot's sign-off for a katy session (Dan Stace, 2026-12-09: "signoff on every resolved KATY rules becomes that
+ * pilot's signature for that session"): who, which session, when, and the exact rule set they resolved, with its digest.
+ * Whatever katy does on the pilot's standing rules in the session cites it (pilot and digest).
+ */
+export type KatySignoff = {
+	id: string;
+	at: string;
+	session: string;
+	pilot: string;
+	rules: { core: string[]; hero: string[]; pilot: string[] };
+	/** A digest of the resolved rule set alone: the sign-off signs what's in force only while it matches. */
+	rulesDigest: string;
+	/** A digest of the whole record (pilot, session, time, rules): it names this sign-off alone, and commits carry it. */
+	digest: string;
+	/** The commit trailer for the session's commits: `Nosedive-Katy: <digest>`, beside (never in) `Signed-off-by`. */
+	trailer: string;
+};
 export type KatyOption = { id: string; label: string; hint?: string };
 /** Who spoke for the pilot: the app's own name for the signed-in user, and the device they used. */
 export type Pilot = { user: string; device?: string; via?: string };
@@ -91,6 +112,8 @@ export type KatyEvent =
 	 * are not handed to katy again), and the state-ref paths of the old store the next save drops.
 	 */
 	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] }
+	/** The pilot signed off on the session's resolved rules (saved with the conversation to the state ref). */
+	| ({ kind: "signoff" } & KatySignoff)
 	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
 	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string };
 
@@ -750,7 +773,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const was = current?.mode ?? "chat";
 			const link = mint();
 			if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
-			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link });
+			// A reconnect of the same session (after a compaction) keeps the pilot's confirmed rules; any other session starts with none.
+			await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}) });
 			if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 			else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 			return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
@@ -773,6 +797,51 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				await append({ kind: "message", id: mint(), at: iso(), from: "katy", text: "I've left this app and gone back to the agent session (chat mode). Messages you leave here wait for me until I join again.", session });
 			}
 			return { mode: wanted, from, changed: true, apps: up };
+		},
+
+		/** The pilot rules the pilot confirmed in this katy session, if `session` holds katy; else none. */
+		async confirmedRules(session: string | null): Promise<string[]> {
+			const current = await claim();
+			return session && current?.session === session ? (current.rules ?? []) : [];
+		},
+
+		/** Records the pilot's word on their rules (ids from onboard's `katyRules`) for the session holding katy, and no longer. */
+		async confirmRules(session: string, ids: string[]) {
+			return locked(async () => {
+				const current = await holder(session);
+				const rules = [...new Set([...(current.rules ?? []), ...ids])];
+				await saveClaim({ ...current, seenAt: iso(), rules });
+				return rules;
+			});
+		},
+
+		/** The session's sign-off, if `session` holds katy and has one. */
+		async signoffOf(session: string | null): Promise<KatySignoff | null> {
+			const current = await claim();
+			return session && current?.session === session ? (current.signoff ?? null) : null;
+		},
+
+		/** Records the pilot's sign-off on the session's resolved rules: with the claim, and in the conversation (so the state ref keeps it). */
+		async signOff(session: string, pilot: string, rules: { core: string[]; hero: string[]; pilot: string[] }, rulesDigest: string) {
+			return locked(async () => {
+				const current = await holder(session);
+				if (current.signoff?.rulesDigest === rulesDigest) return current.signoff;
+				const at = iso();
+				const digest = signoffDigest({ pilot, session, at, rules });
+				const signoff: KatySignoff = { id: mint(), at, session, pilot, rules, rulesDigest, digest, trailer: `Nosedive-Katy: ${digest}` };
+				await saveClaim({ ...current, seenAt: iso(), signoff });
+				await appendNow({ kind: "signoff", ...signoff });
+				return signoff;
+			});
+		},
+
+		/** A sign-off by its digest, from the conversation (this machine's, merged with the state ref's); else null. */
+		async signoffByDigest(digest: string): Promise<KatySignoff | null> {
+			for (const event of (await events()).reverse()) if (event.kind === "signoff" && event.digest === digest) {
+				const { kind: _kind, ...signoff } = event;
+				return signoff;
+			}
+			return null;
 		},
 
 		async disconnect(session: string) {
