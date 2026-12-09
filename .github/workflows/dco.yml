@@ -1,0 +1,36 @@
+name: DCO
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  dco:
+    name: dco
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Every commit is signed off by its author
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bad=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            email=$(git show -s --format=%ae "$c")
+            if ! git show -s --format=%B "$c" | grep -i "^Signed-off-by:" | grep -qiF "<$email>"; then
+              echo "::error::$(git show -s --format='%h %s' "$c"): no Signed-off-by: for its author <$email>"
+              bad=1
+            fi
+          done
+          if [ "$bad" = 1 ]; then
+            echo "Sign off every commit (git commit -s); fix existing ones with: git rebase --signoff $BASE && git push --force-with-lease"
+            echo "See https://developercertificate.org"
+            exit 1
+          fi
+          echo "Every commit is signed off."

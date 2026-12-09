@@ -5,6 +5,7 @@
 	"description": "Katy: the pilot's knowledge transfer and orchestration agent for a nosedive hero, a command surface that speaks JSON.",
 	"type": "module",
 	"scripts": {
+		"core-types": "test -d ../nosedive-core || (git clone -q --depth 1 https://github.com/KnowBoss/nosedive-core.git ../nosedive-core && cd ../nosedive-core && npm ci --no-audit --no-fund && npm run build)",
 		"typecheck": "tsc",
 		"test": "node --test src/*.test.ts lib/katy/*.test.ts"
 	},
