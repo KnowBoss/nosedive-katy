@@ -87,16 +87,39 @@ function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
 }
 
+/** A quid: what core names a root by. Nothing else from a hero's config goes onto the help command's line. */
+const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
+function shellQuote(value: string): string {
+	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The hero's primary root as core picks it (`i01a13dee…`'s readRepoConfig): the root whose quid the config's `id` names
+ * (quoted or not, any case), else the first of `roots`; undefined when no root resolves. A root is a path to a doc named by
+ * its quid, written in a block list (a path or `{ root: <path>, capes: … }`, indented or at column 0) or a flow list.
+ * Katy can't load core's YAML parse at run time, so this reads only those forms, and only quids come out of it.
+ */
+export function primaryRoot(config: string): string | undefined {
+	const id = /^id:[ \t]*(["']?)([^\s"'#]+)\1[ \t]*(?:#.*)?$/m.exec(config)?.[2]?.toLowerCase();
+	const block = /^roots:[ \t]*(\[[^\]]*\])?[ \t]*(?:#.*)?(?:\r?\n|$)((?:(?:[ \t]*-|[ \t]+|[ \t]*#|[ \t]*\r?$).*(?:\r?\n|$))*)/m.exec(config);
+	const body = block?.[1] ?? block?.[2] ?? "";
+	const roots = body.split(/\r?\n|,/).filter((line) => !/^\s*#/.test(line))
+		.flatMap((line) => /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md\b/i.exec(line)?.[1]?.toLowerCase() ?? []);
+	const root = roots.find((quid) => quid === id) ?? roots[0];
+	return root && QUID.test(root) ? root : undefined;
+}
+
 /**
  * The help a session checks its commands against: core's `--help --more` at the hero's primary root (as core picks it: the
- * root the config's id names, else the first), whose capes are what it may run. `--at` must come first on nosedive's line.
+ * root the config's id names, else the first), whose capes are what it may run. `--at` must come first on nosedive's line;
+ * with no root, the line has no `--at`, and core lists the hero's own capes. Every value on the line is shell-quoted.
  */
-function helpAt(hero: Hero): { root: string; command: string } {
-	const text = readFileSync(join(hero.dir, ".nosedive", "config.yaml"), "utf8");
-	const roots = [...(/^roots:\s*\r?\n((?:[ \t]*-.*\r?\n?|[ \t]+.*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md/gi)].map((match) => match[1]!.toLowerCase());
-	const root = roots.find((id) => id === hero.id.toLowerCase()) ?? roots[0] ?? hero.id;
-	const quote = (value: string) => (/^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
-	return { root, command: `NOSEDIVE_HERO=${quote(hero.dir)} npx -y nosedive@dev --at ${root} --help --more` };
+function helpAt(hero: Hero): { root: string | null; command: string } {
+	const root = primaryRoot(readFileSync(join(hero.dir, ".nosedive", "config.yaml"), "utf8"));
+	const at = root ? ` --at ${shellQuote(root)}` : "";
+	return { root: root ?? null, command: `NOSEDIVE_HERO=${shellQuote(hero.dir)} npx -y nosedive@dev${at} --help --more` };
 }
 
 /** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */

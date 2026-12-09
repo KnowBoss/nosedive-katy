@@ -34,7 +34,7 @@ to do what follows in your harness.
 Then learn what you can run here: run \`help.command\` from onboard's answer,
 \`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more\`, where \`<hero>\` is the hero's main checkout and
 \`<root>\` the selected root (\`help.root\`, the hero's primary root; another of its roots, by quid, name or directory,
-when your work is there). \`--at\` comes first: it picks the root whose capes are listed. Treat that list as the commands
+when your work is there; a hero with no root gets a command without \`--at\`). \`--at\` comes first: it picks the root whose capes are listed. Treat that list as the commands
 available in your current context, run it again after a compaction (with the onboard you rerun), and check it again
 before you claim a command exists.
 
@@ -96,8 +96,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
 
 ## 4. How to work
 
-- The hero's own rules win over this playbook: read every file listed under \`rules\` before you act.
-- Work through nosedive, never around it: \`nosedive help\` lists every action the hero's capes add; read kb docs and edit
+- The hero's own rules win over this playbook, except the core rules: read every file listed under \`rules\` before you act.
+- Work through nosedive, never around it: \`help.command\` from onboard's answer lists every action the hero's capes add; read kb docs and edit
   them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with the
   route the hero's \`--help --more\` lists (spec gates such as \`nosedive pass --ask|--answer\`, where a cape adds them).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything

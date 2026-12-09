@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_RULES } from "../lib/katy/core-rules.ts";
 import { PLAYBOOK } from "../lib/katy/playbook.ts";
-import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { makeHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { if4bc93aafa075cdfbd9ff3ae492c2499 as onboard } from "./if4bc93aafa075cdfbd9ff3ae492c2499.ts";
 
 test("onboard [--session <id>] [--harness <name>]", async () => {
@@ -89,9 +90,12 @@ test("the playbook opens with the core rules: in both modes, re-read after a com
 });
 
 test("onboard hands the help to check commands against: --at the primary root, first, then --help --more", async () => {
+	// The test hero is a valid core hero: its one root is the doc its quid names, so this is the plain path, not a fallback.
 	const plain = makeHero();
+	assert.match(readFileSync(join(plain, ".nosedive", "config.yaml"), "utf8"), /^roots:\n  - kb\/01a25325-0000-7000-8000-000000000001\.md$/m);
+	assert.ok(existsSync(join(plain, "kb", "01a25325-0000-7000-8000-000000000001.md")));
 	const { json } = await runImpl(onboard, plain);
-	assert.deepEqual(json.help, { root: json.hero.id, command: `NOSEDIVE_HERO=${json.hero.dir} npx -y nosedive@dev --at ${json.hero.id} --help --more` });
+	assert.deepEqual(json.help, { root: "01a25325-0000-7000-8000-000000000001", command: `NOSEDIVE_HERO=${json.hero.dir} npx -y nosedive@dev --at 01a25325-0000-7000-8000-000000000001 --help --more` });
 	// A hero whose roots are quid-named docs: the root the config's id names, else the first, as core picks it.
 	const quid = "01a25325-0000-7000-8000-0000000000aa";
 	const cape = "01a25325-0000-7000-8000-0000000000bb";
@@ -104,4 +108,52 @@ test("onboard hands the help to check commands against: --at the primary root, f
 	assert.match(PLAYBOOK, /`NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`/);
 	assert.match(PLAYBOOK, /Treat that list as the commands\s+available in your current context, run it again after a compaction[^]*check it again\s+before you claim a command exists/);
 	assert.match(PLAYBOOK, /run `katy:onboard` again, same session id, and its\s+`help\.command`, before anything else once your context was compacted/);
+});
+
+/** Runs a help command in bash with a stub `npx` first on PATH that writes its args to a file: what the line would run, with no network. */
+function runHelp(command: string): { args: string; dir: string } {
+	const dir = tempDir("katy-help-");
+	const bin = join(dir, "bin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "npx"), `#!/bin/sh\nprintf '%s\\n' "$NOSEDIVE_HERO" "$@" > '${join(dir, "args")}'\n`);
+	chmodSync(join(bin, "npx"), 0o755);
+	spawnSync("bash", ["-c", command], { cwd: dir, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+	return { args: existsSync(join(dir, "args")) ? readFileSync(join(dir, "args"), "utf8") : "", dir };
+}
+
+test("help.command never runs what a hero's config smuggles in: only a quid is a root, every value is quoted, no root means no --at", async () => {
+	const hero = makeHero();
+	const pwned = join(tempDir("katy-pwned-"), "PWNED");
+	// No roots core reads here (a flow list of non-quid paths), and an id that ends one command and starts another.
+	writeFileSync(join(hero, ".nosedive", "config.yaml"), `id: 01a25325-0000-7000-8000-000000000001;touch\${IFS}${pwned};#\nroots: [kb/root.md]\n`);
+	const { json } = await runImpl(onboard, hero);
+	const ran = runHelp(json.help.command);
+	assert.equal(existsSync(pwned), false, "the help command ran a command from the config");
+	assert.equal(json.help.root, null);
+	assert.equal(json.help.command, `NOSEDIVE_HERO=${json.hero.dir} npx -y nosedive@dev --help --more`);
+	assert.equal(ran.args, `${json.hero.dir}\n-y\nnosedive@dev\n--help\n--more\n`);
+	// A hero dir with shell syntax in its name stays one quoted word.
+	const odd = join(tempDir("katy-odd-"), `it's $(touch ${pwned}) here`);
+	cpSync(makeHero(), odd, { recursive: true });
+	const quoted = (await runImpl(onboard, odd)).json.help;
+	assert.equal(quoted.root, "01a25325-0000-7000-8000-000000000001");
+	const ranOdd = runHelp(quoted.command);
+	assert.equal(existsSync(pwned), false, "the hero dir ran as a command");
+	assert.equal(ranOdd.args, `${odd}\n-y\nnosedive@dev\n--at\n01a25325-0000-7000-8000-000000000001\n--help\n--more\n`);
+});
+
+test("help.root is the root core picks: the id's root whether the id is quoted or not, in block or flow lists, else the first", async () => {
+	const id = "01a25325-0000-7000-8000-0000000000aa";
+	const other = "01a25325-0000-7000-8000-0000000000bb";
+	const hero = makeHero();
+	const root = async (config: string) => {
+		writeFileSync(join(hero, ".nosedive", "config.yaml"), config);
+		return (await runImpl(onboard, hero)).json.help.root;
+	};
+	assert.equal(await root(`id: "${id}"\nroots:\n  - kb/${other}.md\n  - kb/${id}.md\n`), id);
+	assert.equal(await root(`id: '${id.toUpperCase()}'\nroots:\n  - kb/${other}.md\n  - kb/${id}.md\n`), id);
+	assert.equal(await root(`id: ${id} # the hero\nroots: [kb/${other}.md, kb/${id}.md]\n`), id);
+	assert.equal(await root(`id: ${id}\nroots:\n  # kb/${other}.md was the old root\n\n  - capes/x/kb/${other}.md\n  - { root: kb/${id}.md, capes: own }\nworkspace: ./workspace\n`), id);
+	assert.equal(await root(`id: "01a25325-0000-7000-8000-0000000000cc"\nroots:\n- kb/${other}.md\n- kb/${id}.md\n`), other);
+	assert.equal(await root(`id: ${id}\nworkspace: ./workspace\n`), null);
 });

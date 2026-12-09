@@ -50,9 +50,13 @@ the whole session. Name your harness: `claude-code`, `codex`, `opencode`, `copil
 nosedive katy:onboard --session <id> --harness <harness>
 ```
 
+`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
+keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
+
 Read the whole JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
 harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot
-taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook. Then connect:
+taught katy before, and `rules` lists the hero's own files you must read: they win over the playbook, except the core rules. Then connect:
 
 - **Chat mode** (the default): run what `next` lists, in order, starting with `katy:connect`. You talk with the pilot
   here, in this session.
@@ -63,13 +67,10 @@ taught katy before, and `rules` lists the hero's own files you must read: they w
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes.
 
-`coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
-keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
-compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
-
 Then, on onboard and again after a compaction, run the command in `help.command`:
 `NOSEDIVE_HERO=<hero> npx -y nosedive@dev --at <root> --help --more`, where `<root>` is the selected root (`help.root`:
-the hero's primary root, or another of its roots your work is in). `--at` comes before `--help`. Treat its list as the
+the hero's primary root, or another of its roots your work is in; with no root, `help.root` is null and the command has
+no `--at`). `--at` comes before `--help`. Treat its list as the
 commands available in your current context, and check it again before you claim a command exists.
 
 ## 4. Act on what the pilot said

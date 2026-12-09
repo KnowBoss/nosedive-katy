@@ -27,8 +27,8 @@ export function makeHero(): string {
 	git("init", "-q", "-b", "main");
 	mkdirSync(join(dir, ".nosedive"), { recursive: true });
 	mkdirSync(join(dir, "kb"), { recursive: true });
-	writeFileSync(join(dir, ".nosedive", "config.yaml"), "id: 01a25325-0000-7000-8000-000000000001\nroots:\n  - kb/root.md\n");
-	writeFileSync(join(dir, "kb", "root.md"), "---\nkind: hero\nid: 01a25325-0000-7000-8000-000000000001\nname: testhero\ngist: \"A hero for katy's tests\"\n---\n\n# testhero\n");
+	writeFileSync(join(dir, ".nosedive", "config.yaml"), "id: 01a25325-0000-7000-8000-000000000001\nroots:\n  - kb/01a25325-0000-7000-8000-000000000001.md\n");
+	writeFileSync(join(dir, "kb", "01a25325-0000-7000-8000-000000000001.md"), "---\nkind: hero\nid: 01a25325-0000-7000-8000-000000000001\nname: testhero\ngist: \"A hero for katy's tests\"\n---\n\n# testhero\n");
 	writeFileSync(join(dir, ".gitignore"), ".nosedive/local/\n");
 	// A roster the hook-channel rows name (katy:agents makes one when missing).
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
