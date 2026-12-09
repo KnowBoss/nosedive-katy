@@ -17,8 +17,9 @@ import type { Hero } from "./hero.ts";
  *   held from both sides. So a save never puts fewer events over the state's (but for deleted threads), and a guard
  *   refuses any that would.
  * - One commit per save, on the tip, pushed and never forced: a rejected push fetches, merges again and retries; offline,
- *   the commit is kept locally and the next save carries it. Every other path on the ref (the bridge's chat, contexts, a
- *   claim) is carried over untouched.
+ *   the commit is kept locally and the next save carries it; refused for good (a hook, a protected ref, permission
+ *   denied), nothing is kept and the save reports `refused`. Every other entry on the ref (the bridge's chat, contexts, a
+ *   claim) is carried over by object id and mode, never decoded; only `katy/log.jsonl` is rewritten.
  *
  * Who the pilot is and where the ref lives are pluggable (`StateConfig`): by default the `kind: pilot` doc whose
  * `meta.git-email` is the hero's `git config user.email`, and `refs/nosedive/pilot/<pilot>/state` on origin.
@@ -32,22 +33,37 @@ export type StateConfig = { pilot: string; ref: string; remote: string };
 export type PilotResolver = (hero: Hero, env: NodeJS.ProcessEnv) => Promise<string | null>;
 
 type Run = { code: number; stdout: string; stderr: string };
-export function git(dir: string, args: string[], input?: string): Promise<Run> {
+type RawRun = { code: number; out: Buffer; stderr: string };
+/**
+ * Runs git in `dir`, its output kept as bytes: each stream's chunks are collected and joined at the end, so a character
+ * split across chunks (output past 64 KB) is never decoded in halves.
+ */
+export function gitBytes(dir: string, args: string[], input?: string | Buffer): Promise<RawRun> {
 	return new Promise((done) => {
 		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-		let stdout = "";
-		let stderr = "";
-		child.stdout!.on("data", (data) => (stdout += data));
-		child.stderr!.on("data", (data) => (stderr += data));
-		child.on("error", (error) => done({ code: -1, stdout, stderr: stderr + error.message }));
-		child.on("close", (code) => done({ code: code ?? -1, stdout, stderr }));
+		const out: Buffer[] = [];
+		const err: Buffer[] = [];
+		let failed = "";
+		child.stdout!.on("data", (data: Buffer) => out.push(data));
+		child.stderr!.on("data", (data: Buffer) => err.push(data));
+		const finish = (code: number) => done({ code, out: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") + failed });
+		child.on("error", (error) => {
+			failed = error.message;
+			finish(-1);
+		});
+		child.on("close", (code) => finish(code ?? -1));
 		if (child.stdin) {
 			child.stdin.on("error", () => {});
 			child.stdin.end(input);
 		}
 	});
 }
-async function ok(dir: string, args: string[], input?: string): Promise<string> {
+/** Runs git in `dir`; its output decoded as UTF-8 once, whole. */
+export async function git(dir: string, args: string[], input?: string | Buffer): Promise<Run> {
+	const run = await gitBytes(dir, args, input);
+	return { code: run.code, stdout: run.out.toString("utf8"), stderr: run.stderr };
+}
+async function ok(dir: string, args: string[], input?: string | Buffer): Promise<string> {
 	const run = await git(dir, args, input);
 	if (run.code !== 0) throw new Error(`git ${args[0]}: ${run.stderr.trim() || `exit ${run.code}`}`);
 	return run.stdout;
@@ -235,39 +251,48 @@ async function fetchTip(main: string, config: StateConfig): Promise<{ tip: strin
 	return { tip: local.code === 0 ? local.stdout.trim() : null, offline };
 }
 
-/** A state commit's files. */
-async function readTree(main: string, commit: string | null): Promise<Map<string, string>> {
-	const files = new Map<string, string>();
-	if (!commit) return files;
-	const listed = await git(main, ["ls-tree", "-r", "-z", commit]);
-	if (listed.code !== 0) return files;
-	for (const entry of listed.stdout.split("\0").filter(Boolean)) {
-		const [info, path] = entry.split("\t") as [string, string];
-		files.set(path, await ok(main, ["cat-file", "blob", info.split(" ")[2]!]));
+/** A tree's entries as `ls-tree -z` prints them, kept as bytes: `<mode> <type> <oid>`, the name, the whole entry. */
+async function listTree(main: string, tree: string): Promise<{ mode: string; type: string; oid: string; name: Buffer; raw: Buffer }[]> {
+	const run = await gitBytes(main, ["ls-tree", "-z", tree]);
+	if (run.code !== 0) throw new Error(`git ls-tree: ${run.stderr.trim() || `exit ${run.code}`}`);
+	const entries = [];
+	for (let start = 0, end = run.out.indexOf(0); end !== -1; start = end + 1, end = run.out.indexOf(0, start)) {
+		const raw = run.out.subarray(start, end);
+		const tab = raw.indexOf(9);
+		const [mode, type, oid] = raw.subarray(0, tab).toString("latin1").split(" ") as [string, string, string];
+		entries.push({ mode, type, oid, name: raw.subarray(tab + 1), raw });
 	}
-	return files;
+	return entries;
 }
 
-/** Files as a git tree, nested directories included; its sha. */
-async function writeTree(main: string, files: Map<string, string>): Promise<string> {
-	type Dir = { files: Map<string, string>; dirs: Map<string, Dir> };
-	const root: Dir = { files: new Map(), dirs: new Map() };
-	for (const [path, text] of files) {
-		const parts = path.split("/");
-		let dir = root;
-		for (const part of parts.slice(0, -1)) {
-			if (!dir.dirs.has(part)) dir.dirs.set(part, { files: new Map(), dirs: new Map() });
-			dir = dir.dirs.get(part)!;
-		}
-		dir.files.set(parts.at(-1)!, text);
+/** The conversation a state commit holds, or undefined when it has none. */
+async function readConversation(main: string, commit: string | null): Promise<string | undefined> {
+	let tree = commit;
+	const parts = CONVERSATION.split("/");
+	for (const [at, part] of parts.entries()) {
+		if (!tree) return undefined;
+		const entry = (await listTree(main, tree)).find((each) => each.name.equals(Buffer.from(part)));
+		if (!entry || entry.type !== (at === parts.length - 1 ? "blob" : "tree")) return undefined;
+		tree = entry.oid;
 	}
-	const make = async (dir: Dir): Promise<string> => {
-		const lines: string[] = [];
-		for (const [name, text] of dir.files) lines.push(`100644 blob ${(await ok(main, ["hash-object", "-w", "--stdin"], text)).trim()}\t${name}`);
-		for (const [name, sub] of dir.dirs) lines.push(`040000 tree ${await make(sub)}\t${name}`);
-		return (await ok(main, ["mktree", "-z"], lines.map((line) => `${line}\0`).join(""))).trim();
-	};
-	return make(root);
+	return ok(main, ["cat-file", "blob", tree!]);
+}
+
+/**
+ * `tree` (a tree-ish, or null for none) with the blob at `path` set to `blob`, as a new tree's sha. Only the trees on the
+ * way to `path` are rewritten; every other entry, at any depth, is carried by its object id and mode, its bytes and its
+ * name never decoded.
+ */
+async function setBlob(main: string, tree: string | null, path: readonly string[], blob: string): Promise<string> {
+	const [name, ...rest] = path as [string, ...string[]];
+	const entries = tree ? await listTree(main, tree) : [];
+	const at = entries.findIndex((each) => each.name.equals(Buffer.from(name)));
+	const old = at === -1 ? undefined : entries[at];
+	const entry = rest.length
+		? `040000 tree ${await setBlob(main, old?.type === "tree" ? old.oid : null, rest, blob)}\t${name}`
+		: `100644 blob ${blob}\t${name}`;
+	const lines = [...entries.filter((_, each) => each !== at).map((each) => each.raw), Buffer.from(entry)];
+	return (await ok(main, ["mktree", "-z"], Buffer.concat(lines.flatMap((line) => [line, Buffer.from([0])])))).trim();
 }
 
 /** The secrets a save redacts besides the token shapes: brij's token file, if this machine has one. */
@@ -282,7 +307,17 @@ function secretsOf(hero: Hero): string[] {
 	return out;
 }
 
-export type SaveResult = { pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; error?: string; offline?: boolean };
+export type SaveResult = { pilot: string; ref: string; commit: string | null; changed: boolean; pushed: boolean; events: number; error?: string; offline?: boolean; refused?: boolean };
+
+/**
+ * Why a push failed: `rejected` when the remote moved on (fetch, merge again and retry), `refused` when it will keep
+ * refusing (a hook or a protected ref declining it, permission denied), `offline` for anything else (unreachable).
+ */
+export function pushFailure(stderr: string): "rejected" | "refused" | "offline" {
+	if (/\[rejected\]|non-fast-forward|fetch first|stale info|failed to update ref|cannot lock ref|incorrect old value/i.test(stderr)) return "rejected";
+	if (/\[remote rejected\]|denied|deny|declined|protected|forbidden|not allowed|\b403\b/i.test(stderr)) return "refused";
+	return "offline";
+}
 
 /**
  * Saves katy's conversation to the state ref: this machine's log, scrubbed, merged by event with the tip's, one commit
@@ -300,8 +335,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 	let error: string | undefined;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		const { tip, offline } = await fetchTip(hero.dir, config);
-		const files = await readTree(hero.dir, tip);
-		const theirsText = files.get(CONVERSATION);
+		const theirsText = await readConversation(hero.dir, tip);
 		const theirs = theirsText === undefined ? { events: [], broken: false } : parseLog(theirsText);
 		// The state's copy is broken: this machine's stands in its place, merged with what of it still parses.
 		const merged = mergeLogs(theirs.events, mine);
@@ -313,8 +347,8 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 			return { ...base, commit: tip, changed: false, pushed: !offline, events: merged.length, ...(offline ? { offline } : {}) };
 		}
 		if (!tip && merged.length === 0) return { ...base, commit: null, changed: false, pushed: true, events: 0 };
-		files.set(CONVERSATION, text);
-		const tree = await writeTree(hero.dir, files);
+		const blob = (await ok(hero.dir, ["hash-object", "-w", "--stdin"], text)).trim();
+		const tree = await setBlob(hero.dir, tip, CONVERSATION.split("/"), blob);
 		const commit = (await ok(hero.dir, ["commit-tree", tree, ...(tip ? ["-p", tip] : [])], `state: ${config.pilot} katy conversation (${reason})\n`)).trim();
 		const push = await git(hero.dir, ["push", "-q", config.remote, `${commit}:${config.ref}`]);
 		if (push.code === 0) {
@@ -323,8 +357,13 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 			return { ...base, commit, changed: true, pushed: true, events: merged.length };
 		}
 		error = push.stderr.trim().split("\n").pop() ?? `exit ${push.code}`;
-		if (!/rejected|non-fast-forward|fetch first|stale info|failed to update ref|cannot lock/i.test(push.stderr)) {
-			// Offline or refused for good: kept locally; the next save, merged again, carries it.
+		const failure = pushFailure(push.stderr);
+		if (failure === "refused") {
+			// Refused for good: nothing kept locally, so commits don't pile up behind a push that will never go through.
+			return { ...base, commit: null, changed: false, pushed: false, events: merged.length, error: push.stderr.trim() || error, refused: true };
+		}
+		if (failure === "offline") {
+			// Offline: kept locally; the next save, merged again, carries it.
 			await git(hero.dir, ["update-ref", config.ref, commit]);
 			return { ...base, commit, changed: true, pushed: false, events: merged.length, error, offline: true };
 		}
@@ -342,7 +381,7 @@ export type RestoreResult = { pilot: string; ref: string; commit: string | null;
 export async function restoreState(hero: Hero, channel: KatyChannel, config: StateConfig): Promise<RestoreResult> {
 	const base = { pilot: config.pilot, ref: config.ref };
 	const { tip } = await fetchTip(hero.dir, config);
-	const theirsText = tip ? (await readTree(hero.dir, tip)).get(CONVERSATION) : undefined;
+	const theirsText = await readConversation(hero.dir, tip);
 	if (theirsText === undefined) return { ...base, commit: tip, written: false, events: 0, added: 0 };
 	const theirs = parseLog(theirsText);
 	if (theirs.broken) {

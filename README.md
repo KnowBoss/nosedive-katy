@@ -34,7 +34,7 @@ harness, the hero's rules and what to run next.
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
-`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `unknown-command`;
+`read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`;
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
@@ -164,8 +164,10 @@ const call = (method, params = {}) => new Promise((resolve) => {
 tokens are redacted as values of the parsed events (the log stays valid JSON); a local log with a line that isn't JSON
 is never saved, and restore keeps it aside (`log.jsonl.broken-<time>`) and takes the state's; a state copy that isn't
 valid leaves the local log alone; the two merge by event, each once in time order, so neither side ever loses anything
-but a deleted thread's events (its tombstone travels); one commit per save, pushed, never forced (offline it stays local
-and the next save carries it); any other path on the ref is carried over untouched.
+but a deleted thread's events (its tombstone travels); one commit per save, pushed, never forced (rejected because another machine pushed first, it fetches, merges and
+retries; offline it stays local and the next save carries it; refused for good, by a hook, a protected ref or a
+permission, nothing is kept and it fails with `refused`); every other entry on the ref is carried over by object id and
+mode, never decoded, and only `katy/log.jsonl` is rewritten.
 
 The pilot is the `kind: pilot` doc whose `meta.git-email` is `git config user.email`. Name it, or move the ref, with
 `KATY_STATE_PILOT`, `KATY_STATE_REF` (`<pilot>` filled in) and `KATY_STATE_REMOTE`, or in `.nosedive/local/config.yaml`:

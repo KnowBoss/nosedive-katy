@@ -325,6 +325,7 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const result = await saveState(hero, channel, await stateConfig(hero, env.env ?? process.env), str(params, "reason", false).slice(0, 80) || "save");
+			if (result.refused) throw new KatyError(`the remote refused the state ref's push, and will until that changes (nothing kept locally): ${result.error}`, 403, "refused");
 			if (result.error && !result.commit) throw new KatyError(result.error, 409, "not-saved");
 			return result;
 		},

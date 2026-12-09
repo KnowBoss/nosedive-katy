@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { KatyEvent } from "./channel.ts";
 import { runCommand } from "./commands.ts";
-import { CONVERSATION, guardLog, mergeLogs, parseLog, scrubEvents, stateConfig } from "./state.ts";
+import { CONVERSATION, guardLog, mergeLogs, parseLog, pushFailure, scrubEvents, stateConfig } from "./state.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 import { findHero } from "./hero.ts";
 
@@ -168,4 +168,161 @@ test("the pilot comes from the kind: pilot doc by git email, or from config or e
 	assert.equal((await stateConfig(hero, none, async () => "plugged")).pilot, "dan", "config wins over a resolver");
 	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "");
 	assert.equal((await stateConfig(hero, none, async () => "plugged")).pilot, "plugged");
+});
+
+const REF = "refs/nosedive/pilot/dan/state";
+/** A git call's raw stdout: bytes, never decoded. */
+const raw = (dir: string, args: string[], input?: string | Buffer) => {
+	const res = spawnSync("git", ["-C", dir, ...args], { input });
+	assert.equal(res.status, 0, String(res.stderr));
+	return res.stdout as Buffer;
+};
+const put = (dir: string, bytes: string | Buffer) => raw(dir, ["hash-object", "-w", "--stdin"], bytes).toString().trim();
+const mktree = (dir: string, lines: string[]) => raw(dir, ["mktree"], lines.map((line) => `${line}\n`).join("")).toString().trim();
+const commitTree = (dir: string, tree: string, ...parents: string[]) =>
+	raw(dir, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit-tree", tree, ...parents.flatMap((parent) => ["-p", parent])], "state\n").toString().trim();
+/** Every entry of a commit's tree, recursively: `<mode> <type> <oid>\t<path>`. */
+const entries = (dir: string, commit: string) => sh(dir, "ls-tree", "-r", commit).split("\n");
+const said = (text: string) => parseLog(text).events.flatMap((event) => event.kind === "message" ? [event.id] : []);
+
+/**
+ * Runs `body` with a `git` first on PATH that logs every call and, on the first push, lets a competing writer move the
+ * remote's ref from `from` to `to` before the real push runs: so this save's fetch saw `from`, and its push meets `to`.
+ * Nothing in katy knows: it runs git as always.
+ */
+async function racing<T>(remote: string, from: string, to: string, body: () => Promise<T>) {
+	const dir = mkdtempSync(join(tmpdir(), "katy-git-shim-"));
+	const logFile = join(dir, "calls.log");
+	const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+	writeFileSync(join(dir, "git"), [
+		"#!/bin/sh",
+		`real='${real}'`,
+		`log='${logFile}'`,
+		"printf 'call %s\\n' \"$*\" >> \"$log\"",
+		"case \" $* \" in *' push '*)",
+		`  if [ ! -e "$log.raced" ]; then : > "$log.raced"; "$real" -C '${remote}' update-ref '${REF}' '${to}' '${from}' || exit 99; fi`,
+		"  \"$real\" \"$@\" 2> \"$log.err\"; code=$?",
+		"  cat \"$log.err\" >&2",
+		"  { printf 'exit %s\\n' \"$code\"; sed 's/^/stderr /' \"$log.err\"; } >> \"$log\"",
+		"  exit $code;;",
+		"esac",
+		"exec \"$real\" \"$@\"",
+		"",
+	].join("\n"), { mode: 0o755 });
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	try {
+		return { result: await body(), calls: readFileSync(logFile, "utf8") };
+	} finally {
+		process.env.PATH = path;
+	}
+}
+
+test("a push rejected because another writer moved the ref between fetch and push fetches, merges and pushes again: each event once, others' entries kept byte for byte with their mode, never forced", async () => {
+	const { remote, a, b, on } = machines();
+	// Others' entries on the pilot's ref: the bridge's chat, a binary file and an executable.
+	const binary = Buffer.from([0x00, 0xff, 0xfe, 0xc3, 0x28, 0x0d, 0x0a, 0x80, 0xe2, 0x82]);
+	const bin = mktree(a, [`100644 blob ${put(a, binary)}\tblob.bin`, `100755 blob ${put(a, "#!/bin/sh\necho one\n")}\trun.sh`]);
+	const first = commitTree(a, mktree(a, [`040000 tree ${bin}\tbin`, `100644 blob ${put(a, "{\"messages\":[]}\n")}\tbridge-chat.json`]));
+	sh(a, "push", "-q", "origin", `${first}:${REF}`);
+	await on.a("tell", { text: "a's first", pilot: "dan" });
+	await on.a("save-state");
+	const fetched = sh(remote, "rev-parse", REF);
+
+	// The competing writer, on the tip this save will fetch: b's own event added, the binary and the executable changed.
+	await on.b("tell", { text: "the competing writer's", pilot: "dan" });
+	const theirLog = Buffer.concat([raw(remote, ["show", `${fetched}:${CONVERSATION}`]), readFileSync(join(b, ".nosedive", "local", "katy", "log.jsonl"))]);
+	const binary2 = Buffer.from([0xde, 0xad, 0x00, 0xbe, 0xef, 0xf0, 0x9f, 0x98, 0x0a, 0xc0]);
+	const bin2 = mktree(remote, [`100644 blob ${put(remote, binary2)}\tblob.bin`, `100755 blob ${put(remote, "#!/bin/sh\necho two\n")}\trun.sh`, `100755 blob ${put(remote, "#!/bin/sh\nexit 0\n")}\ttool`]);
+	const katy = mktree(remote, [`100644 blob ${put(remote, theirLog)}\tlog.jsonl`]);
+	const chat = sh(remote, "rev-parse", `${fetched}:bridge-chat.json`);
+	const theirs = commitTree(remote, mktree(remote, [`040000 tree ${bin2}\tbin`, `100644 blob ${chat}\tbridge-chat.json`, `040000 tree ${katy}\tkaty`]), fetched);
+
+	await on.a("tell", { text: "a's second", pilot: "dan" });
+	const { result: saved, calls } = await racing(remote, fetched, theirs, () => on.a("save-state", { reason: "race" }));
+
+	// The first push really was rejected, as a non-fast-forward, not offline; a fetch came before the second, which went through.
+	const pushes = [...calls.matchAll(/^call (.* push .*)\nexit (\d+)\n((?:stderr .*\n)*)/gm)].map(([, args, code, err]) => ({ args: args!, code: Number(code), err: err!.replace(/^stderr /gm, "") }));
+	assert.equal(pushes.length, 2, calls);
+	assert.notEqual(pushes[0]!.code, 0);
+	assert.match(pushes[0]!.err, /\[rejected\][^]*(fetch first|non-fast-forward)/);
+	assert.equal(pushFailure(pushes[0]!.err), "rejected");
+	assert.equal(pushes[1]!.code, 0, pushes[1]!.err);
+	const order = calls.split("\n").filter((line) => line.startsWith("call ")).map((line) => / (fetch|push) /.exec(line)?.[1]).filter(Boolean);
+	assert.deepEqual(order, ["fetch", "push", "fetch", "push"]);
+	// Never forced.
+	for (const push of pushes) assert.doesNotMatch(push.args, /--force|\s-f\b|--mirror|\s\+\S*:/);
+	assert.deepEqual([saved.changed, saved.pushed, saved.offline, saved.refused], [true, true, undefined, undefined]);
+
+	// One commit on the competing writer's: nothing of theirs overwritten.
+	const tip = sh(remote, "rev-parse", REF);
+	assert.equal(saved.commit, tip);
+	assert.equal(sh(remote, "rev-parse", `${tip}^`), theirs);
+	assert.equal(sh(remote, "rev-list", "--count", tip), String(Number(sh(remote, "rev-list", "--count", theirs)) + 1));
+
+	// Each event saved once; the no-shrink guard holds over what they pushed.
+	const finalLog = raw(remote, ["show", `${tip}:${CONVERSATION}`]).toString("utf8");
+	const ids = said(finalLog);
+	assert.equal(ids.length, 3);
+	assert.equal(new Set(ids).size, 3);
+	for (const text of ["a's first", "a's second", "the competing writer's"]) assert.equal(finalLog.split(text).length, 2, text);
+	const theirEvents = parseLog(theirLog.toString("utf8")).events;
+	assert.equal(guardLog(parseLog(finalLog).events, theirEvents), null);
+	for (const id of said(theirLog.toString("utf8"))) assert.ok(ids.includes(id));
+
+	// Every entry but the conversation exactly as they left it: object id and mode, bytes and all.
+	const others = (commit: string) => entries(remote, commit).filter((line) => !line.endsWith(`\t${CONVERSATION}`));
+	assert.deepEqual(others(tip), others(theirs));
+	assert.ok(others(tip).includes(`100755 blob ${sh(remote, "rev-parse", `${theirs}:bin/run.sh`)}\tbin/run.sh`));
+	assert.ok(others(tip).includes(`100755 blob ${sh(remote, "rev-parse", `${theirs}:bin/tool`)}\tbin/tool`));
+	assert.ok(raw(remote, ["cat-file", "blob", `${tip}:bin/blob.bin`]).equals(binary2));
+});
+
+test("a conversation past 64 KB full of multi-byte characters saves and restores intact", async () => {
+	const { remote, a, b, on } = machines();
+	const texts = Array.from({ length: 120 }, (_, at) => `${at}: “curly” ‘quotes’ — em – en … ¿qué? 😀🚀👍🏽🇨🇦 `.repeat(12).trim());
+	for (const text of texts) await on.a("tell", { text, pilot: "dan" });
+	assert.ok(Buffer.byteLength(log(a)) > 64 * 1024, `the log is ${Buffer.byteLength(log(a))} bytes`);
+	await on.a("save-state");
+	const saved = raw(remote, ["show", `${REF}:${CONVERSATION}`]).toString("utf8");
+	assert.ok(!saved.includes("�"));
+	const textsOf = (text: string) => parseLog(text).events.flatMap((event) => event.kind === "message" ? [event.text] : []);
+	assert.deepEqual(textsOf(saved), texts);
+	const restored = await on.b("restore-state");
+	assert.equal(restored.added, texts.length);
+	assert.deepEqual(textsOf(log(b)), texts);
+	assert.ok(!log(b).includes("�"));
+	// A save over it, with nothing new, finds the two the same: no commit.
+	assert.equal((await on.b("save-state")).changed, false);
+});
+
+test("a push the remote refuses for good is reported as refused, not offline, and leaves no local commit behind", async () => {
+	const { remote, a, on } = machines();
+	await on.a("tell", { text: "saved", pilot: "dan" });
+	await on.a("save-state");
+	const before = sh(a, "rev-parse", REF);
+	const hook = join(remote, "hooks", "pre-receive");
+	writeFileSync(hook, "#!/bin/sh\necho \"refs/nosedive/pilot/dan/state is protected\" >&2\nexit 1\n", { mode: 0o755 });
+	await on.a("tell", { text: "not yet saved", pilot: "dan" });
+	await assert.rejects(on.a("save-state"), (error: { code?: string; message: string }) => error.code === "refused" && /protected|declined/.test(error.message));
+	await assert.rejects(on.a("save-state"), (error: { code?: string }) => error.code === "refused");
+	assert.equal(sh(a, "rev-parse", REF), before, "no commit piles up locally");
+	assert.equal(sh(remote, "rev-parse", REF), before);
+	// Once the remote takes it again, the next save goes through.
+	rmSync(hook);
+	const saved = await on.a("save-state");
+	assert.deepEqual([saved.changed, saved.pushed, sh(remote, "rev-parse", `${REF}^`)], [true, true, before]);
+	// Unreachable is still offline: the commit kept locally for the next save.
+	sh(a, "remote", "set-url", "origin", join(remote, "gone"));
+	await on.a("tell", { text: "offline", pilot: "dan" });
+	const offline = await on.a("save-state");
+	assert.deepEqual([offline.offline, offline.pushed, offline.refused, sh(a, "rev-parse", REF)], [true, false, undefined, offline.commit]);
+	// How push failures read.
+	assert.equal(pushFailure(" ! [rejected]        abc -> refs/x (fetch first)\nerror: failed to push some refs"), "rejected");
+	assert.equal(pushFailure(" ! [remote rejected] abc -> refs/x (cannot lock ref 'refs/x': is at 1 but expected 2)"), "rejected");
+	assert.equal(pushFailure(" ! [remote rejected] abc -> refs/x (protected branch hook declined)"), "refused");
+	assert.equal(pushFailure("ERROR: Permission to KnowBoss/x.git denied to dan.\nfatal: Could not read from remote repository."), "refused");
+	assert.equal(pushFailure("remote: error: GH006: Protected branch update failed"), "refused");
+	assert.equal(pushFailure("fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com"), "offline");
+	assert.equal(pushFailure("ssh: connect to host github.com port 22: Network is unreachable\nfatal: Could not read from remote repository."), "offline");
 });
