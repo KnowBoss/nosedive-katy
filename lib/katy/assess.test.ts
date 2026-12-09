@@ -509,3 +509,61 @@ test("a run list at its cap: the windows before its oldest run read n/a, with a 
 	assert.equal(app.windows[app.windows.length - 1]!.trunkRuns, 0, "the window inside the list still counts");
 	assert.ok(app.notes.some((n) => /1000 of the project's pipeline runs at most/.test(n)), app.notes.join("; "));
 });
+
+test("links hidden by markdown emphasis, raw HTML, entities or dot segments are refused; nested bullets are prose", () => {
+	const hosts = ["gh:acme/app"];
+	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
+	for (const bad of [
+		"_https://evil.example/leak?d=x_", "_www.evil.example/leak_", "See <a href=\"//evil.example/x\">this</a>.", "<img src='//evil.example/p.png'>",
+		"see <a href=\"https:&#x2F;&#x2F;evil.example/leak\">here</a>", "<img src=\"https&#58;//evil.example/p.png\">", "x=\"//evil.example/x\"",
+	]) assert.notEqual(why(bad), "", bad);
+	assert.match(why("see https://github.com/acme/app/../../evil/repo"), /links to/);
+	assert.match(why("see https://github.com/acme/app/%2e%2e/%2e%2e/evil/repo"), /links to/);
+	assert.deepEqual(unsafeLines("- Trends:\n    - reverts fell\n    1. fixes held", { hosts }), [], "4-space nested bullets aren't code");
+});
+
+test("gh: a PR's link is built from the origin's slug, so a renamed repo's canonical URL can't make the report unwritable", async () => {
+	const t = team(1);
+	try {
+		const main = t.machines[0]!.main;
+		repos(main, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+		const renamed = GH_PRS.map((p) => ({ ...p, url: p.url.replace("acme/app", "acme/webapp") }));
+		const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: renamed }], ...ghRules().slice(1)]);
+		const hero = findHero(main);
+		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", run });
+		assert.deepEqual(p.repos[0]!.links.reverts, ["https://github.com/acme/app/pull/9"]);
+		assert.equal((await writeReport(hero, "- Fine.", { now: NOW })).pushed, true);
+	} finally {
+		t.done();
+	}
+});
+
+test("a capped PR list: windows starting before its oldest merged PR read n/a, with a note, not zero", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	const many = Array.from({ length: 1000 }, (_, i) => ({ number: 100 + i, url: "", title: "x", headRefName: `b${i}`, createdAt: new Date(NOW - i * 1_800_000 - 3_600_000).toISOString(), mergedAt: new Date(NOW - i * 1_800_000).toISOString(), author: { login: "a" }, files: [], reviews: [], comments: [] }));
+	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: many }], [["gh", "run", "list"], { stdout: [] }]]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	const app = p.repos[0]!;
+	assert.deepEqual([app.baseline.merged, app.baseline.reverts, app.baseline.fixes], [null, null, null]);
+	assert.ok((app.windows[app.windows.length - 1]!.merged ?? 0) > 0, "the window inside the list still counts");
+	assert.ok(app.notes.some((n) => /1000 merged PRs at most: those merged before/.test(n)));
+	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| n\/a \|/m);
+});
+
+test("--write finds this period's report though another machine's pull, a day later, wrote it first", async () => {
+	const t = team(2);
+	try {
+		const later = findHero(t.machines[1]!.main);
+		const dir = join(later.local, "katy", "assess");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "d.json"), JSON.stringify({ ...pulled(), assessed: "2026-12-10" }));
+		writeFileSync(join(dir, "latest.json"), JSON.stringify({ draft: join(dir, "d.json"), at: NOW + 86_400_000 }));
+		const first = await writeReport(later, "- Later machine.", { now: NOW + 86_400_000 });
+		const { hero } = withDraft(t);
+		const second = await writeReport(hero, "- Earlier pull.", { now: NOW });
+		assert.deepEqual([second.pushed, second.existing?.path], [false, first.path]);
+	} finally {
+		t.done();
+	}
+});

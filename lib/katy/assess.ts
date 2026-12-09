@@ -72,7 +72,7 @@ export type PrRun = { key: string; at: number; failed: boolean };
 export type RepoData = {
 	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
 	/** When a run list hit its cap: the oldest run it still holds. A window starting before it reads n/a, not a short count. */
-	trunkRunsFrom?: number | null; prRunsFrom?: number | null;
+	trunkRunsFrom?: number | null; prRunsFrom?: number | null; prsFrom?: number | null;
 };
 export type Read = { ok: true; data: RepoData } | { ok: false; why: string; code: Unread };
 
@@ -162,7 +162,8 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 			if (list.code !== 0) return failed("gh", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
 			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
-			if (raw.length >= 1000) notes.push("gh lists 1000 merged PRs at most: the oldest are cut");
+			const prsFrom = cutAt(raw, 1000, (p) => time(p.mergedAt));
+			if (prsFrom !== null) notes.push(`gh lists 1000 merged PRs at most: those merged before ${day(prsFrom)} are cut, so a window starting before then reads n/a`);
 			const prs: PrRecord[] = raw.flatMap((p) => {
 				const merged = time(p.mergedAt);
 				if (!Number.isFinite(merged)) return [];
@@ -171,7 +172,9 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 				const reviews: Record<string, any>[] = Array.isArray(p.reviews) ? p.reviews : [];
 				const comments: Record<string, any>[] = Array.isArray(p.comments) ? p.comments : [];
 				return [{
-					id: String(p.number), url: String(p.url ?? ""), created: time(p.createdAt), merged, title: String(p.title ?? ""), branch: String(p.headRefName ?? ""), author,
+					// The link from the origin's own slug and the number: gh answers a renamed repo's canonical URL, which isn't
+					// one of the assessed repos' and would make the report unwritable.
+					id: String(p.number), url: `https://github.com/${slug}/pull/${encodeURIComponent(String(p.number))}`, created: time(p.createdAt), merged, title: String(p.title ?? ""), branch: String(p.headRefName ?? ""), author,
 					files: Array.isArray(p.files) ? p.files.map((f: { path?: string }) => String(f.path ?? "")).filter(Boolean) : null,
 					rounds: reviews.filter((r) => r.state === "CHANGES_REQUESTED" && others(r.author)).length,
 					comments: comments.filter((c) => others(c.author)).length + reviews.filter((r) => others(r.author) && String(r.body ?? "").trim()).length,
@@ -197,7 +200,7 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
 			const prRaw = await runs(["--event", "pull_request"], "PR CI runs");
 			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null, prsFrom } };
 		},
 	};
 }
@@ -242,7 +245,8 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			if (list.code !== 0) return failed("az", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
 			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
-			if (raw.length >= 1000) notes.push("az lists 1000 completed PRs at most: the oldest are cut");
+			const prsFrom = cutAt(raw, 1000, (p) => time(p.closedDate));
+			if (prsFrom !== null) notes.push(`az lists 1000 completed PRs at most: those closed before ${day(prsFrom)} are cut, so a window starting before then reads n/a`);
 			const recent = raw.filter((p) => time(p.closedDate) >= since);
 			const threads = async (id: string): Promise<ThreadCounts | null> => {
 				const file = cacheDir ? cacheFile(cacheDir, [o.org, o.project, o.repo], id) : null;
@@ -305,7 +309,7 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			const trunkRuns = trunkRaw?.filter((b) => b.reason !== "pullRequest" && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
 			const prRaw = await runs(["--reason", "pullRequest"], "PR CI runs");
 			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null, prsFrom } };
 		},
 	};
 }
@@ -322,7 +326,8 @@ export function sourceFor(origin: string | null, sources: { gh: QualitySource; a
 // ---- metrics
 
 export type Metrics = {
-	merged: number; reverts: number; fixes: number; followUpFixes: number | null;
+	/** Null (n/a) in a window starting before a capped PR list's oldest merged PR. */
+	merged: number | null; reverts: number | null; fixes: number | null; followUpFixes: number | null;
 	trunkRuns: number | null; trunkFailed: number | null; redSpells: number | null; hoursRed: number | null;
 	reviewRounds: number | null; reviewerComments: number | null; checkCatches: number | null;
 	openToMerge: number | null; planToMerge: number | null; planned: number;
@@ -365,7 +370,7 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span) {
 	for (const list of byFlow.values()) {
 		for (let i = 0; i < list.length; i++) {
 			const r = list[i]!;
-			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false)) continue;
+			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !Number.isFinite(r.end)) continue;
 			if (inSpan(span, r.at)) spells++;
 			const green = list.slice(i + 1).find((n) => n.ok === true);
 			red += Math.max(0, Math.min(green ? green.end : end, end) - Math.max(r.end, start)) / HOUR;
@@ -401,6 +406,13 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	const comments = within.flatMap((p) => (p.comments === null ? [] : [p.comments]));
 	const cut = (from: number | null | undefined) => typeof from === "number" && atDay(span.from) < from;
 	const prRuns = cut(data.prRunsFrom) ? null : data.prRuns;
+	if (cut(data.prsFrom)) {
+		// The PR list was cut after this window began: every PR number reads n/a, not a short count.
+		return {
+			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
+			links: { reverts: [], followUpFixes: [] },
+		};
+	}
 	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged)).length : null;
 	const plans = within.flatMap((p) => {
 		const start = planned.get(p.branch);
@@ -687,7 +699,7 @@ export const CAPE_LINKS: readonly string[] = ["https://cli.github.com"];
  * Anything a markdown renderer may turn into a link: a URL of any scheme in any case (`HTTPS://`, `ftp://`), a bare
  * `www.` host, and a scheme-relative `//host` in a link target or at a word's start.
  */
-const LINK = /\b[a-z][a-z0-9+.-]*:\/\/[^\s)>\]]+|\bwww\.[^\s)>\]]+|(?:^|[\s(<])\/\/[^\s/)>\]]+[^\s)>\]]*/gi;
+const LINK = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s)>\]"']+|(?<![a-z0-9.-])www\.[^\s)>\]"']+|(?:^|[\s(<"'=_*~])\/\/[^\s/)>\]"']+[^\s)>\]"']*/gi;
 
 export type Unsafe = { line: number; why: string };
 
@@ -714,8 +726,10 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		}
 		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && (line.includes(secret) || decoded(line).includes(secret))) out.push({ line: n, why: "it holds a secret katy redacts" });
 		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
-		if (/^\s*(?:```|~~~)/.test(line) || /^(?: {4}|\t)\S/.test(line)) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
+		if (/^\s*(?:```|~~~)/.test(line) || (/^(?: {4}|\t)\S/.test(line) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line))) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
 		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
+		// Raw HTML can link or load anything (`<a href>`, `<img src>`, entity-encoded schemes): findings are markdown only.
+		if (/<\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
 		for (const m of line.matchAll(LINK)) {
 			const url = m[0].trim().replace(/^[(<]/, "");
 			if (!linkAllowed(url, allowed.hosts) && !CAPE_LINKS.includes(url.replace(/[.,;:]+$/, ""))) out.push({ line: n, why: `it links to ${url.slice(0, 80)}, not one of the assessed repos or the hero` });
@@ -728,6 +742,8 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 export function linkAllowed(url: string, hosts: readonly string[]): boolean {
 	// Scheme and host in any case are the same place: `HTTPS://GitHub.com/...` is GitHub's.
 	const u = url.replace(/[.,;:]+$/, "").replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, (head) => head.toLowerCase());
+	// A dot segment, plain or encoded, can climb out of the repo a browser resolves the link under.
+	if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$|[?#])/i.test(u.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, ""))) return false;
 	const gh = /^https:\/\/github\.com\/([^/]+)\/([^/#?]+)/.exec(u);
 	if (gh) return hosts.includes(`gh:${gh[1]}/${gh[2]}`.toLowerCase());
 	const ado = /^https:\/\/dev\.azure\.com\/([^/]+)\/([^/]+)\/_(?:git\/([^/#?]+)|build)/.exec(u);
@@ -740,12 +756,12 @@ export function linkAllowed(url: string, hosts: readonly string[]): boolean {
 
 // ---- the report
 
-const pct = (n: number | null, of: number) => (n === null ? "n/a" : of ? `${round1((100 * n) / of)}` : "0");
+const pct = (n: number | null, of: number | null) => (n === null || of === null ? "n/a" : of ? `${round1((100 * n) / of)}` : "0");
 const val = (n: number | null) => (n === null ? "n/a" : String(n));
 
 /** Rows of one repo's table: a label and how to read each Metrics as text. */
 const ROWS: [string, (m: Metrics) => string][] = [
-	["Merged PRs", (m) => String(m.merged)],
+	["Merged PRs", (m) => val(m.merged)],
 	["Reverts per 100 merged", (m) => pct(m.reverts, m.merged)],
 	["Fix PRs per 100 merged", (m) => pct(m.fixes, m.merged)],
 	["Follow-up fixes per 100 merged", (m) => pct(m.followUpFixes, m.merged)],
@@ -826,12 +842,12 @@ export type WriteResult = {
 	existing?: { id: string; path: string; assessed: string };
 };
 
-/** This period's report, if `ref` already holds one: an assessment under EVERY_DAYS older than `assessed` (not yet due again). */
+/** This period's report, if `ref` already holds one: an assessment under EVERY_DAYS from `assessed`, older or newer (another machine's later pull). */
 async function periodReport(heroDir: string, ref: string, assessed: string): Promise<Newest | null> {
 	const last = await newestOn(heroDir, [ref]);
 	if (!last) return null;
 	const age = (atDay(assessed) - atDay(last.assessed)) / DAY;
-	return age >= 0 && age < EVERY_DAYS ? last : null;
+	return Math.abs(age) < EVERY_DAYS ? last : null;
 }
 
 /** The hero's primary root, as a key its docs link it by. */
