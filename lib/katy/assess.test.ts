@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, ghSource, katyMetrics, linkAllowed, pull, renderReport, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
@@ -255,6 +255,8 @@ test("--write commits the doc alone on the trunk, never touching the pilot's che
 		assert.equal(remote("log", "-1", "--format=%s", "main"), "katy(assess): quality report 2026-11-26..2026-12-10");
 		assert.equal(remote("diff-tree", "--no-commit-id", "--name-only", "-r", "main"), w.path, "the commit holds only the doc");
 		assert.match(remote("show", `main:${w.path}`), /^kind: katy:assessment$/m);
+		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"], "the next pull assesses the same repos, the unread ones included");
+		assert.equal((await newestAssessment(main))?.until, "2026-11-11", "and the same baseline");
 		const due = await assessmentDue(main, NOW);
 		assert.deepEqual([due.due, due.ageDays, due.last?.path], [false, 0, w.path]);
 		assert.equal((await assessmentDue(main, NOW + 14 * 86_400_000)).due, true, "14 days on: due again");

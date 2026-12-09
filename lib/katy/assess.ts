@@ -442,7 +442,10 @@ export async function newestAssessment(heroDir: string, trunk?: string): Promise
 			const assessed = metaValue(text, "meta.assessed");
 			if (!assessed || !isDay(assessed)) continue;
 			if (best && best.assessed >= assessed) continue;
-			const repos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			// The repos it assessed, then those it couldn't read: the next assessment tries them all again.
+			const assessedRepos = [...(/^ {2}repos:[ \t]*\r?\n((?: {4}- .*\r?\n?)+)/m.exec(text)?.[1] ?? "").matchAll(/^ {4}- "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			const unreadRepos = [...text.matchAll(/^ {4}- repo: "?([^"\r\n]+?)"?[ \t]*$/gm)].map((m) => m[1]!);
+			const repos = [...new Set([...assessedRepos, ...unreadRepos])];
 			best = { id: top(text, "id") ?? "", path, assessed, repos, until: metaValue(text, "meta.baseline.until"), ref };
 		}
 	}
