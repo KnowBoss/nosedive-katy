@@ -1,0 +1,412 @@
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { KatyError } from "./channel.ts";
+import { git, gitBytes } from "./state.ts";
+import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
+
+/**
+ * Katy's live state besides the conversation: BRAIN.md (the main checkout's live state, per effort), each managed
+ * worktree's CONTEXT.md and katy's claim, as files on the pilot's state ref (goal katy-brain-is-live-state). Ported from
+ * team-nosedive's bridge state (`capes/bridge`, `bridge --save-state`):
+ *
+ *   katy/BRAIN.md                     <main>/.nosedive/local/BRAIN.md (the current effort's)
+ *   katy/efforts/<effort>/BRAIN.md    <main>/.nosedive/local/katy/efforts/<effort>/BRAIN.md (another effort's, kept)
+ *   context/feats/<name>.md           <main>/.nosedive/local/feats/<name>/.nosedive/local/CONTEXT.md
+ *   context/worktrees/<name>.md       <main>/.nosedive/local/worktrees/<name>/.nosedive/local/CONTEXT.md
+ *   context/adhoc/<name>.md           ~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md
+ *   claim.json                        none: which session is katy (harness, session, host, since, mode, tookOver)
+ *
+ * Every file is scrubbed (`scrubText`): no `## Machine-local` section, no line naming a pid, a port, a localhost address
+ * or a /tmp/ path, no token. A save merges three ways against the commit this machine last synced with, so a machine never
+ * drops what another wrote, and a file this machine had and has no more (a removed worktree) is pruned. It first takes
+ * what the tip changed since (with no sync base, the tip's copy of each file, this machine's kept aside), so the commit it
+ * records as synced holds only what this machine has. Any other entry
+ * on the ref is carried over by object id.
+ */
+
+export const BRAIN = "katy/BRAIN.md";
+export const CLAIM = "claim.json";
+/** The team bridge's main-checkout context, folded into BRAIN.md once (`context/main-checkout.md`, `context/<effort>/main-checkout.md`). */
+export const OLD_CONTEXT = /^context\/(?:(?!feats\/|worktrees\/|adhoc\/)[^/]+\/)?main-checkout\.md$/;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Whether katy keeps a state path from this machine's files (else it is carried over untouched). */
+export const managed = (path: string) => path === BRAIN || /^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path) || /^context\/(feats|worktrees|adhoc)\/[^/]+\.md$/.test(path);
+
+/** Whether a file system error means only that the file isn't there. Anything else (a directory, no permission, an I/O error) is not "missing". */
+export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
+
+/** Fails a state step that can't read a file: it must not be taken as missing, or a save would prune what the ref holds. */
+export function unreadable(file: string, error: unknown): never {
+	throw new KatyError(`katy can't read ${file} (${(error as NodeJS.ErrnoException)?.code ?? (error as Error)?.message}): nothing was saved; fix it and run it again.`, 500, "unreadable");
+}
+
+/** A file's text, null only when it isn't there; any other error fails with `unreadable`. */
+export const read = (file: string): string | null => {
+	try {
+		return readFileSync(file, "utf8");
+	} catch (error) {
+		if (missing(error)) return null;
+		return unreadable(file, error);
+	}
+};
+const contextOf = (dir: string) => join(dir, ".nosedive", "local", "CONTEXT.md");
+export const brainFile = (hero: Hero) => join(hero.local, "BRAIN.md");
+export const effortBrainFile = (hero: Hero, effort: string) => join(hero.local, "katy", "efforts", effort, "BRAIN.md");
+
+// ---- what is state, and what never is
+
+const MACHINE_LOCAL = /machine[- ]local/i;
+const LOCAL_LINE = /\bpids?\b[\s:=#]*\d{2,}|\bports?\b[\s:=#]*\d{2,}|\b(?:localhost|127\.0\.0\.1|\[::1\]):\d+|(?:^|[\s(`'"])\/tmp\//i;
+
+/** Text with tokens and the given secrets redacted: brij's and the bridge's link tokens, headers, cookies and JSON token values. */
+export function redactText(text: string, secrets: readonly string[] = []): string {
+	let out = text
+		.replace(/([?&]t=)[A-Za-z0-9_-]{8,}/g, "$1<redacted>")
+		.replace(/(x-(?:brij|bridge)-token:\s*)[^\s"'`]+/gi, "$1<redacted>")
+		.replace(/("token"\s*:\s*")[^"]+/g, "$1<redacted>")
+		.replace(/((?:brij|bridge)_t_\d+=)[^;\s"'`]+/g, "$1<redacted>");
+	for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join("<redacted>");
+	return out;
+}
+
+/**
+ * A markdown file as the state keeps it: without any section whose heading says machine-local, without any line naming a
+ * pid, a port, a localhost address with a port or a /tmp/ path, tokens and secrets redacted.
+ */
+export function scrubText(text: string, secrets: readonly string[] = []): string {
+	const out: string[] = [];
+	let skip = 0;
+	for (const line of text.split("\n")) {
+		const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+		if (heading) {
+			const level = heading[1]!.length;
+			if (skip && level <= skip) skip = 0;
+			if (!skip && MACHINE_LOCAL.test(heading[2]!)) {
+				skip = level;
+				continue;
+			}
+		}
+		if (skip || LOCAL_LINE.test(line)) continue;
+		out.push(line);
+	}
+	return redactText(out.join("\n"), secrets);
+}
+
+/** A markdown file's machine-local sections, as they are: kept on this machine when a restore writes the state's copy. */
+export function machineLocal(text: string): string {
+	const out: string[] = [];
+	let keep = 0;
+	for (const line of text.split("\n")) {
+		const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+		if (heading) {
+			const level = heading[1]!.length;
+			if (keep && level <= keep) keep = 0;
+			if (!keep && MACHINE_LOCAL.test(heading[2]!)) keep = level;
+		}
+		if (keep) out.push(line);
+	}
+	return out.join("\n").replace(/\n+$/, "");
+}
+
+/** The state's copy of a file with this machine's machine-local sections laid back on, at the end. */
+export function withMachineLocal(stateText: string, localText: string | null): string {
+	const mine = localText === null ? "" : machineLocal(localText);
+	return mine ? `${stateText.replace(/\n*$/, "")}\n\n${mine}\n` : stateText;
+}
+
+// ---- where each state path lives on this machine
+
+/** The hero's managed worktrees by state path: those under `.nosedive/local/feats|worktrees` and `~/.nosedive/worktrees`. */
+export function worktreePaths(hero: Hero, env: NodeJS.ProcessEnv = process.env): Map<string, string> {
+	const out = new Map<string, string>();
+	const list = gitSync(hero.dir, "worktree", "list", "--porcelain").out;
+	const home = join(nosediveHome(env), "worktrees");
+	const under = (path: string, base: string) => {
+		const rel = relative(base, path);
+		return rel && !rel.startsWith("..") && !isAbsolute(rel) && !rel.includes(sep) && NAME.test(rel) ? rel : null;
+	};
+	for (const block of list.split(/\r?\n\r?\n/)) {
+		const raw = /^worktree (.+)$/m.exec(block)?.[1];
+		if (!raw) continue;
+		const path = resolve(raw);
+		const feat = under(path, join(hero.local, "feats"));
+		const old = under(path, join(hero.local, "worktrees"));
+		const adhoc = under(path, home);
+		if (feat) out.set(`context/feats/${feat}.md`, path);
+		else if (old) out.set(`context/worktrees/${old}.md`, path);
+		else if (adhoc) out.set(`context/adhoc/${adhoc}.md`, path);
+	}
+	return out;
+}
+
+/** A state path's file on this machine, or null when it has none here (a worktree that isn't here). */
+export function localPath(hero: Hero, path: string, worktrees: Map<string, string>): string | null {
+	if (path === BRAIN) return brainFile(hero);
+	const effort = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1];
+	if (effort) return NAME.test(effort) ? effortBrainFile(hero, effort) : null;
+	const dir = worktrees.get(path);
+	return dir ? contextOf(dir) : null;
+}
+
+/** This machine's state files, scrubbed: BRAIN.md, other efforts' BRAIN.md and every managed worktree's CONTEXT.md. */
+export function gather(hero: Hero, worktrees: Map<string, string>, secrets: readonly string[] = []): Map<string, string> {
+	const files = new Map<string, string>();
+	const add = (path: string, file: string) => {
+		const text = read(file);
+		if (text !== null) files.set(path, scrubText(text, secrets));
+	};
+	add(BRAIN, brainFile(hero));
+	let efforts: string[] = [];
+	const dir = join(hero.local, "katy", "efforts");
+	try {
+		efforts = readdirSync(dir).filter((name) => NAME.test(name));
+	} catch (error) {
+		if (!missing(error)) unreadable(dir, error);
+	}
+	for (const effort of efforts) add(`katy/efforts/${effort}/BRAIN.md`, effortBrainFile(hero, effort));
+	for (const [path, dir] of worktrees) add(path, contextOf(dir));
+	return files;
+}
+
+// ---- trees
+
+export type TreeEntry = { mode: string; type: string; oid: string; name: Buffer; raw: Buffer };
+
+/** A tree's entries as `ls-tree -z` prints them, kept as bytes. */
+export async function listTree(main: string, tree: string): Promise<TreeEntry[]> {
+	const run = await gitBytes(main, ["ls-tree", "-z", tree]);
+	if (run.code !== 0) throw new Error(`git ls-tree: ${run.stderr.trim() || `exit ${run.code}`}`);
+	const entries: TreeEntry[] = [];
+	for (let start = 0, end = run.out.indexOf(0); end !== -1; start = end + 1, end = run.out.indexOf(0, start)) {
+		const raw = run.out.subarray(start, end);
+		const tab = raw.indexOf(9);
+		const [mode, type, oid] = raw.subarray(0, tab).toString("latin1").split(" ") as [string, string, string];
+		entries.push({ mode, type, oid, name: raw.subarray(tab + 1), raw });
+	}
+	return entries;
+}
+
+async function must(main: string, args: string[], input?: string | Buffer): Promise<string> {
+	const run = await git(main, args, input);
+	if (run.code !== 0) throw new Error(`git ${args[0]}: ${run.stderr.trim() || `exit ${run.code}`}`);
+	return run.stdout;
+}
+
+/** The files at the given paths of a state commit (those `want` picks), by path. */
+export async function readFiles(main: string, commit: string | null, want: (path: string) => boolean): Promise<Map<string, string>> {
+	const files = new Map<string, string>();
+	if (!commit) return files;
+	const run = await gitBytes(main, ["ls-tree", "-r", "-z", commit]);
+	if (run.code !== 0) return files;
+	for (const entry of run.out.toString("utf8").split("\0").filter(Boolean)) {
+		const tab = entry.indexOf("\t");
+		const path = entry.slice(tab + 1);
+		const [, type, oid] = entry.slice(0, tab).split(" ") as [string, string, string];
+		if (type !== "blob" || !want(path)) continue;
+		files.set(path, (await gitBytes(main, ["cat-file", "blob", oid])).out.toString("utf8"));
+	}
+	return files;
+}
+
+export type TreeChange = { path: string; text: string | null };
+
+/**
+ * `tree` (or none) with each change applied: a path set to its text, or dropped (null), a tree left empty dropped too.
+ * Only the trees on the way to a changed path are rewritten; every other entry keeps its object id, mode and name bytes.
+ */
+export async function editTree(main: string, tree: string | null, changes: readonly TreeChange[]): Promise<string> {
+	const edit = async (at: string | null, list: readonly { parts: string[]; text: string | null }[], root: boolean): Promise<string | null> => {
+		const entries = at ? await listTree(main, at) : [];
+		const groups = new Map<string, { parts: string[]; text: string | null }[]>();
+		for (const change of list) {
+			const [head, ...rest] = change.parts as [string, ...string[]];
+			groups.set(head, [...(groups.get(head) ?? []), { parts: rest, text: change.text }]);
+		}
+		const touched = [...groups.keys()].map((name) => Buffer.from(name));
+		const lines: Buffer[] = entries.filter((entry) => !touched.some((name) => entry.name.equals(name))).map((entry) => entry.raw);
+		for (const [name, group] of groups) {
+			const leaf = group.find((change) => change.parts.length === 0);
+			if (leaf) {
+				if (leaf.text !== null) lines.push(Buffer.from(`100644 blob ${(await must(main, ["hash-object", "-w", "--stdin"], leaf.text)).trim()}\t${name}`));
+				continue;
+			}
+			const old = entries.find((entry) => entry.name.equals(Buffer.from(name)));
+			const sub = await edit(old?.type === "tree" ? old.oid : null, group, false);
+			if (sub) lines.push(Buffer.from(`040000 tree ${sub}\t${name}`));
+			else if (old && old.type !== "tree") lines.push(old.raw);
+		}
+		if (!lines.length && !root) return null;
+		return (await must(main, ["mktree", "-z"], Buffer.concat(lines.flatMap((line) => [line, Buffer.from([0])])))).trim();
+	};
+	if (!changes.length && tree) return (await must(main, ["rev-parse", `${tree}^{tree}`])).trim();
+	return (await edit(tree ? (await must(main, ["rev-parse", `${tree}^{tree}`])).trim() : null, changes.map((change) => ({ parts: change.path.split("/"), text: change.text })), true))!;
+}
+
+// ---- the merge
+
+/**
+ * The managed files to save: the tip's, with this machine's changes since it last synced laid over. A file this machine
+ * has wins when it changed since that sync (or there was none); one it had then and has no more is pruned, unless the tip
+ * changed it since.
+ */
+export function mergeFiles(tip: Map<string, string>, base: Map<string, string>, local: Map<string, string>, hadLocally: ReadonlySet<string>): Map<string, string> {
+	const out = new Map([...tip].filter(([path]) => managed(path)));
+	for (const [path, text] of local) if (base.get(path) !== text) out.set(path, text);
+	for (const path of hadLocally) if (managed(path) && !local.has(path) && tip.get(path) === base.get(path)) out.delete(path);
+	return out;
+}
+
+/** What turns the tip's managed files into `next`: each path set or dropped. */
+export function changesFrom(tip: Map<string, string>, next: Map<string, string>): TreeChange[] {
+	const out: TreeChange[] = [];
+	for (const [path, text] of next) if (tip.get(path) !== text) out.push({ path, text });
+	for (const path of tip.keys()) if (managed(path) && !next.has(path)) out.push({ path, text: null });
+	return out;
+}
+
+/** What a restore did with each managed file of the state; `backedUp`, the files this machine's own copies were kept aside in. */
+export type FilesRestored = { written: string[]; kept: string[]; unplaced: string[]; backedUp: string[] };
+
+/** Where a file this machine had is kept aside when the state's copy takes its place: `<file>.local-<time>`. */
+export const backupName = (file: string, at = new Date()) => `${file}.local-${at.toISOString().replace(/[:.]/g, "-")}`;
+
+/**
+ * Writes the state's managed files on this machine: each whose tip changed since this machine last synced (or that is
+ * missing here) is written, this machine's machine-local sections kept; one changed here too is kept (`force` takes the
+ * state's). With no sync base (a fresh or upgraded machine) nothing here is known to be newer: the state's copy is taken
+ * and this machine's, when it differs, is kept aside (`backedUp`, `<file>.local-<time>`). A context whose worktree isn't
+ * here stays in the state, `unplaced`. A save runs this first, so what it records as synced is what this machine has.
+ * `known` overrides the base for the paths it names: a save that retries passes what it took from the previous tip, so
+ * that copy counts as synced, not as an edit made here.
+ */
+export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map()): FilesRestored {
+	const out: FilesRestored = { written: [], kept: [], unplaced: [], backedUp: [] };
+	const local = gather(hero, worktrees, secrets);
+	for (const [path, text] of tip) {
+		if (!managed(path)) continue;
+		const file = localPath(hero, path, worktrees);
+		if (!file) {
+			out.unplaced.push(path);
+			continue;
+		}
+		const mine = local.get(path);
+		if (mine === text) continue;
+		const hasBase = known.has(path) || base !== null;
+		const was = known.has(path) ? known.get(path) : base?.get(path);
+		if (!force && hasBase && was === text) continue;
+		const changedHere = mine !== undefined && (!hasBase || was !== mine);
+		if (changedHere && !force && hasBase) {
+			out.kept.push(path);
+			continue;
+		}
+		if (changedHere && !force) {
+			const aside = backupName(file);
+			copyFileSync(file, aside);
+			out.backedUp.push(aside);
+		}
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, withMachineLocal(text, read(file)));
+		out.written.push(path);
+	}
+	return out;
+}
+
+// ---- the claim
+
+export type StateClaim = {
+	harness: string;
+	session: string;
+	host: string;
+	since: string;
+	mode?: string;
+	tookOver?: { from: { harness: string; session: string; host: string; since: string }; at: string };
+};
+
+export function parseClaim(text: string | undefined | null): StateClaim | null {
+	if (!text) return null;
+	try {
+		const value = JSON.parse(text) as StateClaim;
+		return value && typeof value.session === "string" && value.session && typeof value.harness === "string" ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+export const describeClaim = (claim: StateClaim) => `${claim.harness} session ${claim.session} on ${claim.host}, since ${claim.since}`;
+
+/**
+ * The claim to record for `session`: the held one renewed (its `since` kept) when it is this session's, else a new one,
+ * with `tookOver` naming the session it replaced.
+ */
+export function nextClaim(held: StateClaim | null, session: string, harness: string, mode: string, at = new Date().toISOString(), host = hostname()): StateClaim {
+	if (held && held.session !== session) {
+		return { harness, session, host, since: at, mode, tookOver: { from: { harness: held.harness, session: held.session, host: held.host, since: held.since }, at } };
+	}
+	return { harness, session, host, since: held?.since ?? at, mode, ...(held?.tookOver ? { tookOver: held.tookOver } : {}) };
+}
+
+export const claimText = (claim: StateClaim) => `${JSON.stringify(claim, null, 2)}\n`;
+
+// ---- the one-time migration from the team bridge's CONTEXT.md
+
+/**
+ * The line katy writes in BRAIN.md (any effort's) once it has folded an old main-checkout context in: the path and the
+ * object id of the content it folded. A save drops an old path from the ref only when the state's BRAIN.md names it with
+ * the tip's content, so no clone drops what nobody folded, and a context the bridge rewrote since is kept.
+ */
+export const foldMarker = (path: string, oid: string) => `<!-- katy:folded ${path} ${oid} -->`;
+
+/** The old contexts the BRAIN.md files in `files` say were folded in, as `<path> <oid>`. */
+export function foldedIn(files: Map<string, string>): Set<string> {
+	const out = new Set<string>();
+	for (const [path, text] of files) {
+		if (path !== BRAIN && !/^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path)) continue;
+		for (const match of text.matchAll(/<!--\s*katy:folded\s+(\S+)\s+([0-9a-f]{40}|[0-9a-f]{64})\s*-->/g)) out.add(`${match[1]} ${match[2]}`);
+	}
+	return out;
+}
+
+// ---- efforts
+
+const markerFile = (hero: Hero) => join(hero.local, "katy", "effort.json");
+
+/** Which effort BRAIN.md holds now (`main` for main mode), or null when no switch was ever recorded. */
+export function currentBrainEffort(hero: Hero): string | null {
+	try {
+		const value = JSON.parse(read(markerFile(hero)) ?? "") as { effort?: unknown };
+		return typeof value.effort === "string" ? value.effort : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeMarker(hero: Hero, effort: string) {
+	mkdirSync(dirname(markerFile(hero)), { recursive: true });
+	writeFileSync(markerFile(hero), `${JSON.stringify({ effort, at: new Date().toISOString() }, null, 2)}\n`);
+}
+
+/**
+ * Puts the incoming effort's BRAIN.md in place (katy-efforts calls this on a switch; `main` is main mode): the outgoing
+ * BRAIN.md is kept as that effort's (`katy/efforts/<from>/BRAIN.md`), `save` runs (the state then holds it), and the
+ * incoming one's copy (this machine's, else the state's `incoming`) becomes BRAIN.md, or a fresh one naming the effort.
+ */
+export async function switchBrain(hero: Hero, from: string, to: string, options: { save?: () => Promise<unknown>; incoming?: () => Promise<string | null> } = {}): Promise<{ from: string; to: string; swapped: boolean; source: "local" | "state" | "new" }> {
+	for (const name of [from, to]) if (!NAME.test(name)) throw new Error(`${JSON.stringify(name)} is not an effort name`);
+	if (from === to) return { from, to, swapped: false, source: "local" };
+	const current = read(brainFile(hero));
+	if (current !== null) {
+		mkdirSync(dirname(effortBrainFile(hero, from)), { recursive: true });
+		writeFileSync(effortBrainFile(hero, from), current);
+	}
+	await options.save?.();
+	const kept = read(effortBrainFile(hero, to));
+	const fromState = kept === null ? await options.incoming?.() ?? null : null;
+	const text = kept ?? fromState ?? `${new Date().toISOString().slice(0, 10)}: katy started this brain for ${to === "main" ? "main mode" : `effort ${to}`}.\n`;
+	mkdirSync(dirname(brainFile(hero)), { recursive: true });
+	writeFileSync(brainFile(hero), text);
+	if (kept !== null) rmSync(dirname(effortBrainFile(hero, to)), { recursive: true, force: true });
+	writeMarker(hero, to);
+	return { from, to, swapped: true, source: kept !== null ? "local" : fromState !== null ? "state" : "new" };
+}

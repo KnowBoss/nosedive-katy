@@ -95,8 +95,10 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
 | `katy:asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]` | app | Who asks for an approval (KATY, the roster name where the command runs, else a subagent of KATY), with the feat and dive, for an app's approve hook |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
-| `katy:save-state [--reason <reason>]` | both | Saves the conversation to the pilot's state ref, merged, never forced |
-| `katy:restore-state` | both | Merges the state ref's conversation into this machine's |
+| `katy:state save [--reason <reason>]` | both | Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, merged, never forced |
+| `katy:state restore [--force]` | both | Restores it on this machine: the conversation merged, files the state changed written |
+| `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
+| `katy:save-state` / `katy:restore-state` | both | The same as `state save` / `state restore`, kept for apps that call them |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
 for 30 minutes).
@@ -200,17 +202,57 @@ const call = (method, params = {}) => new Promise((resolve) => {
 });
 ```
 
-## The conversation across machines
+## Katy's state across machines
 
-`katy:save-state` saves the conversation to the pilot's state ref, `refs/nosedive/pilot/<pilot>/state`, as
-`katy/log.jsonl`; `katy:restore-state` merges it back into this machine's log. The rules are the team bridge's:
+`katy:state save` saves katy's live state to the pilot's state ref, `refs/nosedive/pilot/<pilot>/state`, and
+`katy:state restore` brings it back on another machine:
+
+| Ref path | This machine's file |
+| --- | --- |
+| `claim.json` | none: which session is katy (harness, session, host, since, mode, tookOver) |
+| `katy/BRAIN.md` | `.nosedive/local/BRAIN.md`, katy's live state for the current effort |
+| `katy/efforts/<effort>/BRAIN.md` | `.nosedive/local/katy/efforts/<effort>/BRAIN.md`, kept while another effort is current |
+| `context/feats/<name>.md`, `context/worktrees/<name>.md` | `.nosedive/local/feats|worktrees/<name>/.nosedive/local/CONTEXT.md` |
+| `context/adhoc/<name>.md` | `~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md` |
+| `katy/log.jsonl` | `.nosedive/local/katy/log.jsonl`, the conversation |
+
+The files are scrubbed: no `## Machine-local` section, no line naming a pid, a port, a localhost address or a `/tmp/`
+path, no token (brij's and the bridge's link tokens, headers, cookies and token files). A save merges them three ways
+against the commit this machine last synced with (`.nosedive/local/katy/sync.json`): a file changed here since wins, one
+this machine had and has no more (a removed worktree) is pruned unless the tip changed it; a restore writes each file the
+state changed since, keeping one changed here too unless `--force`, and keeping this machine's machine-local sections.
+A save first does what a restore does (`pulled`), so the commit it records as synced never holds a file this machine
+doesn't have; a save that retries after a rejected push counts what it pulled as synced, so it never lays that copy over
+a newer one. A file changed both here and on the state since the sync base is reported (`conflicts`): this machine's
+copy goes over the state's. With no sync base yet (a fresh or upgraded machine), nothing here is known to be newer: a save or restore
+takes the state's copy and keeps this machine's aside as `<file>.local-<time>` (`backedUp`). Only a pushed commit becomes
+the sync base: an offline save's commit stays pending, so the next save, after the fetch drops it, carries its edits
+again. A file katy can't read for any reason but its absence fails the save with `unreadable`.
+`katy:connect` checks the ref's `claim.json` first, so a session on another machine is refused (`taken`) but on the
+pilot's yes (`--take-over`, recorded as `tookOver`), and `katy:disconnect` drops the claim. With no pilot known, the
+state commands fail with `no-pilot` and everything else works on this machine alone.
+
+`katy:state compact` is the one force push: only on the pilot's word, it replaces the ref's history with one commit of
+its tip's tree (deleted threads' text leaves the history), with a lease on the tip it fetched. Have your harness prompt
+for it (Claude Code: an `ask` rule on `Bash(*katy:state compact*)`).
+
+Moving from the team bridge, once: `katy:onboard` reports the bridge's main-checkout `CONTEXT.md` (`brain.oldContext`)
+and its copies on the ref (`brain.oldState`: `context/main-checkout.md`, `context/<effort>/main-checkout.md`, each with
+its `fold` line). Katy folds them into BRAIN.md, puts each one's `fold` line (`<!-- katy:folded <path> <object id> -->`)
+in it, and moves the local file to `.nosedive/local/temp/`; a save drops an old ref path (`dropped`) only once the
+state's BRAIN.md carries its `fold` line for the content the ref holds, so no machine drops what nobody folded. The bridge's chat moves with `katy:import` (brij).
+
+On an effort switch, `switchBrain` (`lib/katy/live-state.ts`) keeps the outgoing BRAIN.md as that effort's, saves, and
+puts the incoming effort's in place (this machine's copy, else the state's, else a fresh one).
+
+The conversation's own rules are the team bridge's:
 tokens are redacted as values of the parsed events (the log stays valid JSON); a local log with a line that isn't JSON
 is never saved, and restore keeps it aside (`log.jsonl.broken-<time>`) and takes the state's; a state copy that isn't
 valid leaves the local log alone; the two merge by event, each once in time order, so neither side ever loses anything
 but a deleted thread's events (its tombstone travels); one commit per save, pushed, never forced (rejected because another machine pushed first, it fetches, merges and
 retries; offline it stays local and the next save carries it; refused for good, by a hook, a protected ref or a
 permission, nothing is kept and it fails with `refused`); every other entry on the ref is carried over by object id and
-mode, never decoded, and only `katy/log.jsonl` is rewritten.
+mode, never decoded; only katy's own paths above are rewritten.
 
 The pilot is the `kind: pilot` doc whose `meta.git-email` is `git config user.email`. Name it, or move the ref, with
 `KATY_STATE_PILOT`, `KATY_STATE_REF` (`<pilot>` filled in) and `KATY_STATE_REMOTE`, or in `.nosedive/local/config.yaml`:
