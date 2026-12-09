@@ -92,6 +92,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it: overview kept, feats nested by parent, under 3950 characters; records `hero-pr` |
 | `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
 | `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
+| `katy:asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]` | app | Who asks for an approval (KATY, the roster name where the command runs, else a subagent of KATY), with the feat and dive, for an app's approve hook |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
 | `katy:save-state [--reason <reason>]` | both | Saves the conversation to the pilot's state ref, merged, never forced |
 | `katy:restore-state` | both | Merges the state ref's conversation into this machine's |
@@ -132,7 +133,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.3.0)
+## Apps: katy over JSON (katy-rpc 1.4.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -169,7 +170,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a

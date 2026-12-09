@@ -125,3 +125,11 @@ test("the playbook has katy orchestrate only, through the roster's subagents, wi
 	assert.match(PLAYBOOK, /Start nothing before `find-work-approve`/);
 	assert.match(PLAYBOOK, /one at a time: 2 to 4 options and your recommendation/);
 });
+
+test("the playbook's approvals: the card names the asker, literal paths, a deny is never retried", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.match(PLAYBOOK, /katy:asker/);
+	assert.match(PLAYBOOK, /Point the pilot at the card; don't ask again/);
+	assert.match(PLAYBOOK, /literal paths/);
+	assert.match(PLAYBOOK, /never retried: stop/);
+});
