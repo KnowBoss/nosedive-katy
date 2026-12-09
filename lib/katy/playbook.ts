@@ -92,7 +92,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
 - \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
   you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
-  close the thread with \`katy:close\` if it is done, else say why not in it; \`find-work\`: reply with \`katy:propose\` in
+  if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
+  done), then \`katy:close\` it (a close with no finding is refused, \`no-finding\`); else say why not in it; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (switch with \`katy:effort <to>\`, then say so) and
