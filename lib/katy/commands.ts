@@ -5,6 +5,7 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
+import { pilotKatyRules } from "./pilot-rules.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
@@ -196,6 +197,7 @@ export const COMMANDS: Command[] = [
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
+				...pilotKatyRules(hero.dir, hero.local),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
