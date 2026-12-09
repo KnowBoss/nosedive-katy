@@ -23,23 +23,56 @@ export function hookInput(text: string): { session: string | null; source: strin
 	}
 }
 
+/** How the last pre-compact save went, kept in katy's folder so the session-start after the compaction can say so. */
+export type PreCompactRecord = { at: string; session: string; ok: boolean; offline?: boolean; why?: string };
+const recordFile = (channel: KatyChannel) => join(channel.dir, "pre-compact.json");
+
+function writeRecord(channel: KatyChannel, record: PreCompactRecord) {
+	try {
+		mkdirSync(channel.dir, { recursive: true });
+		writeFileSync(recordFile(channel), `${JSON.stringify(record, null, 2)}\n`);
+	} catch { /* a hook never fails */ }
+}
+
+export function lastPreCompact(channel: KatyChannel): PreCompactRecord | null {
+	try {
+		const value = JSON.parse(readFileSync(recordFile(channel), "utf8")) as PreCompactRecord;
+		return value && typeof value.ok === "boolean" && typeof value.at === "string" ? value : null;
+	} catch {
+		return null;
+	}
+}
+
 /**
- * Before a compaction: saves katy's state (`katy:state save --reason pre-compact`). Silent (`printed: null`) with no
- * pilot known, nothing changed or any failure; a save that committed says so in one line.
+ * Before a compaction: saves katy's state (`katy:state save --reason pre-compact`), only when the hook's session is the
+ * one katy's claim names (a subagent's or another window's compaction saves nothing). Silent (`printed: null`) for any
+ * other session, with no pilot known, nothing changed or any failure; a save that committed says so in one line. How it
+ * went is recorded (`.nosedive/local/katy/pre-compact.json`) for session-start to report a failure.
  */
-export async function preCompact(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv): Promise<{ event: "pre-compact"; saved: boolean; printed: string | null; why?: string }> {
+export async function preCompact(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: { session: string | null } = { session: null }): Promise<{ event: "pre-compact"; saved: boolean; printed: string | null; why?: string }> {
+	if (!input.session) return { event: "pre-compact", saved: false, printed: null, why: "no-session" };
+	if ((await claimedSession(hero, channel, env)) !== input.session) return { event: "pre-compact", saved: false, printed: null, why: "not-katy" };
 	let config;
 	try {
 		config = await stateConfig(hero, env);
 	} catch {
 		return { event: "pre-compact", saved: false, printed: null, why: "no-pilot" };
 	}
+	const at = new Date().toISOString();
+	const session = input.session;
 	try {
 		const result = await saveState(hero, channel, config, "pre-compact", { env });
-		if (!result.changed) return { event: "pre-compact", saved: false, printed: null, ...(result.error ? { why: result.error } : {}) };
+		if (result.error && !result.commit) {
+			writeRecord(channel, { at, session, ok: false, why: result.error });
+			return { event: "pre-compact", saved: false, printed: null, why: result.error };
+		}
+		writeRecord(channel, { at, session, ok: true, ...(result.offline ? { offline: true, why: result.error ?? "offline" } : {}) });
+		if (!result.changed) return { event: "pre-compact", saved: false, printed: null };
 		return { event: "pre-compact", saved: true, printed: `katy: saved its state to ${result.ref} (${result.commit?.slice(0, 8)}${result.pushed ? "" : ", not pushed yet"}) before the compaction.` };
 	} catch (error) {
-		return { event: "pre-compact", saved: false, printed: null, why: (error as Error).message };
+		const why = `${(error as { code?: string }).code ? `${(error as { code?: string }).code}: ` : ""}${(error as Error).message}`;
+		writeRecord(channel, { at, session, ok: false, why });
+		return { event: "pre-compact", saved: false, printed: null, why };
 	}
 }
 
@@ -55,11 +88,13 @@ async function claimedSession(hero: Hero, channel: KatyChannel, env: NodeJS.Proc
 }
 
 /** What the session katy's claim names is told after a compaction: run onboard first, then what BRAIN.md says. */
-export function reminder(session: string, brain: string | null, path: string): string {
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null): string {
 	const lines = [
 		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`nosedive katy:onboard --session ${session}\` and do what it says.`,
 		"Then open your reply with the items under \"## Open with these\" in BRAIN.md below, one at a time, and remind the pilot of what is under \"## Waiting on the pilot\".",
 	];
+	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
+	else if (last?.offline) lines.push("", `The pre-compact save was kept on this machine only (${last.at}, not pushed: ${last.why}). Run \`nosedive katy:state save\` once the remote is reachable.`);
 	if (brain === null) lines.push("", `There is no BRAIN.md at ${path} yet: write it now from what you know.`);
 	else lines.push("", `Your live state, ${path}:`, "", brain.replace(/\n*$/, ""));
 	return `${lines.join("\n")}\n`;
@@ -67,7 +102,8 @@ export function reminder(session: string, brain: string | null, path: string): s
 
 /**
  * After a compaction (Claude Code's SessionStart with matcher `compact`): prints the reminder and BRAIN.md for the
- * session katy's claim names, nothing for any other session or source.
+ * session katy's claim names (saying so when the pre-compact save failed or wasn't pushed), nothing for any other session
+ * or source.
  */
 export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: { session: string | null; source: string | null }): Promise<{ event: "session-start"; katy: boolean; printed: string | null }> {
 	if (!input.session || (input.source !== null && input.source !== "compact")) return { event: "session-start", katy: false, printed: null };
@@ -75,7 +111,9 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	if (held !== input.session) return { event: "session-start", katy: false, printed: null };
 	const path = brainFile(hero);
 	const brain = existsSync(path) ? readFileSync(path, "utf8") : null;
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path) };
+	// The last pre-compact save's record, when it was this session's and failed or stayed local.
+	const last = lastPreCompact(channel);
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, last?.session === input.session ? last : null) };
 }
 
 // ---- installing them

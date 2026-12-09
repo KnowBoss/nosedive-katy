@@ -279,10 +279,13 @@ migrates team-nosedive's bridge chat (`bridge-chat.json`, and the older `chat/me
 A harness that compacts a long conversation would leave katy without its context. Two commands, safe to run in any hero
 (each never fails and prints nothing it shouldn't), bring katy back:
 
-- `katy:hook pre-compact`: before a compaction, saves katy's state (`katy:state save --reason pre-compact`). Silent with
-  no pilot known, nothing changed, or katy not worn (the `2>/dev/null || true`).
+- `katy:hook pre-compact`: before a compaction, reads the hook's JSON on stdin (`session_id`) and, only for the session
+  katy's claim names, saves katy's state (`katy:state save --reason pre-compact`). Silent for any other session (a
+  subagent's, another window's), with no pilot known, nothing changed, or katy not worn (the `2>/dev/null || true`).
+  How the save went is kept in `.nosedive/local/katy/pre-compact.json`.
 - `katy:hook session-start`: after a compaction, reads the hook's JSON on stdin (`session_id`, `source`) and, only for
-  the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md. Any other
+  the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md, saying so
+  when that session's pre-compact save failed (or stayed on this machine) and to run `katy:state save`. Any other
   session gets nothing. Katy's claim must name the harness's own session id for this to match: in Claude Code, connect
   with `$CLAUDE_CODE_SESSION_ID` (onboard's `harness.session` says so).
 

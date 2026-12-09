@@ -498,11 +498,10 @@ export const COMMANDS: Command[] = [
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
 			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
-			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env);
-			if (step === "session-start") {
-				const raw = param(params, "input");
-				return sessionStart(hero, channel, env.env ?? process.env, hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {})));
-			}
+			const raw = param(params, "input");
+			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
+			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
 			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},

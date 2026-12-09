@@ -26,7 +26,7 @@ export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
  */
 export async function hook(step: "pre-compact" | "session-start", ctx: Ctx): Promise<void> {
 	try {
-		const input = step === "session-start" ? await ctx.stdin().catch(() => "") : "";
+		const input = await ctx.stdin().catch(() => "");
 		const result = await runCommand("hook", { step, input }, { cwd: ctx.cwd });
 		if (typeof result.printed === "string" && result.printed) ctx.out(result.printed.replace(/\n$/, ""));
 	} catch {
