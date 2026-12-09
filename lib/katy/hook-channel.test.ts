@@ -299,6 +299,13 @@ const ROWS: Row[] = [
 			const got = await wait();
 			assert.deepEqual(got.map((item) => [item.action, item.agent, item.thread]), [["find-work-approve", "ada-stone", asked.thread], ["find-work-decline", "ada-stone", asked.thread]]);
 			assert.equal((await call("find-work", { agent: "Not A Name", category: "tidy", ...PILOT })).code, "invalid");
+			// The roster's word: on it, idle; the category one of the checkout's (main mode: tidy only), its hint by default.
+			assert.equal((await call("find-work", { agent: "zed-moss", category: "tidy", ...PILOT })).code, "missing", "off the roster");
+			const wrong = await call("find-work", { agent: "ada-stone", category: "pick", ...PILOT });
+			assert.deepEqual([wrong.code, /main mode/.test(wrong.error ?? "")], ["invalid", true]);
+			await ok("find-work", { agent: "ada-stone", category: "tidy", ...PILOT });
+			const [plain] = await wait();
+			assert.equal(plain!.hint, "Stale docs, Drop-when met, overdue todos, old worktrees");
 		},
 	},
 	{
@@ -319,6 +326,13 @@ const ROWS: Row[] = [
 			const got = await wait();
 			assert.deepEqual(got.map((item) => [item.kind, item.hired ?? null, item.fired ?? null]), [["roster", named.name, null], ["roster", made.name, null], ["roster", null, "wren-oak"]]);
 			assert.equal((await call("fire", { name: "nobody", ...PILOT })).code, "invalid");
+			// The roster follows: katy:agents lists the hire, not the fired; a name not on it can't be fired.
+			const names = (await ok("agents")).roster.map((one: { name: string }) => one.name);
+			assert.deepEqual(names.sort(), ["ada-stone", made.name].sort());
+			assert.equal((await call("fire", { name: "wren-oak", ...PILOT })).code, "missing");
+			assert.equal((await call("hire", { name: "ada-stone", ...PILOT })).code, "conflict");
+			await ok("fire", { name: made.name, ...PILOT });
+			assert.equal((await call("fire", { name: "ada-stone", ...PILOT })).code, "last", "never the last");
 		},
 	},
 	{

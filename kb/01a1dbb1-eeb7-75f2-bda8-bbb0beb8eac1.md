@@ -88,7 +88,7 @@ links:
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
-- [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an agent from katy's roster
+- [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits

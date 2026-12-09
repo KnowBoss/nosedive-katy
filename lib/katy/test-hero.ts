@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Args, Ctx } from "nosedive-core";
@@ -14,6 +14,9 @@ export function makeHero(): string {
 	writeFileSync(join(dir, ".nosedive", "config.yaml"), "id: 01a25325-0000-7000-8000-000000000001\nroots:\n  - kb/root.md\n");
 	writeFileSync(join(dir, "kb", "root.md"), "---\nkind: hero\nid: 01a25325-0000-7000-8000-000000000001\nname: testhero\ngist: \"A hero for katy's tests\"\n---\n\n# testhero\n");
 	writeFileSync(join(dir, ".gitignore"), ".nosedive/local/\n");
+	// A roster the hook-channel rows name (katy:agents makes one when missing).
+	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
+	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-stone]\n");
 	git("add", "-A");
 	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "seed");
 	return dir;
@@ -58,4 +61,19 @@ export async function hookedHero() {
 		thread,
 		state: async (id: string) => (await thread(id)).state,
 	};
+}
+
+/**
+ * A hero with two worktrees, `a` and `b` (on branches a and b), for the roster's tests, as the bridge's were: per-worktree
+ * config on unless `worktreeConfig` is false. `git` runs git in a directory with a test identity.
+ */
+export function rosterHero(worktreeConfig = true) {
+	const dir = makeHero();
+	const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+	if (worktreeConfig) git(dir, "config", "extensions.worktreeConfig", "true");
+	const a = join(dir, ".nosedive", "local", "feats", "a");
+	const b = join(dir, ".nosedive", "local", "feats", "b");
+	git(dir, "worktree", "add", "-q", "-b", "a", a);
+	git(dir, "worktree", "add", "-q", "-b", "b", b);
+	return { dir, a, b, git, done: () => rmSync(dir, { recursive: true, force: true }) };
 }

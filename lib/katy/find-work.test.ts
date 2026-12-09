@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { type Effort, findWorkFor, findWorkIn, modeOf, parseEffort, STAGES, type Stage } from "./find-work.ts";
+import { makeHero } from "./test-hero.ts";
+
+// Ported from team-nosedive's bridge (capes/bridge/src/i491e640e…: findWorkFor), plus katy's own effort reading.
+
+test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode, the default six with no effort", () => {
+	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", branch: "b", heroPr: 5, stage, findWork });
+	const own = [{ key: "a", label: "A", hint: "h" }];
+	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
+	const keys = (stage: Stage) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
+	assert.deepEqual(keys("design"), ["shape", "tidy", "pick"]);
+	assert.deepEqual(keys("implement"), ["finish", "bugs", "tests", "tidy", "pick"]);
+	assert.deepEqual(keys("verify"), ["live-checks", "review", "gates", "pick"]);
+	assert.deepEqual(keys("evaluate"), ["friction", "defects", "tidy", "pick"]);
+	for (const s of STAGES) for (const c of findWorkFor({ mode: "effort", effort: e([], s), branch: "b" }).categories) assert.ok(/^[a-z][a-z0-9-]*$/.test(c.key) && c.label && c.hint, `${s}: ${c.key} has a key, label and hint`);
+	assert.deepEqual(findWorkFor({ mode: "main", branch: "main" }), { effort: null, heroPr: null, stage: null, mode: "main", categories: [{ key: "tidy", label: "Tidy the kb", hint: "Stale docs, Drop-when met, overdue todos, old worktrees" }] });
+	assert.deepEqual(findWorkFor({ mode: "none", branch: "x" }).categories.map((c) => c.key), ["finish", "bugs", "shape", "tidy", "tests", "pick"]);
+});
+
+const EFFORT = (name: string, stage: string | null, own = "") => `---\nkind: bridge:effort\nid: 01a25720-0000-7000-8000-0000000000ef\nname: ${name}\ngist: "a"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/${name}\n  hero-pr: 12\n${stage ? `  stage: ${stage}\n` : ""}${own}---\n\n# ${name}\n`;
+
+test("parseEffort reads an effort root's name, branch, stage (design by default) and own find-work list", () => {
+	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", branch: "nosedive/effort/alpha", heroPr: 12, stage: "design", findWork: [] });
+	assert.equal(parseEffort(EFFORT("alpha", "verify"))!.stage, "verify");
+	assert.equal(parseEffort(EFFORT("alpha", "nonsense"))!.stage, "design");
+	const own = "  find-work:\n    - key: docs\n      label: Docs\n      hint: \"Write the docs\"\n";
+	assert.deepEqual(parseEffort(EFFORT("alpha", "implement", own))!.findWork, [{ key: "docs", label: "Docs", hint: "Write the docs" }]);
+	assert.equal(parseEffort("---\nkind: goal\nname: x\n---\n"), null);
+});
+
+test("the checkout's mode: an effort on its branch (its stage's categories), main mode on the trunk (tidy), none elsewhere (six)", () => {
+	const hero = makeHero();
+	const git = (...args: string[]) => spawnSync("git", ["-C", hero, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+	assert.equal(modeOf({ dir: hero }).mode, "main");
+	assert.deepEqual(findWorkIn({ dir: hero })!.categories.map((c) => c.key), ["tidy"]);
+	git("switch", "-q", "-c", "nosedive/effort/alpha");
+	mkdirSync(join(hero, "efforts", "alpha"), { recursive: true });
+	writeFileSync(join(hero, "efforts", "alpha", "01a25720-0000-7000-8000-0000000000ef.md"), EFFORT("alpha", "implement"));
+	appendFileSync(join(hero, ".nosedive", "config.yaml"), "  - efforts/alpha/01a25720-0000-7000-8000-0000000000ef.md\n");
+	git("add", "-A");
+	git("commit", "-qm", "effort");
+	const work = findWorkIn({ dir: hero })!;
+	assert.deepEqual([work.mode, work.effort, work.stage, work.heroPr], ["effort", "alpha", "implement", 12]);
+	assert.deepEqual(work.categories.map((c) => c.key), ["finish", "bugs", "tests", "tidy", "pick"]);
+	// A local branch named otherwise that pushes to the effort's branch is the effort too.
+	git("switch", "-q", "-c", "alpha-local");
+	git("config", "branch.alpha-local.pushRemote", ".");
+	git("config", "push.default", "upstream");
+	git("branch", "-q", "--set-upstream-to", "nosedive/effort/alpha");
+	assert.equal(modeOf({ dir: hero }).mode, "effort");
+	git("switch", "-q", "-c", "elsewhere", "main");
+	assert.deepEqual(findWorkIn({ dir: hero })!.categories.length, 6);
+	assert.equal(findWorkIn({ dir: hero }, "alpha"), null, "an effort elsewhere's branch is unknown here");
+	git("switch", "-q", "nosedive/effort/alpha");
+	assert.equal(findWorkIn({ dir: hero }, "main")!.mode, "main");
+	assert.equal(findWorkIn({ dir: hero }, "alpha")!.stage, "implement");
+});
