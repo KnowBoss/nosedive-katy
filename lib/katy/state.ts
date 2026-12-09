@@ -321,7 +321,7 @@ function dropsOf(events: readonly KatyEvent[]): string[] {
 }
 
 /** The secrets a save redacts besides the token shapes: brij's token file, and the team bridge's, if this machine has them. */
-function secretsOf(hero: Hero): string[] {
+export function secretsOf(hero: Hero): string[] {
 	const out: string[] = [];
 	for (const file of [join(hero.local, "brij", "token"), join(hero.local, "bridge", "token"), join(hero.local, "bridge-token")]) {
 		try {

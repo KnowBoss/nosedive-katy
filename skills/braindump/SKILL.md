@@ -18,9 +18,12 @@ Run `nosedive katy:status` in the hero (`npx -y nosedive` if `nosedive` is not o
 
 - **You are katy** (its `katy.session` is your session id): rewrite BRAIN.md yourself as the playbook from
   `nosedive katy:onboard` says, checking `katy:status` again right before you write, then tell the pilot its path.
-- **Someone else is katy, or no one is**: do not write BRAIN.md. Run `nosedive katy:braindump`, which queues the request
-  for katy, and give katy your handoff notes: what you were doing, checkouts, branches, PRs, what is tested and what is
-  not, and the steps left. Say where you left them.
+- **Someone else is katy**: do not write BRAIN.md, and don't queue a braindump: katy's conversation takes writes only
+  from katy's session and its apps, so `nosedive katy:braindump` from here fails with code `not-katy`. Leave katy your
+  handoff notes (what you were doing, checkouts, branches, PRs, what is tested and what is not, and the steps left) in
+  your report or the kb, say where, and tell the pilot to ask katy for a braindump in its session or in brij.
+- **No one is katy** (`katy.state` is `disconnected`): do not write BRAIN.md. Run `nosedive katy:braindump`, which
+  queues the request for the next katy, and leave your handoff notes as above.
 - **The hero does not wear katy** (no action `katy:status`): tell the pilot, and leave your notes in the kb or your
   report instead.
 

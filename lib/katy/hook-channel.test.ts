@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { serveRpc } from "./rpc.ts";
-import { makeHero, startApp } from "./test-hero.ts";
+import { appToken, makeHero, startApp } from "./test-hero.ts";
 
 /**
  * brij's "Hook mode" table, row by row: the app side drives katy's channel and the agent side reads it (and back), once
@@ -21,8 +21,10 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const cli: Transport = {
 	name: "cli",
 	async open(hero) {
+		const token = appToken(hero);
 		const call: Call = async (method, params = {}) => {
-			const res = spawnSync(process.execPath, [join(repo, "lib", "katy", "cli-main.ts"), method, JSON.stringify(params)], { cwd: hero, encoding: "utf8", env: { ...process.env, NOSEDIVE_HERO: "" } });
+			// The app's own process: the token its katy:rpc would issue (appToken), as brij's approve hook passes it.
+			const res = spawnSync(process.execPath, [join(repo, "lib", "katy", "cli-main.ts"), method, JSON.stringify(params)], { cwd: hero, encoding: "utf8", env: { ...process.env, NOSEDIVE_HERO: "", KATY_TOKEN: token } });
 			const { ok, code, error, status: _status, ...result } = JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "{}");
 			assert.equal(res.status, ok ? 0 : 1, "a failure exits 1");
 			return { ok, result, ...(code ? { code, error } : {}) };
@@ -52,7 +54,8 @@ const rpc: Transport = {
 			}
 		});
 		const hold = setInterval(() => undefined, 1_000);
-		const done = serveRpc(input, output, { cwd: hero });
+		// The app's own named rpc, as brij runs it: a running app (startApp) writes through it while katy is claimed.
+		const done = serveRpc(input, output, { cwd: hero }, { app: "brij" });
 		let next = 0;
 		const call: Call = (method, params = {}) => new Promise((resolve) => {
 			const id = ++next;
