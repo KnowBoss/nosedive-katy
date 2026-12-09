@@ -196,7 +196,8 @@ naming a session on another machine, ask the pilot before \`--take-over\`.
 ## 8. After a compaction
 
 If your harness compacted this conversation, or you find you no longer remember the pilot's day, run
-\`nosedive katy:onboard --session <session>\` first, before anything else, then read BRAIN.md and open with its
+\`nosedive katy:onboard --session <session>\` first, before anything else, read its \`coreRules\` again and run its
+\`help.command\`, then read BRAIN.md and open with its
 \`## Open with these\` items, one at a time. Where the hero has katy's compaction hooks (\`katy:hook install\` adds them to
 Claude Code), the harness reminds you and hands you BRAIN.md, and says when the save before the compaction failed: then
 tell the pilot and run \`katy:state save\` once the cause is fixed. Elsewhere, remember it yourself.
