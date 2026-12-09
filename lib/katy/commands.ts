@@ -5,8 +5,11 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
-import { hookInput, installClaudeHooks, preCompact, sessionStart } from "./hooks.ts";
+import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
+import { recordSignature, verifySignature } from "./signatures.ts";
+import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { queue, status } from "./status.ts";
@@ -16,6 +19,7 @@ import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsC
 import { asker } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { planSwitch, prepareSwitch, standBy } from "./switchover.ts";
+import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -23,12 +27,14 @@ import { planSwitch, prepareSwitch, standBy } from "./switchover.ts";
  * object; it throws a KatyError (or any error) to fail.
  */
 export type Params = Record<string, unknown>;
-/** `key`: an app's idempotency key for the item this call writes (rpc `params.key`). */
 /**
- * `emit`: writes an rpc event (katy:rpc only). `defer`: runs a command's long work on after its answer (katy:rpc only;
- * the CLI waits for it), as the effort switchover does.
+ * `key`: an app's idempotency key for the item this call writes (rpc `params.key`). `writer`: who the call came from, as
+ * the CLI and `katy:rpc` state it; a guarded write from neither katy's session nor an app's rpc is refused while a session
+ * holds katy's claim (lib/katy/guard.ts). In-process callers leave it out. `emit`: writes an rpc event (katy:rpc only).
+ * `defer`: runs a command's long work on after its answer (katy:rpc only; the CLI waits for it), as the effort switchover
+ * does.
  */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -71,7 +77,7 @@ function pilot(params: Params) {
 
 function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> } {
 	const hero = findHero(env.cwd, env.env);
-	return { hero, channel: heroChannel(hero, env.now, env.key) };
+	return { hero, channel: heroChannel(hero, env.now, env.key, env.gate) };
 }
 
 /**
@@ -91,6 +97,41 @@ async function tagThread(env: Env, params: Params, result: Record<string, unknow
 /** The hero's own rules for agents, and what its pilot taught katy before, that exist. */
 function rules(hero: Hero): string[] {
 	return ["KATY.md", "AGENTS.md", "CLAUDE.md", "ORCHESTRATION.md"].filter((name) => existsSync(join(hero.dir, name))).map((name) => join(hero.dir, name));
+}
+
+/** A quid: what core names a root by. Nothing else from a hero's config goes onto the help command's line. */
+const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
+function shellQuote(value: string): string {
+	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * The hero's primary root as core picks it (`i01a13dee…`'s readRepoConfig): the root whose quid the config's `id` names
+ * (quoted or not, any case), else the first of `roots`; undefined when no root resolves. A root is a path to a doc named by
+ * its quid, written in a block list (a path or `{ root: <path>, capes: … }`, indented or at column 0) or a flow list.
+ * Katy can't load core's YAML parse at run time, so this reads only those forms, and only quids come out of it.
+ */
+export function primaryRoot(config: string): string | undefined {
+	const id = /^(["']?)id\1[ \t]*:[ \t]*(["']?)([^\s"'#]+)\2[ \t]*(?:#.*)?\r?$/m.exec(config)?.[3]?.toLowerCase();
+	const block = /^(["']?)roots\1[ \t]*:[ \t]*(\[[^\]]*\])?[ \t]*(?:#.*)?(?:\r?\n|$)((?:(?:[ \t]*-|[ \t]+|[ \t]*#|[ \t]*\r?$).*(?:\r?\n|$))*)/m.exec(config);
+	const body = block?.[2] ?? block?.[3] ?? "";
+	const roots = body.split(/\r?\n|,/).filter((line) => !/^\s*#/.test(line))
+		.flatMap((line) => /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.md(?=["']?[ \t]*(?:[,\]}#]|$))/i.exec(line)?.[1]?.toLowerCase() ?? []);
+	const root = roots.find((quid) => quid === id) ?? roots[0];
+	return root && QUID.test(root) ? root : undefined;
+}
+
+/**
+ * The help a session checks its commands against: core's `--help --more` at the hero's primary root (as core picks it: the
+ * root the config's id names, else the first), whose capes are what it may run. `--at` must come first on nosedive's line;
+ * with no root, the line has no `--at`, and core lists the hero's own capes. Every value on the line is shell-quoted.
+ */
+function helpAt(hero: Hero): { root: string | null; command: string } {
+	const root = primaryRoot(readFileSync(join(hero.dir, ".nosedive", "config.yaml"), "utf8"));
+	const at = root ? ` --at ${shellQuote(root)}` : "";
+	return { root: root ?? null, command: `NOSEDIVE_HERO=${shellQuote(hero.dir)} npx -y nosedive@dev${at} --help --more` };
 }
 
 /** Katy's local brain: one file in the hero's gitignored local dir, and whether an old `brain/` folder or `CONTEXT.md` is still there to fold in. */
@@ -181,6 +222,17 @@ async function restore(params: Params, env: Env) {
 	return restoreState(hero, channel, await stateConfig(hero, env.env ?? process.env), { force: flag(params, "force"), env: env.env });
 }
 
+/**
+ * The session's sign-off, while it still signs the rules in force: null for another session, none yet, or once a rule
+ * changed (the pilot's or the hero's file), so katy asks again before acting on their rules.
+ */
+async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null) {
+	const signoff = await channel.signoffOf(session);
+	if (!signoff) return null;
+	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES);
+	return set?.digest === signoff.rulesDigest ? signoff : null;
+}
+
 export const COMMANDS: Command[] = [
 	{
 		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>]",
@@ -200,9 +252,16 @@ export const COMMANDS: Command[] = [
 				you,
 				apps,
 				queue: queue(await channel.items(1000)),
+				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
+				coreRules: CORE_RULES,
+				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
+				help: helpAt(hero),
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
+				// The pilot's rules, each out of force until they confirm it in this katy session; and their sign-off, once all are.
+				...pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session || null), CORE_RULES),
+				signoff: await currentSignoff(hero, channel, session || null),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
@@ -301,7 +360,9 @@ export const COMMANDS: Command[] = [
 		gist: "The hero at a glance: katy's connection, what waits for katy, worktrees and docks",
 		async run(_params, env) {
 			const { hero, channel } = open(env);
-			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()) };
+			const presence = await channel.presence();
+			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
+			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff };
 		},
 	},
 	{
@@ -351,6 +412,55 @@ export const COMMANDS: Command[] = [
 		gist: "Katy marks the pilot's items heard, so they are not delivered again",
 		async run(params, env) {
 			return open(env).channel.ack(str(params, "session"), list(params, "ids").concat(list(params, "id")));
+		},
+	},
+	{
+		name: "rules", side: "katy", usage: "rules <session> | rules <session> <ids>...",
+		gist: "Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const wanted = list(params, "ids").concat(list(params, "id"));
+			const fold = (confirmed: string[]) => pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES).katyRules;
+			const known = new Set(fold([]).conflicts.map((c) => c.id).filter(Boolean));
+			const ids = wanted.filter((id) => known.has(id));
+			const confirmed = await channel.confirmRules(session, ids);
+			const folded = fold(confirmed);
+			const pending = folded.conflicts.filter((c) => c.unresolved);
+			const set = resolvedSet(folded, CORE_RULES);
+			// Every rule resolved: the pilot's sign-off, their signature for this session, kept on their signatures ref too.
+			const config = set ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
+			const before = await channel.signoffOf(session);
+			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot }, set.digest) : null;
+			const signature = signoff && signoff.id !== before?.id
+				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
+				: undefined;
+			return {
+				confirmed: ids,
+				unknown: wanted.filter((id) => !known.has(id)),
+				open: pending.map((c) => ({ id: c.id, topic: c.topic, ask: c.ask })),
+				signoff,
+				...(signature ? { signature } : {}),
+			};
+		},
+	},
+	{
+		name: "signoff", side: "both", usage: "signoff <digest>",
+		gist: "Shows the pilot's sign-off a commit's Nosedive-Katy trailer names: pilot, session, time and the rule set they resolved",
+		async run(params, env) {
+			const digest = str(params, "digest").trim().toLowerCase();
+			if (!/^[0-9a-f]{16}$/.test(digest)) throw new KatyError("A sign-off digest is 16 hex digits (a commit's Nosedive-Katy trailer).", 400, "invalid");
+			const { hero, channel } = open(env);
+			const signoff = await channel.signoffByDigest(digest);
+			// The signatures ref proves it: the commit carrying the digest, and the digest recomputed from its rules and record.
+			const config = await stateConfig(hero, env.env ?? process.env).catch(() => null);
+			const pilot = signoff?.pilot ?? config?.pilot;
+			const found = pilot && pilot !== "unknown" ? await verifySignature(hero.dir, config?.remote ?? "origin", pilot, digest).catch(() => null) : null;
+			if (!signoff && !found) throw new KatyError(`No sign-off ${digest} here: not in katy's conversation, nor on the pilot's signatures ref.`, 404, "missing");
+			return {
+				signoff: signoff ?? { ...found!.signoff, rules: found!.rules },
+				signature: found ? { commit: found.commit, recomputed: found.recomputed, verified: found.verified } : { commit: null, verified: false, why: "not on the pilot's signatures ref (here or on the hero's origin): nothing proves it" },
+			};
 		},
 	},
 	{
@@ -496,8 +606,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook install [--local] [--nosedive <command>]",
-		gist: "The compaction hooks: pre-compact saves katy's state, session-start re-onboards only the session katy's claim names; install adds them to Claude Code's settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -506,7 +616,10 @@ export const COMMANDS: Command[] = [
 			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
 			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
-			throw new KatyError(`katy:hook takes pre-compact, session-start or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
+			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
@@ -564,6 +677,24 @@ export const COMMANDS: Command[] = [
 				return name === "main" ? null : name;
 			})();
 			return channel.tag(str(params, "thread"), effort, { by: "katy", session: str(params, "session"), ...(feat ? { feat } : {}) });
+		},
+	},
+	{
+		name: "thread-assign", side: "katy", usage: "thread-assign <session> <message> --thread <thread> | thread-assign <session> <message> --new --title <title> [--feat <feat>]",
+		gist: "Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const message = str(params, "message");
+			if (flag(params, "new")) {
+				const result = await channel.assign(session, message, { title: str(params, "title") });
+				// A new thread's effort: its feat's, else the current one; none is main.
+				const feat = str(params, "feat", false);
+				const effort = feat ? await effortOfFeatId(hero.dir, feat) : await currentEffortName(hero.dir);
+				const tag = await channel.tag(result.thread, effort, { by: "katy", session, ...(feat ? { feat } : {}), ...(feat ? {} : { ifUntagged: true }) });
+				return { ...result, effort: tag.effort, ...(feat ? { feat } : {}) };
+			}
+			return channel.assign(session, message, { thread: str(params, "thread") });
 		},
 	},
 	{
@@ -668,5 +799,13 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
-	return { ok: true, ...await command.run(params, params.key === undefined ? env : { ...env, key: params.key }) };
+	let run = params.key === undefined ? env : { ...env, key: params.key };
+	if (env.writer && GUARDED.has(name)) {
+		const writer = env.writer;
+		const { hero, channel } = open({ ...env, gate: undefined });
+		// Checked now, to refuse before any work, and again under the log's lock before each write the command makes.
+		await guardWrite(name, params, writer, hero, channel);
+		run = { ...run, gate: () => guardWrite(name, params, writer, hero, channel) };
+	}
+	return { ok: true, ...await command.run(params, run) };
 }

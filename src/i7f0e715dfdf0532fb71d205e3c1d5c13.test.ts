@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { serveRpc } from "../lib/katy/rpc.ts";
-import { makeHero } from "../lib/katy/test-hero.ts";
+import { makeHero, startApp } from "../lib/katy/test-hero.ts";
 
 test("rpc", async () => {
 	const hero = makeHero();
@@ -30,7 +30,9 @@ test("rpc", async () => {
 	});
 	// A real stdin holds the event loop open; these streams do not.
 	const hold = setInterval(() => undefined, 1_000);
-	const done = serveRpc(input, output, { cwd: hero });
+	// An app's own named rpc, while the app runs: what writes once a session holds katy's claim.
+	startApp(hero, "helm");
+	const done = serveRpc(input, output, { cwd: hero }, { app: "helm" });
 	const ready = await next((line) => line.event === "ready");
 	assert.equal(ready.hero.name, "testhero");
 	assert.ok(ready.commands.some((c: { name: string }) => c.name === "tell"));
