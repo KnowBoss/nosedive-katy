@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KatyError } from "./channel.ts";
+import { harnessNotes } from "./harness.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { queue, status } from "./status.ts";
@@ -79,6 +80,7 @@ export const COMMANDS: Command[] = [
 				you,
 				queue: queue(await channel.items(1000)),
 				playbook: PLAYBOOK,
+				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				rules: rules(hero),
 				brain: brain(hero),

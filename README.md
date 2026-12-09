@@ -16,10 +16,18 @@ nosedive pass --attach-cape katy --ref main
 
 ## Become katy
 
-Install the user-level skill [`skills/become-katy`](skills/become-katy/SKILL.md) in your agents' skills folders, for
-example `~/.claude/skills/become-katy/SKILL.md` and `~/.agents/skills/become-katy/SKILL.md`. Then start an agent
-session in a clone of your hero repo and tell it "become katy", "start my day", "what's next?" or "I'm at my desk": it
-runs `katy:onboard`, connects and answers you through katy. Started anywhere else, it says it cannot continue.
+Install katy's skills, `become-katy` and `braindump`, for every agent you use (Claude Code, Codex, OpenCode, ...) with
+the open-source [skills](https://github.com/vercel-labs/skills) CLI:
+
+```sh
+npx skills add KnowBoss/nosedive-katy
+```
+
+This repo's [`skills/`](skills) folder is their only source. Then start an agent session in a clone of your hero repo
+and speak to katy by name ("katy, what's next?", "katy, join brij"), or say "become katy", "start my day" or "I'm at my
+desk". The skill checks the folder is a hero clone (else it stops, saying why, and runs nothing), asks before attaching
+this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: the playbook, notes for its
+harness, the hero's rules and what to run next.
 
 ## Commands
 
