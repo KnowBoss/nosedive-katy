@@ -1042,13 +1042,25 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
-		/** Katy closes a thread it is done with; a close request it was checking is settled. */
+		/**
+		 * Katy closes a thread it is done with; a close request it was checking is settled. Asked to close (the pilot's Close),
+		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (Dan Stace, 2026-12-09:
+		 * "the timer should only start after you render your finding so i have time to read it"): a close after the pilot's
+		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
+		 */
 		async closeByKaty(session: string, thread: unknown) {
 			await touch(session);
 			const name = cleanId(thread, "A thread");
 			return locked(async () => {
-				const { thread: found } = await threadOf(name);
+				const { folded, thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				const items = folded.items;
+				const asked = items.findLastIndex((item) => item.kind === "thread" && item.thread === name && item.action === "close-request");
+				const saidSince = items.slice(asked + 1).some((item) => item.kind === "message" && item.from === "katy" && (item.thread ?? item.id) === name);
+				if (asked >= 0 && !saidSince) {
+					const request = items[asked]!;
+					throw new KatyError(`The pilot asked to close this thread: say your finding in it first (katy:say --reply-to ${"id" in request ? request.id : "<the request's id>"}), then close it, so they can read it before it closes.`, 409, "no-finding");
+				}
 				const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "closed", by: "katy", session };
 				await appendNow(event);
 				return { id: event.id, thread: name, action: "closed", at: event.at };

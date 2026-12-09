@@ -308,6 +308,33 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "asked to close, katy says its finding first: a bare close is refused (no-finding); say --reply-to the request, then close",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "is the land done?", ...PILOT });
+			await wait();
+			await ok("close-request", { thread: told.thread, ...PILOT });
+			const [request] = await wait();
+			const bare = await call("close", { session: "s1", thread: told.thread });
+			assert.equal(bare.code, "no-finding");
+			assert.match(bare.error ?? "", new RegExp(`say your finding in it first \\(katy:say --reply-to ${request!.id}\\)`));
+			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === told.thread).state, "open", "nothing written");
+			const said = await ok("say", { session: "s1", text: "Done: landed as 0fd611, CI green.", "reply-to": request!.id });
+			const closed = await ok("close", { session: "s1", thread: told.thread });
+			const { items, threads } = await ok("thread");
+			const list = items as Record<string, any>[];
+			assert.ok(list.findIndex((item) => item.id === said.id) < list.findIndex((item) => item.id === closed.id), "the finding, then the close");
+			assert.equal(list.find((item) => item.id === request!.id)!.status, "heard");
+			assert.equal((threads as Record<string, any>[]).find((one) => one.id === told.thread)!.state, "resolved");
+			// Reopened and asked again: asked anew, the earlier finding doesn't count.
+			await ok("reopen", { thread: told.thread, ...PILOT });
+			await ok("close-request", { thread: told.thread, ...PILOT });
+			await wait();
+			assert.equal((await call("close", { session: "s1", thread: told.thread })).code, "no-finding");
+			await ok("say", { session: "s1", text: "Still done.", thread: told.thread });
+			await ok("close", { session: "s1", thread: told.thread });
+		},
+	},
+	{
 		row: "katy:close closes a thread; katy hears nothing back",
 		async run({ ok, wait }) {
 			const told = await ok("tell", { text: "done?", ...PILOT });
