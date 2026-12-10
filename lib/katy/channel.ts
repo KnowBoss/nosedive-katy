@@ -947,6 +947,23 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
+		/**
+		 * The pilot's last sign-off in another session (the newest), from the conversation; null for none. Only a record that
+		 * hashes to its digest. It only shapes the next start's review (its diff, and which rules are asked on their own):
+		 * every rule is still shown and confirmed, so a forged one can't put a rule in force.
+		 */
+		async lastSignoff(except: string | null, pilot: string | null = null): Promise<KatySignoff | null> {
+			let last: KatySignoff | null = null;
+			for (const event of await events()) {
+				if (event.kind !== "signoff" || event.session === except || (pilot && event.pilot !== pilot) || signoffDigest(event) !== event.digest) continue;
+				if (!last || event.at > last.at) {
+					const { kind: _kind, ...signoff } = event;
+					last = signoff;
+				}
+			}
+			return last;
+		},
+
 		/** A sign-off by its digest, from the conversation (this machine's, merged with the state ref's); else null. */
 		async signoffByDigest(digest: string): Promise<KatySignoff | null> {
 			// Only a record that hashes to the digest it claims: one rewritten in the log (or merged in from the state ref) isn't it.

@@ -14,7 +14,7 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.10.0";
+export const RPC_VERSION = "1.12.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {

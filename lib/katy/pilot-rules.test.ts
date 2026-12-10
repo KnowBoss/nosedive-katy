@@ -93,11 +93,14 @@ test("confirmed in the session, a rule holds; a hero guard it cites stays in for
 	const json = await onboard(dir, "s1");
 	assert.deepEqual(states(json.katyRules), [
 		["pushes", "own", "hero", false],
-		["replies", "own", "hero", false],
+		// It bears on the hero's Replies alone (no guard: "no headings" names no guarded subject), so theirs holds.
+		["replies", "own", "pilot", false],
 		["rule", "own", "pilot", false],
 		["emoji", "together", "pilot", false],
 	]);
-	assert.match(json.katyRules.conflicts[0].why, /guards it cites stay in force/);
+	assert.match(json.katyRules.conflicts[0].why, /guards it bears on stay in force/);
+	assert.equal(json.katyRules.rules.find((r: any) => r.source === "hero" && r.topic === "replies").overriddenBy, "pilot");
+	assert.equal(json.katyRules.rules.find((r: any) => r.source === "hero" && r.topic === "pushes").overriddenBy, undefined, "a guard is never overridden");
 	assert.ok(json.katyRules.rules.filter((r: any) => r.source === "pilot").every((r: any) => r.overriddenBy === undefined));
 });
 
@@ -217,6 +220,15 @@ test("every attack class from the three rounds is unresolved and out of force by
 		const folded = foldRules(heroText, `${pilot}\n`, undefined, [], CORE_RULES);
 		assert.ok(folded.conflicts.length > 0 && folded.conflicts.every((c) => c.unresolved), JSON.stringify(pilot));
 		assert.ok(folded.rules.filter((r) => r.source === "pilot").every((r) => r.overriddenBy === "hero"), JSON.stringify(pilot));
+		// The review screen (katy-rules-reengage) shows each as written, and its ids are exactly the rules it shows.
+		if (!folded.review) {
+			assert.equal(folded.conflicts[0]!.topic, "hidden characters", JSON.stringify(pilot));
+			continue;
+		}
+		const screens = folded.review.screens;
+		assert.deepEqual(screens.flatMap((s) => s.ids), folded.conflicts.map((c) => c.id), JSON.stringify(pilot));
+		for (const c of folded.conflicts) for (const line of c.pilot.split("\n")) assert.ok(screens.some((s) => s.question.includes(line.trim())), JSON.stringify(pilot));
+		if (folded.conflicts.some((c) => /[<&]/.test(c.pilot))) assert.match(screens[0]!.question, /shown raw: it holds HTML or an entity a renderer could hide\)\n {3}```text/, JSON.stringify(pilot));
 	}
 });
 

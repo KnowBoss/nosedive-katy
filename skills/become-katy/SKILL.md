@@ -62,11 +62,15 @@ Your own rules come in three more fields:
 
 - `taught`: the hero root's KATY.md (committed, for every pilot), raw, or null.
 - `pilotRules`: the pilot's `.nosedive/local/KATY.md` (gitignored, theirs only), raw, or null.
-- `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`, and
-  `conflicts`, one for each pilot rule, citing the hero and core rules it touches.
+- `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`,
+  `conflicts`, one for each pilot rule, citing the hero and core rules it bears on, and `review`, the start's review.
 
 Work by `katyRules`, not the raw files; the core rules rank above both. At every katy start, ask the pilot about their
-rules before acting under any of them: each rule marked `ask` own as its own question, the rest together in one. None
+rules before acting under any of them, once, on the review screen: each of `review.screens` is one `katy:ask` (its
+question and options as given: Confirm all shown, Review one by one, Not now), every rule shown with only what it bears
+on and the diff since their last sign-off. Confirm all shown is `katy:rules <session> --review <screen>`; then ask
+each of `review.alone` (rules changed since their last sign-off) on its own. Review one by one: each rule marked `ask`
+own as its own question, the rest together in one. Not now: record nothing and act on none of their rules. None
 is in force until they confirm it in this session (`katy:rules <session> <ids>...`); a compaction's re-onboard
 of the same session keeps their word, a new session asks again. Once every rule is resolved, `katy:rules` records their
 sign-off, their signature for the session: cite it (pilot and digest) whenever you act on their rules, and put its
