@@ -169,6 +169,35 @@ test("ready refuses a PR whose check failed, a check with no verdict, and a clos
 	assert.equal(((await run({ step: "ready", id: other })) as any).error.code, "closed");
 });
 
+test("placeholder Proof (no, none, n/a, empty) and a pass that names nothing it ran are refused, and never make a build ready", async () => {
+	const hero = makeHero();
+	const run = (params: Record<string, unknown>) => runCommand("build", params, { cwd: hero }).catch((error: { code: string; message: string; details?: { missing: string[] } }) => ({ error }));
+	const { id } = ((await run({ step: "start", thing: "x" })) as { build: { id: string } }).build;
+	const url = "https://github.com/o/r/pull/1";
+	for (const proof of ["no", "None", "n/a", "N/A", "na", "todo", "TBD", "-", "?", " ", ""]) {
+		const noted = (await run({ step: "note", id, what: "pr", text: url, proof, check: "pass: npm test" })) as any;
+		assert.equal(noted.error?.code, "invalid", `--proof ${JSON.stringify(proof)} is refused`);
+	}
+	for (const check of ["pass", "pass:", "PASS: ", "pass -", " "]) {
+		const noted = (await run({ step: "note", id, what: "pr", text: url, proof: "inline", check })) as any;
+		assert.equal(noted.error?.code, "invalid", `--check ${JSON.stringify(check)} is refused`);
+	}
+	assert.equal(((await run({ step: "note", id, what: "pr", text: url, proof: true })) as any).error?.code, "invalid", "a bare --proof is refused");
+	// A fail needs no reason; real Proof ("inline", a url, a word like "nobody's" that only starts like "no") is taken.
+	assert.equal(((await run({ step: "note", id, what: "pr", text: url, check: "fail" })) as any).error, undefined);
+	assert.equal(((await run({ step: "note", id, what: "pr", text: url, proof: "nobody's moot: https://example.com/proof" })) as any).error, undefined);
+	// One written by hand, or by an older katy, into the record: still no Proof, still no pass.
+	appendFileSync(buildFile(findHero(hero), id), `${JSON.stringify({ id: "hand-written-1", seq: Date.now() + 60_000, at: new Date().toISOString(), op: "note", what: "pr", text: url, proof: "none", check: "pass:" })}\n`);
+	await run({ step: "note", id, what: "look", text: "the output" });
+	const refused = (await run({ step: "ready", id })) as any;
+	assert.equal(refused.error.code, "not-ready");
+	assert.equal(refused.error.details.missing.length, 2);
+	assert.match(refused.error.details.missing[0], /has no Proof/);
+	assert.match(refused.error.details.missing[1], /check didn't pass \(pass:\)/);
+	await run({ step: "note", id, what: "pr", text: url, proof: "inline", check: "pass: npm test, CI green" });
+	assert.equal(((await run({ step: "ready", id })) as any).build.status, "ready");
+});
+
 test("refusal hints are runnable: each names katy:build note with the build's id", async () => {
 	const hero = makeHero();
 	const run = (params: Record<string, unknown>) => runCommand("build", params, { cwd: hero }).catch((error: { details: { missing: string[] } }) => error);

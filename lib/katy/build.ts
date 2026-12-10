@@ -31,7 +31,14 @@ export function splitKey(text: string, letter: "d" | "q" | "f"): { key: string |
 
 /** A PR's check as the build keeps it: an explicit verdict, `pass` or `fail`, then what ran. */
 export const CHECK = /^(pass|fail)\b[\s:,;-]*([\s\S]*)$/i;
-const passed = (check: string | null) => CHECK.exec(check ?? "")?.[1]?.toLowerCase() === "pass";
+/** A pass with nothing after it says nothing ran: it isn't a pass. */
+const passed = (check: string | null) => {
+	const m = CHECK.exec(check ?? "");
+	return m?.[1]?.toLowerCase() === "pass" && !!m[2]?.trim();
+};
+/** Proof that says there is none (`no`, `none`, `n/a`, `todo`, ...) or nothing at all: no Proof. */
+export const NO_PROOF = /^\s*(?:no(?:ne)?|n\/?a|nil|null|nothing|todo|tbd|pending|-+|\?+)?\s*\.?\s*$/i;
+const hasProof = (proof: string | null | undefined) => typeof proof === "string" && !NO_PROOF.test(proof);
 
 /** The runnable command for a step on a build, for refusal hints. */
 const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
@@ -272,6 +279,8 @@ export function noteBuild(hero: Hero, id: string, what: string, text: string, op
 	if (what === "status" && text === "done") throw new KatyError(`A note can't mark a build done: \`katy:build close ${id}\` does.`, 400, "invalid");
 	if (what === "status" && !(NOTED_STATUSES as readonly string[]).includes(text)) throw new KatyError(`A note sets a build's status to one of ${NOTED_STATUSES.join(", ")}, not ${JSON.stringify(text)}.`, 400, "invalid");
 	if (options.check !== undefined && options.check !== "" && !CHECK.test(options.check)) throw new KatyError(`A PR's check starts with its verdict, pass or fail: ${cmd(id, `pr <url> --check "pass: <what ran>"`)} (or "fail: <what failed>").`, 400, "invalid");
+	if (options.check !== undefined && options.check !== "" && /^pass$/i.test(CHECK.exec(options.check)?.[1] ?? "") && !CHECK.exec(options.check)?.[2]?.trim()) throw new KatyError(`A pass says what ran: ${cmd(id, `pr <url> --check "pass: <what ran>"`)}.`, 400, "invalid");
+	if (options.proof !== undefined && options.proof !== "" && !hasProof(options.proof)) throw new KatyError(`${JSON.stringify(options.proof)} isn't Proof: ${cmd(id, `pr <url> --proof <url>`)}, or --proof inline when the description holds it; with no Proof yet, leave --proof off.`, 400, "invalid");
 	const before = readBuild(hero, id);
 	if (before.closed) throw new KatyError(`Build ${id} is closed (${before.closed.reason ?? "done"}): start a new one.`, 409, "closed");
 	const letter = what === "decision" || what === "question" || what === "friction" ? LETTER[what] : null;
@@ -335,7 +344,7 @@ export function notReady(build: Build): string[] {
 	const prs = build.prs.filter((pr) => !CLOSED_PR.test(pr.state ?? ""));
 	if (!prs.length) out.push(`no PR yet (${cmd(id, "pr <url> --state draft")})`);
 	for (const pr of prs) {
-		if (!pr.proof) out.push(`${pr.url} has no Proof (${cmd(id, `pr ${pr.url} --proof <url>`)}, or --proof inline when the description holds it)`);
+		if (!hasProof(pr.proof)) out.push(`${pr.url} has no Proof (${cmd(id, `pr ${pr.url} --proof <url>`)}, or --proof inline when the description holds it)`);
 		if (!pr.check) out.push(`${pr.url} has no moot or check (${cmd(id, `pr ${pr.url} --check "pass: <what ran>"`)})`);
 		else if (!passed(pr.check)) out.push(`${pr.url}'s check didn't pass (${pr.check}): fix it, then ${cmd(id, `pr ${pr.url} --check "pass: <what ran>"`)}`);
 	}

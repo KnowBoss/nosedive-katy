@@ -694,6 +694,11 @@ export const COMMANDS: Command[] = [
 				return { build, text: renderBuild(build) };
 			}
 			if (step === "note") {
+				// Given but empty (`--proof ""`, a bare `--check`): refused, not taken for left off.
+				for (const name of ["proof", "check"]) {
+					const given = param(params, name);
+					if (given !== undefined && (given === true || (typeof given === "string" && !given.trim()))) throw new KatyError(`--${name} takes a value: ${name === "proof" ? "the Proof's url, or inline when the PR's description holds it" : "a verdict first, \"pass: <what ran>\" or \"fail: <what failed>\""}.`, 400, "invalid");
+				}
 				const options = Object.fromEntries(["by", "ref", "state", "proof", "check", "owner", "fix", "why"].map((name) => [name, str(params, name, false)]));
 				return noteBuild(hero, id, str(params, "what"), str(params, "text"), { ...options, now });
 			}
