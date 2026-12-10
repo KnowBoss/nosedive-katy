@@ -26,8 +26,8 @@ import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, st
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
-import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
-import { breakConfig, breakView, BY_WRAP_UP, wrappedUp } from "./breaktime.ts";
+import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
+import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -336,7 +336,12 @@ export const WRAP_UP_RULES = [
 /** Away by the End of day's wrap-up, on the same working day: an app's automatic return leaves it as it is. */
 async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; events(): Promise<KatyEvent[]> }, env: Env): Promise<boolean> {
 	const p = await channel.pilotPresence();
-	return p.presence === "away" && p.by === BY_WRAP_UP && wrappedUp(await channel.events(), env.now?.() ?? Date.now());
+	if (p.presence !== "away" || p.by !== BY_WRAP_UP) return false;
+	const events = await channel.events();
+	const now = env.now?.() ?? Date.now();
+	// The next morning's first action may come here before it is logged: after a 4 h gap it is a new day, and they're back.
+	const last = events.filter(isPilotAction).reduce((t, e) => Math.max(t, Date.parse(e.at)), 0);
+	return wrappedUp(events, now) && now - last < DAY_GAP_MS;
 }
 
 function presenceView(value: PilotPresence) {

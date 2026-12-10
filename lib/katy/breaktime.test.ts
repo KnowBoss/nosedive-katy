@@ -237,3 +237,27 @@ test("katy's own session can't answer the End of day question (only the pilot, t
 	await c.tick();
 	assert.equal((await c.channel.items()).filter((i) => i.kind === "message" && /earlier day's End of day/.test((i as { text: string }).text)).length, 1, "once");
 });
+
+test("I'm done quiets the idle takeover all night, not for 4 h; the next morning's action starts a normal day", async () => {
+	const c = await clockHero("- **Break after**: 1h\n- **Take over after**: 5m\n");
+	const { takeoverConfig, takeoverTick } = await import("./takeover.ts");
+	const takeover = () => takeoverTick(c.channel, takeoverConfig(join(findHero(c.hero, { ...process.env, NOSEDIVE_HERO: "" }).local)), "s1");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	for (const m of [20, 40, 61]) {
+		c.at(start + m * MIN);
+		await c.channel.tell("busy", { user: "dan" });
+	}
+	await c.tick();
+	await c.pick("I'm done");
+	await c.tick();
+	for (const h of [1, 4, 4.1, 6, 8]) {
+		c.at(start + 61 * MIN + h * H);
+		assert.equal((await takeover()).step, "idle", `no takeover ${h} h later`);
+	}
+	assert.equal((await c.channel.pilotPresence()).presence, "here", "never away by timeout overnight");
+	c.at(start + 61 * MIN + 14 * H);
+	await c.channel.tell("morning", { user: "dan" });
+	c.at(start + 61 * MIN + 14 * H + 3 * MIN);
+	assert.equal((await takeover()).step, "warned", "the next morning: the idle timer as usual");
+});

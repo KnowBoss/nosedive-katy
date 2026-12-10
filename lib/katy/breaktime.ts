@@ -99,12 +99,14 @@ function staleBreakPick(events: readonly KatyEvent[], today: string | null): { d
 }
 
 /**
- * The pilot wrapped up today (Wrap up for me, or I'm done) and hasn't started a new working day (a 4 h gap): the idle
- * takeover stays quiet, and an app's automatic return doesn't undo a wrap-up's away, so katy never ships overnight.
+ * The pilot wrapped up today (Wrap up for me, or I'm done) and hasn't started a new working day (their next action after a
+ * 4 h gap): the idle takeover stays quiet, however long they're gone, and an app's automatic return doesn't undo a
+ * wrap-up's away, so katy never ships overnight.
  */
 export function wrappedUp(events: readonly KatyEvent[], now: number): boolean {
 	const s = breakState(events, now);
-	if (!s.day || now - s.day.latest >= DAY_GAP_MS) return false;
+	// No cut-off by time: the day stays wrapped up until the pilot's next action after a 4 h gap starts a new one.
+	if (!s.day) return false;
 	return s.marks.some((m) => m.step === "wrap-up" || (m.step === "done" && m.pick === "I'm done"));
 }
 
