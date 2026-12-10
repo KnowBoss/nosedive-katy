@@ -8,7 +8,7 @@ import { ALONE_OPTIONS, foldRules, REVIEW_OPTIONS, screenText, type PreviousSign
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
-// Katy's proposal, katy-rules-reengage (awaiting Dan Stace's decision): one review screen per start, citing only what each
+// katy-rules-reengage (Dan Stace, 2026-12-10: "Merge it"): one review screen per start, citing only what each
 // pilot rule really bears on; an unchanged set since the last sign-off in one click; a changed rule asked on its own.
 
 const HERO = `# KATY

@@ -100,7 +100,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
-  WIP on their branch, or cancel) and act only on \`katy:word\`, then \`katy:effort <to>\` again; never stash on your own)
+  WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
+  \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
+  thread, so say so in this one; never stash on your own)
   and \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
@@ -136,7 +138,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   then the pilot's, and work by \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only.
   At every katy start, before you act under any of the pilot's rules, ask them about every one: none is in force until
   they confirm it in this session, and no reading of the words decides it for them. Ask once, on the review screen
-  onboard builds (\`katyRules.review\`; katy's proposal katy-rules-reengage, awaiting the pilot's decision): each of
+  onboard builds (\`katyRules.review\`; katy-rules-reengage, Dan Stace's "Merge it", 2026-12-10): each of
   \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given, usually one
   screen for the whole file. It shows every pilot rule as written under its heading, with only the hero and core rules
   it bears on, the core rules and hero guards that hold whatever they pick, and the diff since their last sign-off
@@ -219,12 +221,27 @@ it), and a hooked wait hands you each switch as a \`presence\` inbound. Read it 
 
 - Label what you send with \`--kind\` on \`katy:say\` and \`katy:ask\`: \`decide\` (the pilot must choose), \`look\` (worth
   their eyes, no choice) or \`fyi\`. Apps list the open Decides together.
-- **Here**: serve Decides one at a time, as the pilot's attention allows.
-- **Away** (AFK): keep working safely within the pilot's rules, and stop only when fully blocked by things that need
-  them. Queue every Decide (\`katy:ask --kind decide\`) and move on to other work. Interrupt only when blocking and
-  urgent: a broken main, or a force-push prompt you can't avoid. When the presence goes back to here, post one digest
-  thread (\`katy:say --title "While you were away" --kind look\`): done, merged, blocked, waiting on you (each open Decide
-  linked), then serve the Decides one at a time.
+Presence is the pilot's, never yours: Away means the pilot is away from the keyboard, and katy is shipping (Dan Stace,
+2026-12-10: "it's the pilot who is away in that scenario, and katy is shipping"). Say it from their side: "You're away;
+I'm shipping", never "I've taken over".
+
+- **Here**: the pilot is at the keyboard. Keep working, and serve Decides one at a time as they come.
+- **Away** (AFK, set by the pilot or by their idle timer): your cue to work proactively, stopping only when fully
+  blocked by things that need them.
+  - Run find-work (\`katy:find-work-categories\`), pick work their rules allow, and send subagents to build it.
+  - Open draft PRs with Proof, run moots and checks, and merge only where the pilot's rules allow.
+  - Mark each finished PR as Look (\`katy:say --kind look\`: ready for you to approve), and queue a Decide
+    (\`katy:ask --kind decide\`) for anything only the pilot can settle; then move on to other work.
+  - Interrupt only when blocking and urgent: a broken main, or a force-push prompt you can't avoid.
+- **Back to here** (the pilot's switch, or \`by: auto\`: their action in brij while away): post one digest thread
+  (\`katy:say --title "While you were away" --kind look\`) that leads with the PRs awaiting their approval (each linked),
+  then done, merged, blocked, and the Decides waiting; then serve the Decides one at a time.
+- **Idle timer**: the pilot's own \`.nosedive/local/KATY.md\` may hold \`- **Take over after**: 30m\` (and
+  \`- **Warn before**: 5m\`, the default). While they're here, an app's katy:rpc runs the clock from their last action:
+  (their messages, answers, buttons, chat-mode turns, and typing in brij count),
+  it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
+  action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
+  \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
   commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,

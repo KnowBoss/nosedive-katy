@@ -11,7 +11,7 @@ import { join } from "node:path";
  * decided by reading words): while the hero has any rule, no pilot rule is in force until the pilot has settled it, as
  * written, against the hero's rules as they are. The words only shape the question: which hero rules katy cites.
  *
- * Katy's proposal (katy-rules-reengage, awaiting Dan Stace's decision; it lightens his "ask every rule once" of 2026-12-09):
+ * The review (katy-rules-reengage, Dan Stace, 2026-12-10: "Merge it"; it lightens his "ask every rule once" of 2026-12-09):
  * every start asks once, on one review screen (`review`): each pilot rule as written, with only the hero and core rules it
  * really bears on, and Confirm all shown / Review one by one / Not now. A rule added or edited since the pilot's last
  * sign-off leaves the screen and is asked on its own, with the diff. Nothing on the screen is in force until they confirm.
@@ -73,7 +73,7 @@ export type ReviewScreen = { id: string; sections: (string | null)[]; ids: strin
 /** A rule asked on its own (changed since the last sign-off): its question and options; confirmed by its id. */
 export type ReviewAlone = { id: string; topic: string; question: string; options: string[] };
 /**
- * The start's review (katy's proposal, katy-rules-reengage): one `katy:ask` per screen, normally one, then each `alone`.
+ * The start's review (katy-rules-reengage): one `katy:ask` per screen, normally one, then each `alone`.
  * Null when there is nothing to ask (no pilot rules) or nothing can be confirmed (hidden characters).
  */
 export type RuleReview = {

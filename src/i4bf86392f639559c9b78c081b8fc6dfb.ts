@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Records the pilot's "Confirm all shown" on a review screen of their own rules (katy's proposal katy-rules-reengage)
+ * Records the pilot's "Confirm all shown" on a review screen of their own rules (katy-rules-reengage)
  *
  * `<screen>` is a screen's id from onboard's `katyRules.review.screens`: it confirms exactly the rules that screen showed,
  * for the session holding katy, and is `unknown` once either KATY.md changed. Once nothing is unresolved, katy records the
