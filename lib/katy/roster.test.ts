@@ -293,3 +293,13 @@ test("a bound hold whose subagent's transcript went quiet for an hour is gone (i
 	withStarted(hero, (value) => ({ value: { ...value, started: [{ agent: "ada-voss", session: "s1", tool: "t1", agentId: "a1", description: "x", type: "general-purpose", since: old, transcript }, { agent: "milo-hart", session: "s1", tool: "t2", agentId: "a2", description: "y", type: "general-purpose", since: old, transcript: join(hero.local, "gone.jsonl") }] }, result: null }));
 	assert.deepEqual(started(hero).map((r) => r.agent), ["ada-voss"], "a written transcript keeps it");
 });
+
+test("refusedCalls reads only error results, from the transcript's tail", async () => {
+	const { refusedCalls, TRANSCRIPT_TAIL } = await import("./hooks.ts");
+	const dir = tempDir("katy-transcript-");
+	const file = join(dir, "s.jsonl");
+	const result = (id: string, error: boolean) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, ...(error ? { is_error: true } : {}), content: "x" }] } })}\n`;
+	writeFileSync(file, result("old", true) + `${"x".repeat(TRANSCRIPT_TAIL)}\n` + result("ok", false) + result("denied", true));
+	assert.deepEqual([...refusedCalls(file)], ["denied"], "an ok result isn't a refusal; one before the tail isn't read");
+	assert.deepEqual([...refusedCalls(join(dir, "none.jsonl"))], []);
+});

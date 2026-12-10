@@ -91,3 +91,28 @@ test("hook agent-brief: a call refused after agent-start (its error result in ka
 	assert.match(told.additionalContext, /^You are ada-voss, a katy subagent \(task swap-1\)/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "swap-1", "a1"]]);
 });
+
+test("hook agent-brief: a background launch's own result (no is_error) comes before SubagentStart and keeps its hold, sequential or parallel", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const transcript = join(hero, "s1.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const use = (id: string) => line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Agent", input: { run_in_background: true } }] } });
+	const launched = (id: string) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "Async agent launched successfully." }] }] } });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: transcript });
+	// Sequential: launched, then started.
+	await runHook(agentStart, hero, withTranscript(pre("bg-1")));
+	writeFileSync(transcript, use("bg-1") + launched("bg-1"));
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a1")))).additionalContext, /^You are ada-voss, a katy subagent \(task bg-1\)/);
+	// Parallel: both calls held and launched before either starts; each keeps its own name.
+	await runHook(agentStart, hero, withTranscript(pre("bg-2")));
+	await runHook(agentStart, hero, withTranscript(pre("bg-3")));
+	writeFileSync(transcript, use("bg-1") + launched("bg-1") + use("bg-2") + use("bg-3") + launched("bg-2") + launched("bg-3"));
+	const a2 = (await brief(hero, withTranscript(sub("SubagentStart", "a2")))).additionalContext;
+	const a3 = (await brief(hero, withTranscript(sub("SubagentStart", "a3")))).additionalContext;
+	assert.match(a2, /^You are milo-hart/);
+	assert.match(a3, /^You are iris-quill/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "bg-1", "a1"], ["milo-hart", "bg-2", "a2"], ["iris-quill", "bg-3", "a3"]]);
+});

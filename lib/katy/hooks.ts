@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
@@ -375,35 +375,53 @@ function namedIn(prompt: string): string | null {
 	return null;
 }
 
+/** How much of the session transcript's end is read for refusals: a hold is at most UNBOUND_TTL old, so its result is recent. */
+export const TRANSCRIPT_TAIL = 4 * 1024 * 1024;
+
 /**
- * The Agent calls katy's session transcript has answered: each tool_use_id with a tool_result. PreToolUse runs before
- * Claude Code's own permission check, so a call a deny rule, the classifier, the pilot or another hook refused leaves a
- * hold no subagent will take; its error result is in the transcript by the next Agent call or SubagentStart (checked on
- * 2.1.321), while a call whose subagent is starting has none yet.
+ * The Agent calls katy's session transcript shows refused: each tool_use_id with an error tool_result (`is_error: true`).
+ * PreToolUse runs before Claude Code's own permission check, so a call a deny rule, the classifier, the pilot or another
+ * hook refused leaves a hold no subagent will take; its error result is in the transcript by the next Agent call or
+ * SubagentStart, while a call whose subagent is starting has none yet. A background call's own result ("Async agent
+ * launched successfully", no `is_error`) comes before its SubagentStart, so only errors count (checked on 2.1.321). Only
+ * the transcript's last TRANSCRIPT_TAIL bytes are read, so the cost doesn't grow with the session.
  */
-export function answeredCalls(transcript: string | null): Set<string> {
+export function refusedCalls(transcript: string | null): Set<string> {
 	const out = new Set<string>();
 	if (!transcript) return out;
 	let text: string;
 	try {
-		text = readFileSync(transcript, "utf8");
+		const fd = openSync(transcript, "r");
+		try {
+			const size = fstatSync(fd).size;
+			const length = Math.min(size, TRANSCRIPT_TAIL);
+			const buffer = Buffer.alloc(length);
+			readSync(fd, buffer, 0, length, size - length);
+			// A cut first line isn't JSON and is skipped.
+			text = buffer.toString("utf8");
+		} finally {
+			closeSync(fd);
+		}
 	} catch {
 		return out;
 	}
 	for (const line of text.split("\n")) {
-		if (!line.includes('"tool_result"')) continue;
+		if (!line.includes('"tool_result"') || !line.includes('"is_error"')) continue;
 		try {
 			const content = (JSON.parse(line) as Entry).message?.content;
-			if (Array.isArray(content)) for (const block of content) if (block && (block as { type?: string }).type === "tool_result" && typeof (block as { tool_use_id?: unknown }).tool_use_id === "string") out.add((block as { tool_use_id: string }).tool_use_id);
+			if (!Array.isArray(content)) continue;
+			for (const block of content as { type?: string; tool_use_id?: unknown; is_error?: unknown }[]) {
+				if (block?.type === "tool_result" && block.is_error === true && typeof block.tool_use_id === "string") out.add(block.tool_use_id);
+			}
 		} catch { /* not JSON */ }
 	}
 	return out;
 }
 
-/** The started file without the holds and noted calls whose Agent call is answered (denied, failed, or done before it started). */
-function withoutAnswered(value: StartedFile, answered: Set<string>): StartedFile {
-	if (!answered.size) return value;
-	return { ...value, started: value.started.filter((r) => r.agentId || !r.tool || !answered.has(r.tool)), nested: value.nested.filter((n) => !n.tool || !answered.has(n.tool)) };
+/** The started file without the unbound holds and noted calls whose Agent call was refused. */
+function withoutRefused(value: StartedFile, refused: Set<string>): StartedFile {
+	if (!refused.size) return value;
+	return { ...value, started: value.started.filter((r) => r.agentId || !r.tool || !refused.has(r.tool)), nested: value.nested.filter((n) => !n.tool || !refused.has(n.tool)) };
 }
 
 const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...fields } });
@@ -419,9 +437,9 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
 export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
-	const answered = answeredCalls(input.transcript);
+	const refused = refusedCalls(input.transcript);
 	if (input.callerAgent) {
-		withStarted(hero, (value, now) => ({ value: { ...withoutAnswered(value, answered), nested: [...value.nested.filter((n) => !n.tool || !answered.has(n.tool)), { tool: input.tool, type: input.type, since: new Date(now).toISOString() }] }, result: null }));
+		withStarted(hero, (value, now) => ({ value: { ...withoutRefused(value, refused), nested: [...value.nested.filter((n) => !n.tool || !refused.has(n.tool)), { tool: input.tool, type: input.type, since: new Date(now).toISOString() }] }, result: null }));
 		return { event: "agent-start", agent: null, printed: null, why: "subagent" };
 	}
 	if (await opts.stopped?.()) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
@@ -430,7 +448,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	const outcome = withStarted<Outcome>(hero, (found, now) => {
 		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
-		const value = withoutAnswered(found, answered);
+		const value = withoutRefused(found, refused);
 		const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
 		// Under the lock: parallel first calls make the roster once.
 		const { names } = ensureRoster(hero);
@@ -477,7 +495,7 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's oldest hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
  * Claude Code's internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
- * transcript has answered (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
+ * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
  * so a refused call's name and task never pass to the next subagent.
  */
 export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
@@ -486,12 +504,12 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
 	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
 	const transcript = agentTranscriptOf(input.transcript, input.agentId);
-	const answered = answeredCalls(input.transcript);
+	const refused = refusedCalls(input.transcript);
 	const record = withStarted<StartedRecord | null>(hero, (found, now) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
-		// Holds and noted calls whose Agent call was answered before its subagent started (refused) take nobody.
-		const value = withoutAnswered(found, answered);
+		// Holds and noted calls whose Agent call was refused take nobody.
+		const value = withoutRefused(found, refused);
 		// A resumed subagent whose name was released: the same name, if nobody holds it now. Before any open hold, so a
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);

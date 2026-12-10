@@ -185,7 +185,8 @@ mechanical?"), so the pilot's pool shows every subagent katy starts, with or wit
   the subagent runs unnamed. While the pilot's presence is stop it denies. A hold no subagent took in 10 minutes (its
   call was denied or failed) is dropped, and a bound one whose subagent's transcript went quiet for an hour (its stop
   never came). PreToolUse runs before Claude Code's own permission check: a call refused after it (a deny rule, the
-  classifier, the pilot's no) gets an error result in katy's transcript, and the next agent hook drops its hold, so its
+  classifier, the pilot's no) gets an error result (`is_error: true`) in katy's transcript, and the next agent hook
+  drops its hold (a background launch's own result is no error, so it keeps its hold), so its
   name is free and its task never passes to the next subagent. A roster-full deny names `katy:agent <name> --done` for
   a name held by a subagent no longer running. Claude Code shows katy the hook's note beside the call's result: for a foreground subagent, once done.
 - `katy:hook agent-brief`, `SubagentStart`: in call order, a subagent's own noted call takes its subagent (no name), and
