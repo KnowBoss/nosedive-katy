@@ -68,7 +68,7 @@ export type PrRecord = {
 	files: string[] | null; rounds: number | null; comments: number | null;
 	/** What its PR CI runs are keyed by: gh's head branch, az's PR id. */
 	runKey: string;
-	/** Its commits' shas (gh), when known: a run on another PR's commit isn't this PR's (fork PRs share branch names). */
+	/** Its head commit's sha (gh), when known: a run on another PR's head isn't this PR's (fork PRs share branch names). */
 	shas?: string[];
 };
 export type RunRecord = { at: number; end: number; ok: boolean | null; workflow: string };
@@ -191,7 +191,7 @@ export function ghSource(run: Runner = runBig): QualitySource {
 			const raw: Record<string, any>[] = [];
 			const seen = new Set<string>();
 			for (const chunk of chunks) {
-				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments,commits"]);
+				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,headRefOid,createdAt,mergedAt,author,files,reviews,comments"]);
 				if (list.code !== 0) return failed("gh", list);
 				const got = parseJson<Record<string, any>[]>(list.stdout);
 				if (!Array.isArray(got)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
@@ -216,7 +216,8 @@ export function ghSource(run: Runner = runBig): QualitySource {
 					rounds: reviews.filter((r) => r.state === "CHANGES_REQUESTED" && others(r.author)).length,
 					comments: comments.filter((c) => others(c.author)).length + reviews.filter((r) => others(r.author) && String(r.body ?? "").trim()).length,
 					runKey: String(p.headRefName ?? ""),
-					...(Array.isArray(p.commits) && p.commits.length ? { shas: p.commits.map((c: { oid?: string }) => String(c.oid ?? "")).filter(Boolean) } : {}),
+					// Its head commit (gh's `commits` field multiplies GraphQL nodes past GitHub's 500,000 limit at 1000 PRs).
+					...(p.headRefOid ? { shas: [String(p.headRefOid)] } : Array.isArray(p.commits) && p.commits.length ? { shas: p.commits.map((c: { oid?: string }) => String(c.oid ?? "")).filter(Boolean) } : {}),
 				}];
 			});
 			const runs = async (args: string[], what: string, into: Span[]) => {
@@ -373,7 +374,7 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			};
 			const verdict = (result: unknown): boolean | null => (result === "succeeded" ? true : result === "failed" || result === "partiallySucceeded" ? false : null);
 			const trunkRaw = await runs(["--branch", `refs/heads/${trunk}`], "trunk CI runs");
-			const trunkRuns = trunkRaw?.filter((b) => b.reason !== "pullRequest" && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
+			const trunkRuns = trunkRaw?.filter((b) => ["individualCI", "batchedCI"].includes(String(b.reason)) && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
 			const prRaw = await runs(["--reason", "pullRequest"], "PR CI runs");
 			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
 			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null, prsFrom } };
@@ -778,7 +779,7 @@ const SECRET: [RegExp, string][] = [
 	[/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "a JWT"],
 	[/(?:AccountKey|SharedAccessKey|SharedAccessSignature|sig)=[A-Za-z0-9%+/=]{16,}/i, "a connection string or SAS"],
 	[/\b(?:password|passwd|pwd|secret|token|api[_-]?key|client[_-]?secret)\b\s*[:=]\s*\S+/i, "a credential assignment"],
-	[/\b(?:Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{16,}/i, "an authorization header"],
+	[/\b(?:Bearer|Basic|token)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/i, "an authorization header"],
 	[/[A-Za-z0-9+/_=-]{40,}/, "a long high-entropy string"],
 ];
 const LONG = "a long high-entropy string";
@@ -883,7 +884,7 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 			}
 		}
 		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && (line.includes(secret) || decoded(line).includes(secret))) out.push({ line: n, why: "it holds a secret katy redacts" });
-		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
+		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line) || /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(decoded(line))) out.push({ line: n, why: "it holds an email address" });
 		// A list item's marker doesn't hide a fence or a quote: `- > ...` renders as a quote.
 		const item = line.replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, "");
 		// An indented code block: 4 or more columns in, after a blank line (or first), and not a list item.
@@ -967,9 +968,10 @@ const prLink = (url: string) => `[#${/(\d+)\/?$/.exec(url)?.[1] ?? "?"}](${url})
 export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRoot: string | null }): { path: string; name: string; text: string } {
 	const name = `quality-${p.assessed}`;
 	const baseDays = (atDay(p.baseline.until) - atDay(p.baseline.from)) / DAY;
-	// A shorter oldest window (7 to 13 days) is shown per 14 days too.
+	// A shorter oldest window (7 to 13 days) is shown per 14 days too; one under 7 days (a first report, the day katy
+	// came) is shown as it is: a few hours times 14 would say nothing.
 	const spanDays = (span: Span | undefined) => (span ? (atDay(span.to) - atDay(span.from)) / DAY : EVERY_DAYS);
-	const scales = { baseline: baseDays > 0 ? EVERY_DAYS / baseDays : 1, windows: p.windows.map((w) => EVERY_DAYS / (spanDays(w) || EVERY_DAYS)) };
+	const scales = { baseline: baseDays > 0 ? EVERY_DAYS / baseDays : 1, windows: p.windows.map((w) => (spanDays(w) >= 7 ? EVERY_DAYS / spanDays(w) : 1)) };
 	const repos = p.repos.map((r) => r.repo);
 	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
 	// Unread repos by their code's fixed text only; a name no repo doc has is no repo of the hero's, so it is left out.
@@ -1078,7 +1080,8 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		const found = await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed).catch(() => null);
 		return { id, path: doc.path, name: doc.name, trunk, commit: null, pushed: false, retried: false, text: doc.text, ...(found ? { existing: { id: found.id, path: found.path, assessed: found.assessed } } : {}) };
 	}
-	const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${p.unread.length ? `; ${p.unread.length} unread` : ""}.\n`;
+	const shownUnread = p.unread.filter((u) => !NOT_A_REPO.includes(u.code)).length;
+	const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}.\n`;
 	let retried = false;
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const fetched = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);

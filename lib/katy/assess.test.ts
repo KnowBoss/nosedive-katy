@@ -733,7 +733,7 @@ test("a quote or a code fence inside a list item is refused too", () => {
 });
 
 test("PR CI catches match the PR's own commits, not just its branch name; bots by gh's is_bot and known apps don't count as reviewers", async () => {
-	const pr = (n: number, sha: string) => ({ number: n, url: "", title: "x", headRefName: "patch-1", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: `fork${n}` }, files: [], commits: [{ oid: sha }], reviews: [],
+	const pr = (n: number, sha: string) => ({ number: n, url: "", title: "x", headRefName: "patch-1", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: `fork${n}` }, files: [], headRefOid: sha, reviews: [],
 		comments: [{ author: { login: "codecov" }, body: "coverage" }, { author: { login: "some-preview", is_bot: true }, body: "preview" }, { author: { login: "coderabbitai" }, body: "review" }, { author: { login: "human" }, body: "nice" }] });
 	const runs = [{ conclusion: "failure", createdAt: "2026-11-28T12:00:00Z", headBranch: "patch-1", headSha: "aaa", status: "completed" }];
 	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: [pr(1, "aaa"), pr(2, "bbb")] }], [["gh", "run", "list", "acme/app", "push"], { stdout: [] }], [["gh", "run", "list", "acme/app", "pull_request"], { stdout: runs }]]);
@@ -752,7 +752,7 @@ test("a reference definition with an escaped ] or a label over two lines is stil
 });
 
 test("a PR CI catch on a commit force-pushed away still counts for its PR", async () => {
-	const pr = { number: 1, url: "", title: "x", headRefName: "feat", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: "a" }, files: [], commits: [{ oid: "bbbb" }], reviews: [], comments: [] };
+	const pr = { number: 1, url: "", title: "x", headRefName: "feat", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: "a" }, files: [], headRefOid: "bbbb", reviews: [], comments: [] };
 	const runs = [
 		{ conclusion: "failure", createdAt: "2026-11-27T12:00:00Z", headBranch: "feat", headSha: "aaaa", status: "completed" },
 		{ conclusion: "success", createdAt: "2026-11-28T12:00:00Z", headBranch: "feat", headSha: "bbbb", status: "completed" },
@@ -878,4 +878,24 @@ test("gh's baseline is queried in 14-day slices: a busy repo's baseline CI count
 	const app = p.repos[0]!;
 	assert.ok((app.baseline.trunkRuns ?? 0) > 2000, String(app.baseline.trunkRuns));
 	assert.ok(calls.filter((c) => c[1] === "run" && c.includes("push")).every((c) => { const [f, t] = c[c.indexOf("--created") + 1]!.split(".."); return (Date.parse(t!) - Date.parse(f!)) / 86_400_000 < 14; }));
+});
+
+test("az trunk CI is push-triggered runs only; a first window under 7 days is shown as it is; decoded emails and prose 'Basic' are handled", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "https://dev.azure.com/org/Proj/_git/svc", trunk: "main" }]);
+	const runs = [
+		{ status: "completed", result: "succeeded", reason: "individualCI", sourceBranch: "refs/heads/main", startTime: iso("2026-12-01"), finishTime: iso("2026-12-01"), definition: { name: "ci" }, repository: { name: "svc" } },
+		{ status: "completed", result: "failed", reason: "schedule", sourceBranch: "refs/heads/main", startTime: iso("2026-12-02"), finishTime: iso("2026-12-02"), definition: { name: "nightly" }, repository: { name: "svc" } },
+		{ status: "completed", result: "failed", reason: "manual", sourceBranch: "refs/heads/main", startTime: iso("2026-12-03"), finishTime: iso("2026-12-03"), definition: { name: "deploy" }, repository: { name: "svc" } },
+	];
+	const run = fake([[["az", "repos", "pr", "list"], { stdout: [] }], [["az", "pipelines", "runs", "list"], { stdout: runs }]]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
+	const w = p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!;
+	assert.deepEqual([w.trunkRuns, w.trunkFailed, w.redSpells], [1, 0, 0]);
+	const first = { ...pulled(), windows: [{ from: "2026-12-09", to: "2026-12-10" }], repos: [{ ...pulled().repos[0]!, windows: [{ ...pulled().repos[0]!.windows[0]!, merged: 3 }] }] };
+	assert.match(renderReport(first, "- Fine.", { id: "01a25000-0000-7000-8000-000000000127", heroRoot: null }).text, /^\| Merged PRs \| [\d.]+ \| 3 \|$/m);
+	const why = (text: string) => unsafeLines(text, { hosts: [] }).map((u) => u.why).join(" ");
+	assert.match(why("- Contact dan%40acuity.com"), /email/);
+	assert.equal(why("- Basic misconfigurations dominated fixes"), "");
+	assert.match(why("- sent Authorization: Basic dXNlcjpwYXNzd29yZDEyMw=="), /authorization header/);
 });
