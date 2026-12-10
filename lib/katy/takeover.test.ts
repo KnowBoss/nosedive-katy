@@ -162,3 +162,45 @@ test("the warning's buttons are spent once the clock settles it: its question is
 	assert.equal(q.expired, true);
 	assert.equal(q.answer, undefined);
 });
+
+test("typing counts: an app's --active pushes the deadline (one signal per 20 s), brings the pilot back from away, never out of stop", async () => {
+	const c = await clockHero(DAN);
+	await c.channel.tell("hi", { user: "dan" });
+	const start = c.now();
+	c.at(start + 3 * MIN);
+	const env = { cwd: c.hero, now: c.now };
+	const typed = await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { logged: boolean; presence: { presence: string } };
+	assert.deepEqual([typed.logged, typed.presence.presence], [true, "here"]);
+	assert.equal((await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { logged: boolean }).logged, false, "throttled");
+	c.at(start + 4 * MIN);
+	assert.equal((await c.tick()).step, "idle", "typing at 3 min moved the warning to 7 min");
+	c.at(start + 7 * MIN);
+	assert.equal((await c.tick()).step, "warned");
+	// Typing during the warning cancels it.
+	await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env);
+	assert.equal((await c.tick()).step, "cancelled");
+	// No item, nothing for katy: the activity is only the clock's.
+	assert.equal((await c.channel.items(500)).some((item) => (item as { kind: string }).kind === "activity"), false);
+	await c.channel.setPresence("away", { user: "dan" });
+	c.at(start + 8 * MIN);
+	const back = await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { presence: { presence: string; by: string } };
+	assert.deepEqual([back.presence.presence, back.presence.by], ["here", "auto"]);
+	await c.channel.setPresence("stop", { user: "dan" });
+	c.at(start + 9 * MIN);
+	assert.equal((await runCommand("presence", { active: true, pilot: "dan" }, env) as { presence: { presence: string } }).presence.presence, "stop");
+});
+
+test("a chat-mode terminal turn counts as activity; choosing away during a warning says so", async () => {
+	const c = await clockHero(DAN);
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: c.hero, now: c.now });
+	const start = c.now();
+	await c.channel.chatMessage("s1", "start my day", "dan", "turn-1");
+	c.at(start + 4 * MIN);
+	assert.equal((await c.tick()).step, "warned");
+	await c.channel.setPresence("away", { user: "dan" });
+	assert.equal((await c.tick()).step, "cancelled");
+	const note = (await c.channel.items(100)).filter((item) => item.kind === "message" && item.from === "katy").pop() as { text: string };
+	assert.equal(note.text, "You chose away: no warning needed.");
+	const q = (await c.channel.items(100)).find((item) => item.kind === "question") as { text: string };
+	assert.match(q.text, /send a message, answer a question, click any button, or type/);
+});

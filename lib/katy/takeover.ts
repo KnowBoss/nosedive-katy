@@ -189,7 +189,10 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 				return { append: [say(text, thread, { question: open.id, outcome: "deferred", until: new Date(until).toISOString() })], result: { step: "deferred", deadline: new Date(until).toISOString(), thread } };
 			}
 			if (state.actedSince || state.presence.presence !== "here") {
-				return { append: [say(`You're back (${clock(state.last ?? at)}): you stay here.`, thread, { question: open.id, outcome: "cancelled" })], result: { step: "cancelled", thread } };
+				// The pilot chose a presence themselves (away or stop) during the warning: say so, not "You're back".
+				const chose = state.presence.presence !== "here" && state.presence.by !== BY_TIMEOUT ? state.presence.presence : null;
+				const text = chose ? `You chose ${chose}: no warning needed.` : `You're back (${clock(state.last ?? at)}): you stay here.`;
+				return { append: [say(text, thread, { question: open.id, outcome: "cancelled" })], result: { step: "cancelled", thread } };
 			}
 			const deadline = Date.parse(open.takeover!.deadline);
 			if (at < deadline) return { append: [], result: { step: "warned", deadline: open.takeover!.deadline, thread } };
@@ -210,7 +213,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		const head: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: `Nothing from you since ${clock(state.last ?? at)}.`, title, session, attention: "fyi" };
 		const question: KatyEvent = {
 			kind: "question", id: mint(), at: iso(), session, thread: head.id, attention: "decide", takeover: { deadline: new Date(deadline).toISOString() },
-			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and start shipping: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or do anything in brij to stay here.`,
+			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and start shipping: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or stay here with any of these in brij: send a message, answer a question, click any button, or type.`,
 			options: DEFER_OPTIONS.map((label) => ({ id: mint(), label })),
 		};
 		return { append: [head, question], result: { step: "warned", deadline: new Date(deadline).toISOString(), thread: head.id } };

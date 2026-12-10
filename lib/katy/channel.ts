@@ -92,7 +92,7 @@ export type Pilot = { user: string; device?: string; via?: string };
 /** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
 export type KatyCommand = { name: string; instruction?: string };
 /** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "wind-down";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "wind-down" | "activity";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app (Dan Stace, 2026-12-09: "i want an afk toggle"):
  * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
@@ -171,6 +171,9 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 export type KatyPresence =
 	| { state: "disconnected" }
 	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string; mode: KatyMode; thread?: string };
+
+/** The session a scripted katy message names (`note`): katy's own work, not an agent session. */
+export const SCRIPTED = "katy:scripted";
 
 export class KatyError extends Error {
 	readonly status: number;
@@ -370,6 +373,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 			items.push(item);
 			if (heard) forKaty(item);
 			else byId.set(event.id, item);
+		} else if (event.kind === "signal" && event.type === "activity") {
+			// The pilot's activity in an app (typing, katy-rpc 1.12.0): only the idle clock reads it; no item, nothing for katy.
+			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
 			if (thread && thread.state === "resolved") thread.state = "open";
@@ -1256,9 +1262,29 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return signal("request", data, pilot, { title: `Push${data.effort ? ` ${data.effort}` : ""}` });
 		},
 
-		/** The pilot asks katy to switch effort (or to main). */
-		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown } = {}) =>
-			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot),
+		/**
+		 * The pilot asks katy to switch effort (or to main). With a `title` it starts its own thread (the switchover's,
+		 * "Switching to <to>"); `state` says where the switchover is (`preparing`).
+		 */
+		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown; state?: unknown } = {}, title?: string) =>
+			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot, title ? { title: cleanShort(title, "a title", 120) } : {}),
+
+		/** How a switchover ended (`state` ready or failed, and what it found), for katy's session, in its thread. */
+		effortOutcome: (thread: unknown, data: Record<string, unknown>) => signal("effort", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),
+
+		/**
+		 * Katy's own word in a thread, from katy's scripted work rather than a session (the effort switchover's stand-by,
+		 * ready and failure messages): `session` is `SCRIPTED`, so it needs no claim, and katy works with no session.
+		 */
+		async note(text: unknown, thread: unknown) {
+			const body = cleanText(text, "a message");
+			const name = cleanId(thread, "A thread");
+			return locked(async () => {
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session: SCRIPTED, thread: name };
+				await appendNow(event);
+				return { id: event.id, at: event.at, thread: name };
+			});
+		},
 
 		/**
 		 * The pilot hires an agent: a first-last name, made up when not given. `apply` writes it to katy's roster (and may
@@ -1290,6 +1316,22 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const verdict = cleanShort(outcome, "the outcome", 20);
 			if (!["allow", "deny", "ask", "timeout"].includes(verdict)) throw new KatyError(`An approval's outcome is allow, deny, ask or timeout, not ${JSON.stringify(outcome)}.`, 400, "invalid");
 			return signal("approval", { approval: cleanShort(approval, "the approval's id", 120), outcome: verdict, command: cleanShort(command, "the command it was for", 2000) }, pilot?.user ? pilot : undefined);
+		},
+
+		/**
+		 * The pilot is active in an app without writing anything katy would hear (typing a draft): an `activity` signal the
+		 * idle clock counts as their last action. One per 20 s at most: a newer one within that is dropped.
+		 */
+		async activity(pilot: Pilot) {
+			const who = cleanPilot(pilot);
+			return locked(async () => {
+				const list = await events();
+				const last = [...list].reverse().find((event) => event.kind === "signal" && event.type === "activity");
+				if (last && now() - Date.parse(last.at) < 20_000) return { logged: false, at: last.at };
+				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: {}, ...who };
+				await appendNow(event);
+				return { logged: true, at: event.at };
+			});
 		},
 
 		/** The pilot's presence: here, away or stop (the last presence signal; here when none). */
