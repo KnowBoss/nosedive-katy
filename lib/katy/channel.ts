@@ -393,6 +393,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
 		else if (event.kind === "disconnect") items.push({ kind: "disconnect", at: event.at, session: event.session });
 	}
+	// A timed away's +1 h is live only for the away it was asked about (running, or just ended): any other is spent.
+	const live = currentAwayUntil(events);
+	for (const event of events) {
+		if (event.kind !== "question" || !event.away) continue;
+		const item = questions.get(event.id);
+		if (item && !item.answer && event.away.until !== live) item.expired = true;
+	}
 	for (const [id, effort] of tags) {
 		const thread = threads.get(id);
 		if (thread) thread.effort = effort;
@@ -460,6 +467,21 @@ export function cleanPresence(value: unknown): PilotPresenceValue {
 	const named = text === "afk" ? "away" : text;
 	if ((PRESENCES as readonly string[]).includes(named)) return named as PilotPresenceValue;
 	throw new KatyError(`The pilot's presence is here, away or stop, not ${JSON.stringify(value)}.`, 400, "invalid");
+}
+
+/**
+ * The timed away a +1 h can still act on: the running away's `until`, or the one whose end just stopped the pilot
+ * (`by: away-ended`); null otherwise. An away question for any other `until` is spent.
+ */
+export function currentAwayUntil(events: readonly KatyEvent[]): string | null {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const event = events[i]!;
+		if (event.kind !== "signal" || event.type !== "presence") continue;
+		if (event.data.presence === "away") return event.data.until ?? null;
+		if (event.data.presence === "stop" && event.user === "away-ended") return event.data.until ?? null;
+		return null;
+	}
+	return null;
 }
 
 /** The pilot's presence as the log has it: its last presence signal, else here. */

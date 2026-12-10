@@ -304,6 +304,9 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
  */
 async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Promise<PilotPresence> {
 	const local = await channel.pilotPresence();
+	// A timed away past its end counts as stop even before a clock writes it (no app running to run the clock).
+	const now = env.now ? env.now() : Date.now();
+	if (local.presence === "away" && local.until && Date.parse(local.until) <= now) return { ...local, presence: "stop", by: BY_AWAY_ENDED, from: "away" };
 	if (local.since) return local;
 	const config = await stateOf(hero, env);
 	const saved = config ? await readStatePresence(hero, config).catch(() => null) : null;

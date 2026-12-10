@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { currentAwayUntil, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { worktrees } from "./status.ts";
 import { BY_AWAY_ENDED, type AwayConfig } from "./takeover.ts";
@@ -74,6 +74,8 @@ export async function awayTick(channel: KatyChannel, config: AwayConfig, session
 			const question = questions.find((each) => each.id === event.question);
 			const label = question?.options.find((option) => option.id === event.option)?.label;
 			if (!question || label !== EXTEND) continue;
+			// Only for the away it was asked about: an old answer never extends a later away (it would never stop).
+			if (question.away?.until !== currentAwayUntil(events)) continue;
 			const running = presence.presence === "away" && presence.until;
 			const ended = presence.presence === "stop" && presence.by === BY_AWAY_ENDED;
 			if (!running && !ended) continue;

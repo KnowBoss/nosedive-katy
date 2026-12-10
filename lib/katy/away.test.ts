@@ -145,3 +145,32 @@ test("what isn't packed safely: a worktree with uncommitted changes or commits n
 	assert.equal(found[0]!.dirty, true);
 	assert.ok(found[0]!.unpushed >= 1);
 });
+
+test("an old +1 h never extends a later away: it is spent (expired), and the chosen end still stops", async () => {
+	const c = await awayHero("- **Wind down before**: 10m\n");
+	const start = c.now();
+	await runCommand("presence", { presence: "away", until: "1h", pilot: "dan" }, c.env);
+	c.at(start + HOUR);
+	assert.equal((await c.tick()).step, "ended");
+	const old = (await c.channel.items(100)).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string }[]; expired?: boolean };
+	assert.equal(old.expired, undefined, "the end's +1 h is live while the pilot is stopped by it");
+	// The pilot picks a new away of 30 min with the switch; the old digest's +1 h is spent now.
+	await runCommand("presence", { presence: "away", until: "30m", pilot: "dan" }, c.env);
+	const spent = (await c.channel.items(100)).find((item) => item.kind === "question" && item.id === old.id) as { expired?: boolean };
+	assert.equal(spent.expired, true);
+	await c.channel.answer(old.id, old.options[0]!.id, { user: "dan" });
+	assert.notEqual((await c.tick()).step, "extended");
+	assert.equal((await c.channel.pilotPresence()).until, new Date(start + HOUR + 30 * MIN).toISOString());
+	c.at(start + HOUR + 30 * MIN);
+	assert.equal((await c.tick()).step, "ended", "the chosen end stops");
+});
+
+test("a timed away past its end counts as stop for the gate, even with no app running its clock", async () => {
+	const c = await awayHero();
+	const start = c.now();
+	await runCommand("presence", { presence: "away", until: "30m", pilot: "dan" }, c.env);
+	c.at(start + 31 * MIN);
+	await assert.rejects(runCommand("push", {}, c.env), (error: { code?: string }) => error.code === "stopped");
+	const read = await runCommand("presence", {}, c.env) as { presence: { presence: string; by: string } };
+	assert.deepEqual([read.presence.presence, read.presence.by], ["stop", "away-ended"]);
+});
