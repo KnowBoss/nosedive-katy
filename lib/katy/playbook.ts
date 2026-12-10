@@ -183,8 +183,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   tests, open questions with options and a recommendation.
 - Spec first, every time (Dan Stace, 2026-12-10: "spec first, every time"): a brief's first step writes the change into
   the goal it serves, in the hero that tracks that repo (katy's and brij's goals live in nosedive-dev), with the pilot's
-  decision quoted and dated; that goal is pushed before anything is built. Every PR links its goal, and a moot or check
-  fails any PR whose goal doesn't describe it.
+  decision quoted and dated; that goal is pushed before anything is built. Spec commits go through the hero's dock of
+  that repo (\`~/.nosedive/docks/<hero>/<repo>\`: fetch and rebase onto its trunk, edit with \`crud\`, push from the dock),
+  never from a scratch clone. Every PR links its goal, and a moot or check fails any PR whose goal doesn't describe it.
 - Course corrections go to the running subagent; work after its pack, land or bail goes to a new one. One that needs
   correcting again and again is replaced: stop it, release its name, start a fresh one with a better brief, and tell
   the pilot.
