@@ -66,8 +66,10 @@ test("ask that starts a thread without --title names it from its question (katy-
 	const { json } = await runImpl(ask, hero, { session: "s1", question: "Which of the two open PRs should land first, given both touch the bridge?", options: ["#12", "#13"] });
 	assert.equal(json.ok, true, json.error);
 	assert.deepEqual([json.title, json.titleDerived], ["Which of the two open PRs should land first, given both…", true]);
-	const threads = (await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title?: string }[];
-	assert.equal(threads.find((one) => one.id === json.id)?.title, json.title);
+	const view = await runCommand("thread", {}, { cwd: hero });
+	const started = (view.threads as { id: string; title?: string; titleDerived?: true }[]).find((one) => one.id === json.id);
+	assert.deepEqual([started?.title, started?.titleDerived], [json.title, true], "the thread is marked derived, so an app can show the question instead");
+	assert.equal((view.items as Record<string, any>[]).find((item) => item.id === json.id)?.titleDerived, true, "so is the question item");
 	const inThread = await runImpl(ask, hero, { session: "s1", question: "And then?", options: ["a"], thread: json.id });
 	assert.equal(inThread.json.title, undefined);
 });

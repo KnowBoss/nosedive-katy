@@ -128,8 +128,8 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string }; breaktime?: BreakMark }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string }; breaktime?: BreakMark }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -160,8 +160,8 @@ export type Delivery = "queued" | "delivered" | "heard";
 /** What an app shows the pilot: the log folded into items, each item for katy with its delivery status. */
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -175,7 +175,8 @@ export type KatyItem =
  * what the pilot asked of katy there that katy hasn't answered yet (`asked`: help, status, proceed or drop, katy-rpc
  * 1.18.0), until when the pilot snoozed it (`snoozed`, an ISO time, or null), and New.
  */
-export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
+/** `titleDerived`: katy made the title up from the first sentence of what started it (katy-thread-titles); an app may prefer that text. */
+export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
 
 /**
  * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0; Dan Stace, 2026-12-10: "a thing i can click so it get
@@ -271,12 +272,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const threads = new Map<string, KatyThread>();
 	const delivery: Folded["delivery"] = new Map();
 
-	const touchThread = (id: string | undefined, at: string, title?: string) => {
+	const touchThread = (id: string | undefined, at: string, title?: string, titleDerived?: boolean) => {
 		if (!id) return undefined;
 		let thread = threads.get(id);
 		if (!thread) {
 			const named = id === UNSORTED_THREAD ? UNSORTED_TITLE : title;
-			thread = { id, state: "open", checking: false, asked: null, snoozed: null, carried: null, new: false, at, updatedAt: at, effort: null, ...(named ? { title: named } : {}) };
+			thread = { id, state: "open", checking: false, asked: null, snoozed: null, carried: null, new: false, at, updatedAt: at, effort: null, ...(named ? { title: named } : {}), ...(named && titleDerived && id !== UNSORTED_THREAD ? { titleDerived: true as const } : {}) };
 			threads.set(id, thread);
 		}
 		thread.updatedAt = at;
@@ -329,7 +330,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 		}
 		if (event.kind === "assign") {
 			const thread = touchThread(event.thread, event.at);
-			if (thread && event.title && thread.state !== "deleted") thread.title = event.title;
+			if (thread && event.title && thread.state !== "deleted") {
+				thread.title = event.title;
+				delete thread.titleDerived;
+			}
 			for (const id of event.ids) {
 				const item = byId.get(id) as { thread?: string } | undefined;
 				if (item) item.thread = event.thread;
@@ -395,7 +399,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				items.push(item);
 				forKaty(item);
 			} else {
-				const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
+				const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title, !event.thread && event.titleDerived);
 				if (thread) {
 					thread.checking = false;
 					thread.asked = null;
@@ -410,6 +414,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 					kind: "message", id: event.id, at: event.at, from: "katy", text: event.text,
 					...(event.thread ? { thread: event.thread } : {}),
 					...(event.title ? { title: event.title } : {}),
+					...(event.titleDerived ? { titleDerived: true as const } : {}),
 					...(event.replyTo ? { replyTo: event.replyTo } : {}),
 					...(event.proposal ? { proposal: true as const } : {}),
 					...(event.attention ? { attention: event.attention } : {}),
@@ -425,7 +430,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (event.replyTo) repliedTo(event.replyTo);
 			}
 		} else if (event.kind === "question") {
-			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
+			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title, !event.thread && event.titleDerived);
 			if (thread) {
 				thread.asked = null;
 				thread.new = true;
@@ -433,7 +438,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				// katy asks on the way through its plan: its word after the go, as a finding is.
 				if (thread.carried?.state === "going") thread.carried = null;
 			}
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.titleDerived ? { titleDerived: true as const } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
 			// End of day (lib/katy/breaktime.ts): a newer reminder's question spends the day's older unanswered ones.
 			if (event.breaktime) {
 				const day = breakQuestions.get(event.breaktime.day) ?? [];
@@ -605,13 +610,16 @@ export function deriveTitle(text: string): string | undefined {
 		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
 		else (fenced ? code : prose).push(line);
 	}
-	const first = [...prose, ...code].map(plainLine).find((line) => /\w/.test(line));
+	// A word in any script, or an emoji: a line of rules or punctuation names nothing.
+	const first = [...prose, ...code].map(plainLine).find((line) => /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(line));
 	if (!first) return undefined;
 	const sentence = (first.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? first).replace(/[\s.,;:]+$/, "");
-	if (sentence.length <= DERIVED_TITLE_MAX) return sentence;
-	const room = sentence.slice(0, DERIVED_TITLE_MAX - 1);
+	// Clipped by code points, so an emoji (a surrogate pair) is never split; the limit counts code points too.
+	const points = Array.from(sentence);
+	if (points.length <= DERIVED_TITLE_MAX) return sentence;
+	const room = points.slice(0, DERIVED_TITLE_MAX - 1).join("");
 	const space = room.lastIndexOf(" ");
-	return `${(space >= DERIVED_TITLE_MAX / 2 ? room.slice(0, space) : room).replace(/[\s.,;:(\-–—]+$/, "")}…`;
+	return `${(space >= room.length / 2 ? room.slice(0, space) : room).replace(/[\s.,;:(\-–—]+$/, "")}…`;
 }
 
 function cleanPilot(pilot: Pilot): Pilot {
@@ -1106,7 +1114,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 			// A message that starts a thread always names it: its --title, else its first sentence (katy-thread-titles).
 			const named = thread ? undefined : titleOf(title, body);
-			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...(named ? { title: named.title } : {}), ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}), ...(attention ? { attention } : {}), ...(plan ? { plan } : {}) };
+			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...named, ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}), ...(attention ? { attention } : {}), ...(plan ? { plan } : {}) };
 			await appendNow(event);
 			return { id: event.id, at: event.at, thread: thread ?? event.id, ...named, ...(plan ? { plan: { ...plan, windowSeconds: window!.ms / 1_000, ...(window!.warning ? { warning: window!.warning } : {}) } } : {}) };
 		});
@@ -1499,7 +1507,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return locked(async () => {
 				const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, "katy:ask");
 				const named = thread ? undefined : titleOf(title, question);
-				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...(named ? { title: named.title } : {}), ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
+				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...named, ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
 				await appendNow(event);
 				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...named, ...(replyTo ? { replyTo } : {}) };
 			});

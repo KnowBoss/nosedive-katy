@@ -22,13 +22,15 @@ test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [
 test("say that starts a thread without --title names it from its first sentence; --title, --thread and --reply-to get none derived (katy-thread-titles)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
-	const threadsOf = async () => (await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title?: string }[];
+	const threadsOf = async () => (await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title?: string; titleDerived?: true }[];
+	const pick = (one?: { title?: string; titleDerived?: true }) => [one?.title, one?.titleDerived];
 	const started = await runImpl(say, hero, { session: "s1", text: "**PR #66 is green** and ready for you. It has proof." });
 	assert.equal(started.json.ok, true, started.json.error);
 	assert.deepEqual([started.json.title, started.json.titleDerived], ["PR #66 is green and ready for you", true]);
-	assert.equal((await threadsOf()).find((one) => one.id === started.json.thread)?.title, "PR #66 is green and ready for you", "the thread carries it");
+	assert.deepEqual(pick((await threadsOf()).find((one) => one.id === started.json.thread)), ["PR #66 is green and ready for you", true], "the thread carries it, marked derived");
 	const titled = await runImpl(say, hero, { session: "s1", text: "Long text here.", title: "Status" });
 	assert.deepEqual([titled.json.title, titled.json.titleDerived], ["Status", undefined], "a given title is kept");
+	assert.deepEqual(pick((await threadsOf()).find((one) => one.id === titled.json.thread)), ["Status", undefined], "a given title isn't marked derived");
 	const inThread = await runImpl(say, hero, { session: "s1", text: "Follow-up.", thread: started.json.thread });
 	assert.deepEqual([inThread.json.title, inThread.json.titleDerived], [undefined, undefined]);
 	assert.equal((await threadsOf()).find((one) => one.id === started.json.thread)?.title, "PR #66 is green and ready for you", "a message in the thread doesn't rename it");

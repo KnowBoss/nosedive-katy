@@ -42,4 +42,14 @@ test("deriveTitle names a thread from its text's first sentence: markdown stripp
 	const word = deriveTitle("x".repeat(200))!;
 	assert.equal(word.length, DERIVED_TITLE_MAX, "one long word is cut hard");
 	assert.equal(deriveTitle("---\n\n***"), undefined, "no words, no title");
+	assert.equal(deriveTitle("Привет, мир. Второе."), "Привет, мир", "a word in any script names it");
+	assert.equal(deriveTitle("部署完成了"), "部署完成了");
+	assert.equal(deriveTitle("🎉🎉"), "🎉🎉", "an emoji alone names it too");
+	// Clipped by code points: an emoji at the cut is kept whole or dropped, never split into a lone surrogate.
+	for (let pad = 50; pad <= 62; pad++) {
+		const clipped = deriveTitle(`${"a".repeat(pad)}${"😀".repeat(20)}`)!;
+		assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(clipped), `no lone surrogate at pad ${pad}`);
+		assert.ok(Array.from(clipped).length <= DERIVED_TITLE_MAX);
+	}
+	assert.equal(deriveTitle("😀".repeat(80)), `${"😀".repeat(DERIVED_TITLE_MAX - 1)}…`);
 });
