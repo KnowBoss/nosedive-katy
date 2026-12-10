@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
+import { KatyError } from "./channel.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, recordTargets, trunkOf } from "./gitx.ts";
 
 // Efforts (goal katy-efforts, ported from team-nosedive's bridge cape): an effort is a root of the hero, any `roots:`
@@ -829,6 +830,57 @@ export async function retireEffort(o: EffortOpts, name: string, merged: { merged
 	const local = await localBranchOf(o.main, e);
 	if (local) commands.push(`git -C ${o.main} branch -D ${local}`);
 	return { effort: name, branch: e.branch, trunk, pr: merged.pr, commit, commands };
+}
+
+export type RetiredInto = Omit<Retired, "trunk"> & { into: { effort: string; branch: string; tip: string }; hint?: string };
+
+/**
+ * Retires an effort whose branch was brought whole into another's (goal katy-effort-retire-into; Dan Stace, 2026-12-10:
+ * brij-trial, fast-forwarded into team-bridge, never had a PR). Refused, with a code, unless the retiring tip on origin
+ * is an ancestor of the target's, the target is live (its branch on origin, its root at its tip), the retiring effort
+ * isn't the current one and the target's tip holds its root. Then one bookkeeping commit on the target's tip deleting
+ * its directory and `roots:` line, and the commands that push it plainly to the target's branch and delete the retiring
+ * branch, for katy to run under the pilot's prompts. Pushes nothing itself; `dryRun` builds no commit.
+ */
+export async function retireEffortInto(o: EffortOpts, name: string, into: string, dryRun = false): Promise<RetiredInto> {
+	const remote = o.remote ?? "origin";
+	if (into === "main" || into === name) throw new KatyError(`--into names ${into === "main" ? "main, which isn't an effort" : `${name} itself`}: name the effort ${name}'s branch was brought into`, 400, "invalid");
+	const efforts = await readEfforts(o);
+	const e = efforts.find((x) => x.name === name);
+	if (!e) throw new KatyError(`no effort named ${name}`, 404, "missing");
+	const t = efforts.find((x) => x.name === into);
+	if (!t) throw new KatyError(`no effort named ${into} to retire ${name} into`, 404, "missing");
+	const mode = await modeOf(o, efforts);
+	if (mode.mode === "effort" && mode.effort.name === name) throw new KatyError(`${name} is the current effort (the main checkout is on ${mode.branch}): switch to ${into} or main first`, 409, "current");
+	const tipOf = async (branch: string) => {
+		const f = await git(o.main, ["fetch", "-q", remote, `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+		return f.code === 0 ? await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${branch}^{commit}`]) : null;
+	};
+	const tip = await tipOf(t.branch);
+	if (!tip) throw new KatyError(`${into}'s branch ${t.branch} is gone from ${remote}: ${into} is retired`, 409, "retired");
+	const there = await effortsAt(o.main, tip);
+	if (!there.some((x) => x.name === into)) throw new KatyError(`${t.branch} on ${remote} no longer holds ${into}'s root: ${into} is retired`, 409, "retired");
+	const own = await tipOf(e.branch);
+	if (!own) throw new KatyError(`${name}'s branch ${e.branch} is gone from ${remote}: katy can't tell it was brought into ${into}`, 409, "not-merged");
+	if ((await git(o.main, ["merge-base", "--is-ancestor", own, tip])).code !== 0) {
+		const left = await out1(o.main, ["rev-list", "--count", `${tip}..${own}`]);
+		throw new KatyError(`${e.branch} isn't in ${t.branch} on ${remote}: ${left ?? "some"} of its commits aren't there. Bring them into ${into} first, then retire ${name} into it`, 409, "not-merged");
+	}
+	const root = there.find((x) => x.name === name);
+	if (!root) throw new KatyError(`${t.branch} on ${remote} doesn't hold ${name}'s root: nothing to retire there`, 409, "not-on-target");
+	// Its own directory (efforts/<name>/) goes whole; a root kept elsewhere (a legacy one in kb/) goes alone.
+	const dir = posix.dirname(root.path);
+	const commands: string[] = [];
+	let commit: string | null = null;
+	if (!dryRun) {
+		commit = await bookkeepingCommit(o.main, tip, { remove: [posix.basename(dir) === name ? dir : root.path], config: (c) => dropRootsLine(c, root.path), message: `feat(${name}): retire the ${name} effort into ${into}, its branch merged into ${t.branch}\n` });
+		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${t.branch}`);
+	}
+	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);
+	const local = await localBranchOf(o.main, e);
+	if (local) commands.push(`git -C ${o.main} branch -D ${local}`);
+	const pr = e.heroPr ? String(e.heroPr) : null;
+	return { effort: name, branch: e.branch, pr, commit, commands, into: { effort: into, branch: t.branch, tip }, ...(pr ? { hint: `${name} records hero PR ${pr}: close or abandon it, its work is in ${into}'s` } : {}) };
 }
 
 /**

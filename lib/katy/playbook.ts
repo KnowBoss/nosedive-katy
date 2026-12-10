@@ -287,6 +287,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   \`find-work\` request, or the pilot asking for work for an idle agent, look in that category and propose one concrete
   task in its thread (\`katy:propose\`; in chat mode, in your reply). Start nothing before \`find-work-approve\` or the
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
+- Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
+  brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
+  threads there. Run the commands either prints, under the pilot's prompts.
 - Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
   name ("You are <name>", which the agent hook honours; leave it out and the hook picks one and tells it), the line to
   register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`,
