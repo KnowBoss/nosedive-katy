@@ -39,7 +39,7 @@ test("hook agent-start", async () => {
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.description, r.brief, r.agentId]), [["ada-voss", "t1", "task t1", "Port the roster.", null]]);
 	// katy:agents shows what the pilot's pool shows: the description and the brief's line (goal brij-pool-task).
 	const pool = await runCommand("agents", {}, { cwd: hero });
-	assert.deepEqual((pool.roster as any[]).find((r) => r.name === "ada-voss").started, { description: "task t1", brief: "Port the roster.", type: "general-purpose", agentId: null, since: started(h)[0]!.since });
+	assert.deepEqual((pool.roster as any[]).find((r) => r.name === "ada-voss").started, { description: "task t1", brief: "Port the roster.", taskAt: started(h)[0]!.since, type: "general-purpose", agentId: null, since: started(h)[0]!.since });
 	assert.match((await out(hero, call("t1"))).additionalContext, /ada-voss/, "a replayed call keeps its name");
 	assert.equal(started(h).length, 1);
 
@@ -115,4 +115,38 @@ test("briefLine: one clipped, redacted line of a brief, for the pilot's agent po
 	const long = briefLine(`${"word ".repeat(60)}end`, [], "");
 	assert.ok(long.length <= BRIEF_MAX, `${long.length}`);
 	assert.match(long, /^word( word)*…$/, "clipped on a word");
+});
+
+test("hook agent-start on SendMessage: katy's message to a subagent she started is its new task", async () => {
+	const { i98939627a9d3510eaa05d3958a7e159c: agentBrief } = await import("./i98939627a9d3510eaa05d3958a7e159c.ts");
+	const { i4a58b1c47088512db0c025dde9c75953: agentStop } = await import("./i4a58b1c47088512db0c025dde9c75953.ts");
+	const hero = makeHero();
+	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const send = (to: string, message: string, extra: Record<string, unknown> = {}, input: Record<string, unknown> = {}) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "SendMessage", tool_use_id: `m-${to}`, tool_input: { to, message, ...input }, ...extra });
+	await runHook(agentStart, hero, call("t1"));
+	await runHook(agentBrief, hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "general-purpose" }));
+	const first = started(h)[0]!;
+	assert.equal(first.taskAt, undefined, "the start's task: its time is the start");
+	// Never prints, never holds a name.
+	assert.deepEqual(await runHook(agentStart, hero, send("ada-voss", "Now fix the banner on /home.\nDetails: the header overlaps.")), []);
+	const after = started(h)[0]!;
+	assert.deepEqual([after.agent, after.description, after.brief, after.since], ["ada-voss", "Now fix the banner on /home.", "Now fix the banner on /home.", first.since]);
+	assert.ok(after.taskAt && Date.parse(after.taskAt) >= Date.parse(first.since));
+	assert.equal(started(h).length, 1, "no new hold");
+	// By agent id, with a [ref]; the summary is the title when given.
+	await runHook(agentStart, hero, send("a1 [3fa9c1]", "Then rebase onto main.", {}, { summary: "Rebase the banner fix" }));
+	assert.deepEqual([started(h)[0]!.description, started(h)[0]!.brief], ["Rebase the banner fix", "Then rebase onto main."]);
+	const pool = await runCommand("agents", {}, { cwd: hero });
+	assert.equal((pool.roster as any[]).find((r) => r.name === "ada-voss").started.taskAt, started(h)[0]!.taskAt);
+	// Not katy's: a subagent's own message, one to main, to someone katy didn't start, another session.
+	for (const input of [send("ada-voss", "x", { agent_id: "a1" }), send("main", "x"), send("zed-zed", "x"), send("ada-voss", "x", { session_id: "s2" })]) await runHook(agentStart, hero, input);
+	assert.equal(started(h)[0]!.description, "Rebase the banner fix");
+	// A stopped subagent: its past entry takes the task, and its resume brings it back.
+	await runHook(agentStop, hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_type: "general-purpose" }));
+	assert.equal(started(h).length, 0);
+	await runHook(agentStart, hero, send("ada-voss", "One more: update the README."));
+	await runHook(agentBrief, hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStart", agent_id: "a1", agent_type: "general-purpose" }));
+	assert.deepEqual(started(h).map((r) => [r.agent, r.description, Boolean(r.taskAt)]), [["ada-voss", "One more: update the README.", true]]);
 });

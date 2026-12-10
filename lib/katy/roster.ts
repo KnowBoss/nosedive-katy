@@ -344,10 +344,11 @@ export function lastActivity(dir: string, since: string | null = null): string |
 }
 
 /**
- * `started`: the subagent katy's hooks hold the name for (its description, its brief's line, type, `agentId` and start), else null.
+ * `started`: the subagent katy's hooks hold the name for (its task: description and brief's line, set at `taskAt`, its start
+ * or katy's last message to it; type, `agentId` and start), else null.
  * `unplaced`: busy over UNPLACED_AFTER with no worktree, so katy should have it run `katy:agent <name> --worktree`.
  */
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; brief: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean };
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; brief: string; taskAt: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top (Dan Stace, 2026-12-07: "could
@@ -360,7 +361,7 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
-		const start = r ? { description: r.description, brief: r.brief ?? "", type: r.type, agentId: r.agentId, since: r.since } : null;
+		const start = r ? { description: r.description, brief: r.brief ?? "", taskAt: r.taskAt ?? r.since, type: r.type, agentId: r.agentId, since: r.since } : null;
 		const activeAt = w && existsSync(w.path) ? lastActivity(w.path, w.since) : r?.since ?? null;
 		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER) };
 	});
@@ -447,9 +448,9 @@ export function release(hero: Hero, name: string): Assignment | null {
  * A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId` and its
  * own transcript (`transcript`, where Claude Code keeps it), whose writes say it is still alive.
  */
-export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; brief?: string; type: string; since: string; transcript?: string | null };
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; brief?: string; taskAt?: string; type: string; since: string; transcript?: string | null };
 /** A subagent a name was released from, so a resumed subagent gets the same name back. */
-type PastRecord = { agentId: string; agent: string; description: string; brief?: string; type: string; at: string };
+type PastRecord = { agentId: string; agent: string; description: string; brief?: string; taskAt?: string; type: string; at: string };
 /**
  * An Agent call a subagent made in katy's session: its subagent starts with katy's session id too, so SubagentStart
  * takes this, in call order, rather than one of katy's holds.
@@ -591,7 +592,7 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 	return withStarted(hero, (value, now) => {
 		const found = value.started.find(match);
 		if (!found) return { result: null };
-		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, brief: found.brief ?? "", type: found.type, at: new Date(now).toISOString() }] : value.past;
+		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, brief: found.brief ?? "", ...(found.taskAt ? { taskAt: found.taskAt } : {}), type: found.type, at: new Date(now).toISOString() }] : value.past;
 		return { value: { ...value, started: value.started.filter((r) => r !== found), past }, result: found };
 	});
 }

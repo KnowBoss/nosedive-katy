@@ -337,7 +337,7 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 // ---- the roster, kept by hooks (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it mechanical?")
 
 /** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
-export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null };
+export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null; toolName?: string | null; to?: string | null; message?: string; summary?: string };
 
 /**
  * An agent hook's input. On PreToolUse `agent_id` is the caller's (a subagent's own Agent call) and a missing
@@ -360,6 +360,10 @@ export function agentHookInput(text: string): AgentHookInput {
 			agentId: pre ? null : s(value.agent_id),
 			agentTranscript: s(value.agent_transcript_path),
 			transcript: s(value.transcript_path),
+			toolName: s(value.tool_name),
+			to: s(input.to),
+			message: typeof input.message === "string" ? input.message : "",
+			summary: s(input.summary) ?? "",
 		};
 	} catch {
 		return { session: null, tool: null, callerAgent: null, description: "", prompt: "", type: "", agentId: null, agentTranscript: null, transcript: null };
@@ -468,6 +472,7 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
 export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
+	if (input.toolName === "SendMessage") return agentRetask(hero, input);
 	const refused = refusedCalls(input.transcript);
 	if (input.callerAgent) {
 		withStarted(hero, (value, now) => ({ value: { ...withoutRefused(value, refused), nested: [...value.nested.filter((n) => !n.tool || !refused.has(n.tool)), { tool: input.tool, type: input.type, since: new Date(now).toISOString() }] }, result: null }));
@@ -512,6 +517,40 @@ const read = (file: string) => {
 	}
 };
 
+/** How long a task's title taken from a message's first line may be. */
+const TITLE_MAX = 80;
+
+/**
+ * Claude Code's PreToolUse on SendMessage, in katy's session (the same `agent-start` hook, matcher
+ * `Agent|Task|SendMessage`): katy's message to a subagent she started is its new task (Dan Stace, 2026-12-10: "why is
+ * remy's name in here twice?", the pool showing the task a message had replaced). The hold whose name or `agentId` the
+ * message's `to` names (a ` [ref]` dropped), else its past entry (a send resumes a stopped subagent, which takes its past
+ * name back), takes the message's `summary` as its description (else its first line, clipped to TITLE_MAX), its first
+ * line as `brief`, and `taskAt`. A subagent's own message, one to `main` or to anyone katy didn't start: nothing. Never
+ * prints: a message is never held up.
+ */
+function agentRetask(hero: Hero, input: AgentHookInput): { event: "agent-start"; agent: string | null; printed: null; why?: string } {
+	const to = (input.to ?? "").replace(/\s*\[[^\]]*\]$/, "").trim();
+	if (input.callerAgent || !to || to === "main") return { event: "agent-start", agent: null, printed: null, why: "not-a-retask" };
+	const brief = briefLine(input.message ?? "", secretsOf(hero));
+	const line = briefLine(input.summary || (input.message ?? ""), secretsOf(hero));
+	const description = line.length <= TITLE_MAX ? line : `${line.slice(0, TITLE_MAX - 1).replace(/\s+\S*$/, "")}…`;
+	if (!description) return { event: "agent-start", agent: null, printed: null, why: "empty" };
+	const agent = withStarted(hero, (value, now) => {
+		const at = new Date(now).toISOString();
+		const i = value.started.findIndex((r) => r.agent === to || r.agentId === to);
+		if (i >= 0) {
+			const started = value.started.map((r, j) => (j === i ? { ...r, description, brief, taskAt: at } : r));
+			return { value: { ...value, started }, result: value.started[i]!.agent };
+		}
+		const p = value.past.findLastIndex((r) => r.agent === to || r.agentId === to);
+		if (p < 0) return { result: null };
+		const past = value.past.map((r, j) => (j === p ? { ...r, description, brief, taskAt: at } : r));
+		return { value: { ...value, past }, result: value.past[p]!.agent };
+	});
+	return agent ? { event: "agent-start", agent, printed: null } : { event: "agent-start", agent: null, printed: null, why: "unknown-agent" };
+}
+
 /** What a subagent is told its name is, and how it registers its worktree. */
 export function agentBriefText(name: string, session: string, description: string): string {
 	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. Your name is released when you stop.`;
@@ -546,7 +585,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
 			if (value.started.some((r) => r.agent === past.agent) || placed.has(past.agent)) return { value, result: null };
-			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, brief: past.brief ?? "", type: past.type, since: new Date(now).toISOString(), transcript };
+			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, brief: past.brief ?? "", ...(past.taskAt ? { taskAt: past.taskAt } : {}), type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
 		// The oldest pending call of this type, katy's hold or a subagent's own call, takes this subagent.
@@ -610,7 +649,7 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
 		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
 		Stop: { hooks: [{ type: "command", command: run("stop") }] },
-		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
+		PreToolUse: { matcher: "Agent|Task|SendMessage", hooks: [{ type: "command", command: run("agent-start") }] },
 		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
 		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
 	};
