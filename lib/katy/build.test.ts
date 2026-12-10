@@ -481,6 +481,29 @@ test("a question or friction may start with its own kind's key when no such item
 	assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
 });
 
+test("two PRs whose urls the scrub redacts stay two PRs on another machine, each needing its own Proof and check", async () => {
+	const { a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	await A("build", { step: "note", id, what: "pr", text: "http://gitea.lan:3000/acme/app/pulls/4", state: "draft", proof: "inline", check: "pass: moot" });
+	await A("build", { step: "note", id, what: "pr", text: "http://gitea.lan:3000/acme/app/pulls/5", state: "draft" });
+	await A("build", { step: "note", id, what: "pr", text: "http://gitea.lan:3000/acme/app/pulls/4", state: "draft" });
+	await A("build", { step: "note", id, what: "look", text: "the api" });
+	await A("state", { step: "save", reason: "test" });
+	await B("state", { step: "restore" });
+	const there = (await B("build", { step: "show", id })).build;
+	assert.equal(there.prs.length, 2);
+	await assert.rejects(runCommand("build", { step: "ready", id }, { cwd: b, env: { ...process.env, NOSEDIVE_HERO: "" } }), (e: { code: string }) => e.code === "not-ready");
+	// The same real url noted on both machines is still one PR.
+	const one = fold("x", [
+		{ id: "s", at: "2026-12-09T00:00:00.000Z", op: "start", thing: "t" },
+		{ id: "p1", at: "2026-12-09T00:01:00.000Z", op: "note", what: "pr", text: "https://github.com/o/r/pull/1", fresh: true },
+		{ id: "p2", at: "2026-12-09T00:02:00.000Z", op: "note", what: "pr", text: "https://github.com/o/r/pull/1", fresh: true, check: "pass: x" },
+	]);
+	assert.deepEqual(one.prs.map((pr) => [pr.url, pr.check]), [["https://github.com/o/r/pull/1", "pass: x"]]);
+});
+
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
 	const at = "2026-12-09T00:00:00.000Z";
 	const events: BuildEvent[] = [

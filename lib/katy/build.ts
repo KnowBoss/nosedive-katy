@@ -51,7 +51,7 @@ export type Build = {
 	started: string;
 	session: string | null;
 	dives: { id: string; state: string | null; by: string | null; ref: string | null }[];
-	prs: { url: string; state: string | null; proof: string | null; check: string | null }[];
+	prs: { url: string; state: string | null; proof: string | null; check: string | null; eid?: string | null }[];
 	decisions: (Keyed & { by: string | null })[];
 	questions: (Keyed & { by: string | null; state: string; answer: string | null })[];
 	friction: (Keyed & { owner: string | null; fix: string | null; state: string | null; why: string | null })[];
@@ -191,8 +191,10 @@ export function fold(id: string, list: BuildEvent[]): Build {
 				break;
 			}
 			case "pr": {
-				let pr = build.prs.find((one) => one.url === text);
-				if (!pr) build.prs.push((pr = { url: text, state: null, proof: null, check: null }));
+				// A note on a known PR targets the event that added it: two PRs whose urls the scrub redacted alike stay two.
+				// A new PR with the same url as one already here is that PR (two machines noting it), unless its url was redacted.
+				let pr = event.target ? build.prs.find((one) => one.eid === event.target) : event.fresh && text === "<machine-local>" ? undefined : build.prs.find((one) => one.url === text);
+				if (!pr) build.prs.push((pr = { url: text, state: null, proof: null, check: null, eid: event.id ?? null }));
 				if (event.state) pr.state = event.state;
 				if (event.proof) pr.proof = event.proof;
 				if (event.check) pr.check = event.check;
@@ -270,9 +272,11 @@ export function noteBuild(hero: Hero, id: string, what: string, text: string, op
 	const before = readBuild(hero, id);
 	if (before.closed) throw new KatyError(`Build ${id} is closed (${before.closed.reason ?? "done"}): start a new one.`, 409, "closed");
 	const letter = what === "decision" || what === "question" || what === "friction" ? LETTER[what] : null;
+	const knownPr = what === "pr" ? before.prs.find((one) => one.url === text) : undefined;
 	const { key } = letter ? splitKey(text, letter) : { key: null };
 	let target: string | undefined;
-	let fresh = false;
+	let fresh = what === "pr" && !knownPr;
+	if (knownPr?.eid) target = knownPr.eid;
 	if (key) {
 		const items = what === "decision" ? before.decisions : what === "question" ? before.questions : before.friction;
 		const item = (items as Keyed[]).find((one) => one.key === key);
