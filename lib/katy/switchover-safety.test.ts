@@ -203,7 +203,7 @@ test("claimed katy: the switch's own notes survive brij going away mid-switch (n
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: o.main });
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: o.main });
 		const app = startApp(o.main);
 		slowFetch(o.main, 2);
 		const input = new PassThrough();

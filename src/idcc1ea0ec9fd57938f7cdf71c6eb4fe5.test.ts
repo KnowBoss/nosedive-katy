@@ -3,7 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { makeHero, runImpl, startApp } from "../lib/katy/test-hero.ts";
-import { ia904664b20c65f73bebe51bc42a7a6b8 as connect } from "./ia904664b20c65f73bebe51bc42a7a6b8.ts";
+import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
 import { idcc1ea0ec9fd57938f7cdf71c6eb4fe5 as mode } from "./idcc1ea0ec9fd57938f7cdf71c6eb4fe5.ts";
 import { i5634fd2ac27a5c3e8732db5c7254f11e as status } from "./i5634fd2ac27a5c3e8732db5c7254f11e.ts";
 

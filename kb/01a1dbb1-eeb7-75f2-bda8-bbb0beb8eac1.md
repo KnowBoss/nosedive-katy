@@ -105,6 +105,10 @@ links:
       rel: actions.feat
   - kb/01a25d06-a838-786b-b3c0-88d4116d5530.md:
       rel: actions.feat
+  - kb/01a26093-0b40-7a9a-90f8-fd4ed86f075b.md:
+      rel: actions.feat
+  - kb/01a26093-3581-7b7f-89ff-82c76957de10.md:
+      rel: actions.feat
   - kb/01a26084-34cb-7eac-b50a-7137ec7f54ed.md:
       rel: actions.feat
   - kb/01a2608c-c2a9-7bea-af61-418b14741e18.md:
@@ -130,6 +134,7 @@ links:
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
+- [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main: katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
 - [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, main mode, the current one and its Find work
@@ -137,7 +142,7 @@ links:
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Help request](01a26084-34cb-7eac-b50a-7137ec7f54ed.md): The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
-- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings
+- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to Claude Code's settings
 - [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
@@ -157,6 +162,7 @@ links:
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
 - [Settle](01a2608c-c2a9-7bea-af61-418b14741e18.md): Katy settles its open question from the pilot's typed answer: the pilot's pick, via text, linked to their message; the pilot can undo it
+- [Setup](01a26093-0b40-7a9a-90f8-fd4ed86f075b.md): Whether katy has been tested on the session's harness and model; --confirm records the pilot's yes to an untested one, once per session
 - [Signoff](01a25cba-341d-78ab-b430-d81ae0c2a96d.md): Shows the pilot's sign-off a commit's Nosedive-Katy trailer names: pilot, session, time and the rule set they resolved
 - [State](01a25bf8-c5df-7a74-b98b-f7a50539e6e8.md): Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word
 - [State file](01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md): Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads

@@ -16,7 +16,7 @@ const sub = (event: string, agent: string, extra: Record<string, unknown> = {}) 
 test("hook agent-stop", async () => {
 	const h = rosterHero();
 	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: h.dir });
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
 	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
 	await runHook(agentStart, h.dir, pre("t1"));
 	await runHook(agentBrief, h.dir, sub("SubagentStart", "a1"));
@@ -28,14 +28,14 @@ test("hook agent-stop", async () => {
 	assert.equal(started(hero).length, 1);
 	// Its own stop, even after another session took katy's claim over: prints nothing (output would keep it running),
 	// and releases the hold and the worktree.
-	await runCommand("connect", { session: "s9", harness: "claude-code", "take-over": true }, { cwd: h.dir });
+	await runCommand("connect", { session: "s9", harness: "claude-code", model: "claude-opus-5-5", "take-over": true }, { cwd: h.dir });
 	assert.deepEqual(await runHook(agentStop, h.dir, sub("SubagentStop", "a1")), []);
 	assert.equal(started(hero).length, 0);
 	assert.equal(assignments(hero).find((a) => a.agent === "ada-voss"), undefined);
 	assert.deepEqual(await runHook(agentStop, h.dir, sub("SubagentStop", "a1")), [], "again: nothing");
 
 	// Its SubagentStart missed: Claude Code's meta file beside its transcript names the Agent call.
-	await runCommand("connect", { session: "s1", harness: "claude-code", "take-over": true }, { cwd: h.dir });
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", "take-over": true }, { cwd: h.dir });
 	await runHook(agentStart, h.dir, pre("t2"));
 	const dir = join(h.dir, "transcripts", "s1", "subagents");
 	mkdirSync(dir, { recursive: true });

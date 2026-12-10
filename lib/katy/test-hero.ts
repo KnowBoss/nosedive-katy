@@ -7,6 +7,9 @@ import type { Args, Ctx } from "nosedive-core";
 import { hashToken, mintToken } from "./guard.ts";
 import { findHero } from "./hero.ts";
 
+// Katy's tests spawn none of the doctor's checks (npx, gh, az, git ls-remote): those come back unknown. Its own tests pass a fake run.
+process.env.KATY_DOCTOR_RUN ??= "off";
+
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];
 const removeMade = () => {
@@ -114,6 +117,8 @@ export async function hookedHero() {
 	startApp(hero);
 	const cwd = { cwd: hero };
 	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	// Codex is a setup katy hasn't been tested on: the pilot said yes to it, as they would at the start.
+	await runCommand("setup", { session: "s1", confirm: true }, cwd);
 	const thread = async (id: string) => ((await runCommand("thread", {}, cwd)).threads as { id: string; state: string; new: boolean; checking: boolean }[]).find((one) => one.id === id)!;
 	return {
 		hero,

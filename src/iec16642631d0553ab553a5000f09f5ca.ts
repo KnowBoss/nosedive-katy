@@ -6,10 +6,10 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's onboard command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `onboard [--session <id>] [--harness <name>]` matched.
+ * @param args What `onboard [--session <id>] [--harness <name>] [--model <name>]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function if4bc93aafa075cdfbd9ff3ae492c2499(args: Args, ctx: Ctx): Promise<void> {
+export async function iec16642631d0553ab553a5000f09f5ca(args: Args, ctx: Ctx): Promise<void> {
 	return cli("onboard", args, ctx);
 }

@@ -7,9 +7,9 @@ import { primaryRoot } from "../lib/katy/commands.ts";
 import { CORE_RULES } from "../lib/katy/core-rules.ts";
 import { PLAYBOOK } from "../lib/katy/playbook.ts";
 import { makeHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
-import { if4bc93aafa075cdfbd9ff3ae492c2499 as onboard } from "./if4bc93aafa075cdfbd9ff3ae492c2499.ts";
+import { iec16642631d0553ab553a5000f09f5ca as onboard } from "./iec16642631d0553ab553a5000f09f5ca.ts";
 
-test("onboard [--session <id>] [--harness <name>]", async () => {
+test("onboard [--session <id>] [--harness <name>] [--model <name>]", async () => {
 	const hero = makeHero();
 	const { json } = await runImpl(onboard, hero, { session: "s1", harness: "claude-code" });
 	assert.equal(json.ok, true);
@@ -163,4 +163,34 @@ test("help.root is the root core picks: the id's root whether the id is quoted o
 	assert.equal(primaryRoot(`"id": ${id}\n"roots":\n  - kb/${other}.md\n  - kb/${id}.md\n`), id);
 	assert.equal(primaryRoot(`id: ${id}\r\nroots:\r\n  - kb/${other}.md\r\n  - kb/${id}.md\r\n`), id);
 	assert.equal(primaryRoot(`id: 01a25325-0000-7000-8000-0000000000cc\nroots:\n  - x/${id}.md.d/${other}.md\n`), other);
+});
+
+test("onboard --model: a tested setup goes on; an untested one, or no model, is katy's first ask; doctor rides along", async () => {
+	const hero = makeHero();
+	const tested = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code", model: "claude-opus-5-5" })).json;
+	assert.deepEqual([tested.setup.tested, tested.setup.pending, tested.setup.ask], [true, false, undefined]);
+	assert.equal(tested.next[0], "nosedive katy:connect s1 --harness claude-code --model claude-opus-5-5");
+	const untested = (await runImpl(onboard, hero, { session: "s1", harness: "codex", model: "gpt-5.5" })).json;
+	assert.deepEqual([untested.setup.tested, untested.setup.pending, untested.setup.harness, untested.setup.model], [false, true, "codex", "gpt-5.5"]);
+	assert.equal(untested.setup.ask, "katy hasn't been tested on codex with gpt-5.5; things may break. Continue?");
+	const none = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code" })).json;
+	assert.deepEqual([none.setup.status, none.setup.pending, none.setup.model, none.setup.ask], ["unknown", false, null, undefined], "no model given: asked of the session, never the pilot");
+	assert.equal(none.next[0], "nosedive katy:connect s1 --harness claude-code", "next is copy-pasteable: no `<model>` a shell reads as a redirect");
+	for (const line of [...none.next, none.hook.connect]) assert.ok(!/[<>]/.test(line), line);
+	const plain = (await runImpl(onboard, hero, {})).json;
+	assert.deepEqual([plain.setup.status, plain.setup.pending], ["unknown", false], "a plain onboard shows nothing pending");
+	assert.equal(plain.next[0], 'nosedive katy:connect "$KATY_SESSION"', "no session: a shell variable, not a <placeholder>");
+	for (const line of [...plain.next, plain.hook.connect]) assert.ok(!/[<>]/.test(line), line);
+	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings"]);
+	assert.match(PLAYBOOK, /katy hasn't been tested on <setup>; things may break\. Continue\?/);
+});
+
+test("onboard runs the doctor once per session: a compaction's re-onboard reuses it", async () => {
+	const hero = makeHero();
+	const first = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code", model: "claude-opus-5-5" })).json.doctor;
+	assert.equal(first.cached, undefined);
+	const again = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code", model: "claude-opus-5-5" })).json.doctor;
+	assert.equal(typeof again.cached, "string");
+	assert.deepEqual(again.items, first.items);
+	assert.equal((await runImpl(onboard, hero, { session: "s2", harness: "claude-code" })).json.doctor.cached, undefined, "a new session runs it afresh");
 });

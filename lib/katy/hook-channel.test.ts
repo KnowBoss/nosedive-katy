@@ -83,6 +83,9 @@ async function hooked(transport: Transport) {
 	const { call, close } = await transport.open(hero);
 	const connected = await call("connect", { session: "s1", harness: "codex", mode: "hook" });
 	assert.equal(connected.ok, true, connected.error);
+	// Codex is a setup katy hasn't been tested on: the pilot said yes, as at the start, so the app's hire, fire and switch go.
+	const yes = await call("setup", { session: "s1", confirm: true });
+	assert.equal(yes.ok, true, yes.error);
 	const wait = async () => {
 		const reply = await call("wait", { session: "s1", timeout: 1 });
 		assert.equal(reply.ok, true, reply.error);

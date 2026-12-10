@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { appToken, makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { runCommand } from "../lib/katy/commands.ts";
-import { ia904664b20c65f73bebe51bc42a7a6b8 as connect } from "./ia904664b20c65f73bebe51bc42a7a6b8.ts";
+import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
 import { i5e8c1e5ef15d5967b93bf8a7d7368840 as setPresence } from "./i5e8c1e5ef15d5967b93bf8a7d7368840.ts";
 import { if50428cf5e2c5ff08279b08e26911fd6 as presence } from "./if50428cf5e2c5ff08279b08e26911fd6.ts";
 import { i14d7ae35d046571697591d22792d6779 as hireImpl } from "./i14d7ae35d046571697591d22792d6779.ts";

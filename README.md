@@ -30,13 +30,84 @@ desk". The skill checks the folder is a hero clone (else it stops, saying why, a
 this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: katy's core rules (the same in every hero, and kept over any hero's or
 pilot's rule), the playbook, notes for its harness, the hero's rules and what to run next.
 
+## Tested setups and the doctor
+
+Katy has been tested on few setups, and on any other things may break (Dan Stace, 2026-12-10: "katy has only been
+tested with claude code and opus 5.5. should we add a hard ask if a pilot tries to run a different setup? since we
+can't guarantee things will work"; then "Hard ask once per session"). The list is katy's own,
+[`lib/katy/tested-setups.ts`](lib/katy/tested-setups.ts), vendored like the zerostars and changed only through a reviewed
+PR once katy has run on a new setup end to end. Today it is Claude Code (`claude-code`) with Opus 5.5.
+
+- The session says what it runs on: `katy:onboard` and `katy:connect` take `--harness` and `--model` (its own model id,
+  self-reported; become-katy has it pass the id its harness runs it as). The model matches loosely: case, spaces, dots
+  and dashes, a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant (`[1m]`) and a version or date
+  suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match.
+- Onboard (and connect) return `setup`: `{status, tested, harness, model, known, file, confirmed, pending}`. `status`
+  is `tested`; `untested`, a harness or model katy hasn't been tested on, with `ask`: "katy hasn't been tested on
+  <setup>; things may break. Continue?", which the playbook makes katy's first act, a hard ask; or `unknown`, when the
+  session didn't say its harness, or said a tested harness but no model (a claim from before `--model`, a plain
+  onboard): then `hint` tells the session to rerun with `--harness` and `--model`, the pilot is never asked, and
+  nothing is refused. A reconnect of the same session that leaves out `--harness` or `--model` keeps what it said.
+- Enforced: while the session's setup is untested and unconfirmed, these refuse with code `untested-setup` (status
+  423), whoever calls them: `push`, `pr --ensure|--attach|--upload`, `effort` that switches, makes or retires,
+  `effort-switch`, `agent <name> --worktree`, `hire`, `fire` and `state compact`. The gate exempts no writer (an app's
+  rpc or a token is no proof katy's own session isn't asking), so an app's call waits for the yes too. Stop's `stopped`
+  differs: it lets an app's `effort-switch`, `hire` and `fire` through, since the pilot sets Stop from an app.
+  `katy:hook agent-start` denies the Agent tool call as well. The refusal says what to ask, and, for a session that is
+  on a tested setup but said the wrong harness or model, to reconnect with
+  `katy:connect <session> --harness <harness> --model <id>`.
+- What the code can't close, by design: `--model` is self-reported (katy takes the session's word for what it runs
+  on); the session runs `katy:setup --confirm` itself, as it records the pilot's word on their rules, so the code holds
+  katy to asking and the yes is the pilot's in the chat; and with no session connected there is no claim, so no setup
+  gate (Stop still applies).
+- `katy:setup <session> --confirm`, on the pilot's yes, records it once for the session: with the claim beside the
+  sign-off, and as a `setup` event in the conversation, so the pilot's state ref carries it. The sign-off covers it
+  (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,
+  and one already made is made again with it. A compaction's reconnect keeps it; a new session, or another harness or
+  model, asks again.
+- A session connected before this katy has no model on its claim: its setup is `unknown`, nothing is refused, and katy
+  reconnects with `--model` when it next onboards (onboard's `next` carries only what the session said, so it is
+  copy-pasteable).
+
+`katy:doctor` is a read-only preflight of the pilot's machine (Dan Stace, 2026-12-10: "also, can katy check on whatever
+user-local setup is required to run properly?"); onboard carries the same as `doctor`, and the playbook has katy tell the
+pilot what fails right after the setup ask. Each item is `ok`, `missing` or `unknown`, with the exact `fix`; it never
+changes anything. It checks Node (24 or later), that `npx -y nosedive@dev` runs nosedive core (naming a legacy global
+`nosedive` on the PATH), the become-katy skill, katy's `katy:hook` entries in the hero's `.claude/settings.json`, the
+user-local settings the hero declares, and the logins its repos' hosts need.
+
+- **Declared user settings.** A hero declares what the pilot's own Claude Code settings (`~/.claude/settings.json`) must
+  hold in a fenced block tagged `json katy-user-settings` in its README.md or KATY.md; katy checks every declared key
+  and every list entry (anywhere in its list), never a team's block hard-coded. A hero that declares none passes.
+  For example, a hero whose README asks for a personal auto-mode block tags that block:
+
+  ````md
+  ```json katy-user-settings
+  { "autoMode": { "environment": ["$defaults", "Source control: Azure DevOps."] } }
+  ```
+  ````
+
+- **Hosts, never assumed** (Dan Stace, 2026-12-10: "not every hero will have their repos on az or gh"). From the
+  hero's own origin and its repo docs' origins (`.nosedive/repos/*`): github.com calls for `gh auth status`;
+  dev.azure.com or visualstudio.com for `az account show` and the azure-devops extension; any other host (GitLab,
+  Bitbucket, plain git over ssh or https) gets one `git ls-remote` reachability check and needs no CLI. A hero with no
+  GitHub or Azure DevOps repos shows no gh or az item.
+- **Never a prompt, never a secret.** The reachability check runs in the hero's checkout (its repo-local and includeIf
+  config apply), with ssh in batch mode (the pilot's `GIT_SSH_COMMAND` or `core.sshCommand`, with `-o BatchMode=yes`
+  added), no terminal or credential-manager prompt, https giving up after 10 s of no data, and 10 s in all; a timed-out
+  check's whole process group is killed. A URL is printed without its user info (`https://user:token@host/...` shows as
+  `https://host/...`).
+- Onboard runs the doctor once per session (kept in `.nosedive/local/katy/doctor.json`, `cached` its time), so a
+  compaction's re-onboard doesn't run it again; `katy:doctor` always runs it afresh.
+
 ## Commands
 
 Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error","code","status"}` with exit code 1.
 `code` is stable for programs to branch on: `invalid`, `missing`, `not-connected`, `taken`, `taken-over`, `answered`,
 `thread-mismatch` (`say --reply-to` with a `--thread` other than the one it answers in),
 `read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`,
-`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer));
+`not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer)),
+`untested-setup` (a publishing command while the session's setup is untested and the pilot hasn't said yes: [Tested setups and the doctor](#tested-setups-and-the-doctor));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
 ## Modes
@@ -51,15 +122,17 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
-| `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
+| `katy:onboard [--session <id>] [--harness <name>] [--model <name>]` | agent | Whether katy has been tested on this setup (`setup`) and the doctor's preflight (`doctor`), katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
+| `katy:connect <session> [--harness <name>] [--model <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs); records its model, and says whether its setup is tested |
+| `katy:setup <session> [--confirm]` | agent | Whether katy has been tested on the session's harness and model; `--confirm`, on the pilot's yes, records it once for the session (and signs again if they signed off) |
+| `katy:doctor [--harness <name>]` | either | A read-only preflight of the pilot's machine: each item ok, missing or unknown, with its fix |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
 | `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message, an answer or a request (acking it, in its thread), or as a new titled thread |
-| `katy:ask <session> <question> <options>... [--thread <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id, in a thread or as a new titled thread; marks the thread New |
+| `katy:ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id, in a thread or as a new titled thread; marks the thread New |
 | `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
-| `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
+| `katy:propose <session> <text> --thread <id> \| --reply-to <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with; asked to close it, only after saying its finding there (`no-finding`) |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option (`via: text` and `from` when katy settled it from their message) |
 | `katy:settle <session> <question> <option> --from <message>` | agent | Katy marks its open question answered from the pilot's typed word ("your rec", "yes"): the pilot's pick, `via: text`, linked to their message; katy's session only, a later pilot message in that thread only |
@@ -249,7 +322,7 @@ mechanical?"), so the pilot's pool shows every subagent katy starts, with or wit
   held name when its `agent_id` is given. Without these hooks (another harness), `katy:agent` and `--done` work as
   before.
 
-## Apps: katy over JSON (katy-rpc 1.20.0)
+## Apps: katy over JSON (katy-rpc 1.21.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -286,7 +359,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. 1.15.0 added `assess` and `due` on `onboard` and `status`. 1.16.0 added `build`, katy's build records, and `builds` on `status`. 1.17.0 added the agent hooks (below). 1.18.0 added the pilot's Help: `help-request` (a `request` inbound with `action: help`, `about`, the item's `text`, a question's `options`, `recommended`, `answer` and `open`, the thread's `title` and `history`), the pilot's quick actions `thread-request <thread> <kind>` (`status`, `help`, `proceed`, `snooze`, `close`, `drop`; each a `request` inbound with that `action` and the thread's history; a snooze that runs out comes as `action: wake`), and `asked` and `snoozed` on each thread; 1.18.1: Help and `status` on a closed thread leave it closed (katy answers in it); `proceed`, `snooze` and `drop` there are refused, `closed`; and settling a question from the pilot's typed word: `settle` (katy's), `unsettle` (the pilot's, a `request` inbound with `action: unsettle`), and `from` and `via` on an answer item and on `word`. 1.19.0: `due` lists the assessment only when KATY.md opts in, with `target`, `reports`, `performance` and `warnings`. 1.20.0 added `reply-to` on `ask` and `propose` (as on `say`: the pilot's message, answer or request it answers, its thread, the message answered) and `replyTo` on a question item; an app nests katy's item under a pilot message only when its `replyTo` names it. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. 1.15.0 added `assess` and `due` on `onboard` and `status`. 1.16.0 added `build`, katy's build records, and `builds` on `status`. 1.17.0 added the agent hooks (below). 1.18.0 added the pilot's Help: `help-request` (a `request` inbound with `action: help`, `about`, the item's `text`, a question's `options`, `recommended`, `answer` and `open`, the thread's `title` and `history`), the pilot's quick actions `thread-request <thread> <kind>` (`status`, `help`, `proceed`, `snooze`, `close`, `drop`; each a `request` inbound with that `action` and the thread's history; a snooze that runs out comes as `action: wake`), and `asked` and `snoozed` on each thread; 1.18.1: Help and `status` on a closed thread leave it closed (katy answers in it); `proceed`, `snooze` and `drop` there are refused, `closed`; and settling a question from the pilot's typed word: `settle` (katy's), `unsettle` (the pilot's, a `request` inbound with `action: unsettle`), and `from` and `via` on an answer item and on `word`. 1.19.0: `due` lists the assessment only when KATY.md opts in, with `target`, `reports`, `performance` and `warnings`. 1.20.0 added `reply-to` on `ask` and `propose` (as on `say`: the pilot's message, answer or request it answers, its thread, the message answered) and `replyTo` on a question item; an app nests katy's item under a pilot message only when its `replyTo` names it. 1.21.0 added tested setups and the doctor: `--model` on `onboard` and `connect`, `setup` on both, `doctor` on `onboard`, the `setup` and `doctor` commands, the `untested-setup` code, and `setup` in a sign-off. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
