@@ -92,7 +92,7 @@ export type Pilot = { user: string; device?: string; via?: string };
 /** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
 export type KatyCommand = { name: string; instruction?: string };
 /** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "presence";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "activity";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app (Dan Stace, 2026-12-09: "i want an afk toggle"):
  * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
@@ -372,6 +372,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 			items.push(item);
 			if (heard) forKaty(item);
 			else byId.set(event.id, item);
+		} else if (event.kind === "signal" && event.type === "activity") {
+			// The pilot's activity in an app (typing, katy-rpc 1.12.0): only the idle clock reads it; no item, nothing for katy.
+			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
 			if (thread && thread.state === "resolved") thread.state = "open";
@@ -1309,6 +1312,22 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const verdict = cleanShort(outcome, "the outcome", 20);
 			if (!["allow", "deny", "ask", "timeout"].includes(verdict)) throw new KatyError(`An approval's outcome is allow, deny, ask or timeout, not ${JSON.stringify(outcome)}.`, 400, "invalid");
 			return signal("approval", { approval: cleanShort(approval, "the approval's id", 120), outcome: verdict, command: cleanShort(command, "the command it was for", 2000) }, pilot?.user ? pilot : undefined);
+		},
+
+		/**
+		 * The pilot is active in an app without writing anything katy would hear (typing a draft): an `activity` signal the
+		 * idle clock counts as their last action. One per 20 s at most: a newer one within that is dropped.
+		 */
+		async activity(pilot: Pilot) {
+			const who = cleanPilot(pilot);
+			return locked(async () => {
+				const list = await events();
+				const last = [...list].reverse().find((event) => event.kind === "signal" && event.type === "activity");
+				if (last && now() - Date.parse(last.at) < 20_000) return { logged: false, at: last.at };
+				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: {}, ...who };
+				await appendNow(event);
+				return { logged: true, at: event.at };
+			});
 		},
 
 		/** The pilot's presence: here, away or stop (the last presence signal; here when none). */

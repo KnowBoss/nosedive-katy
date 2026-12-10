@@ -420,10 +420,19 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const value = param(params, "presence");
-			if (!given(value)) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
+			const active = flag(params, "active");
+			if (!given(value) && !active) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
 			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
 			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
 				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
+			}
+			// --active: the pilot is active in an app (typing a draft, katy-rpc 1.12.0). The idle clock counts it; while away
+			// it brings them back as any action does (by auto, never out of stop).
+			if (active) {
+				const via = str(params, "via", false);
+				const logged = await channel.activity({ user: str(params, "pilot", false) || "pilot", ...(via ? { via } : {}) });
+				const back = await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" });
+				return { active: true, logged: logged.logged, presence: presenceView(back), changed: Boolean((back as { changed?: boolean }).changed) };
 			}
 			// An app's automatic return (the pilot acted in it while away): only away to here, never out of stop; by `auto`.
 			const auto = flag(params, "auto");

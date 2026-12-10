@@ -215,6 +215,7 @@ I'm shipping", never "I've taken over".
   then done, merged, blocked, and the Decides waiting; then serve the Decides one at a time.
 - **Idle timer**: the pilot's own \`.nosedive/local/KATY.md\` may hold \`- **Take over after**: 30m\` (and
   \`- **Warn before**: 5m\`, the default). While they're here, an app's katy:rpc runs the clock from their last action:
+  (their messages, answers, buttons, chat-mode turns, and typing in brij count),
   it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
   action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
