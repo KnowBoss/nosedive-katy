@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { git, trunkOf, why } from "./gitx.ts";
-import type { Pr, PrProvider } from "./pr.ts";
+import { type DiagramRenderer, mmdcRenderer } from "./diagram.ts";
+import { docUrl, type Pr, type PrProvider } from "./pr.ts";
 
 // katy:pr --ensure (ported from team-nosedive's bridge --ensure-pr at b79ea27a): the current effort's PR into the trunk
 // exists, and its title and description say what the branch holds now: the orchestrator's overview first, kept between
@@ -35,6 +38,8 @@ export type EnsureOpts = {
 	remote?: string;
 	/** The overview to put at the top of the description (`""` clears it); absent, the PR's current one is kept. */
 	overview?: string;
+	/** Draws a diagram for Azure DevOps (tests pass a fake); else mermaid-cli. */
+	renderer?: DiagramRenderer;
 };
 
 /** Azure DevOps refuses a PR description over 4000 characters (UTF-16 units, JavaScript's length); GitHub allows more, but one cap keeps both readable. */
@@ -48,7 +53,8 @@ export const OVERVIEW_CLOSE = "<!-- /overview -->";
 
 /** The overview a PR description holds between its markers, trimmed; null when it has none. */
 export function overviewOf(body: string | undefined): string | null {
-	const m = (body ?? "").replace(/\r\n/g, "\n").match(/<!-- overview -->([\s\S]*?)<!-- \/overview -->/);
+	// Only at the top, where katy writes it: never markers a commit subject or a gist carried further down.
+	const m = (body ?? "").replace(/\r\n/g, "\n").match(/^\s*<!-- overview -->([\s\S]*?)<!-- \/overview -->/);
 	return m ? m[1]!.trim() : null;
 }
 
@@ -67,15 +73,76 @@ const featOf = (subject: string): { feat: string; text: string } | null => {
 
 /** A line's text cut to `n` characters at a word, with an ellipsis. */
 const clip = (s: string, n: number) => {
-	const t = s.replace(/\s+/g, " ").trim();
+	// An HTML comment opener would hide the rest of the description (and fake the overview's markers): shown as text.
+	const t = s.replace(/\s+/g, " ").trim().replace(/<!--/g, "&lt;!--");
 	if (t.length <= n) return t;
 	const cut = t.slice(0, n - 1);
 	const at = cut.lastIndexOf(" ");
 	return `${(at > n / 2 ? cut.slice(0, at) : cut).replace(/[\s,;:.]+$/, "")}…`;
 };
 
-/** How long a feat's gist may run on its line. */
+/** How long a feat's gist may run on its line, and each of its commits' lines. */
 const GIST_MAX = 120;
+const LINE_MAX = 100;
+/** Headings go `##` to `####`; a feat deeper than that is a bold lead-in on a bullet. */
+const HEADING_DEPTHS = 3;
+
+/** What a feat's doc adds under its heading: the doc's path (for links), its `## Diagram` mermaid, its `## Proof` media. */
+export type FeatPictures = { path?: string; diagram?: string; proof?: string[] };
+
+/** A mermaid source's short hash: an uploaded diagram's alt text carries it, so a rerun reuses the image. */
+export const diagramHash = (source: string) => createHash("sha256").update(source.trim()).digest("hex").slice(0, 8);
+
+/** The images a description already shows for diagrams, by their source's hash (`![… d-<hash>](<url>)`). */
+export function diagramImages(body: string | undefined): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const m of (body ?? "").matchAll(/!\[[^\]]*\bd-([0-9a-f]{8})\]\(([^)\s]+)\)/g)) out[m[1]!] ??= m[2]!;
+	return out;
+}
+
+/** Each fenced mermaid block in a text: the whole fence and its source. */
+export const mermaidBlocks = (text: string) => [...text.matchAll(/^```mermaid[^\n]*\n([\s\S]*?)\n```[ \t]*$/gm)].map((m) => ({ fence: m[0], source: m[1]! }));
+
+/** A doc's `## <name>` section, up to the next heading of its level or above; null without one. */
+function section(doc: string, name: string): string | null {
+	const lines = doc.replace(/\r\n/g, "\n").split("\n");
+	const at = lines.findIndex((l) => new RegExp(`^## ${name}\\s*$`).test(l));
+	if (at < 0) return null;
+	const out: string[] = [];
+	let fenced = false;
+	for (const l of lines.slice(at + 1)) {
+		if (/^(```|~~~)/.test(l)) fenced = !fenced;
+		if (!fenced && /^#{1,2} /.test(l)) break;
+		out.push(l);
+	}
+	return out.join("\n");
+}
+
+const VIDEO = /\.(mp4|webm|mov|m4v|mkv)(\?|#|$)/i;
+/** How many of a feat's proof images go under its heading. */
+const PROOF_MAX = 4;
+
+/**
+ * What a feat doc adds to the PR: its `## Diagram` section's first mermaid block, and its `## Proof` section's media (an
+ * image, a linked thumbnail, a video as a link, never inline), absolute URLs only, at most four.
+ */
+export function picturesOf(doc: string): Omit<FeatPictures, "path"> {
+	const out: Omit<FeatPictures, "path"> = {};
+	const diagram = section(doc, "Diagram");
+	const block = diagram === null ? undefined : mermaidBlocks(diagram)[0];
+	if (block?.source.trim()) out.diagram = block.source.replace(/\s+$/, "");
+	const proof = section(doc, "Proof");
+	if (proof !== null) {
+		const media: string[] = [];
+		for (const m of proof.matchAll(/\[!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)\]\((https?:\/\/[^)\s]+)\)|!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g)) {
+			if (m[2]) media.push(m[0]);
+			else if (VIDEO.test(m[5]!)) media.push(`[▶ ${m[4] || basename(m[5]!.split(/[?#]/)[0]!)}](${m[5]})`);
+			else media.push(m[0]);
+		}
+		if (media.length) out.proof = media.slice(0, PROOF_MAX);
+	}
+	return out;
+}
 
 /** Entries in the order the headers render them: a parent's subtree together, where its first feat appears. */
 function rendered<T extends { path: string[] }>(list: T[]): T[] {
@@ -93,42 +160,110 @@ function rendered<T extends { path: string[] }>(list: T[]): T[] {
 	});
 }
 
-/** Nested headers for feat entries, `##` at the top, `######` at most: each feat's gist on one line under its own header. */
-function render(list: { path: string[]; gist: string }[]): string[] {
-	type Node = { kids: Map<string, Node>; gist?: string };
-	const root: Node = { kids: new Map() };
+/** One feat under its parent chain: its doc's gist, its own commits' lines, and what its doc pictures. */
+type Entry = { path: string[]; gist?: string; lines: string[]; diagram?: string; proof?: string[]; doc?: string | null };
+/** A line (or block) of the rendered feats, and what trimming makes of it: `alt`, or nothing when null. */
+type Item = { kind: "head" | "blank" | "gist" | "line" | "diagram" | "proof"; text: string; alt?: string | null };
+type Draw = { host: "github" | "ado"; images: Record<string, string> };
+
+/** A diagram as the host shows it: GitHub renders mermaid; Azure DevOps doesn't, so there an uploaded image, else a link. */
+function drawn(name: string, source: string, doc: string | null | undefined, d: Draw): string {
+	if (d.host === "github") return `\`\`\`mermaid\n${source}\n\`\`\``;
+	const url = d.images[diagramHash(source)];
+	if (url) return `![${name} diagram d-${diagramHash(source)}](${url})`;
+	return doc ? `[${name} diagram](${doc})` : `\`\`\`mermaid\n${source}\n\`\`\``;
+}
+
+const indent = (text: string, by: string) => text.split("\n").map((l) => (l ? by + l : l)).join("\n");
+
+/**
+ * The feats as items: a heading per feat by its depth (`##` to `####`), deeper ones a bold lead-in on a bullet; under
+ * each its gist, a bullet per commit, its diagram and its proof. Siblings keep the order their first commit came in.
+ */
+function render(list: Entry[], d: Draw): Item[] {
+	type Node = { name: string; kids: Map<string, Node>; e?: Entry };
+	const root: Node = { name: "", kids: new Map() };
 	for (const e of list) {
 		let n = root;
 		for (const seg of e.path) {
-			if (!n.kids.has(seg)) n.kids.set(seg, { kids: new Map() });
+			if (!n.kids.has(seg)) n.kids.set(seg, { name: seg, kids: new Map() });
 			n = n.kids.get(seg)!;
 		}
-		n.gist = e.gist;
+		n.e = e;
 	}
-	const out: string[] = [];
+	const items: Item[] = [];
+	const blank: Item = { kind: "blank", text: "" };
 	const walk = (n: Node, depth: number) => {
-		for (const [seg, k] of n.kids) {
-			out.push(`${"#".repeat(Math.min(depth + 2, 6))} ${seg}`);
-			if (k.gist) out.push(k.gist);
-			out.push("");
-			walk(k, depth + 1);
+		for (const k of n.kids.values()) {
+			const e = k.e;
+			const link = (what: string) => (e?.doc ? `[${k.name} ${what}](${e.doc})` : null);
+			if (depth < HEADING_DEPTHS) {
+				items.push({ kind: "head", text: `${"#".repeat(depth + 2)} ${k.name}` });
+				if (e?.gist) items.push({ kind: "gist", text: e.gist, alt: null });
+				for (const l of e?.lines ?? []) items.push({ kind: "line", text: `- ${l}`, alt: null });
+				items.push(blank);
+				if (e?.diagram) items.push({ kind: "diagram", text: `${drawn(k.name, e.diagram, e.doc, d)}\n`, alt: link("diagram") && `${link("diagram")}\n` });
+				if (e?.proof?.length) items.push({ kind: "proof", text: `${e.proof.join("\n")}\n`, alt: link("proof") && `${link("proof")}\n` });
+				walk(k, depth + 1);
+				if (depth === HEADING_DEPTHS - 1 && k.kids.size) items.push(blank);
+			} else {
+				const at = "  ".repeat(depth - HEADING_DEPTHS);
+				const lead = `${at}- **${k.name}**`;
+				items.push(e?.gist ? { kind: "gist", text: `${lead}: ${e.gist}`, alt: lead } : { kind: "head", text: lead });
+				for (const l of e?.lines ?? []) items.push({ kind: "line", text: `${at}  - ${l}`, alt: null });
+				const l2 = (what: string) => link(what) && `${at}  ${link(what)}`;
+				if (e?.diagram) items.push({ kind: "diagram", text: indent(drawn(k.name, e.diagram, e.doc, d), `${at}  `), alt: l2("diagram") });
+				if (e?.proof?.length) items.push({ kind: "proof", text: indent(e.proof.join(" "), `${at}  `), alt: l2("proof") });
+				walk(k, depth + 1);
+			}
 		}
 	};
 	walk(root, 0);
-	return out;
+	return items;
 }
 
-export type Composed = { title: string; body: string; truncated: number; overflow?: string };
+/** What trimming took to keep the description under the cap. */
+export type Trimmed = { lines: number; gists: number; diagrams: number; proofs: number };
+
+export type Composed = { title: string; body: string; truncated: number; trimmed?: Trimmed; overflow?: string };
+
+/** The note saying what was trimmed, or nothing. */
+function trimNote(t: Trimmed, feats: number): string | null {
+	const n = (k: number, one: string, many = `${one}s`) => (k ? `${k} ${k === 1 ? one : many}` : "");
+	const parts = [n(t.lines, "commit line"), n(t.gists, "gist"), t.diagrams ? `${n(t.diagrams, "diagram")} as ${t.diagrams === 1 ? "a link" : "links"}` : "", t.proofs ? `${t.proofs === 1 ? "1 feat's proof" : `${t.proofs} feats' proof`} as ${t.proofs === 1 ? "a link" : "links"}` : ""].filter(Boolean);
+	if (feats) parts.push(`${feats} more feat${feats === 1 ? "" : "s"} left out`);
+	return parts.length ? `Trimmed to keep the description under ${ADO_LIMIT} characters: ${parts.join(", ")}.` : null;
+}
 
 /**
  * The PR's title and description for a branch's commits (oldest first) and its diff's summary: the orchestrator's
  * overview (kept as given, between its markers), then what's on the branch and not on the trunk, by feat under nested
- * headers along its parent chain (`## dev-workflow`, `### bridge`, `#### orchestrate`; ###### at most), each feat's gist
- * (its doc's, else its latest subject) on one line under its own header, commits under no feat last as Other. Over the
- * cap, it drops whole feats from the end (and headers left empty) and says how many went (`truncated`); never the overview: an overview that leaves no room is an `overflow`, with why. Never
- * says "draft": the pilot publishes the PR as it is.
+ * headings along its parent chain (`## dev-workflow`, `### bridge`, `#### orchestrate`; deeper, bold lead-ins on
+ * bullets). Under each feat: its doc's gist, a bullet per commit of its own, its doc's `## Diagram` (mermaid on GitHub;
+ * an uploaded image, from `images`, on Azure DevOps, which renders no mermaid) and its `## Proof` images. Commits under
+ * no feat go last, as Other. Over the cap it trims, in order: commit lines, then gists (from the end), then each diagram
+ * and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
+ * the end (`truncated`). Never the overview: an overview that leaves no room is an `overflow`, with why. Never says
+ * "draft": the pilot publishes the PR as it is.
  */
-export function compose(o: { effort?: string | null; branch: string; target: string; subjects: string[]; shortstat: string; dirstat: string; gists?: Record<string, string>; parents?: Record<string, string>; overview?: string | null }): Composed {
+export function compose(o: {
+	effort?: string | null;
+	branch: string;
+	target: string;
+	subjects: string[];
+	shortstat: string;
+	dirstat: string;
+	gists?: Record<string, string>;
+	parents?: Record<string, string>;
+	overview?: string | null;
+	/** Each feat's doc path, diagram and proof, by name. */
+	pictures?: Record<string, FeatPictures>;
+	/** Where a doc on the branch opens, for the links a trimmed diagram or proof becomes. */
+	docUrl?: (path: string) => string | null;
+	/** The host: `ado` shows diagrams as the uploaded `images` (by source hash), else links to their docs. */
+	host?: "github" | "ado";
+	images?: Record<string, string>;
+}): Composed {
 	const groups = new Map<string, string[]>();
 	for (const s of o.subjects) {
 		if (isRecord(s)) continue;
@@ -149,14 +284,22 @@ export function compose(o: { effort?: string | null; branch: string; target: str
 	const top = overview ? [OVERVIEW_OPEN, overview, OVERVIEW_CLOSE, ""] : [];
 	const head = [`Changes on \`${o.branch}\` not yet on \`${o.target}\`${o.shortstat.trim() ? ` (${o.shortstat.trim()})` : ""}, by feat:`, ""];
 	if (!groups.size) head.push(`Nothing to merge: \`${o.branch}\` holds no change that \`${o.target}\` lacks.`, "");
-	// Each feat under its parent chain's headers, in the order feats first appear; commits under no feat last, as Other.
-	const gistOf = (k: string) => {
-		const subjects = groups.get(k)!;
-		return clip((k && o.gists?.[k]) || subjects[subjects.length - 1]!, GIST_MAX);
+	// Each feat under its parent chain's headings, in the order feats first appear; commits under no feat last, as Other.
+	const entry = (k: string, path: string[]): Entry => {
+		const pic = (k && o.pictures?.[k]) || {};
+		const doc = pic.path ? (o.docUrl?.(pic.path) ?? null) : null;
+		return {
+			path,
+			...(k && o.gists?.[k] ? { gist: clip(o.gists[k]!, GIST_MAX) } : {}),
+			lines: groups.get(k)!.map((s) => clip(s, LINE_MAX)),
+			...(pic.diagram ? { diagram: pic.diagram } : {}),
+			...(pic.proof?.length ? { proof: pic.proof } : {}),
+			doc,
+		};
 	};
-	const entries: { path: string[]; gist: string }[] = feats.map((k) => ({ path: featPath(k, o.parents), gist: gistOf(k) }));
-	if (groups.has("")) entries.push({ path: ["Other"], gist: gistOf("") });
-	const lines = render(entries);
+	const entries: Entry[] = feats.map((k) => entry(k, featPath(k, o.parents)));
+	if (groups.has("")) entries.push(entry("", ["Other"]));
+	const d: Draw = { host: o.host ?? "github", images: o.images ?? {} };
 	const tail: string[] = [];
 	const where = o.dirstat
 		.split("\n")
@@ -165,25 +308,56 @@ export function compose(o: { effort?: string | null; branch: string; target: str
 	if (where.length) tail.push(`Where: ${where.map((m) => `\`${m[2]}\` ${m[1]}`).join(", ")} of the files changed.`, "");
 	tail.push(`${overview ? "Everything below the overview is updated" : "Updated"} by \`katy:pr --ensure\` whenever \`${o.branch}\` is pushed.`);
 
-	const join = (feat: string[]) => [...top, ...head, ...feat, ...tail].join("\n");
-	let body = join(lines);
+	const trimmed: Trimmed = { lines: 0, gists: 0, diagrams: 0, proofs: 0 };
+	const join = (items: Item[], cut = 0) => {
+		const note = trimNote(trimmed, cut);
+		return [...top, ...head, ...items.map((i) => i.text), ...(note ? [note, ""] : []), ...tail].join("\n");
+	};
+	let items = render(entries, d);
+	let body = join(items);
 	let truncated = 0;
 	if (body.length > BODY_MAX) {
 		const fixed = join([]).length;
 		if (fixed + 80 > BODY_MAX)
 			return { title: title.slice(0, 250), body, truncated: 0, overflow: `the overview is ${overview.length} characters, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most ${Math.max(0, overview.length - (fixed + 80 - BODY_MAX))}` };
-		// Drop whole feats from the end of the rendered order (headers left empty go with them) until the rest and a note fit.
-		const order = rendered(entries);
-		const kept = [...order];
-		while (kept.length) {
-			kept.pop();
-			truncated = order.length - kept.length;
-			const note = `…and ${truncated} more feat${truncated === 1 ? "" : "s"}, cut to keep the description under ${ADO_LIMIT} characters.`;
-			body = join([...render(kept), note, ""]);
-			if (body.length <= BODY_MAX) break;
+		// Trim by kind, each from the end: prose first (commit lines, then gists), then diagrams and proof become links.
+		const count: Record<string, keyof Trimmed> = { line: "lines", gist: "gists", diagram: "diagrams", proof: "proofs" };
+		const trim = (list: Item[], kind: Item["kind"], fits: () => boolean) => {
+			for (let i = list.length - 1; i >= 0 && !fits(); i--) {
+				const it = list[i]!;
+				if (it.kind !== kind || it.alt === undefined) continue;
+				list[i] = it.alt === null ? { kind: "blank", text: "\u0000" } : { kind: "head", text: it.alt };
+				trimmed[count[kind]!]++;
+			}
+			return list.filter((x) => x.text !== "\u0000");
+		};
+		const fits = (list: Item[]) => () => join(list.filter((x) => x.text !== "\u0000")).length <= BODY_MAX;
+		for (const kind of ["line", "gist", "diagram", "proof"] as const) {
+			if (join(items).length <= BODY_MAX) break;
+			items = trim(items, kind, fits(items));
+		}
+		body = join(items);
+		if (body.length > BODY_MAX) {
+			// The last resort: whole feats from the end of the rendered order (headings left empty go with them), the rest
+			// trimmed all the way, until they and the note fit.
+			const order = rendered(entries);
+			const kept = [...order];
+			while (kept.length) {
+				kept.pop();
+				truncated = order.length - kept.length;
+				const full = render(kept, d);
+				trimmed.lines = full.filter((x) => x.kind === "line").length;
+				trimmed.gists = full.filter((x) => x.kind === "gist").length;
+				trimmed.diagrams = full.filter((x) => x.kind === "diagram").length;
+				trimmed.proofs = full.filter((x) => x.kind === "proof").length;
+				items = full.flatMap((it): Item[] => (it.alt === undefined ? [it] : it.alt === null ? [] : [{ kind: "head", text: it.alt }]));
+				body = join(items, truncated);
+				if (body.length <= BODY_MAX) break;
+			}
 		}
 	}
-	return { title: title.slice(0, 250), body, truncated };
+	const any = trimmed.lines + trimmed.gists + trimmed.diagrams + trimmed.proofs;
+	return { title: title.slice(0, 250), body, truncated, ...(any ? { trimmed } : {}) };
 }
 
 const norm = (s: string | undefined) => (s ?? "").replace(/\r\n/g, "\n").trim();
@@ -231,59 +405,131 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const subjects = (await git(o.main, ["log", "--no-merges", "--reverse", "--format=%s", range])).stdout.split("\n").filter(Boolean);
 	const shortstat = (await git(o.main, ["diff", "--shortstat", `origin/${target}...origin/${branch}`])).stdout;
 	const dirstat = (await git(o.main, ["diff", "--dirstat=files,10", `origin/${target}...origin/${branch}`])).stdout;
-	const { gist: gists, parent: parents } = await featDocs(o.main, `origin/${branch}`);
+	const { gist: gists, parent: parents, path: paths } = await featDocs(o.main, `origin/${branch}`);
+	const pictures = await featPictures(o.main, `origin/${branch}`, paths, subjects);
 	const commits = subjects.length;
+	const ado = p.origin.host === "ado";
 
 	const pr = await p.find(branch, target);
 	// Azure DevOps's PR list cuts a description at 400 characters: read the whole one, for its overview and to compare.
-	if (pr.status === "open" && p.name === "az" && pr.id) {
+	if (pr.status === "open" && ado && pr.id) {
 		const whole = await p.description(pr.id);
 		if (!whole.ok) return { ...base, status: "open", id: pr.id, hint: whole.hint };
 		pr.body = whole.body;
 	}
-	const overview = o.overview ?? overviewOf(pr.body);
-	const { title, body, truncated, overflow } = compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview });
-	const out = (r: Pr, action: EnsureAction, hint?: string): EnsureResult => ({
-		status: r.status,
-		action,
-		provider: p.name,
-		...(r.id ? { id: r.id } : {}),
-		...(r.url ? { url: r.url } : {}),
-		...(r.title !== undefined ? { title: r.title } : {}),
-		...(r.draft !== undefined ? { draft: r.draft } : {}),
-		branch,
-		target,
-		commits,
-		...(truncated ? { truncated } : {}),
-		...(hint ? { hint } : {}),
-	});
+	const given = o.overview ?? overviewOf(pr.body);
+	// Azure DevOps renders no mermaid: each diagram (a feat's, or one in the overview) is drawn and uploaded to the PR
+	// once, and found again by its source's hash in the description's image alt text on every later run.
+	const images = diagramImages(pr.body);
+	const notes = new Set<string>();
+	const sources = () => [...Object.values(pictures).flatMap((x) => (x.diagram ? [x.diagram] : [])), ...mermaidBlocks(given ?? "").map((b) => b.source)];
+	/**
+	 * The diagrams the description will show as images: composed with a stand-in upload URL (of the real one's length)
+	 * for each one not drawn yet, those still images after the cap's trimming. A diagram trimmed to a link is never drawn.
+	 */
+	const kept = (id: string) => {
+		if (p.origin.host !== "ado") return [];
+		const at = `https://dev.azure.com/${encodeURIComponent(p.origin.org)}/${encodeURIComponent(p.origin.project)}/_apis/git/repositories/${encodeURIComponent(p.origin.repo)}/pullRequests/${id}/attachments/`;
+		const guess = { ...images };
+		for (const source of sources()) guess[diagramHash(source)] ??= `${at}00000000-diagram-${diagramHash(source)}.png`;
+		const { body } = describe(guess);
+		return [...new Set(sources())].filter((source) => body.includes(`d-${diagramHash(source)}](`));
+	};
+	const draw = async (id: string | undefined) => {
+		if (!ado || o.dryRun || !id) return false;
+		let drew = false;
+		const render = o.renderer ?? mmdcRenderer();
+		for (const source of kept(id)) {
+			const h = diagramHash(source);
+			if (images[h]) continue;
+			const r = await render(source);
+			if (!r.ok) {
+				notes.add(r.hint);
+				continue;
+			}
+			try {
+				images[h] = (await p.upload(id, `diagram-${h}.png`, r.bytes)).url;
+				drew = true;
+			} catch (e) {
+				notes.add((e as Error).message);
+			}
+		}
+		return drew;
+	};
+	/** The overview as the host shows it: on Azure DevOps, each mermaid block an uploaded image once there is one. */
+	const shown = (imgs: Record<string, string>) => (ado && given ? mermaidBlocks(given).reduce((t, b) => (imgs[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${imgs[diagramHash(b.source)]})`) : t), given) : given);
+	const describe = (imgs = images) => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images: imgs });
+	if (pr.status === "open") await draw(pr.id);
+	let { title, body, truncated, trimmed, overflow } = describe();
+	const out = (r: Pr, action: EnsureAction, hint?: string): EnsureResult => {
+		const said = [hint, ...notes].filter(Boolean).join("; ");
+		return {
+			status: r.status,
+			action,
+			provider: p.name,
+			...(r.id ? { id: r.id } : {}),
+			...(r.url ? { url: r.url } : {}),
+			...(r.title !== undefined ? { title: r.title } : {}),
+			...(r.draft !== undefined ? { draft: r.draft } : {}),
+			branch,
+			target,
+			commits,
+			...(truncated ? { truncated } : {}),
+			...(said ? { hint: said } : {}),
+		};
+	};
 	if (pr.status === "unknown") return out(pr, "failed", pr.hint);
 	if (overflow) return out(pr, "failed", overflow);
-	const cut = truncated ? `${truncated} feat${truncated === 1 ? "" : "s"} cut to keep the description under ${ADO_LIMIT} characters` : undefined;
+	const cutOf = () => {
+		const t = trimmed ? trimNote(trimmed, truncated) : truncated ? trimNote({ lines: 0, gists: 0, diagrams: 0, proofs: 0 }, truncated) : null;
+		return t ? t.replace(/^Trimmed to keep the description under (\d+) characters: (.*)\.$/, "trimmed to keep the description under $1 characters: $2") : undefined;
+	};
 
 	if (pr.status === "none") {
 		if (!commits) return out(pr, "nothing-to-merge", `${branch} has nothing ${target} lacks: no PR made`);
 		const other = await mostlyOther({ main: o.main, remote, target, branch });
 		if (other)
 			return out(pr, "refused", `${other.shared} of ${branch}'s ${other.total} commits not on ${target} are ${other.branch}'s, whose own PR into ${target} carries them: no PR made, so it won't duplicate that one. Run it again once that PR merges (and the trunk is brought in).`);
-		if (o.dryRun) return out({ ...pr, title, draft: true }, "would-create");
+		if (o.dryRun) return out({ ...pr, title, draft: true }, "would-create", cutOf());
 		const made = await p.create(branch, target, title, body);
 		if (!made.ok) return out(pr, "failed", made.hint);
+		// Azure DevOps uploads to a PR: only now can its diagrams be drawn, then the description set with them.
+		if (await draw(made.id)) {
+			({ title, body, truncated, trimmed } = describe());
+			const done = await p.update(made.id ?? "", title, body);
+			if (!done.ok) notes.add(done.hint);
+		}
 		const again = await p.find(branch, target);
-		if (again.status === "open") return out(again, "created", cut);
+		if (again.status === "open") return out(again, "created", cutOf());
 		// Made, but not listed yet: say what create printed.
-		return out({ status: "open", checkedAt: pr.checkedAt, id: made.id ?? "", url: made.url ?? "", title, draft: true }, "created", cut);
+		return out({ status: "open", checkedAt: pr.checkedAt, id: made.id ?? "", url: made.url ?? "", title, draft: true }, "created", cutOf());
 	}
 
-	if (norm(pr.title) === norm(title) && norm(pr.body) === norm(body)) return out(pr, "unchanged", cut);
-	if (o.dryRun) return out({ ...pr, title }, "would-update", cut);
+	if (norm(pr.title) === norm(title) && norm(pr.body) === norm(body)) return out(pr, "unchanged", cutOf());
+	if (o.dryRun) return out({ ...pr, title }, "would-update", cutOf());
 	const done = await p.update(pr.id ?? "", title, body);
 	if (!done.ok) return out(pr, "failed", done.hint);
-	return out({ ...pr, title }, "updated", cut);
+	return out({ ...pr, title }, "updated", cutOf());
+}
+
+/**
+ * The pictures of the feats the branch's commits name: each one's doc path, and its `## Diagram` and `## Proof` as
+ * `picturesOf` reads them, from the doc on `rev`. One `git show` per feat with a doc.
+ */
+export async function featPictures(main: string, rev: string, paths: Record<string, string>, subjects: string[]): Promise<Record<string, FeatPictures>> {
+	const out: Record<string, FeatPictures> = {};
+	const names = new Set(subjects.filter((s) => !isRecord(s)).flatMap((s) => featOf(s)?.feat ?? []));
+	for (const name of names) {
+		const path = paths[name];
+		if (!path) continue;
+		const r = await git(main, ["show", `${rev}:${path}`]);
+		out[name] = { path, ...(r.code === 0 ? picturesOf(r.stdout) : {}) };
+	}
+	return out;
 }
 
 /** What the feat lines read from the kb on the branch: each doc's gist and parent feat, by name (dives left out). */
-export type FeatDocs = { gist: Record<string, string>; parent: Record<string, string> };
+export type FeatDocs = { gist: Record<string, string>; parent: Record<string, string>; path: Record<string, string> };
 
 /**
  * Each kb doc's gist and parent on `rev`, by name (dives left out): a doc's parent is the one its `parent.feat` link
@@ -319,9 +565,10 @@ export async function featDocs(main: string, rev: string): Promise<FeatDocs> {
 		last = null;
 	}
 	for (const [from, to] of down) if (!up.has(to)) up.set(to, from);
-	const out: FeatDocs = { gist: {}, parent: {} };
+	const out: FeatDocs = { gist: {}, parent: {}, path: {} };
 	for (const [file, d] of docs) {
 		if (!d.name || /dive$/.test(d.kind ?? "")) continue;
+		out.path[d.name] ??= file;
 		if (d.gist) out.gist[d.name] ??= d.gist;
 		// The hero (or a base) is every tree's root, not a header.
 		const pd = docs.get(up.get(file) ?? "");

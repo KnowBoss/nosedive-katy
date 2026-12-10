@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ADO_LIMIT, BODY_MAX, compose, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf } from "./ensure.ts";
+import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
+import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf } from "./ensure.ts";
 import { providerFor, type PrProvider, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
@@ -52,12 +53,13 @@ test("compose groups the changes by feat, names the feats in the title, and neve
 	});
 	assert.equal(c.title, "nosedive/pilot/dan-stace: chat, state");
 	assert.match(c.body, /^Changes on `nosedive\/pilot\/dan-stace` not yet on `main` \(3 files changed, 10 insertions\(\+\), 2 deletions\(-\)\), by feat:/);
-	assert.match(c.body, /\n## dev-workflow\n\n### bridge\n\n#### chat\nEsc undoes\n\n#### state\nthe state ref\n\n## Other\nfix the readme\n/, "nested headers by the name's chain, each gist under its own, Other last");
+	assert.match(c.body, /\n## dev-workflow\n\n### bridge\n\n#### chat\n- threads\n- Esc undoes\n\n#### state\n- the state ref\n\n## Other\n- fix the readme\n/, "nested headings by the name's chain, each feat's own commits under it, Other last");
 	assert.match(c.body, /Where: `capes\/bridge\/src\/` 66\.6%, `kb\/` 33\.3% of the files changed\./);
 	assert.ok(!c.body.includes(OVERVIEW_OPEN), "no overview, no markers");
 	const g = compose({ branch: "b", target: "main", subjects: ["feat(chat.bridge.dev-workflow): threads"], shortstat: "", dirstat: "", gists: { "chat.bridge.dev-workflow": `A chat with the pilot ${"and more ".repeat(30)}` } });
 	const line = g.body.split("\n")[g.body.split("\n").indexOf("#### chat") + 1]!;
-	assert.match(line, /^A chat with the pilot and more .*…$/, "the feat's gist, clipped");
+	assert.match(line, /^A chat with the pilot and more .*…$/, "the feat's gist, clipped, before its commits");
+	assert.equal(g.body.split("\n")[g.body.split("\n").indexOf("#### chat") + 2], "- threads");
 	assert.ok(line.length < 200, `${line.length} < 200`);
 	assert.ok(!c.body.includes("picked"), "nosedive's records are left out");
 	assert.ok(!/draft/i.test(c.title + c.body), "never says draft");
@@ -70,11 +72,12 @@ test("compose says when there's nothing to merge, and keeps a long description u
 	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
 	const big = compose({ branch: "nosedive/pilot/p", target: "main", subjects: many, shortstat: "", dirstat: "" });
 	assert.ok(big.body.length <= BODY_MAX, `${big.body.length} <= ${BODY_MAX}`);
-	assert.ok(big.truncated > 0, "feat lines were cut");
-	assert.match(big.body, new RegExp(`\\n…and ${big.truncated} more feats, cut to keep the description under ${ADO_LIMIT} characters\\.`));
-	assert.equal(big.body.split("\n").filter((l) => /^### f\d+$/.test(l)).length, 60 - big.truncated, "every feat is shown or counted, headers included in the cap");
-	assert.ok(big.body.includes("### f0\n"), "the first feats are kept, the last cut");
-	assert.ok(!big.body.includes("### f59\n"));
+	assert.equal(big.truncated, 0, "commit lines go first: no feat is cut");
+	assert.ok(big.trimmed!.lines > 0, "commit lines were trimmed");
+	assert.match(big.body, new RegExp(`\\nTrimmed to keep the description under ${ADO_LIMIT} characters: ${big.trimmed!.lines} commit lines\\.\\n`));
+	assert.equal(big.body.split("\n").filter((l) => /^### f\d+$/.test(l)).length, 60, "every feat's heading is kept");
+	assert.ok(big.body.includes("### f0\n- change number 0 "), "the first feats keep their lines, the last lose them");
+	assert.ok(big.body.includes("### f59\n\n"));
 	assert.ok(!/\n\n\n/.test(big.body), "no run of blank lines where cut lines were");
 	assert.match(big.body, /\nUpdated by `katy:pr --ensure` whenever `nosedive\/pilot\/p` is pushed\.$/);
 	assert.match(big.title, /and 55 more$/);
@@ -92,7 +95,7 @@ test("katy:pr --ensure creates the PR as a draft on Azure DevOps when none is op
 		assert.deepEqual(create.slice(0, 15), ["az", "repos", "pr", "create", "--organization", "https://dev.azure.com/ablcode", "--project", "Lucid", "--repository", "nosedive", "--source-branch", BRANCH, "--target-branch", "main", "--title"]);
 		assert.deepEqual(create.slice(-6), ["--draft", "true", "--squash", "true", "-o", "json"], "a draft, squashed on merge");
 		assert.equal(host.prs[0]!.title, `${BRANCH}: chat, state`);
-		assert.match(host.prs[0]!.body, /#### chat\na chat\n/);
+		assert.match(host.prs[0]!.body, /#### chat\n- a chat\n/);
 		assert.ok(!/draft/i.test(host.prs[0]!.body));
 
 		const n = host.calls.length;
@@ -123,7 +126,7 @@ test("katy:pr --ensure refreshes the title and description after a push, on GitH
 		const edit = host.calls.find((c) => c[2] === "edit")!;
 		assert.deepEqual(edit.slice(0, 5), ["gh", "pr", "edit", "7", "--repo"]);
 		assert.equal(host.prs[0]!.title, `${BRANCH}: chat, state, approvals`);
-		assert.match(host.prs[0]!.body, /#### approvals\napprove on the page\n/);
+		assert.match(host.prs[0]!.body, /#### approvals\n- approve on the page\n/);
 		assert.ok(!host.calls.some((c) => c.includes("create")), "never a second PR");
 	} finally {
 		t.done();
@@ -224,7 +227,7 @@ test("katy:pr --ensure keeps the overview across regenerations, sets it with ove
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run) });
 		assert.equal(r.action, "updated");
 		assert.equal(overviewOf(host.prs[0]!.body), overview.trim());
-		assert.match(host.prs[0]!.body, /#### approvals\napprove on the page\n/);
+		assert.match(host.prs[0]!.body, /#### approvals\n- approve on the page\n/);
 		assert.equal((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run) })).action, "unchanged");
 
 		// The pilot edits the overview on the PR's page: kept too.
@@ -252,8 +255,8 @@ test("katy:pr --ensure caps the description under Azure DevOps's limit: it cuts 
 		assert.ok(host.prs[0]!.body.length <= BODY_MAX, `${host.prs[0]!.body.length} <= ${BODY_MAX}`);
 		assert.equal(overviewOf(host.prs[0]!.body), overview.trim(), "the overview is whole");
 		assert.ok((r.truncated ?? 0) > 0, "some feats were cut");
-		assert.match(r.hint!, new RegExp(`${r.truncated} feats cut to keep the description under ${ADO_LIMIT} characters`));
-		assert.match(host.prs[0]!.body, new RegExp(`\\n…and ${r.truncated} more feats, cut to keep the description under ${ADO_LIMIT} characters\\.`));
+		assert.match(r.hint!, new RegExp(`trimmed to keep the description under ${ADO_LIMIT} characters: \\d+ commit lines?, ${r.truncated} more feats left out`));
+		assert.match(host.prs[0]!.body, new RegExp(`\\nTrimmed to keep the description under ${ADO_LIMIT} characters: \\d+ commit lines?, ${r.truncated} more feats left out\\.`));
 
 		// An overview that leaves no room fails, and the PR is left as it was.
 		const before = host.prs[0]!.body;
@@ -295,21 +298,216 @@ test("featDocs reads each feat doc's gist and parent on the branch, dives and th
 		assert.deepEqual(featPath("a.b.c.d.e.f.g"), ["g", "f", "e", "d", "c", "b", "a"], "no kb: the name read backwards");
 		const host = fakeHost();
 		await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run) });
-		assert.match(host.prs[0]!.body, /\n## tools\n\n### bridge\n\n#### chat\nThe pilot's chat, "quoted"\n\n#### state\nThe pilot's state\n/);
+		assert.match(host.prs[0]!.body, /\n## tools\n\n### bridge\n\n#### chat\nThe pilot's chat, "quoted"\n- a chat\n- the docs\n\n#### state\nThe pilot's state\n- the pilot's state\n/);
 	} finally {
 		t.done();
 	}
 });
 
-test("compose caps headers at ######, and gives a feat that is also a parent its gist before its children", () => {
+test("compose heads feats ## to ####, deeper ones bold lead-ins on bullets, and a parent's own lines before its children", () => {
 	const c = compose({
 		branch: "b",
 		target: "main",
-		subjects: ["feat(orchestrate.bridge.dev-workflow): run the day", "feat(bridge.dev-workflow): the bridge", "feat(a.b.c.d.e.f.g): deep"],
+		subjects: ["feat(orchestrate.bridge.dev-workflow): run the day", "feat(bridge.dev-workflow): the bridge", "feat(a.b.c.d.e.f.g): deep", "feat(d.e.f.g): mid"],
 		shortstat: "",
 		dirstat: "",
+		gists: { "c.d.e.f.g": "unused: c has no commits" , "d.e.f.g": "the d feat" },
 	});
-	assert.match(c.body, /\n## dev-workflow\n\n### bridge\nthe bridge\n\n#### orchestrate\nrun the day\n/);
-	assert.match(c.body, /\n## g\n\n### f\n\n#### e\n\n##### d\n\n###### c\n\n###### b\n\n###### a\ndeep\n/);
-	assert.ok(!c.body.includes("#######"));
+	assert.match(c.body, /\n## dev-workflow\n\n### bridge\n- the bridge\n\n#### orchestrate\n- run the day\n/);
+	assert.match(c.body, /\n## g\n\n### f\n\n#### e\n\n- \*\*d\*\*: the d feat\n  - mid\n  - \*\*c\*\*\n    - \*\*b\*\*\n      - \*\*a\*\*\n        - deep\n\nUpdated by/);
+	assert.ok(!c.body.includes("#####"), "never below ####");
+});
+
+const FLOW = "flowchart LR\n  push --> ensure --> pr[PR described]";
+
+test("picturesOf reads a doc's ## Diagram mermaid and ## Proof media: images, linked thumbnails, a video as a link", () => {
+	const doc = [
+		"---\nkind: goal\nname: x\n---\n# X\n",
+		"## Spec\n\n```mermaid\ngraph TD\n  not --> this\n```\n",
+		"## Diagram\n\nHow it flows:\n\n```mermaid\nflowchart LR\n  push --> ensure\n\n## not a heading, inside the fence\n```\n",
+		"## Proof\n\n- ![the page](https://example.test/p.png) at abc1234\n- [![clip](https://example.test/t.png)](https://example.test/c.mp4)\n- ![a clip](https://example.test/run.webm)\n- ![local](assets/x.png)\n",
+		"## Done when\n\n- ![not proof](https://example.test/n.png)\n",
+	].join("\n");
+	const p = picturesOf(doc);
+	assert.equal(p.diagram, "flowchart LR\n  push --> ensure\n\n## not a heading, inside the fence");
+	assert.deepEqual(p.proof, ["![the page](https://example.test/p.png)", "[![clip](https://example.test/t.png)](https://example.test/c.mp4)", "[▶ a clip](https://example.test/run.webm)"], "relative paths and other sections left out; a video never inline");
+	assert.deepEqual(picturesOf("# Y\n\n## Diagram\n\nno block\n"), {});
+});
+
+test("compose puts each feat's diagram and proof under its heading: mermaid on GitHub, the uploaded image or a link on Azure DevOps", () => {
+	const base = {
+		branch: "b",
+		target: "main",
+		subjects: ["feat(push.bridge.dev-workflow): push then ensure", "feat(chat.bridge.dev-workflow): threads"],
+		shortstat: "",
+		dirstat: "",
+		pictures: { "push.bridge.dev-workflow": { path: "kb/p.md", diagram: FLOW, proof: ["![run](https://example.test/run.png)"] }, "chat.bridge.dev-workflow": { path: "kb/c.md" } },
+		docUrl: (path: string) => `https://example.test/blob/b/${path}`,
+	};
+	const gh = compose(base);
+	assert.match(gh.body, /\n#### push\n- push then ensure\n\n```mermaid\nflowchart LR\n  push --> ensure --> pr\[PR described\]\n```\n\n!\[run\]\(https:\/\/example\.test\/run\.png\)\n\n#### chat\n- threads\n/);
+	const linked = compose({ ...base, host: "ado" });
+	assert.match(linked.body, /\n#### push\n- push then ensure\n\n\[push diagram\]\(https:\/\/example\.test\/blob\/b\/kb\/p\.md\)\n/, "no image yet: a link to the doc");
+	const h = diagramHash(FLOW);
+	const drawn = compose({ ...base, host: "ado", images: { [h]: "https://dev.azure.com/o/p/_apis/git/repositories/r/pullRequests/41/attachments/x.png" } });
+	assert.match(drawn.body, new RegExp(`\\n#### push\\n- push then ensure\\n\\n!\\[push diagram d-${h}\\]\\(https://dev\\.azure\\.com/o/p/_apis/git/repositories/r/pullRequests/41/attachments/x\\.png\\)\\n`));
+	assert.ok(!drawn.body.includes("```mermaid"), "Azure DevOps gets no mermaid it can't render");
+	assert.deepEqual(diagramImages(drawn.body), { [h]: "https://dev.azure.com/o/p/_apis/git/repositories/r/pullRequests/41/attachments/x.png" });
+});
+
+test("compose trims over the cap in order: commit lines, then gists, then diagrams and proof become links; headings stay", () => {
+	const names = Array.from({ length: 12 }, (_, i) => `f${i}.bridge.dev-workflow`);
+	const subjects = names.flatMap((n, i) => Array.from({ length: 4 }, (_, j) => `feat(${n}): commit ${j} of feat ${i}, said at some length so the lines add up`));
+	const gists = Object.fromEntries(names.map((n, i) => [n, `The gist of feat ${i}, which says what it is for in a sentence of moderate length.`]));
+	const big = `flowchart TD\n${Array.from({ length: 10 }, (_, k) => `  n${k}[a box with a label] --> n${k + 1}[another box with a label]`).join("\n")}`;
+	const pictures = Object.fromEntries(names.map((n) => [n, { path: `kb/${n}.md`, diagram: big, proof: ["![proof](https://example.test/a-proof-image-with-a-long-name.png)"] }]));
+	const o = { branch: "b", target: "main", subjects, shortstat: "", dirstat: "", gists, pictures, docUrl: (p: string) => `https://example.test/${p}` };
+	const c = compose(o);
+	assert.ok(c.body.length <= BODY_MAX, `${c.body.length} <= ${BODY_MAX}`);
+	assert.equal(c.truncated, 0);
+	assert.equal(c.trimmed!.lines, 48, "every commit line went first");
+	assert.equal(c.trimmed!.gists, 12, "then every gist");
+	assert.ok(c.trimmed!.diagrams > 0 && c.trimmed!.diagrams < 12, "then diagrams, from the end, until it fit");
+	assert.equal(c.trimmed!.proofs, 0, "proof stays while diagrams can go");
+	assert.equal(c.body.split("\n").filter((l) => /^#### f\d+$/.test(l)).length, 12, "every heading stays");
+	assert.ok(c.body.includes("#### f0\n\n```mermaid\n"), "the first feats keep their diagrams");
+	assert.ok(c.body.includes("#### f11\n\n[f11 diagram](https://example.test/kb/f11.bridge.dev-workflow.md)\n"), "the last ones link to their docs");
+	assert.match(c.body, new RegExp(`\\nTrimmed to keep the description under ${ADO_LIMIT} characters: 48 commit lines, 12 gists, ${c.trimmed!.diagrams} diagrams as links\\.\\n`));
+	// A little room: only some commit lines go, the gists and diagrams stay.
+	const small = compose({ ...o, subjects: subjects.slice(0, 16), pictures: {}, gists });
+	assert.ok(small.body.length <= BODY_MAX);
+	assert.equal(small.trimmed, undefined, "fits: nothing trimmed");
+});
+
+/** A fake Azure DevOps attachments endpoint: records each upload, answers its URL. */
+function fakeFetch() {
+	const uploads: string[] = [];
+	const f = (async (url: string | URL) => {
+		const u = String(url).replace(/\?.*$/, "");
+		uploads.push(u);
+		return new Response(JSON.stringify({ url: u }), { status: 201, headers: { "content-type": "application/json" } });
+	}) as typeof fetch;
+	return { fetch: f, uploads };
+}
+
+/** Commits a feat doc with a diagram (and an overview's feat) to the hero branch and pushes it. */
+function withDiagram(a: { main: string }, doc = `---\nkind: goal\nid: 9\nname: chat.bridge.dev-workflow\ngist: The pilot's chat\n---\n# Chat\n\n## Diagram\n\n\`\`\`mermaid\n${FLOW}\n\`\`\`\n`) {
+	sh(a.main, "switch", "-q", "bridge");
+	mkdirSync(join(a.main, "kb"), { recursive: true });
+	writeFileSync(join(a.main, "kb", "chat.md"), doc);
+	sh(a.main, "add", ".");
+	sh(a.main, "commit", "-q", "-m", "feat(chat.bridge.dev-workflow): its diagram");
+	sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+}
+
+test("katy:pr --ensure on GitHub carries a feat doc's ## Diagram as mermaid under its heading", async () => {
+	const { t, a } = hero();
+	try {
+		withDiagram(a);
+		const host = fakeHost();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run), renderer: async () => assert.fail("GitHub renders mermaid itself") });
+		assert.equal(r.action, "created");
+		assert.match(host.prs[0]!.body, new RegExp(`\\n#### chat\\nThe pilot's chat\\n- a chat\\n- its diagram\\n\\n\`\`\`mermaid\\n${FLOW.replace(/[[\]]/g, "\\$&")}\\n\`\`\`\\n`));
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure on Azure DevOps draws each diagram once, uploads it to the PR, and reuses it on every rerun", async () => {
+	const { t, a } = hero();
+	try {
+		withDiagram(a);
+		const host = fakeHost();
+		const net = fakeFetch();
+		const drawn: string[] = [];
+		const renderer = async (source: string) => (drawn.push(source), { ok: true as const, bytes: Buffer.from(`png of ${source}`) });
+		const provider = providerFor(ADO, { run: host.run, fetch: net.fetch }).provider!;
+		const overview = `## What you get\n\n\`\`\`mermaid\nsequenceDiagram\n  pilot->>katy: push\n\`\`\``;
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer, overview });
+		assert.equal(r.action, "created");
+		assert.equal(r.hint, undefined);
+		assert.deepEqual(drawn, [FLOW, "sequenceDiagram\n  pilot->>katy: push"], "the feat's diagram and the overview's");
+		assert.equal(net.uploads.length, 2);
+		assert.ok(net.uploads.every((u) => u.includes("/pullRequests/41/attachments/")), "uploaded to the PR just made");
+		const body = host.prs[0]!.body;
+		assert.ok(!body.includes("```mermaid"), "no mermaid left for Azure DevOps");
+		assert.match(body, new RegExp(`\\n#### chat\\nThe pilot's chat\\n- a chat\\n- its diagram\\n\\n!\\[chat diagram d-${diagramHash(FLOW)}\\]\\(https://dev\\.azure\\.com/ablcode/Lucid/_apis/git/repositories/nosedive/pullRequests/41/attachments/[0-9a-f]{8}-diagram-${diagramHash(FLOW)}\\.png\\)\\n`));
+		assert.match(overviewOf(body)!, /^## What you get\n\n!\[diagram d-[0-9a-f]{8}\]\(https:\/\/dev\.azure\.com\/.*\.png\)$/);
+		assert.deepEqual(host.calls.filter((c) => c[3] === "create" || c[3] === "update").map((c) => c[3]), ["create", "update"], "made with links, then set with the images");
+
+		const again = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer });
+		assert.equal(again.action, "unchanged");
+		assert.equal(drawn.length, 2, "found again by hash: nothing drawn or uploaded");
+		assert.equal(net.uploads.length, 2);
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure on Azure DevOps without mermaid-cli links each diagram to its doc and says how to get images", async () => {
+	const { t, a } = hero();
+	try {
+		withDiagram(a);
+		const host = fakeHost();
+		const renderer = mmdcRenderer({ run: async () => ({ code: "ENOENT", stdout: "", stderr: "" }) });
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), renderer });
+		assert.equal(r.action, "created");
+		assert.equal(r.hint, MMDC_MISSING);
+		assert.match(host.prs[0]!.body, /\n\[chat diagram\]\(https:\/\/dev\.azure\.com\/ablcode\/Lucid\/_git\/nosedive\?path=%2Fkb%2Fchat\.md&version=GBnosedive%2Fpilot%2Ftest-pilot\)\n/);
+		const dry = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), dryRun: true, renderer: async () => assert.fail("a dry run draws nothing") });
+		assert.equal(dry.action, "unchanged");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure on Azure DevOps draws only the diagrams that survive the cap: one trimmed to a link is never drawn, on any run", async () => {
+	const feats: [string, string][] = Array.from({ length: 10 }, (_, i) => [`f${i}.bridge.dev-workflow`, `change ${i}`]);
+	const { t, a } = hero(feats);
+	try {
+		sh(a.main, "switch", "-q", "bridge");
+		mkdirSync(join(a.main, "kb"), { recursive: true });
+		const big = (i: number) => `flowchart TD\n${Array.from({ length: 14 }, (_, k) => `  n${k}[feat ${i} box ${k} with a label] --> n${k + 1}[the next box]`).join("\n")}`;
+		feats.forEach(([name], i) => writeFileSync(join(a.main, "kb", `f${i}.md`), `---\nkind: goal\nid: ${i}\nname: ${name}\n---\n# F\n\n## Diagram\n\n\`\`\`mermaid\n${big(i)}\n\`\`\`\n`));
+		sh(a.main, "add", ".");
+		sh(a.main, "commit", "-q", "-m", "feat(f0.bridge.dev-workflow): the docs");
+		sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+		const host = fakeHost();
+		const net = fakeFetch();
+		const drawn: string[] = [];
+		const renderer = async (source: string) => (drawn.push(source), { ok: true as const, bytes: Buffer.from(source) });
+		const provider = providerFor(ADO, { run: host.run, fetch: net.fetch }).provider!;
+		const overview = `## Why\n\n${"Words the pilot reads first. ".repeat(70)}`;
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer, overview });
+		assert.equal(r.action, "created");
+		const body = host.prs[0]!.body;
+		assert.ok(body.length <= BODY_MAX, `${body.length} <= ${BODY_MAX}`);
+		const images = Object.keys(diagramImages(body));
+		const links = (body.match(/\n\[f\d+ diagram\]\(/g) ?? []).length;
+		assert.ok(images.length > 0 && links > 0, `some drawn (${images.length}), some trimmed to links (${links})`);
+		assert.deepEqual(drawn.map(diagramHash).sort(), images.sort(), "drawn: exactly the ones shown as images");
+		assert.equal(net.uploads.length, images.length);
+		const again = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer });
+		assert.equal(again.action, "unchanged");
+		assert.equal(drawn.length, images.length, "a rerun draws nothing: not the reused, not the trimmed");
+	} finally {
+		t.done();
+	}
+});
+
+test("the overview is read only from the top of the description: markers in a commit subject neither fake one nor hide text", async () => {
+	assert.equal(overviewOf("Changes on `b`, by feat:\n\n#### x\n- <!-- overview -->fake<!-- /overview -->\n"), null);
+	const c = compose({ branch: "b", target: "main", subjects: ["feat(x.y): keep <!-- overview -->fake<!-- /overview --> out"], shortstat: "", dirstat: "" });
+	assert.ok(!c.body.includes("<!--"), "no HTML comment opener from a subject");
+	assert.match(c.body, /- keep &lt;!-- overview -->fake&lt;!-- \/overview --> out\n/);
+	assert.equal(overviewOf(c.body), null);
+	const { t, a } = hero([["chat.bridge.dev-workflow", "<!-- overview -->sneaky<!-- /overview -->"]]);
+	try {
+		const host = fakeHost();
+		await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) });
+		assert.equal((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) })).action, "unchanged");
+		assert.ok(host.prs[0]!.body.startsWith("Changes on"), "no overview taken from a subject");
+	} finally {
+		t.done();
+	}
 });

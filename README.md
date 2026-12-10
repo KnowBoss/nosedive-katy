@@ -172,7 +172,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:effort --assign <dash> [--dry-run]` / `--retire <name> [--dry-run]` | both | A dash's handovers, or a merged effort's retirement, as commits and the plain pushes katy runs |
 | `katy:effort --check <dive>` | both | design-read-only, for a land gate: no work branch and no code in a design effort's dive, and no dive moves a stage |
 | `katy:pr [--refresh]` | both | The current effort's PR, through gh or az by origin (cached 5 minutes) |
-| `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it: overview kept, feats nested by parent, under 3950 characters; records `hero-pr` |
+| `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it: overview kept, feats as `##` to `####` headings by parent (deeper, bold bullets), each with its commits, its doc's `## Diagram` (an uploaded image on Azure DevOps, by `mmdc`) and `## Proof`, under 3950 characters (commit lines trimmed first, then gists, then diagrams become links); records `hero-pr` |
 | `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
 | `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
 | `katy:assess [--repos <names>] [--baseline-until <date>]` / `--write <file> [--dry-run]` | agent | The quality assessment, opt-in by KATY.md's `## Quality assessment` section: pulls each repo's numbers through gh or az (no model); commits katy's report, counts and links only, to the section's target branch, linked from its Reports |
@@ -204,6 +204,16 @@ in `.nosedive/local/config.yaml` (or `KATY_PR_PROVIDER`) for another host. A mis
 hint. `katy:push` never pushes: it answers the one `git push --force-with-lease=…` command for katy to run, so the
 pilot's force-push prompt guards it, and refuses while a landed dive isn't dropped or a dive recorded on the branch is
 still open (its ref would not survive the rewrite).
+
+Diagrams in the hero PR: a feat doc's `## Diagram` (a mermaid block) goes under its heading. GitHub renders mermaid;
+Azure DevOps doesn't in a PR description, so there `katy:pr --ensure` draws each diagram that survives the cap to a PNG
+with mermaid-cli and uploads it to the PR once (a rerun finds it by its source's hash). Without mermaid-cli, a diagram
+is a link to its doc.
+
+- `KATY_MMDC`: the mermaid-cli command, `mmdc` by default (`mmdc.cmd` on Windows, run through cmd.exe). It may hold args
+  of its own, split without a shell (quotes group words): `KATY_MMDC="npx -y -p @mermaid-js/mermaid-cli mmdc"`.
+- `KATY_MMDC_NO_SANDBOX=1`: runs its Chromium without the sandbox, for CI or a VM that can't give it one. Off by
+  default; leave it off on a desktop.
 
 ## Quality assessment
 
