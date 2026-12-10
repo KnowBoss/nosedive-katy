@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { UNSORTED_THREAD, UNSORTED_TITLE } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { finalReply, pilotText, redactCredentials, transcriptEntries } from "./hooks.ts";
+import { finalReply, harnessOnly, redactCredentials, transcriptEntries } from "./hooks.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -217,7 +217,7 @@ test("the playbook tells chat-mode katy to file each turn before its answer, and
 	}
 });
 
-test("hook user-prompt logs only the pilot's words: a prompt of harness blocks alone (a task notification, a reminder) is skipped, and those blocks are stripped from the rest", async () => {
+test("hook user-prompt skips a prompt that is only the harness's blocks (a task notification, a reminder); any text of the pilot's is logged whole, a pasted block included", async () => {
 	const h = await chatHero();
 	const notification = "<task-notification>\n<task-id>b1x2</task-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n</task-notification>";
 	const reminder = "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>";
@@ -227,7 +227,16 @@ test("hook user-prompt logs only the pilot's words: a prompt of harness blocks a
 	assert.equal(messages(h.dir).length, before, "nothing logged");
 	const mixed = await h.prompt(`${reminder}\nship it after the tests pass`);
 	assert.equal(mixed.recorded, true);
-	assert.equal(messages(h.dir).at(-1)!.text, "ship it after the tests pass", "the reminder stripped");
-	assert.equal(pilotText("a <task-notification>x</task-notification> b <system-reminder attr=\"1\">y</system-reminder>"), "a  b");
-	assert.equal(pilotText("talk about <task-notification> tags"), "talk about <task-notification> tags", "an unclosed mention is the pilot's text");
+	assert.equal(messages(h.dir).at(-1)!.text, `${reminder}\nship it after the tests pass`, "mixed text is logged whole, the block untouched");
+	const pasted = "why did this show up?\n<task-notification><task-id>x</task-id><status>completed</status></task-notification>";
+	assert.equal((await h.prompt(pasted)).recorded, true);
+	assert.equal(messages(h.dir).at(-1)!.text, pasted, "a pasted sample is the pilot's");
+	// Only the real shapes count as the harness's.
+	assert.equal(harnessOnly("<task-notification>just a sample</task-notification>"), false, "no task-id or status: the pilot's");
+	assert.equal(harnessOnly("<task-notification><status>done</status></task-notification>"), false, "no task-id");
+	assert.equal(harnessOnly("a <system-reminder>y</system-reminder>"), false);
+	assert.equal(harnessOnly("<system-reminder>y</system-reminder> b"), false);
+	assert.equal(harnessOnly("  <system-reminder>y</system-reminder>\n"), true);
+	assert.equal(harnessOnly("<task-notification>sample</task-notification><task-notification><task-id>x</task-id><status>done</status></task-notification>"), false, "each block is checked on its own");
+	assert.equal(harnessOnly(""), false);
 });

@@ -171,6 +171,9 @@ export type KatyPresence =
 	| { state: "disconnected" }
 	| { state: "listening" | "busy" | "stale"; session: string; harness: string; host: string; connectedAt: string; seenAt: string; mode: KatyMode; thread?: string };
 
+/** The session a scripted katy message names (`note`): katy's own work, not an agent session. */
+export const SCRIPTED = "katy:scripted";
+
 export class KatyError extends Error {
 	readonly status: number;
 	readonly code: string;
@@ -1250,9 +1253,29 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return signal("request", data, pilot, { title: `Push${data.effort ? ` ${data.effort}` : ""}` });
 		},
 
-		/** The pilot asks katy to switch effort (or to main). */
-		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown } = {}) =>
-			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot),
+		/**
+		 * The pilot asks katy to switch effort (or to main). With a `title` it starts its own thread (the switchover's,
+		 * "Switching to <to>"); `state` says where the switchover is (`preparing`).
+		 */
+		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown; state?: unknown } = {}, title?: string) =>
+			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot, title ? { title: cleanShort(title, "a title", 120) } : {}),
+
+		/** How a switchover ended (`state` ready or failed, and what it found), for katy's session, in its thread. */
+		effortOutcome: (thread: unknown, data: Record<string, unknown>) => signal("effort", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),
+
+		/**
+		 * Katy's own word in a thread, from katy's scripted work rather than a session (the effort switchover's stand-by,
+		 * ready and failure messages): `session` is `SCRIPTED`, so it needs no claim, and katy works with no session.
+		 */
+		async note(text: unknown, thread: unknown) {
+			const body = cleanText(text, "a message");
+			const name = cleanId(thread, "A thread");
+			return locked(async () => {
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session: SCRIPTED, thread: name };
+				await appendNow(event);
+				return { id: event.id, at: event.at, thread: name };
+			});
+		},
 
 		/**
 		 * The pilot hires an agent: a first-last name, made up when not given. `apply` writes it to katy's roster (and may

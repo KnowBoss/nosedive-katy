@@ -11,11 +11,13 @@ test("effort <name>", async () => {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		const r = await runImpl(impl, o.main, { name: "alpha" });
-		assert.deepEqual([r.json.ok, r.json.to, r.json.branch, r.json.findWork.stage], [true, "alpha", "alpha", "design"]);
+		// The switchover's answer (katy-effort-switchover): its thread, the state, and how to find work.
+		assert.deepEqual([r.json.ok, r.json.state, r.json.to, r.json.branch, r.json.findWork.stage], [true, "ready", "alpha", "alpha", "design"]);
+		assert.ok(r.json.thread);
 		const back = await runImpl(impl, o.main, { name: "main" });
-		assert.deepEqual([back.json.from, back.json.to], ["alpha", null]);
+		assert.deepEqual([back.json.from, back.json.to], ["alpha", "main"]);
 		const bad = await runImpl(impl, o.main, { name: "nope" });
-		assert.deepEqual([bad.failed, bad.json.code], [true, "refused"]);
+		assert.deepEqual([bad.failed, bad.json.code], [true, "missing"]);
 	} finally {
 		t.done();
 	}

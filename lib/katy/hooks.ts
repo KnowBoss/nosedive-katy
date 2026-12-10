@@ -249,24 +249,37 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
  * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
  */
 /**
- * Blocks the harness injects into a prompt, never the pilot's words: Claude Code's `<task-notification>` (a background
- * command or agent finished) and `<system-reminder>`.
+ * Blocks Claude Code injects as a prompt of their own, never the pilot's words: a `<task-notification>` (a background
+ * command or agent finished; it carries `<task-id>` and `<status>`) and a `<system-reminder>`.
  */
-const HARNESS_BLOCK = /<(task-notification|system-reminder)\b[^>]*>[\s\S]*?<\/\1\s*>/g;
+const TASK_NOTIFICATION = /^<task-notification>([\s\S]*?)<\/task-notification>/;
+const SYSTEM_REMINDER = /^<system-reminder>[\s\S]*?<\/system-reminder>/;
+/** A task notification's own children, as Claude Code writes them. */
+const isTaskNotification = (inner: string) => /<task-id>[^<]+<\/task-id>/.test(inner) && /<status>[^<]+<\/status>/.test(inner);
 
-/** A prompt's own text, without the harness's blocks (empty when it is nothing else). */
-export function pilotText(prompt: string): string {
-	return prompt.replace(HARNESS_BLOCK, "").trim();
+/**
+ * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
+ * the pilot's, a block pasted among it included, is the pilot's whole, untouched.
+ */
+export function harnessOnly(prompt: string): boolean {
+	let rest = prompt.trim();
+	if (!rest) return false;
+	while (rest) {
+		const task = TASK_NOTIFICATION.exec(rest);
+		const m = task && isTaskNotification(task[1]!) ? task : SYSTEM_REMINDER.exec(rest);
+		if (!m) return false;
+		rest = rest.slice(m[0].length).trimStart();
+	}
+	return true;
 }
 
 export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
 	const held = await chatClaim(channel, input.session);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
-	// A prompt that is only harness blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
+	// A prompt that is only the harness's blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
 	// (Dan Stace's chat log, 2026-12-09: a `<task-notification>` showed as a pilot message).
-	const own = pilotText(input.prompt);
-	if (!own) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
+	if (harnessOnly(input.prompt)) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
 	// The entry before this prompt: the transcript may or may not hold the prompt itself yet.
@@ -274,7 +287,7 @@ export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	if (last >= 0 && isPrompt(entries[last]!) && entryText(entries[last]!) === input.prompt.trim()) last--;
 	const anchor = (last >= 0 ? entries[last]!.uuid ?? entries[last]!.timestamp : undefined) ?? "start";
 	const key = `${promptPrefix(session)}${hash(input.prompt, anchor).slice(0, 40)}`;
-	const text = chatText(own, secretsOf(hero));
+	const text = chatText(input.prompt, secretsOf(hero));
 	const result = await channel.chatMessage(session, text, await pilotName(hero, env), key);
 	return { event: "user-prompt", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread };
 }
