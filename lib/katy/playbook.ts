@@ -155,6 +155,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
 - Test before you open a PR, and give the pilot a way to try what you built.
 - Keep each message short: lead with the result or the ask. The pilot skims.
+- Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
+  for their pronouns; with none there, use they/them.
 
 ### Orchestrate; subagents do the work
 
@@ -164,7 +166,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
   work ("ada-voss is porting the roster").
 - Before you start one: pick an idle name and its own worktree (one agent per worktree; a feat may have several), then
-  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>]\`. On its final report: \`katy:agent <name> --done\`.
+  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>] [--pr <url>]\`.
+  On its final report: \`katy:agent <name> --done\`. Work outside the hero (a cape clone, a dock) is assigned the same
+  way, its path any git work tree, with \`--pr\` once its pull request exists, so the pilot's pool shows its repo and PR.
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
 - Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.

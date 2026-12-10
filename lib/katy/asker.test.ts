@@ -78,3 +78,15 @@ test("a session's short id is the hex after a harness prefix, else its first 8 c
 	assert.equal(shortSession("5c1f0a2b-1111-4222-8333-444455556666"), "5c1f0a2b");
 	assert.equal(shortSession("5c1f0a2b-katy"), "5c1f0a2b");
 });
+
+test("asker: a subagent working outside the hero (katy:agent recorded it) by its roster name, with its feat", async () => {
+	const { hero, git } = setup();
+	const { tempDir } = await import("./test-hero.ts");
+	const cape = tempDir("katy-cape-");
+	git(cape, "init", "-q", "-b", "work/x");
+	mkdirSync(join(cape, "lib"));
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("agent", { name: "ada-stone", worktree: cape, feat: FEAT }, { cwd: hero });
+	const sub = await ask(hero, { cwd: join(cape, "lib"), session: "5c1f0a2b-katy", "agent-id": "a04ed4ad38ae96b74" });
+	assert.deepEqual([sub.name, sub.kind, sub.agent, sub.worktree, (sub.feat as any).name], ["ada-stone", "agent", "ada-stone", null, "x.y.dev-workflow"]);
+});

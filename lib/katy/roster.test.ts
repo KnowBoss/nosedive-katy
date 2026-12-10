@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, configFile, ensureRoster, fire, hire, lastActivity, parseRoster, randomNames, release, rosterView, withRoster, worktreeAgent } from "./roster.ts";
-import { rosterHero } from "./test-hero.ts";
+import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, lastActivity, parseRoster, randomNames, release, rosterView, withRoster, worktreeAgent } from "./roster.ts";
+import { rosterHero, tempDir } from "./test-hero.ts";
 
 // Ported from team-nosedive's bridge roster tests (capes/bridge/src/i6f9168f…, ibc2a2a0…, ia37c2c0…).
 
@@ -143,6 +144,77 @@ test("an app's resent hire (the same rpc key) adds one name to the roster, and a
 		assert.equal(again.duplicate, true);
 		assert.equal(again.id, first.id);
 		assert.deepEqual(ensureRoster(findHero(h.dir, {})).names, ["ada-stone", first.name]);
+	} finally {
+		h.done();
+	}
+});
+
+/** A git work tree outside any hero (a cape clone): on `branch`, with `origin` when given. */
+function outsideClone(branch: string, origin?: string): string {
+	const dir = tempDir("katy-outside-");
+	const git = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+	git("init", "-q", "-b", branch);
+	if (origin) git("remote", "add", "origin", origin);
+	git("commit", "-q", "--allow-empty", "-m", "x");
+	return dir;
+}
+
+test("an agent works outside the hero: recorded in agents.json with its repo, branch and PR; busy and taken hold across both kinds", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, nell-wynn]\n");
+		const cape = outsideClone("work/brij-pool-repo", "git@github.com:KnowBoss/nosedive-brij.git");
+		const dock = outsideClone("main");
+		const pr = "https://github.com/KnowBoss/nosedive-brij/pull/16";
+		const before = spawnSync("git", ["-C", cape, "config", "--local", "--list"], { encoding: "utf8" }).stdout;
+		mkdirSync(join(cape, "lib"));
+		// Any directory in the work tree names it.
+		const w = assign(hero, "ada-voss", join(cape, "lib"), { feat: FEAT, pr });
+		assert.deepEqual([w.path, w.branch, w.repo, w.pr, w.external, w.agent, w.feat, w.dive], [cape, "work/brij-pool-repo", "git@github.com:KnowBoss/nosedive-brij.git", pr, true, "ada-voss", FEAT, null]);
+		assert.equal(spawnSync("git", ["-C", cape, "config", "--local", "--list"], { encoding: "utf8" }).stdout, before, "nothing written in that repo");
+		assert.ok(existsSync(externalFile(hero)));
+		const code = (want: string) => (e: { code?: string }) => e.code === want;
+		assert.throws(() => assign(hero, "ada-voss", h.a), code("busy"), "busy outside: not given a hero worktree too");
+		assert.throws(() => assign(hero, "milo-hart", cape), code("taken"), "one agent per work tree, outside too");
+		assert.throws(() => assign(hero, "milo-hart", join(h.dir, "kb")), code("not-a-worktree"), "the main checkout, from a subdirectory");
+		assert.throws(() => assign(hero, "milo-hart", h.b, { pr: "not a url" }), /pull request's URL/);
+		assign(hero, "milo-hart", h.b, { pr });
+		assert.throws(() => assign(hero, "milo-hart", dock), code("busy"), "busy in a hero worktree: not given an outside one");
+		const d = assign(hero, "nell-wynn", dock);
+		assert.deepEqual([d.repo, d.branch, d.pr], [null, "main", null], "no origin: no repo");
+		// Assigned again: its since kept, its feat and PR kept unless given.
+		const again = assign(hero, "ada-voss", cape);
+		assert.deepEqual([again.since, again.pr, again.feat], [w.since, pr, FEAT]);
+		// Its branch is read when listed.
+		spawnSync("git", ["-C", cape, "switch", "-q", "-c", "work/next"]);
+		const view = rosterView(hero);
+		const ada = view.roster.find((r) => r.name === "ada-voss")!;
+		assert.deepEqual([ada.busy, ada.worktree?.branch, ada.worktree?.repo, ada.worktree?.pr, ada.worktree?.external], [true, "work/next", "git@github.com:KnowBoss/nosedive-brij.git", pr, true]);
+		assert.ok(ada.activeAt);
+		const milo = view.roster.find((r) => r.name === "milo-hart")!;
+		assert.deepEqual([milo.worktree?.path, milo.worktree?.pr, milo.worktree?.repo, milo.worktree?.external], [h.b, pr, null, false], "a hero worktree's PR is its own git config");
+		assert.throws(() => fire(hero, "ada-voss"), code("busy"));
+		assert.equal(release(hero, "ada-voss")!.path, cape);
+		assert.equal(assignments(hero).some((a) => a.path === cape), false, "released: its record goes");
+		assert.equal(release(hero, "ada-voss"), null, "idle: a no-op");
+		// A clone that is gone stays listed until released.
+		rmSync(dock, { recursive: true, force: true });
+		assert.equal(rosterView(hero).roster.find((r) => r.name === "nell-wynn")!.busy, true);
+		assert.equal(release(hero, "nell-wynn")!.path, dock);
+	} finally {
+		h.done();
+	}
+});
+
+test("outside the hero, an agent needs no extensions.worktreeConfig", () => {
+	const h = rosterHero(false);
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss]\n");
+		const cape = outsideClone("main", "https://example.com/cape.git");
+		assert.equal(assign(hero, "ada-voss", cape).repo, "https://example.com/cape.git");
+		assert.equal(rosterView(hero).roster[0]!.busy, true);
 	} finally {
 		h.done();
 	}

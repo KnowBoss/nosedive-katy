@@ -329,8 +329,8 @@ type Settings = { hooks?: Record<string, { matcher?: string; hooks?: { type?: st
  * `settings.local.json` with `local`), keeping everything else; an entry already running `katy:hook <event>` is replaced,
  * so running it again changes nothing. Names the team bridge's own compaction entries it finds, which do the same job.
  */
-export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosedive?: string } = {}): { file: string; changed: boolean; added: string[]; others: string[] } {
-	const file = join(hero.dir, ".claude", options.local ? "settings.local.json" : "settings.json");
+export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosedive?: string; dir?: string } = {}): { file: string; changed: boolean; added: string[]; others: string[] } {
+	const file = join(options.dir ?? hero.dir, ".claude", options.local ? "settings.local.json" : "settings.json");
 	let settings: Settings = {};
 	if (existsSync(file)) {
 		try {

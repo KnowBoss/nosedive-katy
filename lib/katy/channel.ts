@@ -115,7 +115,7 @@ export type KatyEvent =
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; session: string; attention?: Attention }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention }
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
@@ -144,7 +144,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; answer?: string; answeredAt?: string; attention?: Attention }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -322,12 +322,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 				}
 			}
 		} else if (event.kind === "question") {
-			const thread = touchThread(event.thread ?? event.id, event.at);
+			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
 			if (thread) {
 				thread.new = true;
 				if (thread.state === "resolved") thread.state = "open";
 			}
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.attention ? { attention: event.attention } : {}) };
 			items.push(item);
 			questions.set(event.id, item);
 			byId.set(event.id, item);
@@ -1043,11 +1043,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * Asks the pilot a question whose options are buttons, each with an id minted for it alone, with optional hints
-		 * (`label=hint`) and one recommended label. It marks its thread New and reopens it if closed.
+		 * (`label=hint`) and one recommended label. It marks its thread New and reopens it if closed. Asked outside a thread,
+		 * it starts one, named by `title` when given, as `say` does.
 		 */
-		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
+		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
+			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
+			if (title && given(opts.thread)) throw new KatyError("A title starts a thread: give it without --thread.", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
 			const clean = labels.map((label) => typeof label === "string" ? label.trim() : "");
 			if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
@@ -1066,9 +1069,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
 			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
-			const event = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...cleanThread(opts.thread), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) } as const;
+			const event = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...cleanThread(opts.thread), ...(title ? { title } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) } as const;
 			await append(event);
-			return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: event.thread ?? event.id };
+			return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: event.thread ?? event.id, ...(title ? { title } : {}) };
 		},
 
 		/** Katy marks items heard: they are not handed over again. Ids katy has no item for are listed, not refused. */

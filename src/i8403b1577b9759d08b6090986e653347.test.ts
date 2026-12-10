@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { makeHero, rosterHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i8403b1577b9759d08b6090986e653347 as install } from "./i8403b1577b9759d08b6090986e653347.ts";
 
 test("hook install [--local] [--nosedive <command>]", async () => {
@@ -35,4 +35,29 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	writeFileSync(file, "{ not json");
 	assert.equal((await runImpl(install, hero)).json.ok, false);
 	assert.equal(readFileSync(file, "utf8"), "{ not json");
+});
+
+test("hook install writes the settings of the worktree it runs for, never the main checkout's", async () => {
+	const h = rosterHero();
+	const main = join(h.dir, ".claude", "settings.json");
+	// Run in a worktree: that worktree's own settings.
+	const inWorktree = (await runImpl(install, h.a)).json;
+	assert.equal(inWorktree.file, join(h.a, ".claude", "settings.json"));
+	assert.ok(existsSync(inWorktree.file));
+	assert.equal(existsSync(main), false, "the main checkout's settings are left alone");
+	// NOSEDIVE_HERO naming a worktree wins over the cwd (the main checkout here).
+	const was = process.env.NOSEDIVE_HERO;
+	process.env.NOSEDIVE_HERO = h.b;
+	try {
+		assert.equal((await runImpl(install, h.dir)).json.file, join(h.b, ".claude", "settings.json"));
+	} finally {
+		if (was === undefined) delete process.env.NOSEDIVE_HERO;
+		else process.env.NOSEDIVE_HERO = was;
+	}
+	assert.equal(existsSync(main), false);
+	// From a subdirectory of a worktree: still that worktree's top.
+	mkdirSync(join(h.a, "kb", "deep"), { recursive: true });
+	assert.equal((await runImpl(install, join(h.a, "kb", "deep"))).json.file, join(h.a, ".claude", "settings.json"));
+	// In the main checkout: its own, as before.
+	assert.equal((await runImpl(install, h.dir)).json.file, main);
 });
