@@ -261,6 +261,18 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: !check.tested && !confirmed };
 }
 
+/**
+ * Why katy may not act yet, while the session holding katy runs on a setup it hasn't been tested on and the pilot hasn't
+ * said yes; null otherwise (no claim, a tested setup, or their yes for this one).
+ */
+async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<string | null> {
+	const claim = await channel.claim();
+	if (!claim) return null;
+	const check = checkSetup(claim.harness, claim.model);
+	if (check.tested || confirms(claim.setup, claim.harness, claim.model)) return null;
+	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm.`;
+}
+
 /** What katy does in each presence, as status, onboard and wait carry it to the session. */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
@@ -813,7 +825,7 @@ export const COMMANDS: Command[] = [
 			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
 			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
-			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop" });
+			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent);
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
@@ -1040,13 +1052,8 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		// An untested setup the pilot hasn't said yes to: katy acts on nothing. An app's own call (the pilot's word) passes:
 		// its named rpc, or a token a running app's rpc issued (any other KATY_TOKEN value proves nothing).
 		const app = Boolean(env.writer?.rpc?.app) || Boolean(env.writer?.token && tokenApp(channel.dir, env.writer.token));
-		if (!app) {
-			const claim = await channel.claim();
-			const check = claim ? checkSetup(claim.harness, claim.model) : null;
-			if (claim && check && !check.tested && !confirms(claim.setup, claim.harness, claim.model)) {
-				throw new KatyError(`Refused: katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so katy:${name} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm.`, 423, "untested-setup");
-			}
-		}
+		const untested = app ? null : await untestedSetup(channel, `katy:${name}`);
+		if (untested) throw new KatyError(`Refused: ${untested}`, 423, "untested-setup");
 	}
 	let run = params.key === undefined ? env : { ...env, key: params.key };
 	if (env.writer && GUARDED.has(name)) {

@@ -434,7 +434,7 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
  * call's input (auto mode denies a call a hook changed). Tells katy who it is; with every name busy it denies ("roster
  * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies.
  */
-export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
 	const refused = refusedCalls(input.transcript);
@@ -443,6 +443,9 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 		return { event: "agent-start", agent: null, printed: null, why: "subagent" };
 	}
 	if (await opts.stopped?.()) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
+	// An untested setup the pilot hasn't said yes to (tested-setups.ts): no subagents until they do.
+	const untested = await opts.untested?.();
+	if (untested) return { event: "agent-start", agent: null, why: "untested-setup", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${untested}` }) };
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
 	const asked = namedIn(input.prompt);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };

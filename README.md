@@ -47,8 +47,9 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   playbook makes that katy's first act, a hard ask; until the pilot says yes katy acts on nothing.
 - Enforced: while the session's setup is untested and unconfirmed, every publishing command refuses with code
   `untested-setup` (status 423), the same ones Stop refuses (`push`, `pr --ensure|--attach|--upload`, `effort` that
-  switches, makes or retires, `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`); an
-  app's own call, the pilot's word, passes.
+  switches, makes or retires, `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`), and
+  `katy:hook agent-start` denies the Agent tool call; an app's own call (its named rpc, or a `KATY_TOKEN` a running
+  app's rpc issued), the pilot's word, passes.
 - `katy:setup <session> --confirm`, on the pilot's yes, records it once for the session: with the claim beside the
   sign-off, and as a `setup` event in the conversation, so the pilot's state ref carries it. The sign-off covers it
   (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,

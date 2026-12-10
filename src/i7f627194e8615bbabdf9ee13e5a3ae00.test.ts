@@ -22,7 +22,7 @@ test("hook agent-start", async () => {
 	const hero = makeHero();
 	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
 	assert.equal(await out(hero, call("t0")), null, "no katy claim: nothing");
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	assert.equal(await out(hero, call("t0", { session_id: "s2" })), null, "another session: nothing");
 	assert.equal(await out(hero, call("t0", { agent_id: "a-sub" })), null, "a subagent's own Agent call: nothing printed");
@@ -70,12 +70,23 @@ test("hook agent-start", async () => {
 
 test("hook agent-start denies while the pilot is stopped", async () => {
 	const hero = makeHero();
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	await runImpl(setPresence, hero, { presence: "stop", pilot: "dan" }, { KATY_SESSION: undefined, KATY_TOKEN: appToken(hero, "brij") });
 	const stopped = await out(hero, call("t1"));
 	assert.equal(stopped.permissionDecision, "deny");
 	assert.match(stopped.permissionDecisionReason, /stop/);
 	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0);
+});
+
+test("hook agent-start denies on an untested setup until the pilot's yes", async () => {
+	const hero = makeHero();
+	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, { cwd: hero });
+	const denied = await out(hero, call("t1"));
+	assert.equal(denied.permissionDecision, "deny");
+	assert.match(denied.permissionDecisionReason, /katy hasn't been tested on this session's setup \(codex with gpt-5\.5\).*katy:setup s1 --confirm/);
+	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0);
+	await runCommand("setup", { session: "s1", confirm: true }, { cwd: hero });
+	assert.notEqual((await out(hero, call("t2"))).permissionDecision, "deny");
 });
 
 test("hook agent-start: parallel hook processes never take the same name", () => {
