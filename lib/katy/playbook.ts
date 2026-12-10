@@ -83,8 +83,11 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   message wakes you (\`harness.wait\`: in Claude Code a background command whose exit notifies you; elsewhere in the
   foreground, again at once when it comes back empty). Never watch an app's output instead.
 - \`katy:say <session> <text>\` sends a message (markdown); \`--thread <id>\` answers inside the thread a message started;
-  \`--reply-to <id>\` answers a pilot's message or an app's request in its thread and acks it. Refer to messages by
-  topic ("the question about deployment"): apps can order messages differently.
+  \`--reply-to <id>\` answers a pilot's message or an app's request in its thread and acks it. \`katy:ask\` and
+  \`katy:propose\` take \`--reply-to\` too: pass it whenever what you send answers what the pilot said. An app nests your
+  item under a pilot message only when it names it; with \`--thread\` alone it shows at thread level, so a question you
+  composed before their newest message never reads as the answer to it. Refer to messages by topic ("the question about
+  deployment"): apps can order messages differently.
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
