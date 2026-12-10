@@ -14,8 +14,10 @@ import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
+import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
+import { assessCommand, assessmentDue } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker, heroWorktreeOf } from "./asker.ts";
@@ -341,6 +343,8 @@ export const COMMANDS: Command[] = [
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
+				// Periodic chores katy owns, read from git (no polling): the quality assessment, due every 14 days.
+				due: [await assessmentDue(hero.dir, env.now?.())],
 			};
 		},
 	},
@@ -679,6 +683,35 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "build", side: "katy",
+		usage: "build start <thing>... [--feat <id>] [--session <id>] | build list [--all] | build show <id> | build note <id> <what> <text>... [--by <who>] [--ref <ref>] [--state <state>] [--proof <url>] [--check <result>] [--owner <cape>] [--fix <url>] [--why <reason>] | build ready <id> | build close <id> [--reason <reason>]",
+		gist: "Katy's build record: the thing the pilot asked katy to build, its feat, dives, PRs with Proof and check, decisions and friction log, kept so a compaction loses nothing, and the ready report",
+		async run(params, env) {
+			const { hero } = open(env);
+			const step = str(params, "step");
+			const now = env.now ? new Date(env.now()) : new Date();
+			if (step === "start") return { build: startBuild(hero, str(params, "thing"), { feat: str(params, "feat", false), session: str(params, "session", false), now }) };
+			if (step === "list") return { builds: listBuilds(hero, flag(params, "all")) };
+			const id = str(params, "id");
+			if (step === "show") {
+				const build = readBuild(hero, id);
+				return { build, text: renderBuild(build) };
+			}
+			if (step === "note") {
+				// Given but empty (`--proof ""`, a bare `--check`): refused, not taken for left off.
+				for (const name of ["proof", "check"]) {
+					const given = param(params, name);
+					if (given !== undefined && (given === true || (typeof given === "string" && !given.trim()))) throw new KatyError(`--${name} takes a value: ${name === "proof" ? "the Proof's url, or inline when the PR's description holds it" : "a verdict first, \"pass: <what ran>\" or \"fail: <what failed>\""}.`, 400, "invalid");
+				}
+				const options = Object.fromEntries(["by", "ref", "state", "proof", "check", "owner", "fix", "why"].map((name) => [name, str(params, name, false)]));
+				return noteBuild(hero, id, str(params, "what"), str(params, "text"), { ...options, now });
+			}
+			if (step === "ready") return readyBuild(hero, id, now);
+			if (step === "close") return { build: closeBuild(hero, id, str(params, "reason", false) || undefined, now) };
+			throw new KatyError(`katy:build takes start, list, show, note, ready or close, not ${JSON.stringify(step)}.`, 400, "invalid");
+		},
+	},
+	{
 		name: "asker", side: "app", usage: "asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]",
 		gist: "Names who asks for an approval, for an app's approve hook: KATY, the roster name of the worktree a command runs in, else a subagent of KATY; with its feat and dive",
 		async run(params, env) {
@@ -837,6 +870,11 @@ export const COMMANDS: Command[] = [
 		name: "push", side: "katy", usage: "push [--dry-run]",
 		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
 		run: (params, env) => pushCommand(params, env),
+	},
+	{
+		name: "assess", side: "katy", usage: "assess [--repos <names>] [--baseline-until <date>] | assess --write <file> [--dry-run]",
+		gist: "Assesses the hero's implementation repos every 14 days against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the hero's trunk",
+		run: (params, env) => assessCommand(params, { ...env, hero: findHero(env.cwd, env.env) }),
 	},
 ];
 
