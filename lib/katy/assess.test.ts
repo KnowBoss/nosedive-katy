@@ -963,6 +963,11 @@ test("trunk hours red: latest finished run only; a failure is red until the next
 		{ at: at("2026-12-01T01:00:00"), end: at("2026-12-01T02:00:00"), ok: false, workflow: "b" },
 		{ at: at("2026-12-01T03:00:00"), end: at("2026-12-01T04:00:00"), ok: true, workflow: "a" },
 	], span, now).hoursRed, 3);
+	// A failure and a green finishing at the same moment: the green is taken as the later, so no red.
+	assert.equal(trunkHealth([
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: true, workflow: "a" },
+		{ at: at("2026-12-01T00:30:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "b" },
+	], span, now).hoursRed, 0);
 	// Cancelled runs (no verdict) neither end nor start red.
 	assert.equal(trunkHealth([
 		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "ci" },

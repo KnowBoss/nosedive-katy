@@ -467,7 +467,8 @@ export function followUps(all: readonly PrRecord[], within: readonly PrRecord[])
  * A window's trunk CI: runs, failures, the times a workflow went green to red in it, and the hours the trunk was red in
  * it. The trunk is red while its latest finished run (any workflow, by finish time) failed: a failure counts from its
  * end until the next run to finish green, in any workflow, or until now, clipped to the window and to now, so a trunk
- * already red going in counts there, and never more than the window. Cancelled and skipped runs don't count.
+ * already red going in counts there, and never more than the window. Cancelled and skipped runs don't count; a
+ * failure and a green finishing at the same time count no red (the green is taken as the later).
  */
 export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now = Infinity) {
 	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
@@ -481,7 +482,7 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 	let spells = 0;
 	for (const list of byFlow.values()) list.forEach((r, i) => { if (r.ok === false && (i === 0 || list[i - 1]!.ok !== false) && Number.isFinite(r.end) && inSpan(span, r.at)) spells++; });
 	// Hours red: latest finished run only (Dan Stace, 2026-12-10). A per-workflow spell to that workflow's own next green
-	// read a monorepo of path-filtered pipelines (ewt-services) red nearly all the time: a pipeline that failed once
+	// read a monorepo of path-filtered pipelines red nearly all the time: a pipeline that failed once
 	// stays quiet for weeks while every other one builds green. Any later green on the trunk ends the red.
 	const done = runs.filter((r) => r.ok !== null && Number.isFinite(r.end)).sort((a, b) => a.end - b.end || Number(a.ok) - Number(b.ok));
 	let red = 0;
