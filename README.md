@@ -142,8 +142,10 @@ Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thre
 Katy orchestrates and stays responsive; subagents do the work. The pilot's roster is `orchestrator: { subagents: [...] }`
 in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-subagents` random `first-last` names, else
 4). Who works where is each worktree's own git config, set by `katy:agent` with `git config --worktree`:
-`nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
-in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
+`nosedive.agent`, `nosedive.agentSince`, `nosedive.feat`, `nosedive.dive` and `nosedive.pr`. That needs
+`extensions.worktreeConfig` on in the hero, which katy never sets. Work outside the hero (any git work tree: a cape clone,
+a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
+and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
 ## Apps: katy over JSON (katy-rpc 1.11.0)
 

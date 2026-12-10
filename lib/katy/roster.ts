@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -230,21 +230,33 @@ type ExternalRecord = { path: string; agent: string; repo: string | null; branch
 /** Where katy keeps who works outside the hero: the main checkout's `.nosedive/local/katy/agents.json`. */
 export const externalFile = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "agents.json");
 
-function readExternal(hero: Pick<Hero, "local">): ExternalRecord[] {
+/**
+ * The records in `agents.json` (none when it is missing). A file that doesn't parse lists none, and `strict` refuses it
+ * (`bad-agents-file`), so a write never replaces records katy couldn't read.
+ */
+function readExternal(hero: Pick<Hero, "local">, strict = false): ExternalRecord[] {
 	const text = read(externalFile(hero));
 	if (!text) return [];
+	let list: unknown;
 	try {
-		const list = (JSON.parse(text) as { worktrees?: unknown }).worktrees;
-		return Array.isArray(list) ? list.filter((each): each is ExternalRecord => Boolean(each) && typeof each.path === "string" && typeof each.agent === "string") : [];
+		list = (JSON.parse(text) as { worktrees?: unknown }).worktrees;
 	} catch {
+		list = null;
+	}
+	if (!Array.isArray(list)) {
+		if (strict) throw new KatyError(`${externalFile(hero)} isn't katy's agents file ({"worktrees":[...]}): fix or remove it first; katy changed nothing.`, 409, "bad-agents-file");
 		return [];
 	}
+	return list.filter((each): each is ExternalRecord => Boolean(each) && typeof each.path === "string" && typeof each.agent === "string");
 }
 
+/** Writes `agents.json` whole, through a temp file renamed into place, so a reader never sees half of it. */
 function writeExternal(hero: Pick<Hero, "local">, list: ExternalRecord[]): void {
 	const file = externalFile(hero);
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, `${JSON.stringify({ worktrees: list }, null, "\t")}\n`);
+	const temp = `${file}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify({ worktrees: list }, null, "\t")}\n`);
+	renameSync(temp, file);
 }
 
 /** A work tree's branch now (null when detached or gone). */
@@ -363,7 +375,7 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 		// Outside the hero: kept in agents.json, its repo and branch read now.
 		const since = other?.since ?? new Date().toISOString();
 		const record: ExternalRecord = { path, agent: name, repo: originOf(path), branch: branchOf(path), pr: ids.pr || other?.pr || null, feat: ids.feat || other?.feat || null, dive: ids.dive || other?.dive || null, since };
-		writeExternal(hero, [...readExternal(hero).filter((r) => resolve(r.path) !== path), record]);
+		writeExternal(hero, [...readExternal(hero, true).filter((r) => resolve(r.path) !== path), record]);
 		return fromExternal(record);
 	}
 	if (!worktreeConfigOn(hero.dir)) throw new KatyError(`${hero.dir} doesn't have extensions.worktreeConfig on; the pilot turns it on (git -C ${hero.dir} config extensions.worktreeConfig true): katy never sets repo config.`, 409, "no-worktree-config");
@@ -389,7 +401,7 @@ export function release(hero: Hero, name: string): Assignment | null {
 	const { names } = ensureRoster(hero);
 	const w = assignments(hero).find((a) => a.agent === name) ?? null;
 	if (!w && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
-	if (w?.external) writeExternal(hero, readExternal(hero).filter((r) => resolve(r.path) !== resolve(w.path)));
+	if (w?.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
 	else if (w) {
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agentSince");

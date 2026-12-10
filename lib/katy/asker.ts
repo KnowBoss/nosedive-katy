@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { KatyPresence } from "./channel.ts";
 import { frontMatter, git, mainCheckout, type Hero } from "./hero.ts";
@@ -89,13 +89,24 @@ export function asker(hero: Hero, presence: KatyPresence, input: { cwd: string; 
 	const worktree = heroWorktreeOf(hero, input.cwd);
 	// The worktree's own config, as `katy:agent` writes it (roster.ts reads it for both); outside the hero, katy's record of
 	// the work tree the command runs in.
-	const at = resolve(input.cwd);
-	const outside = worktree ? null : assignments(hero).find((a) => a.external && (at === resolve(a.path) || at.startsWith(resolve(a.path) + sep))) ?? null;
-	const own = worktree ? worktreeAgent(worktree) : outside;
+	// the work tree the command runs in, the innermost (a clone under a hero checkout's workspace/ is its own). Paths are
+	// compared real, as git records them.
+	const real = (path: string) => {
+		try {
+			return realpathSync(path);
+		} catch {
+			return resolve(path);
+		}
+	};
+	const at = real(input.cwd);
+	const within = (dir: string) => at === dir || at.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+	const outside = assignments(hero).filter((a) => a.external && within(real(a.path))).sort((a, b) => b.path.length - a.path.length)[0] ?? null;
+	const inner = outside && (!worktree || real(outside.path).startsWith(real(worktree) + sep)) ? outside : null;
+	const own = inner ?? (worktree ? worktreeAgent(worktree) : null);
 	const agent = own?.agent ?? null;
 	const checkouts = [worktree, hero.dir];
 	let diveId = input.dive && UUID.test(input.dive) ? input.dive : null;
-	if (!diveId) diveId = own?.dive ?? (worktree ? DIVE_BRANCH.exec(git(worktree, "symbolic-ref", "-q", "--short", "HEAD").out)?.[1] : null) ?? null;
+	if (!diveId) diveId = own?.dive ?? (worktree && !inner ? DIVE_BRANCH.exec(git(worktree, "symbolic-ref", "-q", "--short", "HEAD").out)?.[1] : null) ?? null;
 	if (diveId && !UUID.test(diveId)) diveId = null;
 	const dive = diveId ? docRef(diveId, checkouts) : null;
 	let featId = own?.feat ?? dive?.feat ?? null;

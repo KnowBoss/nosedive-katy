@@ -90,3 +90,13 @@ test("asker: a subagent working outside the hero (katy:agent recorded it) by its
 	const sub = await ask(hero, { cwd: join(cape, "lib"), session: "5c1f0a2b-katy", "agent-id": "a04ed4ad38ae96b74" });
 	assert.deepEqual([sub.name, sub.kind, sub.agent, sub.worktree, (sub.feat as any).name], ["ada-stone", "agent", "ada-stone", null, "x.y.dev-workflow"]);
 });
+
+test("asker: a clone nested in a hero checkout that katy:agent recorded names its own agent, not the checkout's", async () => {
+	const { hero, wt, subject } = setup();
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("agent", { name: "ada-stone", worktree: subject, feat: FEAT }, { cwd: hero });
+	const sub = await ask(hero, { cwd: subject, session: "5c1f0a2b-katy", "agent-id": "a1" });
+	assert.deepEqual([sub.name, sub.agent, (sub.feat as any).name, sub.dive, sub.worktree], ["ada-stone", "ada-stone", "x.y.dev-workflow", null, wt], "not maud-drake, nor the worktree's dive on deck");
+	// The worktree itself is still maud-drake's.
+	assert.equal((await ask(hero, { cwd: wt, session: "5c1f0a2b-katy", "agent-id": "a1" })).name, "maud-drake");
+});

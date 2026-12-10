@@ -202,6 +202,10 @@ test("an agent works outside the hero: recorded in agents.json with its repo, br
 		rmSync(dock, { recursive: true, force: true });
 		assert.equal(rosterView(hero).roster.find((r) => r.name === "nell-wynn")!.busy, true);
 		assert.equal(release(hero, "nell-wynn")!.path, dock);
+		// An agents file katy can't read is never overwritten.
+		writeFileSync(externalFile(hero), "{ not json");
+		assert.throws(() => assign(hero, "nell-wynn", cape), code("bad-agents-file"));
+		assert.equal(readFileSync(externalFile(hero), "utf8"), "{ not json");
 	} finally {
 		h.done();
 	}
