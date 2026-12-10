@@ -100,7 +100,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
-  WIP on their branch, or cancel) and act only on \`katy:word\`, then \`katy:effort <to>\` again; never stash on your own)
+  WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
+  \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
+  thread, so say so in this one; never stash on your own)
   and \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
