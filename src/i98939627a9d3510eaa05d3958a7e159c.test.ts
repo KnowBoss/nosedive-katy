@@ -64,6 +64,7 @@ test("hook agent-brief: a subagent's own subagent, an internal agent and a resum
 	await runHook(agentStop, hero, sub("SubagentStop", "a1"));
 	// a1 resumed while milo-hart's hold waits: a1 gets ada-voss back, milo-hart stays for the new one.
 	assert.match((await brief(hero, sub("SubagentStart", "a1"))).additionalContext, /^You are ada-voss/);
+	assert.equal(started(h).find((r) => r.agent === "ada-voss")?.brief, "Do it.", "a resumed subagent keeps its brief's line");
 	assert.match((await brief(hero, sub("SubagentStart", "a2"))).additionalContext, /^You are milo-hart, a katy subagent \(task t2\)/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]).sort(), [["ada-voss", "a1"], ["milo-hart", "a2"]]);
 });
