@@ -41,7 +41,30 @@ export type RpcOptions = {
 	protocol?: string;
 	/** Stop when the process that started this one is gone (the app exited without closing stdin). */
 	watchParent?: boolean;
+	/**
+	 * The app's own pid (default: `KATY_APP_PID` from the environment), recorded in the slot: when a launcher (npx, a
+	 * shell) stands between the app and this rpc, the parent isn't the app. Once the app is gone, its slot is stale for
+	 * the next rpc, and this rpc stops as with `watchParent`.
+	 */
+	appPid?: number;
 };
+
+/** The app pid an rpc records: `appPid`, else a positive integer `KATY_APP_PID`, else none. */
+export function appPidOf(options: RpcOptions, env: NodeJS.ProcessEnv): number | undefined {
+	const given = options.appPid ?? (/^\d+$/.test(env.KATY_APP_PID ?? "") ? Number(env.KATY_APP_PID) : undefined);
+	return given !== undefined && Number.isInteger(given) && given > 0 ? given : undefined;
+}
+
+/**
+ * Who holds an app's slot, or null when nobody does: a record is stale (the next rpc takes the slot over) when its pid is
+ * dead, or when it names its app's pid (`appPid`) and that is dead: an rpc a launcher's layers kept running after its app
+ * exited serves nobody.
+ */
+export function slotHolder(held: { pid?: unknown; appPid?: unknown }, self = process.pid, isAlive: (pid: number) => boolean = alive): number | null {
+	if (typeof held.pid !== "number" || held.pid === self || !isAlive(held.pid)) return null;
+	if (typeof held.appPid === "number" && held.appPid > 0 && !isAlive(held.appPid)) return null;
+	return held.pid;
+}
 
 /** Why `version` is refused, or null when its major is this protocol's. */
 export function versionMismatch(version: unknown): string | null {
@@ -74,7 +97,7 @@ function alive(pid: number): boolean {
  * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
  * rpc holds its slot; an unnamed rpc writes as the CLI does (KATY_SESSION or KATY_TOKEN), and reads stay open to both. A named rpc's `ready` also carries `token`, for the app's other processes
  * (its approve hook) to pass as `KATY_TOKEN` to the CLI while this rpc runs; only its hash is written down. The process ends when stdin ends, or with `watchParent` when its parent is
- * gone.
+ * gone, or when its app (`appPid`, `KATY_APP_PID`) is gone.
  */
 export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
 	// The app may be gone (brij exited: EPIPE): writes are best-effort then, so a switch in flight still finishes.
@@ -102,19 +125,21 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const channel = heroChannel(hero, env.now);
 	let lock: string | undefined;
 	let token: string | undefined;
+	const appPid = appPidOf(options, env.env ?? process.env);
 	if (options.app !== undefined) {
 		if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(options.app)) return refuse(new KatyError(`--app names the app in lowercase kebab, not ${JSON.stringify(options.app)}.`, 400, "invalid"));
 		lock = join(channel.dir, "rpc", `${options.app}.json`);
-		let held: { pid?: number } = {};
+		let held: { pid?: unknown; appPid?: unknown } = {};
 		try {
 			held = JSON.parse(readFileSync(lock, "utf8"));
 		} catch { /* none */ }
-		if (typeof held.pid === "number" && held.pid !== process.pid && alive(held.pid)) {
-			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${held.pid}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
+		const holder = slotHolder(held);
+		if (holder !== null) {
+			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${holder}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
 		}
 		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
 		token = mintToken();
-		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
+		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, ...(appPid ? { appPid } : {}), since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
 	const releaseSlot = () => {
 		if (!lock) return;
@@ -174,10 +199,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	}
 	const lines = createInterface({ input, terminal: false });
 	let parentWatch: NodeJS.Timeout | undefined;
-	if (options.watchParent) {
+	if (options.watchParent || appPid) {
 		const parent = process.ppid;
 		parentWatch = setInterval(() => {
-			if (process.ppid !== parent || !alive(parent)) lines.close();
+			if (options.watchParent && (process.ppid !== parent || !alive(parent))) lines.close();
+			// The app itself, behind a launcher's layers (its parent may outlive it).
+			if (appPid && !alive(appPid)) lines.close();
 		}, 1_000);
 		parentWatch.unref();
 	}
