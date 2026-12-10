@@ -578,6 +578,18 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "settle", side: "katy", usage: "settle <session> <question> <option> --from <message>",
+		gist: "Katy settles its open question from the pilot's typed answer: the pilot's pick, via text, linked to their message; the pilot can undo it",
+		async run(params, env) {
+			// Katy's own word on the pilot's behalf: never an app's (its rpc or token), nor a process claiming another session.
+			const session = str(params, "session");
+			if (env.writer?.rpc?.app || (env.writer?.token && !env.writer.session) || (env.writer?.session && env.writer.session !== session)) {
+				throw new KatyError("Refused: only katy's own session settles a question from the pilot's message; an app records the pilot's click with katy:answer.", 403, "not-katy");
+			}
+			return open(env).channel.settle(session, str(params, "question"), str(params, "option"), str(params, "from"));
+		},
+	},
+	{
 		name: "propose", side: "katy", usage: "propose <session> <text> --thread <id>",
 		gist: "Katy proposes work in a thread, for the pilot to approve or decline",
 		async run(params, env) {
@@ -597,6 +609,17 @@ export const COMMANDS: Command[] = [
 	app("delete", "delete <thread>", "The pilot deletes a closed thread: a tombstone stays, none of its text or images", (channel, params) => channel.deleteThread(str(params, "thread"), pilot(params))),
 	app("seen", "seen <thread>", "The pilot has seen a thread: clears its New mark", (channel, params) => channel.seen(str(params, "thread"), pilot(params))),
 	app("close-request", "close-request <thread>", "The pilot asks katy to close a thread if it is done; katy hears the request", (channel, params) => channel.closeRequest(str(params, "thread"), pilot(params))),
+	{
+		name: "thread-request", side: "app", usage: "thread-request <thread> <kind> --pilot <user> [--message <id>] [--until <when>] [--device <id>] [--via <app>]",
+		gist: "The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, or drop it; katy hears the request",
+		run: (params, env) => open(env).channel.threadRequest(str(params, "thread"), str(params, "kind"), pilot(params), { message: param(params, "message"), until: param(params, "until") }),
+	},
+	app("unsettle", "unsettle <question>", "The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it", (channel, params) => channel.unsettle(str(params, "question"), pilot(params))),
+	{
+		name: "help-request", side: "app", usage: "help-request <thread> --pilot <user> [--message <id>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request",
+		run: (params, env) => open(env).channel.helpRequest(str(params, "thread"), param(params, "message"), pilot(params)),
+	},
 	{
 		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to find work of a category for an idle agent, in a thread of its own",
