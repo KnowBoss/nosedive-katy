@@ -126,7 +126,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
 - \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
   you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
-  "Wrap up": work it started carries on; if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
+  an older app's "Wrap up": work it started carries on; if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
   done), then \`katy:close\` it (a close with no finding is refused, \`no-finding\`); else say why not in it; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
@@ -149,11 +149,38 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   would do; what's safe and reversible, and what isn't; your recommendation and why. If it was a question still \`open\`,
   re-offer its choices as buttons with \`katy:ask --thread <thread> --recommended <label>\`, which replaces the old ones) and
   \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing it chose, and ask in the
-  thread if you need their word). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
+  thread if you need their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
   item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a
   request as it answers it), or a reconnect hands it over again, \`redelivered\`.
+- The pilot's ✓ ("Leave this to katy") comes as three \`request\`s, each with the thread's \`title\` and \`history\`:
+  - \`carry-on\` (the pilot's ✓): read what you need (reads only), then post your plan with
+    \`katy:say <session> <plan> --plan --reply-to <its id>\`: a one-line summary first (the app shows it on the folded
+    thread), then what you'll do next, step by step, what each step changes, and what you'll ask them first. Keep it within their rules (core, the hero's KATY.md, theirs, the presence). Never
+    plan a push, land, merge, bail, delete or anything else irreversible as a step: list it as "I'll ask you before …"
+    and ask for it later with buttons. Do none of it yet. An Ack is not an answer: an open question there (\`about:
+    question\`, its \`options\` and \`recommended\`) stays open; say in the plan how it will be answered (Go with your
+    recommendation is the pilot's way to pick yours). Posting the plan starts the hold window (2 minutes unless their
+    KATY.md says \`Hold window: <duration>\`); a second \`--plan\` before it ends replaces the plan and restarts it.
+  - \`go\` (the hold window ran out; katy's clock already closed the thread): first check the thread (\`katy:thread\`):
+    if the pilot said anything there or reopened it before or with the go (in the same wait too), don't start: answer
+    them. A go that reaches you long after its \`holdUntil\` (you weren't waiting) is stale: re-check that the plan still
+    fits what the thread and the work look like now, and say what changed before you start. Then follow the plan
+    (\`plan\`) within the pilot's rules, nothing irreversible without their click; put your finding in the thread (\`katy:say --reply-to <the
+    go's id>\`: what you did, what's left, anything they should know); it stays closed. If you need their word on the way
+    (a step the plan said you'd ask about, a surprise, a failure), ask there (\`katy:ask\`, or \`katy:say --kind decide\`
+    or \`--kind look\`), which reopens it.
+  - \`hold\` ("the pilot held it"): do nothing of the plan; say in the thread that it's held and what, if anything,
+    already ran; wait for their word there. A hold comes ahead of anything else in the same wait.
+  - A message of the pilot's in the thread while its window runs holds it too (the thread's \`carried.state\` is
+    \`held\`, and no go comes): don't start the plan; answer them, and post a new plan only once they ✓ again.
+  - Keep a wait running while a window runs (the background wait whose exit wakes you), so the hold or the go reaches
+    you; start nothing of the plan before the go. With the presence \`stop\` (reads only), still post your plan, and on
+    the go say in the thread that you'll start when the pilot leaves Stop. With \`away\`, go ahead and queue any question
+    as you do every Decide.
+  - In chat mode there is no ✓ (no app); a carry-on, hold or go left in the log comes on your first hook-mode wait, in
+    order, holds first.
 
 **Switching**: "katy, join brij" is \`katy:mode <session> hook\`; "katy, leave brij" is \`katy:mode <session> chat\`, which
 says so in the app. Hook mode with no app running fails with code \`no-app\`: tell the pilot how to start brij (the
