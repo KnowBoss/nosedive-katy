@@ -66,9 +66,11 @@ export type PrRecord = {
 	files: string[] | null; rounds: number | null; comments: number | null;
 	/** What its PR CI runs are keyed by: gh's head branch, az's PR id. */
 	runKey: string;
+	/** Its commits' shas (gh), when known: a run is the PR's only when it ran one of them (fork PRs share branch names). */
+	shas?: string[];
 };
 export type RunRecord = { at: number; end: number; ok: boolean | null; workflow: string };
-export type PrRun = { key: string; at: number; failed: boolean };
+export type PrRun = { key: string; at: number; failed: boolean; sha?: string };
 export type RepoData = {
 	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
 	/** When a run list hit its cap: the oldest run it still holds. A window starting before it reads n/a, not a short count. */
@@ -142,7 +144,9 @@ async function call(run: Runner, cmd: string, args: string[]) {
 	}
 }
 
-const BOT = /\[bot\]$|^github-actions$|^dependabot|^renovate/i;
+/** Bots by login (GraphQL logins carry no `[bot]`): CI, preview, coverage and AI-review apps; gh's `is_bot` besides. */
+const BOT = /\[bot\]$|-bot$|^(?:github-actions|dependabot|renovate|codecov|vercel|netlify|sonarcloud|sonarqubecloud|changeset-bot|coderabbitai|copilot(?:-pull-request-reviewer)?|deepsource-io|gitguardian|snyk-bot|mergify|imgbot|allcontributors|azure-pipelines|azure-static-web-apps|cloudflare-workers-and-pages|railway-app)$/i;
+const isBot = (who: unknown) => (who as { is_bot?: boolean })?.is_bot === true || BOT.test(String((who as { login?: string })?.login ?? ""));
 const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) : NaN);
 
 /**
@@ -179,7 +183,7 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 			const raw: Record<string, any>[] = [];
 			const seen = new Set<string>();
 			for (const chunk of chunks) {
-				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments"]);
+				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments,commits"]);
 				if (list.code !== 0) return failed("gh", list);
 				const got = parseJson<Record<string, any>[]>(list.stdout);
 				if (!Array.isArray(got)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
@@ -193,7 +197,7 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 				const merged = time(p.mergedAt);
 				if (!Number.isFinite(merged)) return [];
 				const author = String(p.author?.login ?? "");
-				const others = (who: unknown) => { const login = String((who as { login?: string })?.login ?? ""); return login !== author && !BOT.test(login); };
+				const others = (who: unknown) => String((who as { login?: string })?.login ?? "") !== author && !isBot(who);
 				const reviews: Record<string, any>[] = Array.isArray(p.reviews) ? p.reviews : [];
 				const comments: Record<string, any>[] = Array.isArray(p.comments) ? p.comments : [];
 				return [{
@@ -204,13 +208,14 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 					rounds: reviews.filter((r) => r.state === "CHANGES_REQUESTED" && others(r.author)).length,
 					comments: comments.filter((c) => others(c.author)).length + reviews.filter((r) => others(r.author) && String(r.body ?? "").trim()).length,
 					runKey: String(p.headRefName ?? ""),
+					...(Array.isArray(p.commits) && p.commits.length ? { shas: p.commits.map((c: { oid?: string }) => String(c.oid ?? "")).filter(Boolean) } : {}),
 				}];
 			});
 			const runs = async (args: string[], what: string, into: Span[]) => {
 				const out: Record<string, any>[] = [];
 				const seenRuns = new Set<string>();
 				for (const chunk of chunks) {
-					const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", until(chunk), "--limit", "1000", "--json", "databaseId,conclusion,createdAt,updatedAt,workflowName,headBranch,status"]);
+					const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", until(chunk), "--limit", "1000", "--json", "databaseId,conclusion,createdAt,updatedAt,workflowName,headBranch,headSha,status"]);
 					if (r.code !== 0) {
 						notes.push(`gh run list failed for ${what} (${UNREAD[cliCode("gh", r)]}): its numbers are n/a`);
 						return null;
@@ -232,7 +237,7 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 			const trunkRaw = await runs(["--branch", trunk, "--event", "push"], "trunk CI runs", capped.trunkRuns);
 			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
 			const prRaw = await runs(["--event", "pull_request"], "PR CI runs", capped.prRuns);
-			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false })) ?? null;
+			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false, ...(r.headSha ? { sha: String(r.headSha) } : {}) })) ?? null;
 			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped } };
 		},
 	};
@@ -473,7 +478,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 			links: { reverts: [], followUpFixes: [] },
 		};
 	}
-	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged)).length : null;
+	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged && (!p.shas || !r.sha || p.shas.includes(r.sha)))).length : null;
 	const plans = within.flatMap((p) => {
 		const start = planned.get(p.branch);
 		return start !== undefined && start <= p.merged ? [(p.merged - start) / HOUR] : [];
@@ -797,6 +802,9 @@ function destinations(text: string): { dest: string; at: number }[] {
 	for (const m of text.matchAll(/\]\([ \t]*\n?[ \t]*/g)) out.push({ dest: read(m.index! + m[0].length), at: m.index! });
 	for (const m of text.matchAll(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+|>[ \t]*)*\[[^\]\n]+\]:[ \t]*\n?[ \t]*/gm)) out.push({ dest: read(m.index! + m[0].length), at: m.index! });
 	for (const m of text.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)) out.push({ dest: m[1]!, at: m.index! });
+	// A reference definition whose label the pattern above can't bound (an escaped `]`, a label over two lines): any
+	// `]:` followed by what reads as a link (a scheme, `/`, `\`, `www.`) is a destination too.
+	for (const m of text.matchAll(/\]:[ \t]*\n?[ \t]*(?=[a-z][a-z0-9+.-]*:|[/\\]|www\.)/gi)) out.push({ dest: read(m.index! + m[0].length), at: m.index! });
 	return out.filter((one) => one.dest);
 }
 

@@ -731,3 +731,22 @@ test("a quote or a code fence inside a list item is refused too", () => {
 	assert.match(why("- ```\n  code\n  ```"), /code/);
 	assert.deepEqual(unsafeLines("- Reverts > fixes this period", { hosts: [] }), []);
 });
+
+test("PR CI catches match the PR's own commits, not just its branch name; bots by gh's is_bot and known apps don't count as reviewers", async () => {
+	const pr = (n: number, sha: string) => ({ number: n, url: "", title: "x", headRefName: "patch-1", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: `fork${n}` }, files: [], commits: [{ oid: sha }], reviews: [],
+		comments: [{ author: { login: "codecov" }, body: "coverage" }, { author: { login: "some-preview", is_bot: true }, body: "preview" }, { author: { login: "coderabbitai" }, body: "review" }, { author: { login: "human" }, body: "nice" }] });
+	const runs = [{ conclusion: "failure", createdAt: "2026-11-28T12:00:00Z", headBranch: "patch-1", headSha: "aaa", status: "completed" }];
+	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: [pr(1, "aaa"), pr(2, "bbb")] }], [["gh", "run", "list", "acme/app", "push"], { stdout: [] }], [["gh", "run", "list", "acme/app", "pull_request"], { stdout: runs }]]);
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	const w = p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!;
+	assert.deepEqual([w.merged, w.checkCatches, w.reviewerComments], [2, 1, 1]);
+});
+
+test("a reference definition with an escaped ] or a label over two lines is still checked", () => {
+	const why = (text: string) => unsafeLines(text, { hosts: ["gh:acme/app"] }).map((u) => u.why).join(" ");
+	assert.match(why("See [the run][a\\]b].\n\n[a\\]b]: http:evil.example/x"), /links to/);
+	assert.match(why("See [the run][a b].\n\n[a\nb]: http:evil.example/x"), /links to/);
+	assert.deepEqual(unsafeLines("- Note: reverts fell. Ratio: 2 to 1.", { hosts: [] }), []);
+});
