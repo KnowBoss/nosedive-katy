@@ -246,7 +246,7 @@ function foldFor(hero: Hero, confirmed: string[], previous: Awaited<ReturnType<t
 	return pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES, previous, vendoredZerostars());
 }
 
-/** The pilot's last sign-off as the one in force: it signed exactly the rules in force now, so it carries (`carried`). */
+/** The pilot's last sign-off as the one in force: it signed exactly the rules in force now, so it carries (`carried`). It never carries that session's `setup`: a yes to an untested setup is per session (katy:setup makes it again with this session's). */
 function carriedSignoff(previous: Awaited<ReturnType<typeof previousSignoff>>, digest: string): KatySignoff | null {
 	if (!previous || rulesDigest(previous.rules) !== digest) return null;
 	const { rules: { core, hero, pilot, zerostars }, ...record } = previous;
@@ -452,7 +452,9 @@ export const COMMANDS: Command[] = [
 			const claim = await channel.claim();
 			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
 			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).status !== "untested") return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
-			const { recorded, signoff } = await channel.confirmSetup(session);
+			// Running on the pilot's carried sign-off: it is made again for this session with the yes, so the yes reaches the ref.
+			const inForce = claim.signoff ? null : await currentSignoff(hero, channel, session, env);
+			const { recorded, signoff } = await channel.confirmSetup(session, inForce?.carried ? inForce : null);
 			// A sign-off already made is made again with the yes: kept on the pilot's signatures ref too, as katy:rules does.
 			const config = signoff ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
 			const signature = signoff ? (config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }) : undefined;

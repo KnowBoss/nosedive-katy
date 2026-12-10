@@ -334,3 +334,26 @@ test("the playbook and the skill: the review screen first, one by one on request
 	assert.match(PLAYBOOK, /carries over/);
 	assert.doesNotMatch(PLAYBOOK, /review\.alone|a new session asks again/);
 });
+
+test("a setup yes in a session running on a carried sign-off: made again for this session with the yes, on the ref; never carried to the next", async () => {
+	const dir = hero({ hero: HERO, pilot: PILOT });
+	const first = await confirmScreen(dir, "s1");
+	await run(dir, "connect", { session: "s2", harness: "codex", "take-over": true });
+	const carried = (await onboard(dir, "s2")).signoff;
+	assert.deepEqual([carried.digest, carried.carried, carried.setup], [first.answer.signoff.digest, true, undefined]);
+	const tip = signatures(dir);
+	// Codex is a setup katy hasn't been tested on: the pilot's yes for this session.
+	const yes = await run(dir, "setup", { session: "s2", confirm: true });
+	assert.equal(yes.recorded, true);
+	assert.deepEqual([yes.signoff.session, yes.signoff.setup?.harness, yes.signoff.carried], ["s2", "codex", undefined]);
+	assert.deepEqual(yes.signoff.rules, first.answer.signoff.rules, "the rules the pilot signed, unchanged");
+	assert.notEqual(yes.signoff.digest, first.answer.signoff.digest);
+	assert.ok(yes.signature?.commit && signatures(dir) !== tip, "on the signatures ref");
+	assert.equal((await run(dir, "signoff", { digest: yes.signoff.digest })).signature.verified, true);
+	const again = await onboard(dir, "s2");
+	assert.deepEqual([again.signoff.digest, again.signoff.carried, again.katyRules.review], [yes.signoff.digest, undefined, null]);
+	// The next session carries the sign-off, never the earlier session's setup yes.
+	await run(dir, "connect", { session: "s3", harness: "codex", "take-over": true });
+	const next = (await onboard(dir, "s3")).signoff;
+	assert.deepEqual([next.digest, next.carried, next.setup], [yes.signoff.digest, true, undefined]);
+});
