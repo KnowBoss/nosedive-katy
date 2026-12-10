@@ -107,7 +107,10 @@ const LOCAL_SPANS: [RegExp, string][] = [
 	// A URL with an explicit port: a dev server or a VM's tunnel (`http://myvm:4966/`, `http://10.0.0.4:4966/`).
 	[/\bhttps?:\/\/[^\s/:@]+:\d{2,5}\b[^\s)]*/gi, "<machine-local>"],
 	// A dev tunnel (its port is in the host name), macOS and Windows temp dirs, a bare `:3000`, an ssh port.
-	[/\b[^\s/]+\.devtunnels\.ms\b\S*/gi, "<machine-local>"],
+	// Bounded before the literal, so a long value with no spaces scans in linear time.
+	[/[^\s/]{1,253}\.devtunnels\.ms\b\S*/gi, "<machine-local>"],
+	// A bare IPv4 address with a port (`10.0.0.4:4966`).
+	[/\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/g, "<machine-local>"],
 	[/(?:\/private)?\/var\/folders\/\S*|\b[a-z]:\\Users\\[^\s\\]+\\AppData\\Local\\Temp\\?\S*/gi, "<machine-local>"],
 	[/(?:^|\s):\d{2,5}\b/g, " <machine-local>"],
 	[/\bssh\b[^\n]*\s-p\s*\d{2,5}/gi, "<machine-local>"],
@@ -117,7 +120,7 @@ const LOCAL_SPANS: [RegExp, string][] = [
  * A value as the state keeps it: `<machine-local>` whole when it names this machine (as BRAIN.md's line is dropped
  * whole: a span can't be bounded safely, "ports 3000 and 3001"), else as it is.
  */
-export const scrubValue = (text: string) => (LOCAL_LINE.test(text) || LOCAL_SPANS.some(([re]) => (re.lastIndex = 0, re.test(text))) ? "<machine-local>" : text);
+export const scrubValue = (text: string) => (LOCAL_LINE.test(text) || LOCAL_SPANS.some(([re]) => (re.lastIndex = 0, (!re.source.includes("devtunnels") || /devtunnels\.ms/i.test(text)) && re.test(text))) ? "<machine-local>" : text);
 
 const keepVerdict = (raw: string, scrubbed: string) => {
 	const verdict = /^\s*(pass|fail)\b/i.exec(raw)?.[1];

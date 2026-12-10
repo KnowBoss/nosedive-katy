@@ -440,6 +440,18 @@ test("the record scrub also catches macOS and Windows temp dirs, dev tunnels, a 
 	}
 });
 
+test("the record scrub stays fast on a long value with no spaces, and catches a bare IP:port", () => {
+	const blob = JSON.stringify({ at: "x", op: "note", what: "log", text: "a-".repeat(40_000) });
+	const started = Date.now();
+	scrubJsonl(blob);
+	assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`);
+	const host = JSON.stringify({ at: "x", op: "note", what: "log", text: "a.".repeat(20_000) + "devtunnels.ms" });
+	const again = Date.now();
+	assert.equal(JSON.parse(scrubJsonl(host)).text, "<machine-local>");
+	assert.ok(Date.now() - again < 1000, `took ${Date.now() - again} ms`);
+	assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "dev server at 10.0.0.4:4966" }))).text, "<machine-local>");
+});
+
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
 	const at = "2026-12-09T00:00:00.000Z";
 	const events: BuildEvent[] = [
