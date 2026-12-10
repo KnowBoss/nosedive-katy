@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { ADO_RESOURCE, attachmentMarkdown, attachmentName, azProvider, cliHint, docUrl, ghProvider, parseOrigin, providerFor } from "./pr.ts";
+import { MMDC_MISSING, mmdcRenderer, splitCommand } from "./diagram.ts";
+import { ADO_RESOURCE, attachmentMarkdown, attachmentName, azProvider, cliHint, docUrl, ghProvider, parseOrigin, providerFor, type Runner } from "./pr.ts";
 import { commit, fakeGhOnPath, fakeHost, type FakePr, sh, team } from "./test-team.ts";
 
 // The PR provider (goal katy-pr-provider): gh for GitHub, az for Azure DevOps, chosen by origin. Every CLI here is a
@@ -190,19 +190,43 @@ test("docUrl opens a file on a branch: GitHub's blob view (Enterprise too), Azur
 	assert.equal(docUrl({ host: "ado", org: "ablcode", project: "Lucid Team", repo: "nosedive" }, "nosedive/effort/x", "kb/x.md"), "https://dev.azure.com/ablcode/Lucid%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Feffort%2Fx");
 });
 
-test("mmdcRenderer runs mermaid-cli on the source to a PNG, and says why when it can't", async () => {
+test("mmdcRenderer runs mermaid-cli on the source to a PNG, its sandbox kept unless asked, and says why when it can't", async () => {
 	const calls: string[][] = [];
-	const ok = mmdcRenderer(async (cmd, args) => {
+	const run: Runner = async (cmd, args) => {
 		calls.push([cmd, ...args]);
-		writeFileSync(args[args.indexOf("-o") + 1]!, "PNG");
+		writeFileSync(args[args.indexOf("-o") + 1]!.replace(/^"|"$/g, ""), "PNG");
 		return { code: 0, stdout: "", stderr: "" };
-	}, "mmdc");
-	const r = await ok("graph TD\n  a --> b");
+	};
+	const r = await mmdcRenderer({ run, command: "mmdc", platform: "linux" })("graph TD\n  a --> b");
 	assert.ok(r.ok && r.bytes.toString() === "PNG");
 	assert.equal(calls[0]![0], "mmdc");
-	assert.deepEqual(calls[0]!.filter((a) => a.startsWith("-")), ["-q", "-i", "-o", "-b", "-s", "-p"]);
-	const failed = await mmdcRenderer(async () => ({ code: 1, stdout: "", stderr: "Error: Parse error on line 2\n" }))("graph TD\n  a -->");
+	assert.deepEqual(calls[0]!.filter((a) => a.startsWith("-")), ["-q", "-i", "-o", "-b", "-s"], "no puppeteer config: Chromium keeps its sandbox");
+	await mmdcRenderer({ run, command: "mmdc", noSandbox: true, platform: "linux" })("x");
+	const p = calls[1]![calls[1]!.indexOf("-p") + 1]!;
+	assert.ok(p.endsWith("puppeteer.json"), "KATY_MMDC_NO_SANDBOX=1: a config turning it off");
+	const failed = await mmdcRenderer({ run: async () => ({ code: 1, stdout: "", stderr: "Error: Parse error on line 2\n" }) })("graph TD\n  a -->");
 	assert.deepEqual(failed, { ok: false, hint: "mermaid-cli couldn't draw a diagram: Error: Parse error on line 2" });
-	assert.deepEqual(await mmdcRenderer(async () => ({ code: "ENOENT", stdout: "", stderr: "" }))("x"), { ok: false, hint: MMDC_MISSING });
-	assert.deepEqual(await mmdcRenderer(async () => ({ code: 0, stdout: "", stderr: "" }))("x"), { ok: false, hint: "mermaid-cli drew no image" });
+	assert.deepEqual(await mmdcRenderer({ run: async () => ({ code: "ENOENT", stdout: "", stderr: "" }) })("x"), { ok: false, hint: MMDC_MISSING });
+	assert.deepEqual(await mmdcRenderer({ run: async () => ({ code: 0, stdout: "", stderr: "" }) })("x"), { ok: false, hint: "mermaid-cli drew no image" });
+});
+
+test("KATY_MMDC may hold a command with args, split without a shell; on Windows a bare mmdc runs as mmdc.cmd through cmd.exe, quoted", async () => {
+	assert.deepEqual(splitCommand(`npx -y -p @mermaid-js/mermaid-cli mmdc`), ["npx", "-y", "-p", "@mermaid-js/mermaid-cli", "mmdc"]);
+	assert.deepEqual(splitCommand(`"C:\\Program Files\\mmdc.cmd" --puppeteerConfigFile 'my cfg.json' a"b c"d $(rm) ; x`), ["C:\\Program Files\\mmdc.cmd", "--puppeteerConfigFile", "my cfg.json", "ab cd", "$(rm)", ";", "x"]);
+	assert.deepEqual(splitCommand(`C:\\tools\\mmdc.cmd -t dark`), ["C:\\tools\\mmdc.cmd", "-t", "dark"], "a backslash outside quotes is a path's");
+	assert.equal(splitCommand(`mmdc "open`), null);
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => (calls.push([cmd, ...args]), { code: 0, stdout: "", stderr: "" });
+	await mmdcRenderer({ run, command: "npx -y -p @mermaid-js/mermaid-cli mmdc", platform: "linux" })("x");
+	assert.deepEqual(calls[0]!.slice(0, 6), ["npx", "-y", "-p", "@mermaid-js/mermaid-cli", "mmdc", "-q"], "the command's own args first, as given");
+	await mmdcRenderer({ run, command: "mmdc -t dark", platform: "win32" })("x");
+	assert.equal(calls[1]![0], "mmdc.cmd");
+	assert.ok(calls[1]!.slice(1).every((a) => /^".*"$/.test(a)), "each arg quoted for cmd.exe");
+	assert.deepEqual(calls[1]!.slice(1, 4), ['"-t"', '"dark"', '"-q"']);
+	await mmdcRenderer({ run, command: `"C:\\Program Files\\nodejs\\mmdc.cmd"`, platform: "win32" })("x");
+	assert.equal(calls[2]![0], "C:\\Program Files\\nodejs\\mmdc.cmd", "a named .cmd is kept as it is");
+	const unsafe = await mmdcRenderer({ run, command: "mmdc -t %PATH%", platform: "win32" })("x");
+	assert.deepEqual(unsafe, { ok: false, hint: "can't run mmdc.cmd safely through cmd.exe: an argument holds a quote, % or !" });
+	assert.equal(calls.length, 3, "never run");
+	assert.match((await mmdcRenderer({ run, command: `mmdc "x` })("x") as { hint: string }).hint, /KATY_MMDC isn't a command katy can run/);
 });

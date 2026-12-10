@@ -449,13 +449,64 @@ test("katy:pr --ensure on Azure DevOps without mermaid-cli links each diagram to
 	try {
 		withDiagram(a);
 		const host = fakeHost();
-		const renderer = mmdcRenderer(async () => ({ code: "ENOENT", stdout: "", stderr: "" }));
+		const renderer = mmdcRenderer({ run: async () => ({ code: "ENOENT", stdout: "", stderr: "" }) });
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), renderer });
 		assert.equal(r.action, "created");
 		assert.equal(r.hint, MMDC_MISSING);
 		assert.match(host.prs[0]!.body, /\n\[chat diagram\]\(https:\/\/dev\.azure\.com\/ablcode\/Lucid\/_git\/nosedive\?path=%2Fkb%2Fchat\.md&version=GBnosedive%2Fpilot%2Ftest-pilot\)\n/);
 		const dry = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), dryRun: true, renderer: async () => assert.fail("a dry run draws nothing") });
 		assert.equal(dry.action, "unchanged");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure on Azure DevOps draws only the diagrams that survive the cap: one trimmed to a link is never drawn, on any run", async () => {
+	const feats: [string, string][] = Array.from({ length: 10 }, (_, i) => [`f${i}.bridge.dev-workflow`, `change ${i}`]);
+	const { t, a } = hero(feats);
+	try {
+		sh(a.main, "switch", "-q", "bridge");
+		mkdirSync(join(a.main, "kb"), { recursive: true });
+		const big = (i: number) => `flowchart TD\n${Array.from({ length: 14 }, (_, k) => `  n${k}[feat ${i} box ${k} with a label] --> n${k + 1}[the next box]`).join("\n")}`;
+		feats.forEach(([name], i) => writeFileSync(join(a.main, "kb", `f${i}.md`), `---\nkind: goal\nid: ${i}\nname: ${name}\n---\n# F\n\n## Diagram\n\n\`\`\`mermaid\n${big(i)}\n\`\`\`\n`));
+		sh(a.main, "add", ".");
+		sh(a.main, "commit", "-q", "-m", "feat(f0.bridge.dev-workflow): the docs");
+		sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+		const host = fakeHost();
+		const net = fakeFetch();
+		const drawn: string[] = [];
+		const renderer = async (source: string) => (drawn.push(source), { ok: true as const, bytes: Buffer.from(source) });
+		const provider = providerFor(ADO, { run: host.run, fetch: net.fetch }).provider!;
+		const overview = `## Why\n\n${"Words the pilot reads first. ".repeat(70)}`;
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer, overview });
+		assert.equal(r.action, "created");
+		const body = host.prs[0]!.body;
+		assert.ok(body.length <= BODY_MAX, `${body.length} <= ${BODY_MAX}`);
+		const images = Object.keys(diagramImages(body));
+		const links = (body.match(/\n\[f\d+ diagram\]\(/g) ?? []).length;
+		assert.ok(images.length > 0 && links > 0, `some drawn (${images.length}), some trimmed to links (${links})`);
+		assert.deepEqual(drawn.map(diagramHash).sort(), images.sort(), "drawn: exactly the ones shown as images");
+		assert.equal(net.uploads.length, images.length);
+		const again = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer });
+		assert.equal(again.action, "unchanged");
+		assert.equal(drawn.length, images.length, "a rerun draws nothing: not the reused, not the trimmed");
+	} finally {
+		t.done();
+	}
+});
+
+test("the overview is read only from the top of the description: markers in a commit subject neither fake one nor hide text", async () => {
+	assert.equal(overviewOf("Changes on `b`, by feat:\n\n#### x\n- <!-- overview -->fake<!-- /overview -->\n"), null);
+	const c = compose({ branch: "b", target: "main", subjects: ["feat(x.y): keep <!-- overview -->fake<!-- /overview --> out"], shortstat: "", dirstat: "" });
+	assert.ok(!c.body.includes("<!--"), "no HTML comment opener from a subject");
+	assert.match(c.body, /- keep &lt;!-- overview -->fake&lt;!-- \/overview --> out\n/);
+	assert.equal(overviewOf(c.body), null);
+	const { t, a } = hero([["chat.bridge.dev-workflow", "<!-- overview -->sneaky<!-- /overview -->"]]);
+	try {
+		const host = fakeHost();
+		await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) });
+		assert.equal((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) })).action, "unchanged");
+		assert.ok(host.prs[0]!.body.startsWith("Changes on"), "no overview taken from a subject");
 	} finally {
 		t.done();
 	}

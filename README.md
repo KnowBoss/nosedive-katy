@@ -205,6 +205,16 @@ hint. `katy:push` never pushes: it answers the one `git push --force-with-lease=
 pilot's force-push prompt guards it, and refuses while a landed dive isn't dropped or a dive recorded on the branch is
 still open (its ref would not survive the rewrite).
 
+Diagrams in the hero PR: a feat doc's `## Diagram` (a mermaid block) goes under its heading. GitHub renders mermaid;
+Azure DevOps doesn't in a PR description, so there `katy:pr --ensure` draws each diagram that survives the cap to a PNG
+with mermaid-cli and uploads it to the PR once (a rerun finds it by its source's hash). Without mermaid-cli, a diagram
+is a link to its doc.
+
+- `KATY_MMDC`: the mermaid-cli command, `mmdc` by default (`mmdc.cmd` on Windows, run through cmd.exe). It may hold args
+  of its own, split without a shell (quotes group words): `KATY_MMDC="npx -y -p @mermaid-js/mermaid-cli mmdc"`.
+- `KATY_MMDC_NO_SANDBOX=1`: runs its Chromium without the sandbox, for CI or a VM that can't give it one. Off by
+  default; leave it off on a desktop.
+
 ## Quality assessment
 
 Every 14 days katy can assess whether relying on it improves the hero's implementation repos, against a pre-katy

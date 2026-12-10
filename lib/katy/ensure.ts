@@ -53,7 +53,8 @@ export const OVERVIEW_CLOSE = "<!-- /overview -->";
 
 /** The overview a PR description holds between its markers, trimmed; null when it has none. */
 export function overviewOf(body: string | undefined): string | null {
-	const m = (body ?? "").replace(/\r\n/g, "\n").match(/<!-- overview -->([\s\S]*?)<!-- \/overview -->/);
+	// Only at the top, where katy writes it: never markers a commit subject or a gist carried further down.
+	const m = (body ?? "").replace(/\r\n/g, "\n").match(/^\s*<!-- overview -->([\s\S]*?)<!-- \/overview -->/);
 	return m ? m[1]!.trim() : null;
 }
 
@@ -72,7 +73,8 @@ const featOf = (subject: string): { feat: string; text: string } | null => {
 
 /** A line's text cut to `n` characters at a word, with an ellipsis. */
 const clip = (s: string, n: number) => {
-	const t = s.replace(/\s+/g, " ").trim();
+	// An HTML comment opener would hide the rest of the description (and fake the overview's markers): shown as text.
+	const t = s.replace(/\s+/g, " ").trim().replace(/<!--/g, "&lt;!--");
 	if (t.length <= n) return t;
 	const cut = t.slice(0, n - 1);
 	const at = cut.lastIndexOf(" ");
@@ -421,11 +423,23 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const images = diagramImages(pr.body);
 	const notes = new Set<string>();
 	const sources = () => [...Object.values(pictures).flatMap((x) => (x.diagram ? [x.diagram] : [])), ...mermaidBlocks(given ?? "").map((b) => b.source)];
+	/**
+	 * The diagrams the description will show as images: composed with a stand-in upload URL (of the real one's length)
+	 * for each one not drawn yet, those still images after the cap's trimming. A diagram trimmed to a link is never drawn.
+	 */
+	const kept = (id: string) => {
+		if (p.origin.host !== "ado") return [];
+		const at = `https://dev.azure.com/${encodeURIComponent(p.origin.org)}/${encodeURIComponent(p.origin.project)}/_apis/git/repositories/${encodeURIComponent(p.origin.repo)}/pullRequests/${id}/attachments/`;
+		const guess = { ...images };
+		for (const source of sources()) guess[diagramHash(source)] ??= `${at}00000000-diagram-${diagramHash(source)}.png`;
+		const { body } = describe(guess);
+		return [...new Set(sources())].filter((source) => body.includes(`d-${diagramHash(source)}](`));
+	};
 	const draw = async (id: string | undefined) => {
 		if (!ado || o.dryRun || !id) return false;
 		let drew = false;
 		const render = o.renderer ?? mmdcRenderer();
-		for (const source of sources()) {
+		for (const source of kept(id)) {
 			const h = diagramHash(source);
 			if (images[h]) continue;
 			const r = await render(source);
@@ -443,8 +457,8 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 		return drew;
 	};
 	/** The overview as the host shows it: on Azure DevOps, each mermaid block an uploaded image once there is one. */
-	const shown = () => (ado && given ? mermaidBlocks(given).reduce((t, b) => (images[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${images[diagramHash(b.source)]})`) : t), given) : given);
-	const describe = () => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images });
+	const shown = (imgs: Record<string, string>) => (ado && given ? mermaidBlocks(given).reduce((t, b) => (imgs[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${imgs[diagramHash(b.source)]})`) : t), given) : given);
+	const describe = (imgs = images) => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images: imgs });
 	if (pr.status === "open") await draw(pr.id);
 	let { title, body, truncated, trimmed, overflow } = describe();
 	const out = (r: Pr, action: EnsureAction, hint?: string): EnsureResult => {
