@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero } from "../lib/katy/hero.ts";
+import { BRIEF_MAX, briefLine } from "../lib/katy/hooks.ts";
 import { started } from "../lib/katy/roster.ts";
 import { appToken, makeHero, runHook, runImpl } from "../lib/katy/test-hero.ts";
 import { i5e8c1e5ef15d5967b93bf8a7d7368840 as setPresence } from "./i5e8c1e5ef15d5967b93bf8a7d7368840.ts";
@@ -35,7 +36,10 @@ test("hook agent-start", async () => {
 	assert.equal(first.permissionDecision, undefined);
 	assert.equal(first.updatedInput, undefined);
 	assert.match(first.additionalContext, /this subagent is ada-voss/);
-	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.description, r.agentId]), [["ada-voss", "t1", "task t1", null]]);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.description, r.brief, r.agentId]), [["ada-voss", "t1", "task t1", "Port the roster.", null]]);
+	// katy:agents shows what the pilot's pool shows: the description and the brief's line (goal brij-pool-task).
+	const pool = await runCommand("agents", {}, { cwd: hero });
+	assert.deepEqual((pool.roster as any[]).find((r) => r.name === "ada-voss").started, { description: "task t1", brief: "Port the roster.", type: "general-purpose", agentId: null, since: started(h)[0]!.since });
 	assert.match((await out(hero, call("t1"))).additionalContext, /ada-voss/, "a replayed call keeps its name");
 	assert.equal(started(h).length, 1);
 
@@ -96,4 +100,19 @@ withStarted({ local: ${JSON.stringify(h.local)} }, (value, now) => {
 	const names = started(h).map((r) => r.agent);
 	assert.equal(names.length, 6);
 	assert.equal(new Set(names).size, 6, `distinct: ${names.join(", ")}`);
+});
+
+test("briefLine: one clipped, redacted line of a brief, for the pilot's agent pool", () => {
+	assert.equal(briefLine(""), "");
+	assert.equal(briefLine("\n  \n---\n## Port the roster\n\nMore."), "Port the roster", "the first line with words, its markdown dropped");
+	assert.equal(briefLine("You are ada-voss.\n\n**The job:** spec `brij-pool-task`."), "The job: spec brij-pool-task.", "a line that only names the subagent is skipped");
+	assert.equal(briefLine("You are ada-voss, Katy's agent: build it."), "You are ada-voss, Katy's agent: build it.", "a naming line that says more is kept");
+	assert.equal(briefLine("Clone into /home/pat/scratch/x and run it.", [], "/home/pat"), "Clone into ~/scratch/x and run it.");
+	assert.equal(briefLine("Use ghp_abcdefghijklmnopqrstuvwxyz0123 to push.", [], ""), "Use <redacted> to push.");
+	assert.equal(briefLine("Key Zm9vYmFyQmF6UXV4MTIzNDU2Nzg5MGFiY2RlZmdo here.", [], ""), "Key <redacted> here.", "a long mixed base64 run");
+	assert.equal(briefLine("The brij token s3cr3t-t0ken-value leaked.", ["s3cr3t-t0ken-value"], ""), "The brij token <redacted> leaked.", "the hero's known secrets");
+	assert.equal(briefLine("Feat 01a2612c-fddb-70dc-aaf5-47ca48f3bcbf on work/brij-pool-task, in /srv/very/long/path/without/any/dots/at/all/here.", [], ""), "Feat 01a2612c-fddb-70dc-aaf5-47ca48f3bcbf on work/brij-pool-task, in /srv/very/long/path/without/any/dots/at/all/here.", "a quid, a branch and a path aren't keys");
+	const long = briefLine(`${"word ".repeat(60)}end`, [], "");
+	assert.ok(long.length <= BRIEF_MAX, `${long.length}`);
+	assert.match(long, /^word( word)*…$/, "clipped on a word");
 });

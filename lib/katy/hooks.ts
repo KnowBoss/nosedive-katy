@@ -375,6 +375,37 @@ function namedIn(prompt: string): string | null {
 	return null;
 }
 
+/** How long the brief's line `katy:agents` shows may be. */
+export const BRIEF_MAX = 160;
+/**
+ * A key of no known shape: a run of 32 or more hex digits, or of 32 or more base64 characters mixing upper case, lower
+ * case and digits. A path, a branch or a quid (its dashes split it) isn't one.
+ */
+const LONG_RUN = /(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{32,}={0,2}(?![A-Za-z0-9+/_=-])/g;
+const keyLike = (run: string) => /^[0-9a-fA-F]+$/.test(run) || (!/[/-]/.test(run) && /[A-Z]/.test(run) && /[a-z]/.test(run) && /[0-9]/.test(run));
+
+/**
+ * The one line of a subagent's brief (the Agent call's `prompt`) the pilot's agent pool shows under its description
+ * (goal brij-pool-task; Dan Stace, 2026-12-10: "show what you think they are doing (or what you told them)"): the first
+ * line with words in it, its markdown markers dropped, a line that only names the subagent ("You are ada-voss.")
+ * skipped; credentials redacted as chat text is (and any long hex or base64 run), a home path shortened to `~/`, clipped
+ * to BRIEF_MAX on a word. Nothing else of the prompt is kept.
+ */
+export function briefLine(prompt: string, secrets: readonly string[] = [], home = process.env.HOME ?? ""): string {
+	for (const raw of prompt.split(/\r?\n/)) {
+		const line = raw.replace(/^\s*(?:#{1,6}\s+|[-*+>]\s+|\d+[.)]\s+)+/, "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
+		if (!/[\p{L}\p{N}]{2}/u.test(line)) continue;
+		if (/^you are [a-z][a-z0-9]*(?:-[a-z0-9]+)+[.,;:!]?$/i.test(line)) continue;
+		let out = chatText(line, secrets).replace(LONG_RUN, (run) => (keyLike(run.replace(/=+$/, "")) ? "<redacted>" : run));
+		if (home.length > 1) out = out.split(home.replace(/\/+$/, "") + "/").join("~/");
+		if (out.length <= BRIEF_MAX) return out;
+		const cut = out.slice(0, BRIEF_MAX - 1);
+		const space = cut.lastIndexOf(" ");
+		return `${(space > BRIEF_MAX / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
+	}
+	return "";
+}
+
 /** How much of the session transcript's end is read for refusals: a hold is at most UNBOUND_TTL old, so its result is recent. */
 export const TRANSCRIPT_TAIL = 4 * 1024 * 1024;
 
@@ -460,7 +491,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 		// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
 		const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
 		if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
-		const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
+		const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, brief: briefLine(input.prompt, secretsOf(hero)), type: input.type, since: new Date(now).toISOString() };
 		return { value: { ...value, started: [...value.started, record] }, result: { agent: name, names, holds: value.started } };
 	});
 	if (outcome.agent) {
@@ -515,7 +546,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
 			if (value.started.some((r) => r.agent === past.agent) || placed.has(past.agent)) return { value, result: null };
-			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
+			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, brief: past.brief ?? "", type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
 		// The oldest pending call of this type, katy's hold or a subagent's own call, takes this subagent.
