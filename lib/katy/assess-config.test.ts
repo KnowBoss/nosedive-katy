@@ -9,7 +9,8 @@ test("no section, no opt-in: a heading by another name, or one inside a code fen
 	assert.equal(findSection(null), null);
 	assert.equal(findSection("# KATY\n\n## Pushes\n\n- never force\n"), null);
 	assert.equal(findSection("# KATY\n\n```\n## Quality assessment\n```\n"), null);
-	assert.ok(findSection("# KATY\n\n### quality ASSESSMENT ###\n"), "any level, any case");
+	assert.ok(findSection("# KATY\n\n## quality ASSESSMENT ##\n"), "any case");
+	assert.equal(findSection("# KATY\n\n### Quality assessment\n"), null, "level 2 only");
 });
 
 test("the template parses with every parameter and no warning", () => {
@@ -96,4 +97,32 @@ test("the section is configuration, not rules: the rules fold leaves it out, so 
 	assert.deepEqual(texts(before), ["never force", "squash"]);
 	assert.deepEqual(texts(after), texts(before));
 	assert.ok(parseRules("## Quality assessment\n\n- never push\n", "pilot").length, "a pilot's own KATY.md is read whole, as ever");
+});
+
+test("only a level-2 heading is the section, and it ends at the next level 1 or 2: an H1 can't hide the rules after it", () => {
+	const md = "# Quality assessment\n\n## Pushes\n\n- Never push to main without the pilot's word.\n";
+	assert.equal(findSection(md), null);
+	assert.deepEqual(parseRules(md, "hero").map((r) => r.text), ["Never push to main without the pilot's word."]);
+	const two = "## Quality assessment\n\n- Repos: app\n\n# Rules\n\n- never force\n";
+	assert.deepEqual(parseRules(two, "hero").map((r) => r.text), ["never force"]);
+	// An unclosed fence is plain text to both readers, so they agree on which headings are real.
+	const unclosed = "## Pushes\n\n```\n- never force\n\n## Quality assessment\n\n- Repos: app\n";
+	assert.ok(findSection(unclosed));
+	assert.deepEqual(parseRules(unclosed, "hero").map((r) => r.text), ["```", "never force"]);
+});
+
+test("fenced lines inside the section are neither parameters, subheadings nor the Reports list", () => {
+	const md = "## Quality assessment\n\n```sh\n# a comment\n### Reports\n- Cadence: 1d\n```\n\n- Cadence: 7d\n\n### Reports\n\n- 2026-12-10: [r](kb/r.md)\n";
+	const s = findSection(md)!;
+	assert.equal(parseConfig(s).cadenceDays, 7);
+	assert.deepEqual(parseReports(s).map((r) => r.path), ["kb/r.md"]);
+	assert.match(addReport(md, "2026-12-24: [n](kb/n.md)", null)!, /### Reports\n\n- 2026-12-24: \[n\]\(kb\/n\.md\)\n- 2026-12-10/);
+});
+
+test("HEAD, full refs and impossible days are refused; a CRLF KATY.md stays CRLF", () => {
+	assert.deepEqual(["HEAD", "refs/tags/v1", "refs/heads/q"].map(branchName), [null, null, "q"]);
+	const c = cfg("## Quality assessment\n\n- Adopted: 2026-02-30\n");
+	assert.deepEqual([c.adopted, c.warnings.length], [null, 1]);
+	const crlf = "# KATY\r\n\r\n## Quality assessment\r\n\r\n- Repos: app\r\n";
+	assert.equal(addReport(crlf, "2026-12-10: [n](kb/n.md)", null), "# KATY\r\n\r\n## Quality assessment\r\n\r\n- Repos: app\r\n\r\n### Reports\r\n\r\n- 2026-12-10: [n](kb/n.md)\r\n");
 });

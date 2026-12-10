@@ -164,7 +164,7 @@ parameters, each optional:
   branch. The trunk's section is the config; the links live where the reports live (with the trunk as the target, one
   commit holds both).
 
-Keys may be bold or not, in any case; a value katy can't read is a warning in `due` and its default stands. The section
+The section is the level-2 heading `## Quality assessment`, up to the next level-1 or level-2 heading. Keys may be bold or not, in any case; a value katy can't read is a warning in `due` and its default stands. A section only in the checkout (not yet on the trunk) drives the pull, but `--write` never copies it to another branch. The section
 is configuration, not rules: the rules fold leaves it out, so a report link landing re-asks no rule. With no section,
 `due` lists no assessment and `katy:assess` refuses (code `opt-in`) with this template.
 

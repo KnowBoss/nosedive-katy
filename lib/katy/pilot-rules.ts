@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { findSection } from "./assess-config.ts";
+import { fencedLines, findSection } from "./assess-config.ts";
 
 /**
  * Katy's own rules, from two KATY.md files: the hero root's (committed, hero-level, for every pilot) and the pilot's
@@ -147,24 +147,9 @@ function stripFrontmatter(markdown: string): string {
 }
 
 /** The fence lines that open a fence closed later; an unclosed opener is text, so it can't swallow the rules after it. */
+/** Where code fences open: assess-config.ts's reading, so the Quality assessment section is found as the fold finds headings. */
 function fenceOpeners(lines: string[]): Set<number> {
-	const opens = new Set<number>();
-	const closes: { at: number; ch: string; n: number }[] = [];
-	lines.forEach((line, at) => {
-		const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-		if (close) closes.push({ at, ch: close[1]![0]!, n: close[1]!.length });
-	});
-	let from = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const open = /^\s*(`{3,}|~{3,})/.exec(lines[i]!);
-		if (!open) continue;
-		while (from < closes.length && closes[from]!.at <= i) from++;
-		const close = closes.slice(from).find((c) => c.ch === open[1]![0] && c.n >= open[1]!.length);
-		if (!close) continue;
-		opens.add(i);
-		i = close.at;
-	}
-	return opens;
+	return fencedLines(lines).opens;
 }
 
 /**

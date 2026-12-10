@@ -55,32 +55,60 @@ export type Section = {
 
 const split = (text: string) => text.replace(/\r\n?/g, "\n").split("\n");
 const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
-const FENCE = /^\s*(`{3,}|~{3,})/;
 const titleIs = (title: string, want: string) => title.replace(/[*_`]/g, "").trim().toLowerCase() === want.toLowerCase();
 
-/** The `## Quality assessment` section of a KATY.md (any heading level, any case), outside code fences; null with none. */
+/**
+ * The lines inside code fences, as the rules fold reads them (pilot-rules.ts takes this very helper): a fence opens on
+ * three or more backticks or tildes and closes on a line of the same character at least as long; one never closed is
+ * plain text.
+ */
+export function fencedLines(lines: readonly string[]): { opens: Set<number>; inside: Set<number> } {
+	const opens = new Set<number>();
+	const inside = new Set<number>();
+	const closes: { at: number; ch: string; n: number }[] = [];
+	lines.forEach((line, at) => {
+		const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+		if (close) closes.push({ at, ch: close[1]![0]!, n: close[1]!.length });
+	});
+	let from = 0;
+	for (let i = 0; i < lines.length; i++) {
+		const open = /^\s*(`{3,}|~{3,})/.exec(lines[i]!);
+		if (!open) continue;
+		while (from < closes.length && closes[from]!.at <= i) from++;
+		const close = closes.slice(from).find((c) => c.ch === open[1]![0] && c.n >= open[1]!.length);
+		if (!close) continue;
+		opens.add(i);
+		for (let j = i; j <= close.at; j++) inside.add(j);
+		i = close.at;
+	}
+	return { opens, inside };
+}
+
+/**
+ * The `## Quality assessment` section of a KATY.md: a level-2 heading of that title (any case), outside code fences, up
+ * to the next heading of level 1 or 2; null with none. Only level 2, so a heading can't swallow the rest of the file.
+ */
 export function findSection(text: string | null | undefined): Section | null {
 	if (!text) return null;
 	const lines = split(text);
-	let fence: string | null = null;
-	let found: { start: number; level: number } | null = null;
+	const { inside } = fencedLines(lines);
+	let start = -1;
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i]!;
-		const f = FENCE.exec(line);
-		if (f) {
-			if (!fence) fence = f[1]![0]!;
-			else if (f[1]![0] === fence) fence = null;
-			continue;
-		}
-		if (fence) continue;
-		const h = HEADING.exec(line);
+		if (inside.has(i)) continue;
+		const h = HEADING.exec(lines[i]!);
 		if (!h) continue;
 		const level = h[1]!.length;
-		if (found && level <= found.level) return { start: found.start, end: i, level: found.level, lines: lines.slice(found.start, i) };
-		if (!found && titleIs(h[2]!, SECTION_TITLE)) found = { start: i, level };
+		if (start >= 0 && level <= 2) return { start, end: i, level: 2, lines: lines.slice(start, i) };
+		if (start < 0 && level === 2 && titleIs(h[2]!, SECTION_TITLE)) start = i;
 	}
-	return found ? { start: found.start, end: lines.length, level: found.level, lines: lines.slice(found.start) } : null;
+	return start >= 0 ? { start, end: lines.length, level: 2, lines: lines.slice(start) } : null;
 }
+
+/** A section's lines outside its code fences, by index within the section. */
+const unfenced = (section: Section) => {
+	const { inside } = fencedLines(section.lines);
+	return (i: number) => !inside.has(i);
+};
 
 /** A parameter's key, as the section may spell it, to its canonical name. */
 const KEYS: [RegExp, keyof Omit<QualityConfig, "warnings" | "cadenceDays" | "budgetMs"> | "cadence" | "budget" | "reports"][] = [
@@ -103,7 +131,8 @@ function keyValue(line: string): { key: string; value: string } | null {
 const plain = (value: string) => value.replace(/\s+(?:#|\/\/).*$/, "").replace(/^[`"'*_]+|[`"'*_]+$/g, "").replace(/\.$/, "").trim();
 
 const DAY = 86_400_000;
-const isDay = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(Date.parse(`${text}T00:00:00Z`));
+/** A real day: `2026-02-30` isn't one (Date.parse would roll it into March). */
+const isDay = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(Date.parse(`${text}T00:00:00Z`)) && new Date(`${text}T00:00:00Z`).toISOString().slice(0, 10) === text;
 
 /** `14d`, `2w`, `14 days`, `14`: days, or null. */
 export function parseCadence(value: string): number | null {
@@ -126,6 +155,8 @@ export function parseBudget(value: string): number | null {
 export function branchName(value: string): string | null {
 	const v = plain(value).replace(/^refs\/heads\//, "");
 	if (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(v)) return null;
+	// `HEAD` and a full ref (`refs/tags/...`) aren't branches: a push there would land somewhere else.
+	if (v === "HEAD" || v.startsWith("refs/")) return null;
 	if (/\.\.|\/\/|\/\.|@\{|\.lock(?:\/|$)|[/.]$/.test(v) || v.length > 200) return null;
 	return v;
 }
@@ -134,7 +165,9 @@ export function branchName(value: string): string | null {
 export function parseConfig(section: Section): QualityConfig {
 	const out: QualityConfig = { repos: null, adopted: null, cadenceDays: DEFAULT_CADENCE_DAYS, reportsTo: null, budgetMs: DEFAULT_BUDGET_MS, warnings: [] };
 	let sub = false;
-	for (const raw of section.lines.slice(1)) {
+	const open = unfenced(section);
+	for (const [n, raw] of section.lines.entries()) {
+		if (n === 0 || !open(n)) continue;
 		const h = HEADING.exec(raw);
 		if (h) {
 			// Parameters sit directly under the section; a subsection (`### Reports`) holds no parameter.
@@ -189,11 +222,13 @@ export function parseConfig(section: Section): QualityConfig {
 /** Where the section's Reports list is: after a `Reports` subheading, or under a `- **Reports**:` item. */
 function reportsAt(section: Section): { kind: "heading" | "item"; at: number; end: number } | null {
 	const lines = section.lines;
+	const open = unfenced(section);
 	for (let i = 1; i < lines.length; i++) {
+		if (!open(i)) continue;
 		const h = HEADING.exec(lines[i]!);
 		if (h && titleIs(h[2]!, "Reports")) {
 			let end = i + 1;
-			while (end < lines.length && !HEADING.exec(lines[end]!)) end++;
+			while (end < lines.length && !(open(end) && HEADING.exec(lines[end]!))) end++;
 			return { kind: "heading", at: i, end };
 		}
 		const kv = !/^\s/.test(lines[i]!) ? keyValue(lines[i]!) : null;
@@ -238,6 +273,12 @@ export function configText(section: Section): string {
  * trunk's section, its config) appended first; with neither, null: nothing to link from.
  */
 export function addReport(text: string | null, item: string, fallback: string | null): string | null {
+	const out = addReportLf(text, item, fallback);
+	// A CRLF KATY.md stays CRLF: the commit touches only the lines it adds.
+	return out !== null && text && /\r\n/.test(text) ? out.replace(/\n/g, "\r\n") : out;
+}
+
+function addReportLf(text: string | null, item: string, fallback: string | null): string | null {
 	let base = text ?? "";
 	let section = findSection(base);
 	if (!section) {

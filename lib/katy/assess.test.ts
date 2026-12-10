@@ -1165,3 +1165,16 @@ test("katy:assess without the section refuses with a template; with it, the pull
 async function assessmentDueOf(hero: string) {
 	return (await runCommand("status", {}, { cwd: hero })).due;
 }
+
+test("a section only in the pilot's checkout is never published: --write links nothing it would have to copy", async () => {
+	const t = team(1);
+	try {
+		const { main, hero } = withDraft(t);
+		writeFileSync(join(main, "KATY.md"), "# KATY\n\n## Quality assessment\n\n- Reports to: q\n- Private note: not pushed\n");
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.deepEqual([w.pushed, w.branch, w.katyMd], [true, "q", undefined]);
+		assert.equal(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "q"), w.path, "the doc only: the local section stays local");
+	} finally {
+		t.done();
+	}
+});

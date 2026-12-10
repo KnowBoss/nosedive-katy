@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import { cliHint, parseOrigin, type Origin, type Runner } from "./pr.ts";
 import { primaryRoot } from "./commands.ts";
 import { parseLog, pushFailure, secretsOf } from "./state.ts";
-import { addReport, configText, DEFAULT_BUDGET_MS, findSection, parseConfig, parseReports, TEMPLATE, TEMPLATE_HELP, type QualityConfig, type ReportLink } from "./assess-config.ts";
+import { addReport, branchName, configText, DEFAULT_BUDGET_MS, findSection, parseConfig, parseReports, TEMPLATE, TEMPLATE_HELP, type QualityConfig, type ReportLink } from "./assess-config.ts";
 import { effortsAt } from "./efforts.ts";
 
 // Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
@@ -37,7 +37,7 @@ const DRAFT_TTL = 2 * DAY;
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const atDay = (text: string) => Date.parse(`${text}T00:00:00Z`);
-const isDay = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(atDay(text));
+const isDay = (text: string) => /^\d{4}-\d{2}-\d{2}$/.test(text) && Number.isFinite(atDay(text)) && day(atDay(text)) === text;
 
 export type Span = { from: string; to: string };
 /** `[from, to)` as ms. */
@@ -802,7 +802,8 @@ export async function targetOf(heroDir: string, config: QualityConfig, trunk: st
 	for (const rev of ["HEAD", `refs/remotes/origin/${trunk}`, ...effortRefs]) {
 		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`])).code !== 0) continue;
 		const hit = (await effortsAt(heroDir, rev).catch(() => [])).find((e) => e.name === want);
-		if (hit) return { branch: hit.branch, effort: hit.name };
+		// An effort doc's branch is checked as the section's own value is: no `HEAD`, full ref or glob.
+		if (hit && branchName(hit.branch) === hit.branch) return { branch: hit.branch, effort: hit.name };
 	}
 	return { branch: want, effort: null };
 }
@@ -1420,7 +1421,9 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	/** KATY.md at `rev` with the report's link, or undefined when there is no section to link from. */
 	const katyAt = async (rev: string) => {
 		const shown = await git(hero.dir, ["show", `${rev}:KATY.md`]);
-		return quality ? addReport(shown.code === 0 ? shown.stdout : null, item, quality.section) ?? undefined : undefined;
+		// Only the trunk's section is copied to a branch that has none: a section only in the pilot's checkout isn't the
+		// hero's config yet, and --write never publishes it.
+		return quality ? addReport(shown.code === 0 ? shown.stdout : null, item, quality.source === "trunk" ? quality.section : null) ?? undefined : undefined;
 	};
 	if (opts.dryRun) {
 		const ref = `refs/remotes/origin/${branch}`;
@@ -1460,7 +1463,7 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		const commit = made.stdout.trim();
 		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${branch}`]);
 		if (push.code === 0) {
-			await git(hero.dir, ["update-ref", `refs/remotes/origin/${branch}`, commit]);
+			await git(hero.dir, ["update-ref", "--no-deref", `refs/remotes/origin/${branch}`, commit]);
 			return { ...base, commit, pushed: true, retried, ...(create ? { created: true } : {}), ...(katyMd ? { katyMd } : {}) };
 		}
 		const failure = pushFailure(push.stderr);
