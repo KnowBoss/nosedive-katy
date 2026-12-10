@@ -13,9 +13,13 @@ import { fencedLines, findSection } from "./assess-config.ts";
  * written, against the hero's rules as they are. The words only shape the question: which hero rules katy cites.
  *
  * The review (katy-rules-reengage, Dan Stace, 2026-12-10: "Merge it"; it lightens his "ask every rule once" of 2026-12-09):
- * every start asks once, on one review screen (`review`): each pilot rule as written, with only the hero and core rules it
- * really bears on, and Confirm all shown / Review one by one / Not now. A rule added or edited since the pilot's last
- * sign-off leaves the screen and is asked on its own, with the diff. Nothing on the screen is in force until they confirm.
+ * one review screen (`review`): each pilot rule to sign as written, with only the hero and core rules it really bears on,
+ * and Confirm all shown / Review one by one / Not now. Nothing on the screen is in force until they confirm.
+ *
+ * Only changes are signed (katy-rules-sign-changes, Dan Stace, 2026-12-10: "i should only have to sign changes. not the
+ * whole thing, and not every day"): a sign-off is the pilot's, durable across sessions and days. A rule signed as it is now
+ * carries over; the screen shows only the diff against their last sign-off (added, changed with old and new text,
+ * removed, and the hero's, core and zerostars changes); with nothing changed there is no screen.
  */
 export type RuleSource = "hero" | "pilot";
 
@@ -37,8 +41,9 @@ export type KatyRule = {
 };
 
 /**
- * One pilot rule and the pilot's word on it in this katy session. Every pilot rule gets one: `unresolved`, out of force
- * (`wins` hero), until the pilot confirms it (`katy:rules <session> <id>`); a new katy session asks again.
+ * One pilot rule and the pilot's word on it. Every pilot rule gets one: `unresolved`, out of force (`wins` hero), until
+ * the pilot confirms it (`katy:rules <session> <id>`), or `carried` from their last sign-off, signed there as it is now.
+ * One more, topic `changes since your sign-off`, signs the rules they removed and the hero's, core and zerostars changes.
  */
 export type RuleConflict = {
 	/** The rule's id, for `katy:rules <session> <ids>...`: it changes when the rule or the hero's rules change. Empty for hidden characters. */
@@ -56,38 +61,40 @@ export type RuleConflict = {
 	unresolved: boolean;
 	why: string;
 	/**
-	 * Against the pilot's last sign-off (another session's): `unchanged`, signed there as it is now, citing nothing changed
-	 * since; `changed`, added or edited since, or citing a hero or core rule that changed (asked on its own); `new`, no
-	 * earlier sign-off to compare with.
+	 * Against the pilot's last sign-off (any session's): `unchanged`, signed there as it is now, citing nothing changed
+	 * since (carried, never asked); `changed`, added or edited since, or citing a hero or core rule that changed (on the
+	 * screen, with the diff); `new`, no earlier sign-off to compare with.
 	 */
 	change: RuleChange;
+	/** Carried over from the pilot's last sign-off: in force without asking again (`unchanged`). */
+	carried?: boolean;
 };
 export type RuleChange = "new" | "unchanged" | "changed";
 
 /** The rule set a sign-off signed, as `resolvedSet` keys it: what the next start compares against. */
 export type SignedRules = { core: string[]; hero: string[]; pilot: string[]; zerostars?: string[] };
-/** The pilot's last sign-off in another session: the one a start's review diffs against. */
+/** The pilot's last sign-off, from their verified signatures ref (any session): what a start carries and diffs against. */
 export type PreviousSignoff = { digest: string; at: string; session: string; rules: SignedRules };
 
 /** One screen of the review: a `katy:ask` question with its options, confirming exactly `ids` (`katy:rules <session> --review <id>`). */
 export type ReviewScreen = { id: string; sections: (string | null)[]; ids: string[]; question: string; options: string[] };
-/** A rule asked on its own (changed since the last sign-off): its question and options; confirmed by its id. */
-export type ReviewAlone = { id: string; topic: string; question: string; options: string[] };
 /**
- * The start's review (katy-rules-reengage): one `katy:ask` per screen, normally one, then each `alone`.
- * Null when there is nothing to ask (no pilot rules) or nothing can be confirmed (hidden characters).
+ * One change since the last sign-off: a rule `added`, `removed`, or `changed` (`was` its old text, `text` its new); or a
+ * source `reordered`, its rules the same but in another order or repeated (`was` and `text` the old and new lists, one per line).
+ */
+export type RuleDiff = { source: "core" | "hero" | "pilot" | "zerostars"; change: "added" | "removed" | "changed" | "reordered"; text: string; was?: string };
+/**
+ * The start's review: one `katy:ask` per screen, normally one, showing only what changed since the pilot's last sign-off
+ * (`since`; every rule when there is none). Null when nothing changed since it (every rule carries over, no screen),
+ * when there is nothing to ask (no pilot rules), or nothing can be confirmed (hidden characters).
  */
 export type RuleReview = {
 	since: { digest: string; at: string; session: string } | null;
-	/** Every rule (core, hero, pilot) as the last sign-off signed it: the screen is the whole re-engage, one click. */
-	unchanged: boolean;
-	diff: { source: "core" | "hero" | "pilot"; change: "added" | "removed"; text: string }[];
+	diff: RuleDiff[];
 	screens: ReviewScreen[];
-	alone: ReviewAlone[];
 	how: string;
 };
 export const REVIEW_OPTIONS = ["Confirm all shown", "Review one by one", "Not now"] as const;
-export const ALONE_OPTIONS = ["Confirm", "Not now"] as const;
 
 export type KatyRules = {
 	/** The files read, null where there is none. */
@@ -293,18 +300,21 @@ function label(rule: KatyRule): string {
 }
 
 /**
- * Folds the hero's rules and the pilot's into one ordered set, with katy's core rules above both. At every katy start,
- * every pilot rule is out of force until the pilot confirms it in that session (`confirmed`, the ids `katy:rules
- * <session> <ids>...` or `--review <screen>` recorded with the claim). Each is asked once: on the start's review screen
- * (`review`), with only the hero and core rules it really bears on, or on its own when it changed since the pilot's last
- * sign-off (`previous`). "Review one by one" asks each rule marked `ask` own on its own (it bears on a hero or core rule,
- * holds guard words, has no topic katy can read, names a second topic, or changed) and the rest together. Confirmed, a
- * rule holds for the pilot, except that a hero or core guard stays in force. A pilot file with invisible characters keeps
- * all its rules out of force, none can be confirmed and there is no review.
+ * Folds the hero's rules and the pilot's into one ordered set, with katy's core rules above both. A pilot rule holds once
+ * the pilot has signed it, and keeps holding across sessions and days while nothing about it changes
+ * (katy-rules-sign-changes, Dan Stace, 2026-12-10: "i should only have to sign changes. not the whole thing, and not
+ * every day"): one signed in their last sign-off (`previous`, from their verified signatures ref) as it is now, and
+ * bearing on no hero or core rule that changed since, is carried (`carried`, settled, never asked). Every other rule is
+ * out of force until they confirm it (`confirmed`, the ids `katy:rules <session> <ids>...` or `--review <screen>`
+ * recorded with the claim). The start's review (`review`) shows only what changed since that sign-off, as a diff: added,
+ * changed (old and new text) and removed rules, the hero's, core and zerostars changes too; with nothing changed there
+ * is no review. Removed rules and the hero, core and zerostars changes are one more entry the pilot signs (topic
+ * `changes since your sign-off`), so no change holds unseen. With no earlier sign-off, every rule is shown. Confirmed, a
+ * rule holds for the pilot, except that a hero or core guard stays in force. A pilot file with invisible characters
+ * keeps all its rules out of force, none can be confirmed or carried and there is no review.
  */
-export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }, confirmed: Iterable<string> = [], core: string | null = null, last: PreviousSignoff | null = null): KatyRules {
-	// Only a well-formed sign-off from the past is compared with: its digest and time go on the screen.
-	const previous = last && /^[0-9a-f]{16}$/.test(last.digest) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(last.at) && Date.parse(last.at) <= Date.now() + 60_000 ? last : null;
+export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }, confirmed: Iterable<string> = [], core: string | null = null, last: PreviousSignoff | null = null, zerostars: string | null = null): KatyRules {
+	const previous = wellFormed(last);
 	const heroRules = hero ? parseRules(hero, "hero") : [];
 	const coreRules = core ? parseRules(core, "hero").map((rule) => ({ ...rule, guard: true })) : [];
 	const pilotRules = pilot ? parseRules(pilot, "pilot") : [];
@@ -315,16 +325,26 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 		return { files, rules: [...heroRules, ...pilotRules], conflicts, review: null };
 	}
 	const yes = new Set(confirmed);
+	const now: SignedRules = { core: coreRules.map((r) => collapse(r.text)), hero: heroRules.map((r) => collapse(r.text)), pilot: pilotRules.map(pilotKey), ...(zerostars !== null ? { zerostars: zerostarsLines([zerostars]) } : {}) };
+	const diff = previous ? diffRules(previous.rules, now) : [];
 	const before = previous ? { core: new Set(previous.rules.core), hero: new Set(previous.rules.hero), pilot: new Set(previous.rules.pilot) } : null;
 	const sameAsSigned = (rule: KatyRule) => !before || (coreRules.includes(rule) ? before.core : before.hero).has(collapse(rule.text));
+	// The hero and core rules that sign-off signed and are gone now: a pilot rule that bore on one changed too.
+	const gone = previous ? [...previous.rules.core.filter((t) => !now.core.includes(t)), ...previous.rules.hero.filter((t) => !now.hero.includes(t))].flatMap((t) => parseRules(`- ${t}\n`, "hero").slice(0, 1)) : [];
+	// Removed rules, reorders and the hero's, core and zerostars changes: one entry the pilot signs with the rest, so none
+	// holds unseen; until they do, no carried rule is in force either (a hero or core change could give one new effect).
+	const others = diff.filter((d) => d.source !== "pilot" || d.change === "removed" || d.change === "reordered");
+	const othersId = others.length ? createHash("sha256").update(JSON.stringify({ others, hero: now.hero, pilot: pilot ?? "" })).digest("hex").slice(0, 16) : null;
+	const othersSigned = !othersId || yes.has(othersId);
 	const cites = new Map<KatyRule, KatyRule[]>();
 	for (const mine of pilotRules) {
 		const theirs = cited(mine, [...coreRules, ...heroRules]);
 		cites.set(mine, theirs);
-		const change: RuleChange = !before ? "new" : before.pilot.has(pilotKey(mine)) && theirs.every(sameAsSigned) ? "unchanged" : "changed";
+		const change: RuleChange = !before ? "new" : before.pilot.has(pilotKey(mine)) && theirs.every(sameAsSigned) && cited(mine, gone).length === 0 ? "unchanged" : "changed";
+		const carried = change === "unchanged";
 		const own = theirs.length > 0 || !mine.topic || mine.guard || rider(mine.text) || change === "changed";
 		const id = ruleId(mine, heroRules, pilot ?? "");
-		const settled = yes.has(id);
+		const settled = carried ? othersSigned : yes.has(id);
 		const guarded = theirs.some((rule) => rule.guard);
 		if (!settled) mine.overriddenBy = "hero";
 		else for (const rule of theirs) if (!rule.guard && heroRules.includes(rule)) rule.overriddenBy = "pilot";
@@ -338,18 +358,91 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 			wins: settled && !guarded ? "pilot" : "hero",
 			unresolved: !settled,
 			why: !settled
-				? change === "changed"
-					? "out of force until the pilot confirms it in this katy session: added or edited since their last sign-off (or a rule it bears on was), so ask about it on its own, with the diff (review.alone), then record their word with katy:rules <session> <ids>..."
-					: "out of force until the pilot confirms it in this katy session: it is on the review screen (review.screens); confirming the screen records it (katy:rules <session> --review <screen>), or ask it one by one"
-				: guarded
-					? "confirmed by the pilot this session; the guards it bears on stay in force, and theirs applies only where it tightens them"
-					: "confirmed by the pilot this session: it holds for them; every hero guard and core rule stays in force",
+				? carried
+					? "carried over from the pilot's last sign-off, but out of force until they sign the changes since it (the changes-since-your-sign-off entry on the review screen)"
+					: change === "changed"
+					? "out of force until the pilot confirms it: added or edited since their last sign-off (or a rule it bears on was), so it is on the review screen with the diff (review.screens); confirming the screen records it (katy:rules <session> --review <screen>), or ask it on its own"
+					: "out of force until the pilot confirms it: it is on the review screen (review.screens); confirming the screen records it (katy:rules <session> --review <screen>), or ask it one by one"
+				: carried
+					? `carried over from the pilot's sign-off ${previous!.digest} (${previous!.at}): signed there as it is now, and nothing it bears on changed since, so it is not asked again${guarded ? "; the guards it bears on stay in force" : ""}`
+					: guarded
+						? "confirmed by the pilot; the guards it bears on stay in force, and theirs applies only where it tightens them"
+						: "confirmed by the pilot: it holds for them; every hero guard and core rule stays in force",
 			change,
+			...(carried ? { carried: true } : {}),
 		});
 	}
-	const review = pilotRules.length ? buildReview(pilotRules, conflicts, cites, coreRules, heroRules, previous) : null;
+	if (othersId) {
+		conflicts.push({ id: othersId, ask: "own", topic: CHANGES_TOPIC, section: null, hero: [], pilot: others.map(diffLine).join("\n"), wins: "hero", unresolved: !othersSigned, why: othersSigned ? "the pilot has seen these changes since their last sign-off" : "the changes since the pilot's last sign-off that no rule of theirs carries (rules they removed or reordered; the hero's, core and zerostars changes): on the review screen, signed with it", change: "changed" });
+	}
+	// A first sign-off asks every pilot rule; after one, any change at all (to any source, its order included) is a screen.
+	const review = (previous ? diff.length > 0 : pilotRules.length > 0) ? buildReview(pilotRules, conflicts, cites, coreRules, heroRules, previous, diff) : null;
 	return { files, rules: [...heroRules, ...pilotRules], conflicts, review };
 }
+
+/** Only a well-formed sign-off from the past is compared with, or carried: its digest and time go on the screen. */
+export function wellFormed<T extends { digest: string; at: string }>(last: T | null): T | null {
+	return last && /^[0-9a-f]{16}$/.test(last.digest) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(last.at) && Date.parse(last.at) <= Date.now() + 60_000 ? last : null;
+}
+
+/** The topic of the entry that signs removed rules and the hero's, core and zerostars changes. */
+export const CHANGES_TOPIC = "changes since your sign-off";
+
+/** The zerostars as signed (one snapshot text each, as `resolvedSet` keeps it): one line per zerostar. */
+const zerostarsLines = (texts: string[]) => texts.flatMap((text) => text.split("\n")).filter(Boolean);
+
+/** What a rule pairs on across a change: its heading (a pilot rule's) and its lead (`**X**`, a zerostar's `[name]`). */
+function pairKey(source: RuleDiff["source"], text: string): string {
+	const [section, body] = source === "pilot" ? [text.split("\n")[0]!, text.split("\n").slice(1).join(" ")] : ["", text];
+	const lead = /^\*\*([^*\n]+?)\*\*/.exec(body)?.[1] ?? /^- \[([^\]\n]+)\]/.exec(body)?.[1] ?? "";
+	return `${section}\n${lead.replace(/:$/, "").trim().toLowerCase()}`;
+}
+
+/**
+ * The diff between what the last sign-off signed and what's in force now, per source: a rule only in the new set is
+ * `added`, only in the old one `removed`; an added and a removed one under the same heading with the same lead (or the
+ * only two under that heading) are one `changed`, with `was`. Zerostars are compared only when `now` has them.
+ */
+export function diffRules(was: SignedRules, now: SignedRules): RuleDiff[] {
+	const out: RuleDiff[] = [];
+	for (const source of ["core", "hero", "pilot", "zerostars"] as const) {
+		if (source === "zerostars" && !now.zerostars) continue;
+		const old = source === "zerostars" ? zerostarsLines(was.zerostars ?? []) : was[source];
+		const is = source === "zerostars" ? now.zerostars! : now[source];
+		const added = is.filter((text) => !old.includes(text));
+		const removed = old.filter((text) => !is.includes(text));
+		const pairs = new Map<string, string>();
+		const taken = new Set<string>();
+		for (const text of added) {
+			const match = removed.find((r) => !taken.has(r) && pairKey(source, r) === pairKey(source, text) && pairKey(source, text).split("\n")[1]);
+			if (match) { pairs.set(text, match); taken.add(match); }
+		}
+		const heading = (text: string) => (source === "pilot" ? text.split("\n")[0]! : "");
+		for (const text of added) {
+			if (pairs.has(text)) continue;
+			const free = (list: string[], h: string) => list.filter((t) => heading(t) === h && (list === added ? !pairs.has(t) : !taken.has(t)));
+			const [a, r] = [free(added, heading(text)), free(removed, heading(text))];
+			if (source === "pilot" && a.length === 1 && r.length === 1) { pairs.set(text, r[0]!); taken.add(r[0]!); }
+		}
+		for (const text of added) out.push(pairs.has(text) ? { source, change: "changed", text, was: pairs.get(text)! } : { source, change: "added", text });
+		for (const text of removed) if (!taken.has(text)) out.push({ source, change: "removed", text });
+		// The digest is over the lists in order: the same rules moved or repeated are a change too, never an empty diff.
+		if (!added.length && !removed.length && JSON.stringify(old) !== JSON.stringify(is)) out.push({ source, change: "reordered", text: is.join("\n\n"), was: old.join("\n\n") });
+	}
+	return out;
+}
+
+/** A diff entry's text as the pilot reads it: a pilot rule with its heading. */
+function shownRule(source: RuleDiff["source"], text: string): string {
+	if (source !== "pilot") return screenText(collapse(text));
+	const [section, ...body] = text.split("\n");
+	return screenText(`${section ? `(${section}) ` : ""}${collapse(body.join(" "))}`);
+}
+
+/** One line of the diff: `+` added, `-` removed, `~` changed (was, then now), `↕` reordered or repeated (the new order). */
+const diffLine = (d: RuleDiff) => d.change === "reordered"
+	? `↕ ${d.source}: the same rules in another order, or one repeated; now, in order:\n${d.text.split("\n\n").map((t, i) => `  ${i + 1}. ${shownRule(d.source, t)}`).join("\n")}`
+	: d.change === "changed" ? `~ ${d.source}: ${shownRule(d.source, d.was!)}\n  → ${shownRule(d.source, d.text)}` : `${d.change === "added" ? "+" : "-"} ${d.source}: ${shownRule(d.source, d.text)}`;
 
 /**
  * A line of a review screen as the pilot reads it, whatever renders it (an app's markdown, a terminal): the characters
@@ -363,46 +456,40 @@ export function screenText(line: string): string {
 /** A screen's budget: past it, the review splits between sections (never inside one). */
 const SCREEN_BUDGET = 8000;
 
-function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: Map<KatyRule, KatyRule[]>, coreRules: KatyRule[], heroRules: KatyRule[], previous: PreviousSignoff | null): RuleReview {
-	const now = { core: coreRules.map((r) => collapse(r.text)), hero: heroRules.map((r) => collapse(r.text)), pilot: pilotRules.map(pilotKey) };
-	const diff: RuleReview["diff"] = [];
-	if (previous) {
-		for (const source of ["core", "hero", "pilot"] as const) {
-			const was = new Set(previous.rules[source]);
-			const is = new Set(now[source]);
-			for (const text of now[source]) if (!was.has(text)) diff.push({ source, change: "added", text });
-			for (const text of previous.rules[source]) if (!is.has(text)) diff.push({ source, change: "removed", text });
-		}
-	}
+function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: Map<KatyRule, KatyRule[]>, coreRules: KatyRule[], heroRules: KatyRule[], previous: PreviousSignoff | null, diff: RuleDiff[]): RuleReview {
 	const since = previous ? { digest: previous.digest, at: previous.at, session: previous.session } : null;
-	const unchanged = !!previous && diff.length === 0;
 	const bears = (rule: KatyRule) => {
 		const theirs = cites.get(rule) ?? [];
 		return theirs.length ? `bears on: ${theirs.map((r) => `${coreRules.includes(r) ? "core" : "hero"} "${screenText(label(r))}"`).join("; ")}` : "shares no topic with a hero or core rule; the rules that hold whatever you pick (above) still hold";
 	};
 	// Every line of a rule behind a gutter, so none opens a markdown block (a fence, heading, list, HTML block or link
 	// definition) in whatever renders the question; screenText keeps inline markdown from hiding any of it.
-	const entry = (rule: KatyRule, n: number) => `${n}. ${rule.text.split("\n").map((line) => `│ ${screenText(line)}`).join("\n   ")}\n   (${bears(rule)})`;
-	const shownText = (d: RuleReview["diff"][number]) => {
-		if (d.source !== "pilot") return screenText(collapse(d.text));
-		const [section, ...text] = d.text.split("\n");
-		return screenText(`${section ? `(${section}) ` : ""}${collapse(text.join(" "))}`);
+	const gutter = (text: string) => text.split("\n").map((line) => `│ ${screenText(line)}`).join("\n   ");
+	const changedFrom = new Map(diff.filter((d) => d.source === "pilot" && d.change === "changed").map((d) => [d.text, d.was!]));
+	const entry = (rule: KatyRule, n: number) => {
+		const was = previous ? changedFrom.get(pilotKey(rule)) : undefined;
+		const mark = !previous ? "" : was !== undefined ? "changed, now:\n   " : previous.rules.pilot.includes(pilotKey(rule)) ? "unchanged, but a rule it bears on changed:\n   " : "added:\n   ";
+		const old = was !== undefined ? `\n   was:\n   ${gutter(was.split("\n").slice(1).join("\n"))}` : "";
+		return `${n}. ${mark}${gutter(rule.text)}${old}\n   (${bears(rule)})`;
 	};
-	const diffLines = diff.map((d) => `${d.change === "added" ? "+" : "-"} ${d.source}: ${shownText(d)}`);
 	const holds = [...coreRules.map((r) => `core "${screenText(label(r))}"`), ...heroRules.filter((r) => r.guard).map((r) => `hero "${screenText(label(r))}"`)];
+	const removed = diff.filter((d) => d.source === "pilot" && d.change === "removed");
+	const moved = diff.filter((d) => d.source === "pilot" && d.change === "reordered");
+	const others = diff.filter((d) => d.source !== "pilot");
+	const change = conflicts[pilotRules.length];
 	const head = [
-		"Your own katy rules, to confirm for this katy session. None holds until you do, and a rule of yours only tightens these, which hold whatever you pick:",
+		!since
+			? "Your own katy rules, to sign. None holds until you do, and a rule of yours only tightens these, which hold whatever you pick:"
+			: `Your katy rules changed since you signed them (sign-off ${since.digest}, ${since.at}). Only what changed is shown: every other rule of yours carries over from that sign-off, as signed. A rule of yours only tightens these, which hold whatever you pick:`,
 		holds.length ? holds.join("; ") : "(no core rules or hero guards)",
 		"Shown as written, each line behind │; ‹ › ［ ］ ＆ stand for < > [ ] & so nothing in a rule can render away.",
-		!since
-			? "No earlier sign-off to compare with: every rule is shown."
-			: unchanged
-				? `Diff since your sign-off ${since.digest} (${since.at}): none. Nothing changed.`
-				: `Diff since your sign-off ${since.digest} (${since.at}):\n${diffLines.join("\n")}`,
-	];
-	const shown = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => conflict.change !== "changed");
-	const changed = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => conflict.change === "changed");
-	if (changed.length) head.push(`Asked on their own after this: ${changed.length} rule(s) added or edited since, or bearing on a rule that was.`);
+		!since ? "No earlier sign-off to compare with: every rule is shown." : "",
+		removed.length ? `Removed from your rules (they stop applying):\n${removed.map(diffLine).join("\n")}` : "",
+		moved.length ? `Moved in your rules (the same rules, so nothing else changes; signing records the new order):\n${moved.map(diffLine).join("\n")}` : "",
+		others.length ? `Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them):\n${others.map(diffLine).join("\n")}` : "",
+	].filter(Boolean);
+	// The rules to sign: every one with no earlier sign-off, else only those added or edited, or bearing on a changed rule.
+	const shown = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => !conflict.carried);
 	// Group the shown rules by section, in file order; pack sections into screens within the budget.
 	const groups: { section: string | null; items: typeof shown }[] = [];
 	for (const item of shown) {
@@ -410,12 +497,14 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		if (last && last.section === item.rule.section) last.items.push(item);
 		else groups.push({ section: item.rule.section, items: [item] });
 	}
-	const tail = `${REVIEW_OPTIONS[0]}: each rule shown holds for you this session. ${REVIEW_OPTIONS[1]}: I ask about each. ${REVIEW_OPTIONS[2]}: none holds; I ask you per act.`;
+	const tail = since
+		? `${REVIEW_OPTIONS[0]}: what's shown holds for you from now on, with the rest of your rules. ${REVIEW_OPTIONS[1]}: I ask about each. ${REVIEW_OPTIONS[2]}: nothing is signed; I ask you per act.`
+		: `${REVIEW_OPTIONS[0]}: each rule shown holds for you from now on, across sessions, until it changes. ${REVIEW_OPTIONS[1]}: I ask about each. ${REVIEW_OPTIONS[2]}: none holds; I ask you per act.`;
 	const screens: ReviewScreen[] = [];
 	let n = 0;
-	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: [], body: [] };
-	const close = () => {
-		if (!current.ids.length) return;
+	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: change ? [change.id] : [], body: [] };
+	const close = (force = false) => {
+		if (!current.ids.length && !force) return;
 		const question = [...head, ...current.body, tail].join("\n\n");
 		const id = createHash("sha256").update(JSON.stringify({ question, ids: current.ids })).digest("hex").slice(0, 16);
 		screens.push({ id, sections: current.sections, ids: current.ids, question, options: [...REVIEW_OPTIONS] });
@@ -429,23 +518,11 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		current.body.push(text);
 	}
 	close();
-	const alone: ReviewAlone[] = changed.map(({ rule, conflict }) => {
-		const was = previous?.rules.pilot.filter((text) => !now.pilot.includes(text) && text.split("\n")[0] === collapse(rule.section ?? "")) ?? [];
-		const question = [
-			`A rule of yours ${previous?.rules.pilot.includes(pilotKey(rule)) ? "bears on a hero or core rule that changed" : "is new or edited"} since your sign-off ${previous?.digest ?? ""}; it holds only if you confirm it now.`,
-			`## ${screenText(rule.section ?? "(no heading)")}\n\n${entry(rule, 1)}`,
-			was.length ? `Removed from the same heading since then:\n${was.map((text) => `- ${screenText(text.split("\n").slice(1).join(" "))}`).join("\n")}` : "",
-			diff.some((d) => d.source !== "pilot") ? `Hero and core changes since then:\n${diffLines.filter((line) => !/^. pilot:/.test(line)).join("\n")}` : "",
-		].filter(Boolean).join("\n\n");
-		return { id: conflict.id, topic: conflict.topic, question, options: [...ALONE_OPTIONS] };
-	});
 	return {
 		since,
-		unchanged,
 		diff,
 		screens,
-		alone,
-		how: "Ask each screen with katy:ask <session> <question> <options>... as given, then each of alone. Confirm all shown: katy:rules <session> --review <screen>. Review one by one: ask each conflict marked ask own on its own and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their rules. An alone rule: Confirm is katy:rules <session> <its id>.",
+		how: "Ask each screen with katy:ask <session> <question> <options>... as given. Confirm all shown: katy:rules <session> --review <screen>. Review one by one: ask each open conflict marked ask own on its own (the changes-since-your-sign-off entry among them) and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their unsigned rules and ask per act. Rules carried from the last sign-off are never asked again: they hold once the changes-since-your-sign-off entry (if any) is confirmed.",
 	};
 }
 
@@ -453,12 +530,12 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
  * What onboard adds beside `taught` (the hero root's KATY.md): `pilotRules`, the pilot's own `.nosedive/local/KATY.md`
  * raw (or null), and `katyRules`, the two folded, with the start's review against `previous` (their last sign-off).
  */
-export function pilotKatyRules(heroDir: string, local: string, confirmed: Iterable<string> = [], core: string | null = null, previous: PreviousSignoff | null = null): { pilotRules: string | null; katyRules: KatyRules } {
+export function pilotKatyRules(heroDir: string, local: string, confirmed: Iterable<string> = [], core: string | null = null, previous: PreviousSignoff | null = null, zerostars: string | null = null): { pilotRules: string | null; katyRules: KatyRules } {
 	const paths = katyFiles(heroDir, local);
 	const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : null);
 	const taught = read(paths.hero);
 	const pilotRules = read(paths.pilot);
-	return { pilotRules, katyRules: foldRules(taught, pilotRules, { hero: taught === null ? null : paths.hero, pilot: pilotRules === null ? null : paths.pilot }, confirmed, core, previous) };
+	return { pilotRules, katyRules: foldRules(taught, pilotRules, { hero: taught === null ? null : paths.hero, pilot: pilotRules === null ? null : paths.pilot }, confirmed, core, previous, zerostars) };
 }
 
 /** What a pilot signs at katy's start: every rule in force for the session, core, hero and pilot, and its digest. */
@@ -474,8 +551,13 @@ export function resolvedSet(folded: KatyRules, core: string | null, zerostars: s
 		// The session's zerostars snapshot, byte for byte: core rules, never asked one by one, but signed with the rest.
 		zerostars: zerostars !== null ? [zerostars] : [],
 	};
+	return { ...set, digest: rulesDigest(set) };
+}
+
+/** A rule set's digest, as `resolvedSet` and a sign-off's `rulesDigest` take it: a signed set carries while it matches. */
+export function rulesDigest(set: { core: string[]; hero: string[]; pilot: string[]; zerostars?: string[] }): string {
 	// Hashed as before when there are no zerostars, so a sign-off made before them still matches what's in force.
-	const { zerostars: zs, ...rest } = set;
-	const hashed = zs.length ? set : rest;
-	return { ...set, digest: createHash("sha256").update(JSON.stringify(hashed)).digest("hex").slice(0, 16) };
+	const { core, hero, pilot, zerostars = [] } = set;
+	const hashed = zerostars.length ? { core, hero, pilot, zerostars } : { core, hero, pilot };
+	return createHash("sha256").update(JSON.stringify(hashed)).digest("hex").slice(0, 16);
 }

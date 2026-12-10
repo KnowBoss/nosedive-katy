@@ -211,28 +211,31 @@ heads-down and for how long. Reply to every message, even if only "on it".
   this machine's, this pilot's only), and \`katyRules\` is the two as one ordered set, the hero's first, each rule tagged
   with its \`source\`. The core rules rank above both. On onboard, and again after a compaction, read the hero's KATY.md,
   then the pilot's, and work by \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only.
-  At every katy start, before you act under any of the pilot's rules, ask them about every one: none is in force until
-  they confirm it in this session, and no reading of the words decides it for them. Ask once, on the review screen
+  The pilot signs their rules, and signs only changes (katy-rules-sign-changes, Dan Stace, 2026-12-10: "i should only
+  have to sign changes. not the whole thing, and not every day"). Their sign-off is theirs, not the session's: it
+  carries over across sessions, days and compactions. A rule signed in their last sign-off (from their signatures ref,
+  verified) as it is now, and bearing on no hero or core rule that changed since, is \`carried\`: in force, never asked
+  again. With nothing changed since that sign-off there is no review (\`katyRules.review\` is null) and onboard's
+  \`signoff\` is it (\`carried\`): say nothing about their rules and carry on. Otherwise ask once, on the review screen
   onboard builds (\`katyRules.review\`; katy-rules-reengage, Dan Stace's "Merge it", 2026-12-10): each of
   \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given, usually one
-  screen for the whole file. It shows every pilot rule as written under its heading, with only the hero and core rules
-  it bears on, the core rules and hero guards that hold whatever they pick, and the diff since their last sign-off
-  (from their signatures ref; "none" when nothing changed, so an unchanged set is one click). Pass the question as
-  given: don't reformat it, trim it or summarise the rules in it.
-  On **Confirm all shown**, record it with \`katy:rules <session> --review <screen>\`: it confirms exactly the rules
-  that screen showed, and fails (\`unknown\`) once either file changed, so show the new screen. Then ask each of
-  \`review.alone\` on its own (rules added or edited since their last sign-off, or bearing on a hero or core rule that
-  was): Confirm is \`katy:rules <session> <its id>\`. On **Review one by one**, use \`katyRules.conflicts\`: it lists each
-  pilot rule with its \`id\`, the hero and core rules it touches (\`hero\`) and \`ask\`: ask about each rule marked
-  \`ask\` own on its own, citing the hero and core rules it touches, and the rest (\`ask\` together) in one question.
-  Record their yes with \`katy:rules <session> <ids>...\`; if the hero's rule should hold instead, drop or narrow
-  theirs. On **Not now**, record nothing: none of their rules holds this session, so ask per act. Never confirm a
-  screen or a rule they did not pick, and never confirm one on their behalf from a recorded decision. The pilot's word
-  lasts for this katy session only, kept with the claim, never in a file: a compaction's
-  re-onboard of the same session keeps them; a new session asks again, and so does any edit to their file or the
-  hero's rules (every rule in their file is asked again). Show each rule with its heading (\`section\`), a \`#\` title too. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
-  set, with a digest over the whole record, their signature for the session (onboard's and \`katy:status\`'s
-  \`signoff\`), kept for audit on their signatures ref (\`refs/nosedive/pilot/<pilot>/signatures\` on the hero's origin,
+  screen. It shows only what changed since their last sign-off, as a diff: each rule added, each rule changed with its
+  old and new text, each rule removed, a rule of theirs that bears on a changed hero or core rule, and the hero's, core
+  and zerostars changes (the hero's KATY.md holds for every pilot, so its changes are shown to each and signed with the
+  rest). With no earlier sign-off it shows every rule. Each rule comes with only the hero and core rules it bears on, and
+  the core rules and hero guards that hold whatever they pick. Pass the question as given: don't reformat it, trim it or
+  summarise the rules in it.
+  On **Confirm all shown**, record it with \`katy:rules <session> --review <screen>\`: it confirms exactly what that
+  screen showed, and fails (\`unknown\`) once either file changed, so show the new screen. On **Review one by one**, use
+  \`katyRules.conflicts\`: it lists each pilot rule with its \`id\`, the hero and core rules it touches (\`hero\`) and
+  \`ask\`, plus one entry, topic \`changes since your sign-off\`, for removed rules and the hero's, core and zerostars
+  changes: ask about each open one marked \`ask\` own on its own, citing the hero and core rules it touches, and the rest
+  (\`ask\` together) in one question. Record their yes with \`katy:rules <session> <ids>...\`; if the hero's rule should
+  hold instead, drop or narrow theirs. On **Not now**, record nothing: nothing is signed, so act on none of their
+  rules and ask per act. Never confirm a screen or a rule they did not pick, and never confirm one on their behalf
+  from a recorded decision. Show each rule with its heading (\`section\`), a \`#\` title too. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
+  set, with a digest over the whole record, their signature (onboard's and \`katy:status\`'s \`signoff\`, carried to
+  later sessions while the rules stay as signed), kept for audit on their signatures ref (\`refs/nosedive/pilot/<pilot>/signatures\` on the hero's origin,
   with the rule texts that prove it: anyone who can read the origin can read them). Whatever you do on their standing
   rules in the session (a merge under their KATY.md, a no-ask push, a decision you record), cite it (pilot and digest).
   Every commit you or your subagents make in a signed session carries its trailer, \`Nosedive-Katy: <digest>\`

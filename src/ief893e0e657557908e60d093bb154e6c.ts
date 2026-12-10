@@ -2,10 +2,10 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved
+ * Records the pilot's word on their own rules, and their sign-off once every rule is resolved; it carries to later sessions while the rules stay as signed
  *
- * With no ids it confirms nothing: each holds for the session holding katy, and no longer
- * (a new session asks again; a compaction's reconnect of the same one keeps them). Once nothing is unresolved, katy
+ * With no ids it confirms nothing: each is kept with the claim of the session holding katy
+ * (a compaction's reconnect keeps them); a rule the pilot's last sign-off signed as it is now carries without one. Once nothing is unresolved, katy
  * records the pilot's sign-off: pilot, session, time, the resolved core, hero and pilot rules and their digest, with the
  * claim and in the conversation. Prints `{"ok":true,"confirmed","unknown","open","signoff"}`.
  *
