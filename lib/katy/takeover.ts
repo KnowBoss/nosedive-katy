@@ -178,7 +178,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		const deadline = Math.max(state.deadline, at + config.warnMs);
 		const minutes = Math.max(1, Math.round((deadline - at) / 60_000));
 		const title = `You look away: in ${minutes} min I'll start shipping`;
-		const head: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: `Nothing from you since ${clock(state.last ?? at)}.`, title, session, attention: "decide" };
+		const head: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: `Nothing from you since ${clock(state.last ?? at)}.`, title, session, attention: "fyi" };
 		const question: KatyEvent = {
 			kind: "question", id: mint(), at: iso(), session, thread: head.id, attention: "decide", takeover: { deadline: new Date(deadline).toISOString() },
 			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and start shipping: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or do anything in brij to stay here.`,
