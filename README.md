@@ -41,7 +41,9 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
 - The session says what it runs on: `katy:onboard` and `katy:connect` take `--harness` and `--model` (its own model id,
   self-reported; become-katy has it pass the id its harness runs it as). The model matches loosely: case, spaces, dots
   and dashes, a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant (`[1m]`) and a version or date
-  suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match.
+  suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match; so do `claude-opus-5-5-latest` and a family
+  alias (`opus`) while exactly one model of that family is tested. A harness name drops case, and spaces and underscores
+  are dashes: `Claude Code`, `claude_code` and `claude` are all `claude-code`.
 - Onboard (and connect) return `setup`: `{status, tested, harness, model, known, file, confirmed, pending}`. `status`
   is `tested`; `untested`, a harness or model katy hasn't been tested on, with `ask`: "katy hasn't been tested on
   <setup>; things may break. Continue?", which the playbook makes katy's first act, a hard ask; or `unknown`, when the
@@ -98,7 +100,12 @@ user-local settings the hero declares, and the logins its repos' hosts need.
   check's whole process group is killed. A URL is printed without its user info (`https://user:token@host/...` shows as
   `https://host/...`).
 - Onboard runs the doctor once per session (kept in `.nosedive/local/katy/doctor.json`, `cached` its time), so a
-  compaction's re-onboard doesn't run it again; `katy:doctor` always runs it afresh.
+  compaction's re-onboard doesn't run it again: one that names no harness reuses it, one naming another harness runs
+  it afresh, and the compaction reminder names the claim's harness and model. `katy:doctor` always runs it afresh.
+- The hooks item checks every step `katy:hook install` adds, the agent hooks (`agent-start`, `agent-brief`,
+  `agent-stop`) included.
+- Onboard's `next`, given no session, says `"${KATY_SESSION:?put your session id here}"`: no harness sets that variable,
+  so a shell stops on it with that message instead of connecting with an empty id.
 
 ## Commands
 
@@ -326,7 +333,9 @@ mechanical?"), so the pilot's pool shows every subagent katy starts, with or wit
   names, never share one.
 - `katy:hook agent-stop`, `SubagentStop`: whatever session holds katy's claim now, releases the name bound to the subagent's `agent_id` (else its Agent call, from
   Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. Prints
-  nothing: SubagentStop output would keep the subagent running.
+  nothing: SubagentStop output would keep the subagent running. A released subagent that runs again (a background one
+  resumed by katy's `SendMessage`, which may bring no SubagentStart) writes its transcript after its release: the next
+  `agent-start` holds its name again, bound to it, so a new spawn takes another name, or the roster-full refusal.
 - `katy:agents` shows each held name's `started` (description, type, `agentId`, since) and flags one busy over 5 minutes
   with no worktree as `unplaced`; `katy:status` lists those as `unplacedAgents`. `katy:asker` names a subagent by its
   held name when its `agent_id` is given. Without these hooks (another harness), `katy:agent` and `--done` work as

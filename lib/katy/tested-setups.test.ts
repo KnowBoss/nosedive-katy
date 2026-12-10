@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkSetup, confirms, modelKey, TESTED_SETUPS } from "./tested-setups.ts";
+import { checkSetup, confirms, harnessKey, modelKey, TESTED_SETUPS } from "./tested-setups.ts";
 
 test("the vendored list is Claude Code with Opus 5.5, today", () => {
 	assert.deepEqual(TESTED_SETUPS, [{ harness: "claude-code", model: "opus 5.5" }]);
@@ -31,4 +31,16 @@ test("a yes holds for the setup it was given to, and no other", () => {
 	assert.equal(confirms(yes, "codex", "gpt-6"), false, "another model asks again");
 	assert.equal(confirms(yes, "opencode", "gpt-5.5"), false, "another harness asks again");
 	assert.equal(confirms(undefined, "codex", "gpt-5.5"), false);
+});
+
+test("harness names and model aliases normalise: Claude Code's spellings, opus and a -latest id", () => {
+	for (const name of ["claude-code", "Claude Code", "claude_code", "CLAUDE  CODE", "claude", " Claude "]) assert.equal(harnessKey(name), "claude-code", name);
+	assert.equal(harnessKey("Open Code"), "open-code");
+	for (const name of ["opus", "Opus", "claude-opus-5-5-latest", "opus-latest", "claude-opus-latest"]) {
+		assert.equal(modelKey(name), "opus55", name);
+		assert.equal(checkSetup("Claude Code", name).tested, true, name);
+	}
+	assert.equal(modelKey("sonnet"), "sonnet", "a family with no tested model stays as said");
+	assert.equal(checkSetup("claude_code", "sonnet").status, "untested");
+	assert.equal(confirms({ at: "x", harness: "Claude Code", model: "opus" }, "claude-code", "claude-opus-5-5"), true);
 });

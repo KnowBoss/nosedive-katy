@@ -13,16 +13,20 @@ export const TESTED_SETUPS: readonly { harness: string; model: string }[] = [
 
 export const TESTED_SETUPS_FILE = "lib/katy/tested-setups.ts";
 
-/** A harness name as katy keys it: lowercase, trimmed, and `claude` is Claude Code (as harness.ts reads it). */
+/**
+ * A harness name as katy keys it: lowercase, trimmed, spaces and underscores as dashes, and `claude` is Claude Code (as
+ * harness.ts reads it): `Claude Code`, `claude_code` and `claude` are all `claude-code`.
+ */
 export function harnessKey(name: string | null | undefined): string {
-	return (name ?? "").trim().toLowerCase().replace(/^claude$/, "claude-code");
+	return (name ?? "").trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/^claude$/, "claude-code");
 }
 
 /**
  * A model name as katy compares it: lowercase; a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant
  * (`[1m]`), a version suffix (`-v1:0`, `@20261101`) and a date suffix (`-20261101`) dropped; the word `claude` dropped;
- * then letters and digits only. `claude-opus-5-5`, `Opus 5.5` and `anthropic/claude-opus-5.5-20261101` are all `opus55`.
- * Empty for no model.
+ * a `latest` suffix dropped; then letters and digits only. `claude-opus-5-5`, `Opus 5.5`, `claude-opus-5-5-latest` and
+ * `anthropic/claude-opus-5.5-20261101` are all `opus55`; so is the alias `opus`, while one opus is tested (an alias of a
+ * family with none, or several, tested stays as said). Empty for no model.
  */
 export function modelKey(name: string | null | undefined): string {
 	let text = (name ?? "").trim().toLowerCase();
@@ -31,8 +35,15 @@ export function modelKey(name: string | null | undefined): string {
 	text = text.replace(/^(?:[a-z]{2,4}\.)?anthropic\./, "");
 	text = text.replace(/[@:].*$/, "").replace(/-v\d+$/, "");
 	text = text.replace(/[-_. ]?\d{8}$/, "");
+	text = text.replace(/[-_. ]?latest$/, "");
 	text = text.replace(/\bclaude\b/g, "");
-	return text.replace(/[^a-z0-9]+/g, "");
+	const key = text.replace(/[^a-z0-9]+/g, "");
+	// A family alias (`opus`, `sonnet`, `haiku`, as a harness takes it) is the tested model of that family, when exactly one is.
+	if (/^(?:opus|sonnet|haiku)$/.test(key)) {
+		const tested = [...new Set(TESTED_SETUPS.map((setup) => modelKey(setup.model)).filter((each) => each.startsWith(key) && each !== key))];
+		if (tested.length === 1) return tested[0]!;
+	}
+	return key;
 }
 
 /** A setup's words for the pilot: "claude-code with claude-opus-5-5", or "codex with no model given". */
@@ -58,7 +69,9 @@ export type SetupCheck = {
 };
 
 /**
- * Whether katy has been tested on `harness` with `model`. No model given is untested: katy can't tell what it runs on.
+ * Whether katy has been tested on `harness` with `model`. A harness not given, or a tested harness with no model given,
+ * is `unknown`: katy asks the session to say it, never the pilot. An untested harness, with or without a model, is
+ * `untested`, as is a tested harness with an untested model.
  */
 export function checkSetup(harness: string | null | undefined, model: string | null | undefined): SetupCheck {
 	const said = harnessKey(harness);

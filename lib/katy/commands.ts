@@ -110,6 +110,13 @@ function rules(hero: Hero): string[] {
 /** A quid: what core names a root by. Nothing else from a hero's config goes onto the help command's line. */
 const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * What onboard's `next` says for a session it wasn't given. No harness sets `$KATY_SESSION`, so a bare `"$KATY_SESSION"`
+ * pasted as is ran connect with an empty id; this one says what to put there, and a shell stops on it with that message
+ * while the variable is unset (no `<placeholder>`, which a shell reads as a redirect; no made-up id that would connect).
+ */
+export const SESSION_PLACEHOLDER = '"${KATY_SESSION:?put your session id here}"';
+
 /** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
 function shellQuote(value: string): string {
 	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
@@ -296,14 +303,15 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 
 /**
  * Onboard's doctor: run once per session and kept in `.nosedive/local/katy/doctor.json`, so the re-onboard after a
- * compaction doesn't run its checks again (`cached`: when it ran). `katy:doctor` always runs them afresh.
+ * compaction doesn't run its checks again (`cached`: when it ran). Keyed by session: a re-onboard naming no harness
+ * takes the cached run, and one naming another harness runs afresh. `katy:doctor` always runs them afresh.
  */
 async function sessionDoctor(hero: Hero, session: string, harness: string, env: Env) {
 	const file = join(hero.local, "katy", "doctor.json");
 	if (session) {
 		try {
 			const kept = JSON.parse(readFileSync(file, "utf8")) as { session?: string; harness?: string; at?: string; doctor?: Record<string, unknown> };
-			if (kept.session === session && kept.harness === harness && kept.doctor) return { ...kept.doctor, cached: kept.at };
+			if (kept.session === session && (!harness || kept.harness === harness) && kept.doctor) return { ...kept.doctor, cached: kept.at };
 		} catch { /* none yet */ }
 	}
 	const result = await doctor(hero, { harness, run: env.run, env: env.env ?? process.env });
@@ -435,9 +443,9 @@ export const COMMANDS: Command[] = [
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
 					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, `nosedive katy:status`],
+					: [`nosedive katy:connect ${session ? shellQuote(session) : SESSION_PLACEHOLDER}${withModel}`, `nosedive katy:status`],
 				hook: {
-					connect: `nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel} --mode hook`,
+					connect: `nosedive katy:connect ${session ? shellQuote(session) : SESSION_PLACEHOLDER}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
