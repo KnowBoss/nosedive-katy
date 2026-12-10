@@ -88,7 +88,8 @@ export type KatySignoff = {
 	/** A digest of the whole record (pilot, session, time, rules): it names this sign-off alone, and commits carry it. */
 	digest: string;
 	/** The commit trailer for the session's commits: `Nosedive-Katy: <digest>`, beside (never in) `Signed-off-by`. */
-	trailer: string;
+	trailer: string;	/** The pilot's earlier sign-off (another session's, or another day's), carried: it signed exactly the rules in force now. */
+	carried?: boolean;
 };
 
 /**
@@ -1243,7 +1244,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
-		/** The pilot rules the pilot confirmed in this katy session, if `session` holds katy; else none. */
+		/** The pilot rules the pilot confirmed while `session` holds katy, else none: rules signed before carry from their sign-off. */
 		async confirmedRules(session: string | null): Promise<string[]> {
 			const current = await claim();
 			return session && current?.session === session ? (current.rules ?? []) : [];

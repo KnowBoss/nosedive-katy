@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, cleanPresence, type KatyChannel, type PilotPresence } from "./channel.ts";
+import { KatyError, cleanPresence, type KatyChannel, type KatySignoff, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
-import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
+import { pilotKatyRules, resolvedSet, rulesDigest } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
@@ -230,22 +230,40 @@ async function restore(params: Params, env: Env) {
 }
 
 /**
- * The session's sign-off, while it still signs the rules in force: null for another session, none yet, or once a rule
- * changed (the pilot's or the hero's file), so katy asks again before acting on their rules.
+ * The pilot's last sign-off, from any session (katy-rules-sign-changes: a sign-off is the pilot's, not the session's): what
+ * a start carries unchanged rules from and diffs against; null for none. From their signatures ref on this machine,
+ * verified, never the conversation: a record written into the log proves nothing.
  */
-/** The pilot's last sign-off in another session, the start's review diffs against it; null for none. */
-async function previousSignoff(hero: Hero, session: string | null, env: Env) {
-	// From the pilot's signatures ref (verified), not the conversation: a record written into the log proves nothing.
+async function previousSignoff(hero: Hero, env: Env) {
 	const pilot = (await stateConfig(hero, env.env ?? process.env).catch(() => null))?.pilot ?? null;
-	const last = pilot && pilot !== "unknown" ? await lastSignature(hero.dir, pilot, session).catch(() => null) : null;
-	return last ? { digest: last.signoff.digest, at: last.signoff.at, session: last.signoff.session, rules: last.rules } : null;
+	const last = pilot && pilot !== "unknown" ? await lastSignature(hero.dir, pilot, null).catch(() => null) : null;
+	return last ? { digest: last.signoff.digest, at: last.signoff.at, session: last.signoff.session, pilot: last.signoff.pilot, rules: last.rules } : null;
 }
 
-async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null) {
+/** The pilot's rules folded for a session: its confirmations, carried from their last sign-off, the zerostars compared. */
+function foldFor(hero: Hero, confirmed: string[], previous: Awaited<ReturnType<typeof previousSignoff>>) {
+	return pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES, previous, vendoredZerostars());
+}
+
+/** The pilot's last sign-off as the one in force: it signed exactly the rules in force now, so it carries (`carried`). */
+function carriedSignoff(previous: Awaited<ReturnType<typeof previousSignoff>>, digest: string): KatySignoff | null {
+	if (!previous || rulesDigest(previous.rules) !== digest) return null;
+	const { rules: { core, hero, pilot, zerostars }, ...record } = previous;
+	return { id: `signature:${record.digest}`, at: record.at, session: record.session, pilot: record.pilot, rules: { core, hero, pilot, zerostars }, rulesDigest: digest, digest: record.digest, trailer: `Nosedive-Katy: ${record.digest}`, carried: true };
+}
+
+/**
+ * The sign-off in force: the session's own while it still signs the rules in force, else the pilot's last one (any
+ * session's) when it signed exactly them (carried across sessions and days); null once a rule changed (the pilot's file,
+ * the hero's, core or the zerostars) until they sign the change, so katy asks before acting on their rules.
+ */
+async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null, env: Env) {
+	const previous = await previousSignoff(hero, env);
+	const set = resolvedSet(foldFor(hero, await channel.confirmedRules(session), previous).katyRules, CORE_RULES, vendoredZerostars());
+	if (!set) return null;
 	const signoff = await channel.signoffOf(session);
-	if (!signoff) return null;
-	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES, vendoredZerostars());
-	return set?.digest === signoff.rulesDigest ? signoff : null;
+	if (signoff?.rulesDigest === set.digest) return signoff;
+	return carriedSignoff(previous, set.digest);
 }
 
 /**
@@ -384,10 +402,10 @@ export const COMMANDS: Command[] = [
 				playbook: PLAYBOOK,
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
-				// The pilot's rules, each out of force until they confirm it in this katy session; and their sign-off, once all are.
-				// The start's review: one screen (katy:ask) with every rule and only what it bears on, against their last sign-off.
-				...pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session || null), CORE_RULES, await previousSignoff(hero, session || null, env)),
-				signoff: await currentSignoff(hero, channel, session || null),
+				// The pilot's rules: those signed as they are now carry from their last sign-off; the rest wait for their word.
+				// The start's review: one screen (katy:ask) with only what changed since that sign-off; none when nothing did.
+				...foldFor(hero, await channel.confirmedRules(session || null), await previousSignoff(hero, env)),
+				signoff: await currentSignoff(hero, channel, session || null, env),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
 				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
@@ -548,7 +566,7 @@ export const COMMANDS: Command[] = [
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
-			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
+			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null, env);
 			// A switch whose rpc died mid-way is reported (the next effort-switch says so in its thread); what switches
 			// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
 			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
@@ -609,12 +627,13 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "rules", side: "katy", usage: "rules <session> | rules <session> <ids>... | rules <session> --review <screen>",
-		gist: "Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved",
+		gist: "Records the pilot's word on their own rules, and their sign-off once every rule is resolved; it carries to later sessions while the rules stay as signed",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const session = str(params, "session");
-			const fold = (confirmed: string[]) => pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES).katyRules;
-			const fresh = pilotKatyRules(hero.dir, hero.local, [], CORE_RULES, await previousSignoff(hero, session, env)).katyRules;
+			const previous = await previousSignoff(hero, env);
+			const fold = (confirmed: string[]) => foldFor(hero, confirmed, previous).katyRules;
+			const fresh = fold([]);
 			// A review screen's id confirms exactly the rules it showed; any edit to either file changes it, so it fails then.
 			const reviews = list(params, "review");
 			const screens = reviews.map((id) => fresh.review?.screens.find((screen) => screen.id === id));
@@ -628,8 +647,10 @@ export const COMMANDS: Command[] = [
 			// Every rule resolved: the pilot's sign-off, their signature for this session, kept on their signatures ref too.
 			const config = set ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
 			const before = await channel.signoffOf(session);
-			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot, zerostars: set.zerostars }, set.digest) : null;
-			const signature = signoff && signoff.id !== before?.id
+			// The set their last sign-off signed, unchanged: it carries, and nothing new is signed in their name.
+			const carried = set && before?.rulesDigest !== set.digest ? carriedSignoff(previous, set.digest) : null;
+			const signoff = carried ?? (set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot, zerostars: set.zerostars }, set.digest) : null);
+			const signature = signoff && !carried && signoff.id !== before?.id
 				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
 				: undefined;
 			return {

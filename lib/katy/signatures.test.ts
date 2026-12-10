@@ -33,7 +33,9 @@ function machine(dir: string) {
 	writeFileSync(join(dir, ".nosedive", "local", "KATY.md"), "- **Tone**: dry.\n");
 	return dir;
 }
+/** A session that signs: past the first, the pilot edits their rule, since an unchanged set carries and signs nothing new. */
 async function sign(dir: string, session: string) {
+	if (session !== "s1") writeFileSync(join(dir, ".nosedive", "local", "KATY.md"), `- **Tone**: dry (${session}).\n`);
 	await run(dir, "connect", { session, harness: "codex", "take-over": true });
 	const ids = (await run(dir, "onboard", { session })).katyRules.conflicts.map((c: any) => c.id);
 	return run(dir, "rules", { session, ids });
@@ -59,7 +61,7 @@ test("the chain stays linear and fast-forward only: each sign-off's parent is th
 	const { remote, a } = origin();
 	machine(a);
 	const digests = [await sign(a, "s1"), await sign(a, "s2"), await sign(a, "s3")].map((s) => s.signoff.digest);
-	assert.equal(new Set(digests).size, 3, "the same rules signed in three sessions: three digests");
+	assert.equal(new Set(digests).size, 3, "three changes signed in three sessions: three digests");
 	const links = chain(remote);
 	assert.equal(links.length, 3);
 	assert.deepEqual(links.map((l) => l.length), [2, 2, 1], "each but the first has exactly one parent");

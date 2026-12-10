@@ -157,7 +157,7 @@ links:
 - [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Same as katy:state restore, kept for apps that call it
 - [Retag](01a25bff-e80c-79da-b664-18c5312299f9.md): Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
-- [Rules](01a25cb6-7ccc-7655-8258-990cd5dc2dbd.md): Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved
+- [Rules](01a25cb6-7ccc-7655-8258-990cd5dc2dbd.md): Records the pilot's word on their own rules, and their sign-off once every rule is resolved; it carries to later sessions while the rules stay as signed
 - [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Same as katy:state save, kept for apps that call it
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark

@@ -277,14 +277,15 @@ test("resolvedSet: null while anything is unresolved; the texts and a digest onc
 	assert.match(set.digest, /^[0-9a-f]{16}$/);
 });
 
-test("the playbook: both files folded, core rules above both, every pilot rule asked at each katy start, the sign-off cited", () => {
+test("the playbook: both files folded, core rules above both, only changes since the pilot's sign-off asked, the sign-off cited", () => {
 	assert.match(PLAYBOOK, /`taught` is the hero root's KATY\.md/);
 	assert.match(PLAYBOOK, /`pilotRules` is the pilot's `\.nosedive\/local\/KATY\.md`/);
 	assert.match(PLAYBOOK, /The core rules rank above both/);
-	assert.match(PLAYBOOK, /At every katy start, before you act under any of the pilot's rules, ask them about every one/);
-	assert.match(PLAYBOOK, /each rule marked\s+`ask` own on its own, citing the hero and core rules it touches, and the rest \(`ask` together\) in one question/);
+	assert.match(PLAYBOOK, /The pilot signs their rules, and signs only changes/);
+	assert.match(PLAYBOOK, /it\s+carries over across sessions, days and compactions/);
+	assert.match(PLAYBOOK, /each open one marked\s+`ask` own on its own, citing the hero and core rules it touches, and the rest\s+\(`ask` together\) in one question/);
 	assert.match(PLAYBOOK, /`katy:rules <session> <ids>\.\.\.`/);
-	assert.match(PLAYBOOK, /a compaction's\s+re-onboard of the same session keeps them; a new session asks again/);
+	assert.doesNotMatch(PLAYBOOK, /a new session asks again/);
 	assert.match(PLAYBOOK, /cite it \(pilot and digest\)/);
 	assert.match(PLAYBOOK, /Every commit you or your subagents make in a signed session carries its trailer, `Nosedive-Katy: <digest>`\s+\(`signoff\.trailer`\), beside the DCO's `Signed-off-by` and never in it/);
 	assert.match(PLAYBOOK, /in a signed session the commit trailer: `signoff\.trailer`, on every\s+commit beside the DCO's `Signed-off-by`/);

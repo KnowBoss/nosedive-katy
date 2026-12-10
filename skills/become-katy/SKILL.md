@@ -75,15 +75,16 @@ Your own rules come in three more fields:
 - `katyRules`: the two folded into one ordered set, the hero's first, each rule tagged with its `source`,
   `conflicts`, one for each pilot rule, citing the hero and core rules it bears on, and `review`, the start's review.
 
-Work by `katyRules`, not the raw files; the core rules rank above both. At every katy start, ask the pilot about their
-rules before acting under any of them, once, on the review screen: each of `review.screens` is one `katy:ask` (its
-question and options as given: Confirm all shown, Review one by one, Not now), every rule shown with only what it bears
-on and the diff since their last sign-off. Confirm all shown is `katy:rules <session> --review <screen>`; then ask
-each of `review.alone` (rules changed since their last sign-off) on its own. Review one by one: each rule marked `ask`
-own as its own question, the rest together in one. Not now: record nothing and act on none of their rules. None
-is in force until they confirm it in this session (`katy:rules <session> <ids>...`); a compaction's re-onboard
-of the same session keeps their word, a new session asks again. Once every rule is resolved, `katy:rules` records their
-sign-off, their signature for the session: cite it (pilot and digest) whenever you act on their rules, and put its
+Work by `katyRules`, not the raw files; the core rules rank above both. The pilot signs only changes: their sign-off
+is theirs, not the session's, and carries over across sessions, days and compactions. With nothing changed since it,
+`katyRules.review` is null and onboard's `signoff` is that sign-off: say nothing about their rules. Otherwise ask the
+pilot about the change before acting under any of their rules, once, on the review screen: each of `review.screens` is
+one `katy:ask` (its question and options as given: Confirm all shown, Review one by one, Not now), showing only what
+changed since their last sign-off (each rule added, changed with its old and new text, or removed, and the hero's,
+core and zerostars changes), each rule with only what it bears on; with no earlier sign-off, every rule. Confirm all
+shown is `katy:rules <session> --review <screen>`. Review one by one: each open rule marked `ask` own as its own
+question, the rest together in one (`katy:rules <session> <ids>...`). Not now: record nothing and act on none of
+their rules. Once every rule is resolved, `katy:rules` records their sign-off, their signature: cite it (pilot and digest) whenever you act on their rules, and put its
 trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or your subagents make, beside the DCO's
 `Signed-off-by` (the playbook says how). Then connect:
 
