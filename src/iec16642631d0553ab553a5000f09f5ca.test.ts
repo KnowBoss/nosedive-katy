@@ -198,5 +198,6 @@ test("onboard runs the doctor once per session: a compaction's re-onboard reuses
 	// The post-compaction reminder used to name no harness: that re-onboard reran the doctor and cached an empty harness.
 	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2" })).json.doctor.cached, "string", "a re-onboard naming no harness reuses the session's run");
 	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2", harness: "claude-code" })).json.doctor.cached, "string", "and leaves its harness in the cache");
+	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2", harness: "Claude Code" })).json.doctor.cached, "string", "the same harness, spelled another way, reuses it");
 	assert.equal((await runImpl(onboard, hero, { session: "s2", harness: "codex" })).json.doctor.cached, undefined, "another harness runs it afresh");
 });

@@ -41,9 +41,11 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
 - The session says what it runs on: `katy:onboard` and `katy:connect` take `--harness` and `--model` (its own model id,
   self-reported; become-katy has it pass the id its harness runs it as). The model matches loosely: case, spaces, dots
   and dashes, a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant (`[1m]`) and a version or date
-  suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match; so do `claude-opus-5-5-latest` and a family
-  alias (`opus`) while exactly one model of that family is tested. A harness name drops case, and spaces and underscores
-  are dashes: `Claude Code`, `claude_code` and `claude` are all `claude-code`.
+  suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match. An alias is never tested: a bare family (`opus`,
+  `sonnet`, `haiku`, with a variant or provider prefix too) or anything `latest` is `unknown`, and the session is asked
+  for its exact id (what an alias runs on moves: a new release, Bedrock, Vertex, `ANTHROPIC_DEFAULT_OPUS_MODEL`). A
+  harness name drops case, and spaces and underscores are dashes: `Claude Code`, `claude_code` and `claude` are all
+  `claude-code`, for the setup check and the harness notes alike.
 - Onboard (and connect) return `setup`: `{status, tested, harness, model, known, file, confirmed, pending}`. `status`
   is `tested`; `untested`, a harness or model katy hasn't been tested on, with `ask`: "katy hasn't been tested on
   <setup>; things may break. Continue?", which the playbook makes katy's first act, a hard ask; or `unknown`, when the

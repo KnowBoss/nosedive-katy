@@ -456,7 +456,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	const outcome = withStarted<Outcome>(hero, (found, now) => {
 		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
-		const value = revived(withoutRefused(found, refused), input.session!, input.transcript, now);
+		const value = revived(withoutRefused(found, refused), input.session!, input.transcript, now, new Set(placed.keys()));
 		const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
 		// Under the lock: parallel first calls make the roster once.
 		const { names } = ensureRoster(hero);
@@ -499,21 +499,25 @@ export const RESUMED_AFTER = 5_000;
  * nobody holds now, takes its name back as a bound hold, so a new spawn never gets the same name (Katy's report,
  * 2026-12-10: a new spawn was given "remy-calder" while the resumed remy-calder still worked).
  */
-function revived(value: StartedFile, session: string, transcript: string | null, now: number): StartedFile {
-	const back: StartedRecord[] = [];
+function revived(value: StartedFile, session: string, transcript: string | null, now: number, placed: ReadonlySet<string> = new Set()): StartedFile {
 	const held = new Set(value.started.map((r) => r.agent));
 	const bound = new Set(value.started.flatMap((r) => (r.agentId ? [r.agentId] : [])));
-	for (const past of [...value.past].reverse()) {
-		if (held.has(past.agent) || bound.has(past.agentId)) continue;
+	// A name given a worktree is that worktree's agent's: never taken back for a released one.
+	const live = new Map<string, StartedRecord & { written: number }>();
+	for (const past of value.past) {
+		if (held.has(past.agent) || placed.has(past.agent) || bound.has(past.agentId)) continue;
 		const file = agentTranscriptOf(transcript, past.agentId);
 		let at: number | null = null;
 		try {
 			at = file ? statSync(file).mtimeMs : null;
 		} catch { /* no transcript */ }
 		if (at === null || at <= (Date.parse(past.at) || now) + RESUMED_AFTER || now - at > IDLE_TTL) continue;
-		back.push({ agent: past.agent, session, tool: null, agentId: past.agentId, description: past.description, type: past.type, since: new Date(at).toISOString(), transcript: file });
-		held.add(past.agent);
+		// A name released by several subagents: the one written last is the one running.
+		const seen = live.get(past.agent);
+		if (seen && seen.written >= at) continue;
+		live.set(past.agent, { agent: past.agent, session, tool: null, agentId: past.agentId, description: past.description, type: past.type, since: new Date(at).toISOString(), transcript: file, written: at });
 	}
+	const back = [...live.values()].map(({ written: _written, ...record }) => record);
 	return back.length ? { ...value, started: [...value.started, ...back] } : value;
 }
 
@@ -588,11 +592,17 @@ export async function agentStop(hero: Hero, _channel: KatyChannel, input: AgentH
 	const tool = toolOfAgent(input.agentTranscript);
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
 	// remembers it for a resume.
-	const held = withStarted<StartedRecord | null>(hero, (value) => {
+	const held = withStarted<StartedRecord | null>(hero, (value, now) => {
 		const bound = value.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
 		const hold = tool ? value.started.find((r) => r.tool === tool && !r.agentId) : undefined;
-		if (!hold) return { result: null };
+		if (!hold) {
+			// Released already (its `katy:agent <name> --done`): this stop is still its last write, so `revived` never takes
+			// what it wrote after the --done for a resume.
+			const past = value.past.findIndex((p) => p.agentId === input.agentId);
+			if (past < 0) return { result: null };
+			return { value: { ...value, past: value.past.map((p, i) => (i === past ? { ...p, at: new Date(now).toISOString() } : p)) }, result: null };
+		}
 		const taken = { ...hold, agentId: input.agentId };
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});

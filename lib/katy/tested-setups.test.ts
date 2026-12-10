@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkSetup, confirms, harnessKey, modelKey, TESTED_SETUPS } from "./tested-setups.ts";
+import { harnessNotes } from "./harness.ts";
+import { checkSetup, confirms, harnessKey, isModelAlias, modelKey, TESTED_SETUPS } from "./tested-setups.ts";
 
 test("the vendored list is Claude Code with Opus 5.5, today", () => {
 	assert.deepEqual(TESTED_SETUPS, [{ harness: "claude-code", model: "opus 5.5" }]);
@@ -33,14 +34,23 @@ test("a yes holds for the setup it was given to, and no other", () => {
 	assert.equal(confirms(undefined, "codex", "gpt-5.5"), false);
 });
 
-test("harness names and model aliases normalise: Claude Code's spellings, opus and a -latest id", () => {
+test("harness names normalise; a model alias is never tested: unknown, asking the session for its exact id", () => {
 	for (const name of ["claude-code", "Claude Code", "claude_code", "CLAUDE  CODE", "claude", " Claude "]) assert.equal(harnessKey(name), "claude-code", name);
 	assert.equal(harnessKey("Open Code"), "open-code");
-	for (const name of ["opus", "Opus", "claude-opus-5-5-latest", "opus-latest", "claude-opus-latest"]) {
-		assert.equal(modelKey(name), "opus55", name);
-		assert.equal(checkSetup("Claude Code", name).tested, true, name);
+	for (const name of ["opus", "Opus", "sonnet", "haiku", "opus[1m]", "bedrock/opus", "anthropic/claude-opus", "claude-opus-latest", "opus-latest", "claude-opus-5-5-latest", "latest"]) {
+		assert.equal(isModelAlias(name), true, name);
+		const check = checkSetup("Claude Code", name);
+		assert.deepEqual([check.status, check.tested, check.ask], ["unknown", false, undefined], name);
+		assert.match(check.hint!, /is an alias, not a model id.*--model <the exact model id.*Don't ask the pilot/, name);
 	}
-	assert.equal(modelKey("sonnet"), "sonnet", "a family with no tested model stays as said");
-	assert.equal(checkSetup("claude_code", "sonnet").status, "untested");
-	assert.equal(confirms({ at: "x", harness: "Claude Code", model: "opus" }, "claude-code", "claude-opus-5-5"), true);
+	for (const name of ["claude-opus-5-5", "Opus 5.5", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5[1m]"]) assert.equal(isModelAlias(name), false, name);
+	assert.equal(checkSetup("codex", "opus").status, "untested", "an untested harness is untested whatever the model");
+	assert.equal(harnessNotes("Claude Code").name, "claude-code");
+	assert.equal(harnessNotes("claude_code").known, true, "Claude Code's notes, however it is spelled");
+});
+
+test("modelKey terminates for any tested model, an alias among them", () => {
+	// The alias step used to recurse through TESTED_SETUPS: a tested model that normalised to an alias never returned.
+	for (const name of ["opus", "opus-latest", "sonnet"]) assert.equal(typeof modelKey(name), "string");
+	assert.equal(modelKey("claude-opus-latest"), "opuslatest");
 });

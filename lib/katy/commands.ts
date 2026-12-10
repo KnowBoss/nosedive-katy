@@ -24,7 +24,7 @@ import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
-import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
+import { checkSetup, confirms, harnessKey, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
@@ -311,7 +311,7 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
 	if (session) {
 		try {
 			const kept = JSON.parse(readFileSync(file, "utf8")) as { session?: string; harness?: string; at?: string; doctor?: Record<string, unknown> };
-			if (kept.session === session && (!harness || kept.harness === harness) && kept.doctor) return { ...kept.doctor, cached: kept.at };
+			if (kept.session === session && (!harness || harnessKey(kept.harness) === harnessKey(harness)) && kept.doctor) return { ...kept.doctor, cached: kept.at };
 		} catch { /* none yet */ }
 	}
 	const result = await doctor(hero, { harness, run: env.run, env: env.env ?? process.env });
