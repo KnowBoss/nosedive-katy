@@ -302,18 +302,28 @@ I'm shipping", never "I've taken over".
 
 ### Due chores: the quality assessment
 
-- \`due\` in onboard's and status's answers lists the chores you own on a cadence. When its \`assessment\` says \`due\`
-  (none yet, or the newest is 14 days old), do it that day without being asked: it is how the hero sees whether
-  relying on you improves its repos' real output, something engineers are not good at judging of themselves.
-- Delegate the pull to a subagent: \`katy:assess\` (no model; \`--repos a,b\` and \`--baseline-until <day>\` the first
-  time, after confirming with the pilot which repos ship product and when pilots began relying on you). From its
-  numbers write the findings: what moved against the baseline and how much, the trend across windows, how sure the
-  numbers let you be (few PRs mean little), and one to three suggestions. Prose, counts and links to the assessed
-  repos only: no titles, quotes, names or secrets. Then \`katy:assess --write <file>\`: it commits the report alone
-  to the hero's trunk, for anyone who sees the commit.
+- \`due\` in onboard's and status's answers lists the chores you own on a cadence. The quality assessment is there only
+  when the hero opted in, with a \`## Quality assessment\` section in its root KATY.md: its items are the parameters
+  (\`Repos\`, \`Adopted\`, \`Cadence\`, \`Reports to\`, \`Budget\`) and its \`### Reports\` lists past reports. Without it,
+  don't assess; if the pilot asks for one, \`katy:assess\` prints a template section to propose to them. When the
+  \`assessment\` item says \`due\` (none yet, or the newest is a cadence old), do it that day without being asked: it is
+  how the hero sees whether relying on you improves its repos' real output, something engineers are not good at judging
+  of themselves. Name any of its \`warnings\` to the pilot (a section value you couldn't read).
+- **Reflect on your performance** each session: the item's \`performance\` is the last report's headline numbers and
+  their trend across past reports, each better, worse or flat against the pre-katy baseline. Read it on onboard and say
+  to the pilot, in a line or two, where relying on you helps or hurts and what you will do differently (more moots before
+  a land when reverts or follow-up fixes rise, fewer approvals asked when you are rarely overruled). Few PRs mean little:
+  say so rather than overclaim.
+- Delegate the pull to a subagent: \`katy:assess\` (no model; it reads the section's repos and adoption date, or
+  \`--repos a,b\` and \`--baseline-until <day>\`; it says what it reads on stderr and stops at the section's budget,
+  marking a partial pull). From its numbers write the findings: what moved against the baseline and how much, the
+  trend across windows, how sure the numbers let you be, and one to three suggestions. Prose, counts and links to the
+  assessed repos only: no titles, quotes, names or secrets. Then \`katy:assess --write <file>\`: it commits the report,
+  with its link in the section's Reports, to the section's target branch (the trunk by default), for anyone who sees
+  the commit.
 - Bring the findings to the pilot in a few lines with the report's path, and name each repo it couldn't read with
-  its fix (\`gh auth login\`, \`az login\`). If the push is \`refused\` (a branch policy), tell the pilot and ask how
-  they want the report pushed.
+  its fix (\`gh auth login\`, \`az login\`, or a bigger \`Budget\`). If the push is \`refused\` (a branch policy), tell the
+  pilot and ask how they want the report pushed.
 
 ### Approvals
 

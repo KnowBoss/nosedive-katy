@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fencedLines, findSection } from "./assess-config.ts";
 
 /**
  * Katy's own rules, from two KATY.md files: the hero root's (committed, hero-level, for every pilot) and the pilot's
@@ -146,24 +147,9 @@ function stripFrontmatter(markdown: string): string {
 }
 
 /** The fence lines that open a fence closed later; an unclosed opener is text, so it can't swallow the rules after it. */
+/** Where code fences open: assess-config.ts's reading, so the Quality assessment section is found as the fold finds headings. */
 function fenceOpeners(lines: string[]): Set<number> {
-	const opens = new Set<number>();
-	const closes: { at: number; ch: string; n: number }[] = [];
-	lines.forEach((line, at) => {
-		const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-		if (close) closes.push({ at, ch: close[1]![0]!, n: close[1]!.length });
-	});
-	let from = 0;
-	for (let i = 0; i < lines.length; i++) {
-		const open = /^\s*(`{3,}|~{3,})/.exec(lines[i]!);
-		if (!open) continue;
-		while (from < closes.length && closes[from]!.at <= i) from++;
-		const close = closes.slice(from).find((c) => c.ch === open[1]![0] && c.n >= open[1]!.length);
-		if (!close) continue;
-		opens.add(i);
-		i = close.at;
-	}
-	return opens;
+	return fencedLines(lines).opens;
 }
 
 /**
@@ -174,7 +160,11 @@ function fenceOpeners(lines: string[]): Set<number> {
 export function parseRules(markdown: string, source: RuleSource): KatyRule[] {
 	const text = clean(markdown);
 	const body = source === "hero" ? stripFrontmatter(text).replace(/<!--[\s\S]*?-->/g, "") : text.replace(/<!--|-->/g, " ");
-	const lines = body.split(/\r\n|\r|\n/);
+	// The hero's `## Quality assessment` section is configuration (katy:assess's parameters and its past reports' links),
+	// not rules: left out, so a report's link landing re-asks no rule.
+	const all = body.split(/\r\n|\r|\n/);
+	const config = source === "hero" ? findSection(all.join("\n")) : null;
+	const lines = config ? [...all.slice(0, config.start), ...all.slice(config.end)] : all;
 	const openers = fenceOpeners(lines);
 	const rules: KatyRule[] = [];
 	let section: string | null = null;
