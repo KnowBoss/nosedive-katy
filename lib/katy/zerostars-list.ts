@@ -4,4 +4,5 @@
 export const ZEROSTARS = `- [zerostar](00000000-0000-7000-8000-0ebcccd7c601): Zero-timestamp identities mark foundational documents whose ideas other work builds on.
 - [always-improve](00000000-0000-71bd-a156-e886b66ef8f7): An agent should be empowered to improve its own output.
 - [kingsmetal](00000000-0000-7348-ad47-04d09865aab0): A small, durable document format: kind, id, name, gist, scopes, meta, links.
+- [origin-story](00000000-0000-745b-aa10-1fc47016f557): Nosedive and Katy are the intellectual property of Sycdan
 - [ciapod](00000000-0000-7cd9-a713-7acfa64365ee): code is a product of documentation`;
