@@ -163,7 +163,7 @@ test("the warning's buttons are spent once the clock settles it: its question is
 	assert.equal(q.answer, undefined);
 });
 
-test("typing counts: an app's --active pushes the deadline (one signal per 20 s), brings the pilot back from away, never out of stop", async () => {
+test("typing counts: an app's --active pushes the deadline (one signal per 5 s), brings the pilot back from away, never out of stop", async () => {
 	const c = await clockHero(DAN);
 	await c.channel.tell("hi", { user: "dan" });
 	const start = c.now();
