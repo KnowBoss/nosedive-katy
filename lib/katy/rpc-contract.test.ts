@@ -140,3 +140,29 @@ test("the pilot's presence: set over a named rpc, a presence event follows, and 
 	await done;
 	clearInterval(hold);
 });
+
+test("an app's rpc runs the idle clock: with no action it warns, then marks the pilot away by timeout, and says so", async () => {
+	const { startApp } = await import("./test-hero.ts");
+	const { runCommand } = await import("./commands.ts");
+	const { mkdirSync, writeFileSync } = await import("node:fs");
+	const hero = makeHero();
+	startApp(hero, "brij");
+	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Take over after**: 2s\n- **Warn before**: 1s\n");
+	await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: hero });
+	await runCommand("tell", { text: "hi", pilot: "dan" }, { cwd: hero });
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const { next } = reader(output);
+	const hold = setInterval(() => undefined, 1_000);
+	const done = serveRpc(input, output, { cwd: hero, env: { ...process.env, KATY_TAKEOVER_TICK_MS: "100" } }, { app: "brij" });
+	await next((line) => line.event === "ready");
+	const away = await next((line) => line.event === "presence" && line.presence === "away");
+	assert.equal(away.by, "timeout");
+	const items = (await runCommand("thread", {}, { cwd: hero })).items as { kind: string; from?: string; title?: string; text?: string }[];
+	assert.ok(items.some((item) => item.kind === "message" && /^You look away: in \d+ min I'll start shipping$/.test(item.title ?? "")));
+	assert.ok(items.some((item) => item.kind === "message" && item.from === "katy" && /^You're away; I'm shipping\./.test(item.text ?? "")));
+	input.end();
+	await done;
+	clearInterval(hold);
+});
