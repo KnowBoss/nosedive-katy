@@ -5,6 +5,7 @@ import type { KatyChannel, KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
+import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, started, withStarted, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -333,6 +334,151 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 	}
 }
 
+// ---- the roster, kept by hooks (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it mechanical?")
+
+/** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
+export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null };
+
+export function agentHookInput(text: string): AgentHookInput {
+	try {
+		const value = JSON.parse(text) as Record<string, unknown>;
+		const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+		const input = (value.tool_input && typeof value.tool_input === "object" ? value.tool_input : {}) as Record<string, unknown>;
+		const event = s(value.hook_event_name);
+		// On PreToolUse, `agent_id` is the caller's (a subagent's own Agent call); on SubagentStart and SubagentStop it is the subagent's.
+		const pre = event === "PreToolUse" || s(value.tool_use_id) !== null;
+		return {
+			session: s(value.session_id) ?? s(value.sessionId) ?? s(value.session),
+			tool: s(value.tool_use_id),
+			callerAgent: pre ? s(value.agent_id) : null,
+			description: s(input.description) ?? "",
+			prompt: typeof input.prompt === "string" ? input.prompt : "",
+			type: s(input.subagent_type) ?? s(value.agent_type) ?? "general-purpose",
+			agentId: pre ? null : s(value.agent_id),
+			agentTranscript: s(value.agent_transcript_path),
+		};
+	} catch {
+		return { session: null, tool: null, callerAgent: null, description: "", prompt: "", type: "general-purpose", agentId: null, agentTranscript: null };
+	}
+}
+
+/** A name the brief gives its subagent ("You are ada-voss"), when it is a roster name. */
+function namedIn(prompt: string, names: readonly string[]): string | null {
+	for (const m of prompt.matchAll(/\byou are ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b/gi)) {
+		const name = m[1]!.toLowerCase();
+		if (AGENT_NAME.test(name) && names.includes(name)) return name;
+	}
+	return null;
+}
+
+const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...fields } });
+
+/**
+ * Claude Code's PreToolUse on the Agent tool: for the session katy's claim names, and only for its own calls (a
+ * subagent's call carries `agent_id`), holds a roster name for the subagent it starts: the one its brief gives ("You are
+ * <name>") when that one isn't running already, else the first idle one, busy with the call's description and type. It
+ * never changes the call's input (auto mode denies a call a hook changed). Tells katy who it is; with every name busy it
+ * denies ("roster full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies.
+ */
+export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: boolean } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
+	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
+	if (input.callerAgent) return { event: "agent-start", agent: null, printed: null, why: "subagent" };
+	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
+	if (opts.stopped) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
+	const { names } = ensureRoster(hero);
+	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
+	const outcome = withStarted(hero, (value, now) => {
+		// A call seen already (a replayed hook) keeps its name.
+		const again = input.tool ? value.started.find((r) => r.tool === input.tool) : undefined;
+		if (again) return { result: { agent: again.agent } as { agent: string | null; running?: StartedRecord } };
+		const held = new Map(value.started.map((r) => [r.agent, r]));
+		const asked = namedIn(input.prompt, names);
+		// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
+		const name = asked && !held.has(asked) ? asked : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
+		if (!name) return { result: { agent: null, running: asked ? held.get(asked) : undefined } };
+		const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
+		return { value: { started: [...value.started, record], past: value.past }, result: { agent: name } };
+	});
+	if (outcome.agent) return { event: "agent-start", agent: outcome.agent, printed: preToolUse({ additionalContext: `katy: this subagent is ${outcome.agent} on the pilot's roster (katy:agents); its name is released when it stops.` }) };
+	const holds = started(hero);
+	const busy = names.map((n) => `${n} (${placed.get(n)?.path ?? (holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
+	if (outcome.running) return { event: "agent-start", agent: null, why: "running", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${outcome.running.agent} is running already (${outcome.running.description}); name another idle one, or leave the name out and katy picks one.` }) };
+	if (rosterLimit(read(configFile(hero))) === "soft") return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
+	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire).` }) };
+}
+
+const read = (file: string) => {
+	try {
+		return readFileSync(file, "utf8");
+	} catch {
+		return null;
+	}
+};
+
+/** What a subagent is told its name is, and how it registers its worktree. */
+export function agentBriefText(name: string, session: string, description: string): string {
+	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster. When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. Your name is released when you stop.`;
+}
+
+/**
+ * Claude Code's SubagentStart: for the session katy's claim names, binds the oldest hold of that session and agent type
+ * that no subagent took yet to this one's `agent_id`, and tells the subagent its name (`additionalContext`). A resumed
+ * subagent keeps its hold, or gets its released name back while that name is idle. Nested and internal agents find no
+ * hold: nothing.
+ */
+export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
+	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
+	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
+	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+	const record = withStarted(hero, (value, now) => {
+		const bound = value.started.find((r) => r.agentId === input.agentId);
+		if (bound) return { result: bound };
+		const open = value.started.filter((r) => !r.agentId && r.session === input.session);
+		const next = open.find((r) => r.type === input.type) ?? null;
+		if (next) {
+			const taken = { ...next, agentId: input.agentId };
+			return { value: { started: value.started.map((r) => (r === next ? taken : r)), past: value.past }, result: taken };
+		}
+		// A resumed subagent whose name was released: the same name, if nobody holds it now.
+		const past = value.past.findLast((p) => p.agentId === input.agentId);
+		if (past && !value.started.some((r) => r.agent === past.agent) && !placed.has(past.agent)) {
+			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString() };
+			return { value: { started: [...value.started, back], past: value.past }, result: back };
+		}
+		return { result: null };
+	});
+	if (!record) return { event: "agent-brief", agent: null, printed: null, why: "unheld" };
+	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description) } }) };
+}
+
+/** The Agent call that started a subagent, from Claude Code's own `agent-<id>.meta.json` beside its transcript (undocumented). */
+function toolOfAgent(transcript: string | null): string | null {
+	if (!transcript) return null;
+	try {
+		const meta = JSON.parse(readFileSync(transcript.replace(/\.jsonl$/, ".meta.json"), "utf8")) as { toolUseId?: unknown };
+		return typeof meta.toolUseId === "string" ? meta.toolUseId : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Claude Code's SubagentStop: for the session katy's claim names, releases the name bound to the subagent's `agent_id`
+ * (else to its Agent call, read from Claude Code's meta file): its hold and any worktree `katy:agent` gave it. Prints
+ * nothing: a SubagentStop's output would keep the subagent running.
+ */
+export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string }> {
+	if (!input.session || !input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-session" };
+	if ((await channel.claim())?.session !== input.session) return { event: "agent-stop", agent: null, printed: null, why: "not-katy" };
+	const tool = toolOfAgent(input.agentTranscript);
+	const held = withStarted(hero, (value) => ({ result: value.started.find((r) => r.agentId === input.agentId) ?? (tool ? value.started.find((r) => r.tool === tool) : undefined) ?? null }));
+	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
+	// Bound by the meta file only (its SubagentStart was missed): bound now, so the release remembers it for a resume.
+	if (!held.agentId) withStarted(hero, (value) => ({ value: { started: value.started.map((r) => (r.tool === held.tool && r.agent === held.agent ? { ...r, agentId: input.agentId } : r)), past: value.past }, result: null }));
+	const w = release(hero, held.agent);
+	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
+}
+
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
@@ -347,8 +493,14 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
 		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
 		Stop: { hooks: [{ type: "command", command: run("stop") }] },
+		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
+		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
+		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
 	};
 }
+
+/** The katy:hook step each Claude Code event runs. */
+export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop" };
 
 type Settings = { hooks?: Record<string, { matcher?: string; hooks?: { type?: string; command?: string }[] }[]>; permissions?: { ask?: string[] } } & Record<string, unknown>;
 
@@ -372,7 +524,7 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const added: string[] = [];
 	const others: string[] = [];
 	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive))) {
-		const kind = ({ PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop" } as Record<string, string>)[event]!;
+		const kind = HOOK_STEPS[event]!;
 		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind}`)));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|CONTEXT\.md/.test(hook.command ?? "")) others.push(`${event}: ${hook.command}`);
 		hooks[event] = [...list, entry];

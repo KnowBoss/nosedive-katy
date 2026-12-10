@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, lastActivity, parseRoster, randomNames, release, rosterView, withRoster, worktreeAgent } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
+import { runCommand } from "./commands.ts";
+import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
 
 // Ported from team-nosedive's bridge roster tests (capes/bridge/src/i6f9168f…, ibc2a2a0…, ia37c2c0…).
@@ -219,6 +221,46 @@ test("outside the hero, an agent needs no extensions.worktreeConfig", () => {
 		const cape = outsideClone("main", "https://example.com/cape.git");
 		assert.equal(assign(hero, "ada-voss", cape).repo, "https://example.com/cape.git");
 		assert.equal(rosterView(hero).roster[0]!.busy, true);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster limit: hard unless the local config says soft", () => {
+	assert.equal(rosterLimit(null), "hard");
+	assert.equal(rosterLimit("orchestrator:\n  subagents: [a-b]\n"), "hard");
+	assert.equal(rosterLimit("orchestrator:\n  subagents: [a-b]\n  subagents-limit: soft\n"), "soft");
+	assert.equal(rosterLimit("orchestrator: { subagents: [a-b], subagents-limit: 'soft' }\n"), "soft");
+});
+
+test("a name katy's agent hooks hold is busy: katy:agents shows its subagent, flags it unplaced after 5 minutes with no worktree, status lists it; fire refuses it; release drops it", async () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+		const t0 = Date.now();
+		const hold = (agent: string, agentId: string | null, at: number) => withStarted(hero, (value) => ({ value: { started: [...value.started, { agent, session: "s1", tool: `t-${agent}`, agentId, description: `${agent}'s task`, type: "general-purpose", since: new Date(at).toISOString() }], past: value.past }, result: null }));
+		hold("ada-voss", "a1", t0);
+		hold("milo-hart", "a2", t0);
+		assign(hero, "milo-hart", h.a);
+		const view = (now: number) => Object.fromEntries(rosterView(hero, now).roster.map((r) => [r.name, [r.busy, r.started?.description ?? null, r.unplaced, r.worktree?.path ?? null]]));
+		assert.deepEqual(view(t0 + 60_000), { "ada-voss": [true, "ada-voss's task", false, null], "milo-hart": [true, "milo-hart's task", false, h.a], "iris-quill": [false, null, false, null] });
+		assert.deepEqual(view(t0 + 6 * 60_000)["ada-voss"], [true, "ada-voss's task", true, null], "over 5 minutes with no worktree: unplaced");
+		assert.equal(view(t0 + 6 * 60_000)["milo-hart"]![2], false, "a worktree: placed");
+		assert.deepEqual(unplaced(hero, t0 + 6 * 60_000).map((u) => u.name), ["ada-voss"]);
+		const status = await runCommand("status", {}, { cwd: h.dir, now: () => t0 + 6 * 60_000 });
+		assert.deepEqual((status.unplacedAgents as { name: string }[]).map((u) => u.name), ["ada-voss"]);
+		assert.equal((await runCommand("status", {}, { cwd: h.dir, now: () => t0 + 60_000 })).unplacedAgents, undefined, "none: no key");
+		assert.throws(() => fire(hero, "ada-voss"), (e: { code?: string }) => e.code === "busy");
+		assert.throws(() => assign(hero, "iris-quill", h.a), (e: { code?: string }) => e.code === "taken");
+		// A subagent asking for an approval is named by its agent_id.
+		assert.equal(asker(hero, { connected: false } as never, { cwd: "/tmp", session: "s1", agentId: "a1" }).agent, "ada-voss");
+		const done = await runCommand("agent", { name: "ada-voss", done: true }, { cwd: h.dir });
+		assert.deepEqual([done.released, done.held], [null, true]);
+		assert.deepEqual(started(hero).map((r) => r.agent), ["milo-hart"]);
+		release(hero, "milo-hart");
+		assert.deepEqual(started(hero), []);
+		assert.equal(assignments(hero).find((a) => a.agent === "milo-hart"), undefined);
 	} finally {
 		h.done();
 	}

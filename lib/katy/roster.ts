@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -127,6 +127,22 @@ export function parseRoster(text: string | null): { names: string[] | null; conc
 }
 
 /**
+ * Whether the roster's length is a hard limit (the default: katy's agent-start hook refuses a subagent when every name is
+ * busy) or a soft one (`orchestrator: { subagents-limit: soft }`: the subagent runs unnamed, with a warning).
+ */
+export function rosterLimit(text: string | null): "hard" | "soft" {
+	const lines = (text ?? "").split("\n");
+	const b = orchestratorBlock(lines);
+	if (!b) return "hard";
+	if (b.flow) return unquote(b.flow.get("subagents-limit") ?? "") === "soft" ? "soft" : "hard";
+	for (let i = b.at + 1; i < b.end; i++) {
+		const m = lines[i]!.match(/^\s+subagents-limit:\s*(.*?)\s*(#.*)?$/);
+		if (m) return unquote(m[1]!) === "soft" ? "soft" : "hard";
+	}
+	return "hard";
+}
+
+/**
  * A config text with the roster set to `names`, the rest of the file kept: the `subagents` entry is written (or replaced)
  * as one flow list under `orchestrator`, and `concurrent-subagents`, which it replaces, goes.
  */
@@ -197,6 +213,8 @@ export function fire(hero: Hero, name: string): void {
 	if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
 	const busy = assignments(hero).find((a) => a.agent === name);
 	if (busy) throw new KatyError(`${name} is busy in ${busy.path} until its work ends (katy:agent ${name} --done).`, 409, "busy");
+	const held = started(hero).find((r) => r.agent === name);
+	if (held) throw new KatyError(`${name} is busy (${held.description}) until its subagent stops (katy:agent ${name} --done).`, 409, "busy");
 	if (names.length === 1) throw new KatyError("The roster keeps at least one subagent.", 409, "last");
 	writeRoster(hero, names.filter((n) => n !== name));
 }
@@ -325,22 +343,30 @@ export function lastActivity(dir: string, since: string | null = null): string |
 	return ok.length ? new Date(Math.max(...ok)).toISOString() : null;
 }
 
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null };
+/**
+ * `started`: the subagent katy's hooks hold the name for (its description, type, `agentId` and start), else null.
+ * `unplaced`: busy over UNPLACED_AFTER with no worktree, so katy should have it run `katy:agent <name> --worktree`.
+ */
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top (Dan Stace, 2026-12-07: "could
  * we just sort busy agents first? ordered by last activity time or something?"), then idle ones by name.
  */
-export function rosterView(hero: Hero): { roster: RosterEntry[]; generated: string[]; config: string; worktreeConfig: boolean } {
+export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; generated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
 	const { names, generated } = ensureRoster(hero);
 	const list = assignments(hero);
+	const held = started(hero, now);
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
-		return { name, busy: Boolean(w), worktree: w, activeAt: w && existsSync(w.path) ? lastActivity(w.path, w.since) : null };
+		const r = held.find((each) => each.agent === name) ?? null;
+		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
+		const activeAt = w && existsSync(w.path) ? lastActivity(w.path, w.since) : r?.since ?? null;
+		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER) };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
-	return { roster, generated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir) };
+	return { roster, generated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
 }
 
 /** A pull request's URL, as `--pr` takes it. */
@@ -394,17 +420,130 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 
 /**
  * Releases a roster name: unsets `nosedive.agent` and `nosedive.agentSince` in the hero worktree it works in (its feat,
- * dive and pull request stay, for the next one), or drops its record of a work tree outside the hero. An idle name is a
- * no-op (null); a name neither on the roster nor busy fails.
+ * dive and pull request stay, for the next one), or drops its record of a work tree outside the hero, and drops the
+ * hold katy's agent hooks have on it (remembered, so a resumed subagent gets the name back). An idle name is a no-op
+ * (null); a name neither on the roster nor busy fails.
  */
 export function release(hero: Hero, name: string): Assignment | null {
 	const { names } = ensureRoster(hero);
 	const w = assignments(hero).find((a) => a.agent === name) ?? null;
-	if (!w && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
+	const held = unhold(hero, (r) => r.agent === name);
+	if (!w && !held && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
 	if (w?.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
 	else if (w) {
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agentSince");
 	}
 	return w;
+}
+
+// ---- names katy's agent hooks hold (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it mechanical?")
+//
+// Claude Code's PreToolUse on the Agent tool reserves a name for the subagent katy's session starts, SubagentStart binds
+// it to the subagent's `agent_id`, and SubagentStop releases it. A name so held is busy even before the subagent has a
+// worktree (`katy:agent <name> --worktree` gives it one). Kept in the main checkout's `.nosedive/local/katy/started.json`.
+
+/** A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId`. */
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string };
+/** A subagent a name was released from, so a resumed subagent gets the same name back. */
+type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string };
+type StartedFile = { started: StartedRecord[]; past: PastRecord[] };
+
+/** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
+export const UNBOUND_TTL = 10 * 60_000;
+/** A name busy this long with no worktree is flagged (`unplaced`). */
+export const UNPLACED_AFTER = 5 * 60_000;
+/** How many released subagents are remembered for a resume. */
+const PAST_KEPT = 50;
+
+export const startedFile = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "started.json");
+
+function readStartedFile(hero: Pick<Hero, "local">): StartedFile {
+	const text = read(startedFile(hero));
+	try {
+		const value = text ? JSON.parse(text) as Partial<StartedFile> : {};
+		const started = Array.isArray(value.started) ? value.started.filter((r): r is StartedRecord => Boolean(r) && typeof r.agent === "string" && typeof r.since === "string") : [];
+		const past = Array.isArray(value.past) ? value.past.filter((r): r is PastRecord => Boolean(r) && typeof r.agent === "string" && typeof r.agentId === "string") : [];
+		return { started, past };
+	} catch {
+		return { started: [], past: [] };
+	}
+}
+
+function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
+	const file = startedFile(hero);
+	mkdirSync(dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT) }, null, "\t")}\n`);
+	renameSync(temp, file);
+}
+
+/** The live reservations: an unbound one older than UNBOUND_TTL is gone. */
+const live = (list: StartedRecord[], now: number) => list.filter((r) => r.agentId || now - (Date.parse(r.since) || 0) < UNBOUND_TTL);
+
+/** The names katy's hooks hold now. */
+export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRecord[] {
+	return live(readStartedFile(hero).started, now);
+}
+
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Runs `work` on started.json under its lock (a directory, made atomically), so parallel Agent calls, each its own hook
+ * process, never take the same name. A lock held over 10 s is stale and taken.
+ */
+export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedFile, now: number) => { value?: StartedFile; result: T }): T {
+	const lock = `${startedFile(hero)}.lock`;
+	mkdirSync(dirname(lock), { recursive: true });
+	const deadline = Date.now() + 5_000;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			let age = 0;
+			try {
+				age = Date.now() - statSync(lock).mtimeMs;
+			} catch { /* just released */ }
+			if (age > 10_000) try { rmdirSync(lock); } catch { /* taken meanwhile */ }
+			else if (Date.now() > deadline) throw new KatyError("Katy's roster is locked by another process; try again.", 503, "busy");
+			else sleep(Math.min(50, 5 + attempt * 5));
+		}
+	}
+	try {
+		const now = Date.now();
+		const current = readStartedFile(hero);
+		const { value, result } = work({ started: live(current.started, now), past: current.past }, now);
+		if (value) writeStartedFile(hero, value);
+		return result;
+	} finally {
+		try { rmdirSync(lock); } catch { /* gone */ }
+	}
+}
+
+/** Every name busy now: in a worktree (`katy:agent`) or held by katy's hooks. */
+export function busyNames(hero: Hero): Set<string> {
+	return new Set([...assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])), ...started(hero).map((r) => r.agent)]);
+}
+
+/** The name katy's hooks bound to a subagent (`agent_id`), else null. */
+export function nameOfAgent(hero: Pick<Hero, "local">, agentId: string): string | null {
+	return started(hero).find((r) => r.agentId === agentId)?.agent ?? null;
+}
+
+/** Drops the first hold `match` finds, remembering its subagent for a resume; returns it, or null when none matched. */
+export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => boolean): StartedRecord | null {
+	return withStarted(hero, (value, now) => {
+		const found = value.started.find(match);
+		if (!found) return { result: null };
+		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString() }] : value.past;
+		return { value: { started: value.started.filter((r) => r !== found), past }, result: found };
+	});
+}
+
+/** The names katy's hooks hold for over UNPLACED_AFTER with no worktree yet (read only: no roster is made). */
+export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now()): { name: string; description: string; since: string }[] {
+	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+	return started(hero, now).filter((r) => !placed.has(r.agent) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER).map((r) => ({ name: r.agent, description: r.description, since: r.since }));
 }
