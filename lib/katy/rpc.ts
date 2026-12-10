@@ -7,7 +7,6 @@ import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
-import { reapSwitch } from "./switchover.ts";
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -137,9 +136,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const deferred = new Set<Promise<unknown>>();
 	let signalled: NodeJS.Signals | null = null;
 	const SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+	let inputEnded = false;
 	const onSignal = (signal: NodeJS.Signals) => {
-		// A second one (Ctrl-C again at a terminal, or any other) means it: exit now, the switch cut short (the next katy reaps it).
-		if (signalled) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
+		// A second one while stdin is still open (Ctrl-C twice at a terminal running katy:rpc) means it: exit now, the switch
+		// cut short (the next effort-switch reaps it). After stdin ended (the app is stopping: a group-wide signal, then its
+		// own SIGTERM), signals only wait for the switch.
+		if (signalled && !inputEnded) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
 		signalled = signal;
 	};
 	// Shielded from the request's arrival (before its first event) until its switch is done.
@@ -165,8 +167,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		pending.add(held);
 		deferred.add(held);
 	} };
-	// A switch an earlier katy:rpc died in the middle of: said in its thread now (an app's rpc only; the guard's writer).
-	if (options.app) void reapSwitch(hero, channel).catch(() => undefined);
+	// A switch an earlier katy:rpc died in the middle of is reaped by the next effort-switch (guarded), never at an rpc's
+	// start (before any guard): katy:status reports it meanwhile.
 	try {
 		for await (const line of lines) {
 			if (!line.trim()) continue;
@@ -195,6 +197,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				});
 			pending.add(job);
 		}
+		inputEnded = true;
 		// Requests first (their writes may need this rpc's app slot), then the slot goes, then the switches run on.
 		await Promise.allSettled([...pending].filter((p) => !deferred.has(p)));
 		releaseSlot();

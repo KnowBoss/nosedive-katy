@@ -474,3 +474,35 @@ test("a switch whose lock was taken over stops before it moves the checkout or w
 		t.done();
 	}
 });
+
+test("Ctrl-C on brij (SIGINT to the group, then brij's own SIGTERM after stdin ends): the switch still finishes", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		slowFetch(o.main, 3);
+		const main = fileURLToPath(new URL("./rpc-main.ts", import.meta.url));
+		const proc = spawn(process.execPath, [main], { cwd: o.main, stdio: ["pipe", "pipe", "pipe"] });
+		const lines: Record<string, any>[] = [];
+		let buffer = "";
+		proc.stdout!.on("data", (chunk: Buffer) => {
+			buffer += chunk.toString();
+			const parts = buffer.split("\n");
+			buffer = parts.pop()!;
+			for (const part of parts) if (part) lines.push(JSON.parse(part));
+		});
+		const exited = new Promise((r) => proc.on("exit", r));
+		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan" } })}\n`);
+		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
+		proc.kill("SIGINT");
+		proc.stdin!.end();
+		await new Promise((r) => setTimeout(r, 2_000));
+		proc.kill("SIGTERM");
+		await exited;
+		assert.equal(lines.filter((l) => l.event === "effort-switch").at(-1)?.state, "ready", JSON.stringify(lines.filter((l) => l.event === "effort-switch")));
+		assert.deepEqual([sh(o.main, "branch", "--show-current"), readMarker(o.main)?.effort, existsSync(switchingFile(o.main))], ["alpha", "alpha", false]);
+	} finally {
+		t.done();
+	}
+});

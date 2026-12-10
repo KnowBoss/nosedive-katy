@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
 import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
-import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitTimeout } from "./gitx.ts";
+import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { currentBrainEffort, switchBrain } from "./live-state.ts";
 import { pilotByGitEmail } from "./state.ts";
@@ -147,7 +147,7 @@ async function whereHead(main: string): Promise<string> {
  * outcome says what failed.
  */
 export async function prepareSwitch(hero: Hero, plan: SwitchPlan, opts: PrepareOptions = {}): Promise<Outcome> {
-	return prepare(hero, plan, opts);
+	return withGitDetached(() => prepare(hero, plan, opts));
 }
 
 async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Promise<Outcome> {
@@ -168,7 +168,12 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
 		if (held && held !== hero.id) throw new Failed(`this checkout's git config says it belongs to the hero ${held} (${HERO_KEY}), not ${hero.id}`, "hero-mismatch", [`If ${main} really is this hero's checkout, run \`git -C ${main} config ${HERO_KEY} ${hero.id}\` and ask again.`]);
-		// 2. Can it move? Only when it has to.
+		// 2. Can it move? Only when it has to. (origin/HEAD first, when missing: katy finds the trunk through it.)
+		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
+			const head = await net(() => git(main, ["remote", "set-head", remote, "--auto"]));
+			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
+			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
+		}
 		const trunk = await trunkOf(main);
 		const target = effort ? await localBranchOf(main, effort) : trunk;
 		if (!(target && branch === target)) {
@@ -194,11 +199,6 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			else fix.push(`Couldn't fetch \`${b}\` from ${remote} (${why(f)}): I used what's local.`);
 		}
 		if (fetched.length) did.push(`Fetched ${fetched.join(" and ")} from ${remote}.`);
-		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
-			const head = await net(() => git(main, ["remote", "set-head", remote, "--auto"]));
-			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
-			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
-		}
 		// 4. The switch, the marker held back until the end.
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		let s;
@@ -294,7 +294,9 @@ function failedText(to: string, from: string | null, f: Failed, moved: boolean, 
 		? `Nothing moved: you're still on ${from === "main" ? "main" : from ?? where}.`
 		: back
 			? `The checkout had moved; I switched it back to ${back}, so you're still on ${from === "main" ? "main" : from ?? back} and the app stays there.`
-			: `The checkout moved and I couldn't switch it back: HEAD is on ${where}. I haven't marked the switch done.`;
+			: f.code === "taken-over"
+				? `Another switch took over; I left the checkout to it: HEAD is on ${where}.`
+				: `The checkout moved and I couldn't switch it back: HEAD is on ${where}. I haven't marked the switch done.`;
 	const parts = [`I couldn't prepare your environment for ${label(to)}: ${f.message}.`, stay];
 	if (did.length) parts.push(`What I did before it failed${moved && back ? " (then undid the switch)" : ""}:\n${bullets(did)}`);
 	if (fix.length) parts.push(`What you can do:\n${bullets(fix)}`);
@@ -316,6 +318,7 @@ export function logSwitchIssue(main: string, issue: Omit<SwitchIssue, "at">): vo
 		appendFileSync(switchIssuesFile(main), `${JSON.stringify(line)}\n`);
 	} catch {}
 	try {
+		if (!process.stderr.listenerCount("error")) process.stderr.on("error", () => undefined); // an app that's gone (EPIPE)
 		process.stderr.write(`katy: the switch to ${issue.to} couldn't write ${issue.what}: ${issue.error}\n`);
 	} catch {}
 }
