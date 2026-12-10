@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, setMeta } from "./efforts.ts";
+import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { findHero, type Hero } from "./hero.ts";
@@ -92,11 +92,14 @@ export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 /** Runs the effort switchover (katy:effort-switch's) for `name`, as `pilot` asking: what it answers. */
 export type Switchover = (name: string, pilot: string) => Promise<Record<string, unknown>>;
 
+/** Retags every thread (deleted ones aside) tagged `from` to `to`, as katy; `dryRun` only lists them. The threads' ids. */
+export type Retag = (from: string, to: string, dryRun: boolean) => Promise<string[]>;
+
 /**
- * `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. A switch goes through
+ * `katy:effort`: switch, `--new`, `--assign`, `--retire` (`--into` another effort) or `--check`, by which param it has. A switch goes through
  * `switchover`, the one path that moves the main checkout (the switch-in-flight lock, `nosedive.hero`, its thread).
  */
-export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, switchover?: Switchover) {
+export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, switchover?: Switchover, retag?: Retag) {
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
 	const made = text(p, "new");
@@ -107,6 +110,15 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 	const dash = text(p, "assign");
 	if (dash) return await assignEfforts(o, dash, dryRun).catch(fail);
 	const retiring = text(p, "retire");
+	const into = text(p, "into");
+	if (into && !retiring) throw new KatyError("--into goes with --retire <name>: katy:effort --retire <name> --into <effort>", 400, "invalid");
+	if (retiring && into) {
+		const r = await retireEffortInto(o, retiring, into, dryRun).catch(fail);
+		// Its threads follow its work into the target: retagged by katy now (katy runs the pushes after), listed only on a dry run.
+		const threads = retag ? await retag(retiring, into, dryRun) : [];
+		const threadsNote = !threads.length ? null : dryRun ? `A real run retags these ${threads.length} thread(s) to ${into} as it builds the commit, before the pushes.` : `These ${threads.length} thread(s) are retagged to ${into} already, before the pushes: if the push to ${r.into.branch} fails, retag them back (katy:retag <session> <thread> ${retiring}).`;
+		return { retired: { ...r, threads, ...(threadsNote ? { threadsNote } : {}) } };
+	}
 	if (retiring) {
 		const e = (await readEfforts(o)).find((x) => x.name === retiring);
 		if (!e) throw new KatyError(`no effort named ${retiring}`, 404, "missing");

@@ -192,3 +192,35 @@ for (const named of [true, false]) {
 		}
 	});
 }
+
+test("effort --retire --into moves the retired effort's threads to the target, as katy; a dry run only lists them", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "bravo");
+		await createEffort(o, "alpha", { from: "bravo" });
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		startApp(o.main);
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, env);
+		const threads = async () => (await runCommand("thread", {}, env)).threads as Thread[];
+		const effortOf = async (id: string) => (await threads()).find((x) => x.id === id)!.effort;
+		const a1 = (await runCommand("tell", { text: "alpha one", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
+		const a2 = (await runCommand("tell", { text: "alpha two", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
+		const m = (await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij" }, env)).thread as string;
+		await runCommand("close", { session: "s1", thread: a2 }, env);
+
+		const dry = (await runCommand("effort", { retire: "alpha", into: "bravo", "dry-run": true }, env)).retired as { threads: string[]; commit: string | null };
+		assert.deepEqual([dry.commit, [...dry.threads].sort()], [null, [a1, a2].sort()], "open and resolved ones");
+		assert.equal(await effortOf(a1), "alpha", "a dry run retags nothing");
+		assert.match(((await runCommand("effort", { retire: "alpha", into: "bravo", "dry-run": true }, env)).retired as { threadsNote: string }).threadsNote, /A real run retags these 2 thread\(s\) to bravo/);
+
+		const r = (await runCommand("effort", { retire: "alpha", into: "bravo" }, env)).retired as { threads: string[]; commit: string; into: { effort: string }; threadsNote: string };
+		assert.deepEqual([r.into.effort, [...r.threads].sort()], ["bravo", [a1, a2].sort()]);
+		assert.match(r.threadsNote, /retagged to bravo already, before the pushes: if the push to nosedive\/effort\/bravo fails, retag them back/);
+		assert.deepEqual([await effortOf(a1), await effortOf(a2), await effortOf(m)], ["bravo", "bravo", null]);
+		await assert.rejects(runCommand("effort", { into: "bravo" }, env), /--into goes with --retire/);
+	} finally {
+		t.done();
+	}
+});

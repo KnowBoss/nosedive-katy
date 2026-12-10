@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, modeOf, parseEffort, readEfforts, readMarker, retireEffort, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 
@@ -265,6 +265,137 @@ test("--retire needs a merged PR and the root on the trunk; it builds the trunk 
 		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\//, "and its roots line");
 		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/main`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "nothing pushed");
+	} finally {
+		t.done();
+	}
+});
+
+test("--retire --into: only once the retiring tip is in the live target's, off the current effort; it builds the target commit and the commands, pushing nothing", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const code = async (p: Promise<unknown>, want: string, why: RegExp) => {
+			const e = (await p.then(() => null, (x: unknown) => x)) as { code?: string; message?: string } | null;
+			assert.ok(e, `refused: ${want}`);
+			assert.equal(e.code, want, e.message);
+			assert.match(e.message!, why);
+		};
+		await createEffort(o, "bravo");
+		// alpha starts at bravo's tip, as brij-trial started at team-bridge's.
+		await createEffort(o, "alpha", { from: "bravo" });
+		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/bravo").split(/\s/)[0];
+		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, which isn't an effort/);
+		await code(retireEffortInto(o, "alpha", "alpha"), "invalid", /alpha itself/);
+		await code(retireEffortInto(o, "nope", "bravo"), "missing", /no effort named nope/);
+		await code(retireEffortInto(o, "alpha", "nope"), "missing", /no effort named nope to retire alpha into/);
+		await code(retireEffortInto(o, "alpha", "bravo"), "not-merged", /nosedive\/effort\/alpha isn't in nosedive\/effort\/bravo on origin: 1 of its commits/);
+		// alpha's branch brought whole into bravo's (a fast-forward on origin).
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		sh(o.main, "checkout", "-q", "alpha");
+		await code(retireEffortInto(o, "alpha", "bravo"), "current", /alpha is the current effort/);
+		sh(o.main, "checkout", "-q", "main");
+		const before = bravoTip();
+		const dry = await retireEffortInto(o, "alpha", "bravo", true);
+		assert.deepEqual([dry.commit, dry.into, dry.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [null, { effort: "bravo", branch: "nosedive/effort/bravo", tip: before }, ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]]);
+		const r = await retireEffortInto(o, "alpha", "bravo");
+		assert.equal(sh(o.main, "rev-parse", `${r.commit}^`), before, "built on the target's tip");
+		assert.match(sh(o.main, "log", "-1", "--format=%s", r.commit!), /^feat\(alpha\): retire the alpha effort into bravo, its branch merged into nosedive\/effort\/bravo$/);
+		const files = sh(o.main, "ls-tree", "-r", "--name-only", r.commit!);
+		assert.equal(files.includes("efforts/alpha/"), false, "its directory goes");
+		assert.equal(files.includes("efforts/bravo/"), true, "the target's stays");
+		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\/alpha\//, "and its roots line");
+		assert.match(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\/bravo\//);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/nosedive/effort/bravo`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.equal(bravoTip(), before, "nothing pushed");
+		// Once that commit is on bravo, alpha's root is gone from it: nothing left to retire there.
+		sh(o.main, "push", "-q", t.remote, `${r.commit}:refs/heads/nosedive/effort/bravo`);
+		await code(retireEffortInto(o, "alpha", "bravo"), "not-on-target", /doesn't hold alpha's root/);
+		// A target whose branch is gone from origin is retired.
+		await createEffort(o, "gamma", { from: "bravo" });
+		sh(o.main, "push", "-q", t.remote, "--delete", "nosedive/effort/bravo");
+		await code(retireEffortInto(o, "gamma", "bravo"), "retired", /bravo's branch nosedive\/effort\/bravo is gone from origin: bravo is retired/);
+	} finally {
+		t.done();
+	}
+});
+
+test("rootRemoval deletes an effort's own directory only, never kb/ or efforts/ whole; the old --retire keeps kb/ for a legacy root", async () => {
+	assert.equal(rootRemoval("efforts/alpha/01a2.md", "alpha"), "efforts/alpha");
+	assert.equal(rootRemoval("kb/01a2.md", "kb"), "kb/01a2.md");
+	assert.equal(rootRemoval("efforts/01a2.md", "efforts"), "efforts/01a2.md");
+	assert.equal(rootRemoval("kb/01a2.md", "legacy"), "kb/01a2.md");
+	assert.equal(rootRemoval("efforts/other/01a2.md", "alpha"), "efforts/other/01a2.md");
+	assert.equal(rootRemoval("01a2.md", "alpha"), "01a2.md");
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		// A legacy root kept in kb/, as team-nosedive's bridge:effort roots were.
+		const base = sh(o.main, "rev-parse", "origin/main");
+		const path = "kb/01a25000-0000-7000-8000-0000000000e1.md";
+		const c = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000e1", name: "kb", pilot: "test-pilot", branch: "nosedive/effort/kb", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "legacy root\n" });
+		sh(o.main, "push", "-q", t.remote, `${c}:refs/heads/main`);
+		const r = await retireEffort(o, "kb", { merged: true, pr: "7" });
+		const files = sh(o.main, "ls-tree", "-r", "--name-only", r.commit!).split("\n");
+		assert.equal(files.includes(path), false, "its root goes");
+		assert.ok(files.includes("kb/01a25000-0000-7000-8000-0000000000ae.md"), "the hero root in kb/ stays");
+		assert.ok(files.includes("kb/01a25000-0000-7000-8000-000000000001.md"), "the pilot doc in kb/ stays");
+	} finally {
+		t.done();
+	}
+});
+
+test("--retire --into refuses two efforts on one branch (it would delete the target's), and an origin out of reach apart from a retired target", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "bravo");
+		// delta's root names bravo's branch: a second effort on it.
+		const tip = sh(o.main, "rev-parse", "origin/nosedive/effort/bravo");
+		const path = "efforts/delta/01a25000-0000-7000-8000-0000000000d1.md";
+		const c = await bookkeepingCommit(o.main, tip, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000d1", name: "delta", pilot: "test-pilot", branch: "nosedive/effort/bravo", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "delta\n" });
+		sh(o.main, "push", "-q", t.remote, `${c}:refs/heads/nosedive/effort/bravo`);
+		sh(o.main, "fetch", "-q", "origin");
+		const e = (await retireEffortInto(o, "delta", "bravo").then(() => null, (x: unknown) => x)) as { code: string; message: string };
+		assert.equal(e.code, "invalid");
+		assert.match(e.message, /both on nosedive\/effort\/bravo: retiring delta into it would delete bravo's own branch/);
+		await createEffort(o, "alpha", { from: "bravo" });
+		const far = (await retireEffortInto({ ...o, remote: join(t.root, "nowhere.git") }, "alpha", "bravo").then(() => null, (x: unknown) => x)) as { code: string; message: string };
+		assert.equal(far.code, "unreachable", far.message);
+		assert.match(far.message, /can't read nosedive\/effort\/bravo from /);
+	} finally {
+		t.done();
+	}
+});
+
+test("--retire --into deletes the idle local branches recording to the retired branch, and warns for a checked-out one or one with work the target lacks", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "bravo");
+		await createEffort(o, "alpha", { from: "bravo" });
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		const track = (b: string) => {
+			sh(o.main, "config", `branch.${b}.remote`, "origin");
+			sh(o.main, "config", `branch.${b}.merge`, "refs/heads/nosedive/effort/alpha");
+		};
+		// brij: idle, all in bravo. A feat home in a worktree, as dev-workflow's is. A branch with work bravo lacks.
+		sh(o.main, "branch", "--no-track", "brij", "alpha");
+		track("brij");
+		const feat = "01a25000-0000-7000-8000-0000000000f1";
+		sh(o.main, "branch", "--no-track", feat, "alpha");
+		track(feat);
+		const wt = join(t.root, "feat-wt");
+		sh(o.main, "worktree", "add", "-q", wt, feat);
+		sh(o.main, "branch", "--no-track", "ahead", "alpha");
+		track("ahead");
+		sh(o.main, "update-ref", "refs/heads/ahead", sh(o.main, "commit-tree", "-p", "refs/heads/ahead", "-m", "local work", sh(o.main, "rev-parse", "refs/heads/ahead^{tree}")));
+		const r = await retireEffortInto(o, "alpha", "bravo", true);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/effort/alpha", "branch -D alpha", "branch -D brij"]);
+		assert.equal(r.warnings.length, 2, JSON.stringify(r.warnings));
+		assert.match(r.warnings[0]!, /^01a25000-0000-7000-8000-0000000000f1 records to nosedive\/effort\/alpha and is checked out at .*feat-wt/);
+		assert.match(r.warnings[1]!, /^ahead records to nosedive\/effort\/alpha and has 1 commit\(s\) bravo's branch lacks/);
+		assert.match(r.run, /^A dry run: no commit and no push yet, so run none of these\. A real run builds the commit and puts its push to the target first/);
+		assert.match((await retireEffortInto(o, "alpha", "bravo")).run, /^Run the commands in order and stop at the first failure: the push to the target first/);
 	} finally {
 		t.done();
 	}

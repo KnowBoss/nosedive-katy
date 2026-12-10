@@ -1023,11 +1023,18 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort", side: "both",
-		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --check <dive>",
+		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
 		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
-		run: (params, env) => effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(({ ok: _ok, ...r }) => r)),
+		run: (params, env) =>
+			effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(({ ok: _ok, ...r }) => r), async (from, to, dryRun) => {
+				// --retire --into: the retired effort's threads (deleted ones aside) follow its work into the target.
+				const { channel } = open(env);
+				const ids = (await channel.threads()).filter((t) => t.effort === from && t.state !== "deleted").map((t) => t.id);
+				if (!dryRun) for (const id of ids) await channel.tag(id, to, { by: "katy" });
+				return ids;
+			}),
 	},
 	{
 		name: "pr", side: "both",
