@@ -125,7 +125,7 @@ export type KatyEvent =
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention; takeover?: { deadline: string } }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string } }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -157,7 +157,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -272,6 +272,20 @@ function fold(events: readonly KatyEvent[]): Folded {
 		const item = byId.get(id) as { status?: string } | undefined;
 		if (item && (item.status === "queued" || item.status === "delivered" || item.status === "heard")) item.status = status;
 	};
+	/** katy's message, question or proposal answers `id`: the pilot's message answered, an app's request or a pick heard. */
+	const repliedTo = (id: string) => {
+		const asked = byId.get(id);
+		if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {
+			asked.status = "answered";
+			const state = delivery.get(asked.id);
+			if (state) state.status = "heard";
+		} else if (asked && (isRequest(asked) || asked.kind === "answer")) {
+			// An app's request, or the pilot's pick of katy's options: heard, not handed over again.
+			const state = delivery.get(id);
+			if (state) state.status = "heard";
+			setStatus(id, "heard");
+		}
+	};
 
 	const tags = new Map<string, string | null>();
 	const feats = new Map<string, string>();
@@ -363,19 +377,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 					const warning = questions.get(event.takeover.question);
 					if (warning && !warning.answer) warning.expired = true;
 				}
-				if (event.replyTo) {
-					const asked = byId.get(event.replyTo);
-					if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {
-						asked.status = "answered";
-						const state = delivery.get(asked.id);
-						if (state) state.status = "heard";
-					} else if (asked && (isRequest(asked) || asked.kind === "answer")) {
-						// An app's request, or the pilot's pick of katy's options: heard, not handed over again.
-						const state = delivery.get(event.replyTo);
-						if (state) state.status = "heard";
-						setStatus(event.replyTo, "heard");
-					}
-				}
+				if (event.replyTo) repliedTo(event.replyTo);
 			}
 		} else if (event.kind === "question") {
 			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
@@ -384,9 +386,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 				thread.new = true;
 				if (thread.state === "resolved") thread.state = "open";
 			}
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
 			items.push(item);
 			questions.set(event.id, item);
+			if (event.replyTo) repliedTo(event.replyTo);
 			byId.set(event.id, item);
 		} else if (event.kind === "answer") {
 			const question = questions.get(event.question);
@@ -899,23 +902,30 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const attention = cleanAttention(opts.attention);
 		const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
 		return locked(async () => {
-			let thread = cleanThread(opts.thread).thread;
-			let replyTo: string | undefined;
-			if (given(opts.replyTo)) {
-				replyTo = cleanId(opts.replyTo, "The message, answer or request katy replies to");
-				const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
-				if (!asked || !("id" in asked)) throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run katy:say again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
-				const its = ("thread" in asked && asked.thread) || asked.id;
-				// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
-				if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
-				thread = its;
-			}
+			const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, opts.proposal ? "katy:propose" : "katy:say");
 			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
-			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the thread it answers (--thread <id>).", 400, "invalid");
+			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the thread it answers (--thread <id> or --reply-to <id>).", 400, "invalid");
 			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}), ...(attention ? { attention } : {}) };
 			await appendNow(event);
 			return { id: event.id, at: event.at, thread: thread ?? event.id };
 		});
+	}
+
+	/**
+	 * Where katy's message, question or proposal goes: `thread`, or the thread of the pilot's message, answer or request
+	 * `replyTo` names (a `thread` naming another is refused). Call under the log's lock.
+	 */
+	async function anchor(rawThread: unknown, rawReplyTo: unknown, command: string): Promise<{ thread?: string; replyTo?: string }> {
+		let thread = cleanThread(rawThread).thread;
+		if (!given(rawReplyTo)) return thread ? { thread } : {};
+		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
+		const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
+		if (!asked || !("id" in asked)) throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run ${command} again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
+		const its = ("thread" in asked && asked.thread) || asked.id;
+		// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
+		if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
+		thread = its;
+		return { thread, replyTo };
 	}
 
 	/** The current thread when it is still there to file into (not deleted), else undefined. */
@@ -1207,18 +1217,20 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		setThread: (session: string, thread: string | null) => setThread(session, thread),
 
 		/** A proposal: a katy message in a thread that the pilot can approve or decline. */
-		propose: (session: string, text: unknown, thread: unknown) => say(session, text, { thread, proposal: true }),
+		propose: (session: string, text: unknown, thread: unknown, replyTo?: unknown) => say(session, text, { thread, replyTo, proposal: true }),
 
 		/**
 		 * Asks the pilot a question whose options are buttons, each with an id minted for it alone, with optional hints
 		 * (`label=hint`) and one recommended label. It marks its thread New and reopens it if closed. Asked outside a thread,
-		 * it starts one, named by `title` when given, as `say` does.
+		 * it starts one, named by `title` when given, as `say` does. `replyTo` names the pilot's message, answer or request it
+		 * answers, as `say`'s does: it goes in that thread, the item records it and the message reads answered; an app nests
+		 * the question under that message only (katy-ask-anchoring).
 		 */
-		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
+		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
 			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
-			if (title && given(opts.thread)) throw new KatyError("A title starts a thread: give it without --thread.", 400, "invalid");
+			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
 			const clean = labels.map((label) => typeof label === "string" ? label.trim() : "");
 			if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
@@ -1237,9 +1249,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
 			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
-			const event = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...cleanThread(opts.thread), ...(title ? { title } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) } as const;
-			await append(event);
-			return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: event.thread ?? event.id, ...(title ? { title } : {}) };
+			return locked(async () => {
+				const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, "katy:ask");
+				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
+				await appendNow(event);
+				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}) };
+			});
 		},
 
 		/** Katy marks items heard: they are not handed over again. Ids katy has no item for are listed, not refused. */
