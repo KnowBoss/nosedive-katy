@@ -451,6 +451,23 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "a closed thread takes Help and Where's this at? and stays closed; katy answers in it; the other quick actions ask to reopen it first",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "ship the header", ...PILOT });
+			await wait();
+			await ok("say", { session: "s1", text: "Shipped in #22.", thread: told.thread });
+			await ok("close", { session: "s1", thread: told.thread });
+			const state = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === told.thread));
+			const help = await ok("help-request", { thread: told.thread, ...PILOT });
+			const status = await ok("thread-request", { thread: told.thread, kind: "status", ...PILOT });
+			assert.deepEqual([(await state()).state, (await state()).asked], ["resolved", "status"], "still closed");
+			assert.deepEqual((await wait()).map((item) => [item.action, item.id]), [["help", help.id], ["status", status.id]]);
+			await ok("say", { session: "s1", text: "This shipped the header in #22; nothing is left to do.", "reply-to": status.id });
+			assert.deepEqual([(await state()).state, (await state()).asked], ["resolved", null], "katy's answer leaves it closed");
+			for (const kind of ["proceed", "drop", "snooze"]) assert.equal((await call("thread-request", { thread: told.thread, kind, until: new Date(Date.now() + 60_000).toISOString(), ...PILOT })).code, "closed", kind);
+		},
+	},
+	{
 		row: "settle: katy marks its question answered from the pilot's typed word (via text, linked), only as katy's session, from a later pilot message in that thread; the pilot can undo it and pick again",
 		async run({ hero, ok, wait, call }) {
 			// katy's own session, as its CLI runs with KATY_SESSION: settle is katy's word alone.

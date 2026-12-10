@@ -423,7 +423,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
-			if (thread && thread.state === "resolved") thread.state = "open";
+			// Help and Where's this at? on a closed thread are answered there and leave it closed (Dan's question is about the
+			// past, not a reason to resume it); any other request reopens it.
+			const reads = event.type === "request" && (event.data.action === "help" || event.data.action === "status");
+			if (thread && thread.state === "resolved" && !reads) thread.state = "open";
 			if (thread && event.type === "request" && ASKS.has(event.data.action ?? "")) thread.asked = event.data.action as ThreadAsk;
 			if (thread && event.type === "request") thread.snoozed = event.data.action === "snooze" ? event.data.until ?? null : null;
 			// The pilot undid an answer katy settled from their message: the question's buttons are live again.
@@ -1303,6 +1306,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const name = cleanId(thread, "A thread");
 			const { thread: found } = await threadOf(name);
 			if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+			// A closed thread takes Where's this at? and Help only (answered in it, it stays closed); reopen it to act on it.
+			if (found.state === "resolved" && what !== "status") throw new KatyError("This thread is closed: reopen it to go ahead, snooze or drop it.", 409, "closed");
 			if (what !== "snooze" && found.asked === what) {
 				const folded = fold(await events());
 				const pending = [...folded.items].reverse().find((item) => item.kind === "request" && item.thread === name && item.data.action === what);
