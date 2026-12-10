@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, retireEffort, setMeta, switchEffort } from "./efforts.ts";
+import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { findHero, type Hero } from "./hero.ts";
@@ -37,7 +37,7 @@ export function katySetting(hero: Hero, name: string): string | null {
 }
 
 /** The pilot: `KATY_STATE_PILOT`, `katy: state-pilot:`, else the pilot doc whose git-email is this checkout's. */
-async function pilotOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
+export async function pilotOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
 	const pilot = env.KATY_STATE_PILOT || katySetting(hero, "state-pilot") || (await pilotByGitEmail(hero, env));
 	if (!pilot) throw new KatyError(`Katy can't tell who the pilot is: no kind: pilot doc in ${join(hero.dir, "kb")} has meta.git-email equal to git config user.email. Add one, or name the pilot (KATY_STATE_PILOT, or katy: state-pilot: in .nosedive/local/config.yaml).`, 400, "no-pilot");
 	return pilot;
@@ -84,11 +84,19 @@ export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
 		findWork: findWorkFor(l.mode),
 		markdown: renderEfforts(l),
+		// A switch in flight: the mode and branch above are where it started, until katy marks it ready.
+		switching: ((s) => (s ? { to: s.to, since: s.since, ...(s.thread ? { thread: s.thread } : {}) } : null))(readSwitching(o.main)),
 	};
 }
 
-/** `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. */
-export async function effortCommand(p: Record<string, unknown>, t: TeamEnv) {
+/** Runs the effort switchover (katy:effort-switch's) for `name`, as `pilot` asking: what it answers. */
+export type Switchover = (name: string, pilot: string) => Promise<Record<string, unknown>>;
+
+/**
+ * `katy:effort`: switch, `--new`, `--assign`, `--retire` or `--check`, by which param it has. A switch goes through
+ * `switchover`, the one path that moves the main checkout (the switch-in-flight lock, `nosedive.hero`, its thread).
+ */
+export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, switchover?: Switchover) {
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
 	const made = text(p, "new");
@@ -115,8 +123,10 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv) {
 	}
 	const name = text(p, "name");
 	if (!name) throw new KatyError("Give an effort's <name>, or main.", 400, "invalid");
-	const s = await switchEffort(o, name).catch(fail);
-	return { ...s, findWork: findWorkFor(await modeOf(o)) };
+	if (!switchover) throw new KatyError("katy:effort <name> switches only through the switchover (katy:effort-switch).", 500, "internal");
+	const r = await switchover(name, o.pilot);
+	if (r.state === "failed") throw new KatyRefusal(`can't switch to ${name}: ${String(r.error ?? "the switchover failed")} (its thread says what to do)`, { thread: r.thread, to: r.to, from: r.from, ...(r.branch ? { branch: r.branch } : {}), fix: r.fix }, typeof r.code === "string" ? r.code : "failed");
+	return r.state === "ready" ? { ...r, findWork: findWorkFor(await modeOf(o)) } : r;
 }
 
 // ---- the hero PR
