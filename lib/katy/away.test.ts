@@ -76,7 +76,7 @@ test("a timed away: wind-down inbound before the end (with what is unpushed), th
 	assert.equal(digest.title, "Back from your 2h: here's what shipped, what's packed, what needs you");
 	assert.match(digest.text, /\*\*What shipped\*\*\n- PR #51 ready/);
 	assert.match(digest.text, /\*\*What needs you\*\*\n- Rename the flag/);
-	assert.match(digest.text, /\*\*Couldn't make safe\*\*\n- `\/w\/feat-b` \(no branch\)/);
+	assert.match(digest.text, /\*\*Couldn't make safe\*\*\n- `\/w\/feat-b` \(detached\)/);
 	// Stopped: publishing refuses, as any stop.
 	await assert.rejects(runCommand("push", {}, c.env), (error: { code?: string }) => error.code === "stopped");
 	assert.equal((await c.tick()).step, "off");
@@ -173,4 +173,37 @@ test("a timed away past its end counts as stop for the gate, even with no app ru
 	await assert.rejects(runCommand("push", {}, c.env), (error: { code?: string }) => error.code === "stopped");
 	const read = await runCommand("presence", {}, c.env) as { presence: { presence: string; by: string } };
 	assert.deepEqual([read.presence.presence, read.presence.by], ["stop", "away-ended"]);
+});
+
+test("what isn't packed safely, deeper: a subject repo under a feat's workspace, a branch nobody has checked out; a clean detached checkout is safe", async () => {
+	const { spawnSync } = await import("node:child_process");
+	const { unsafeWorktrees } = await import("./away.ts");
+	const { tempDir } = await import("./test-hero.ts");
+	const hero = makeHero();
+	const found = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const sh = (dir: string, ...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
+	// A remote for the hero, so pushed work is told apart.
+	const remote = tempDir("katy-remote-");
+	spawnSync("git", ["init", "-q", "--bare", remote]);
+	sh(hero, "remote", "add", "origin", remote);
+	sh(hero, "push", "-q", "origin", "main");
+	// A branch with a local commit, never checked out anywhere now.
+	sh(hero, "branch", "work/side");
+	const side = join(tempDir("katy-wt-"), "side");
+	sh(hero, "worktree", "add", "-q", side, "work/side");
+	sh(side, "commit", "-q", "--allow-empty", "-m", "local");
+	sh(hero, "worktree", "remove", side);
+	// A clean detached checkout at the pushed main: safe.
+	const detached = join(tempDir("katy-wt-"), "detached");
+	sh(hero, "worktree", "add", "-q", "--detach", detached, "main");
+	// A subject repo in a feat's workspace, dirty.
+	const repo = join(found.local, "feats", "feat-x", "workspace", "subject");
+	mkdirSync(repo, { recursive: true });
+	sh(repo, "init", "-q", "-b", "work/feat-x");
+	sh(repo, "commit", "-q", "--allow-empty", "-m", "start");
+	writeFileSync(join(repo, "todo.md"), "x");
+	const list = unsafeWorktrees(found);
+	assert.ok(list.some((each) => each.path === repo && each.dirty), "the subject repo is listed");
+	assert.ok(list.some((each) => each.branch === "work/side" && each.checkedOut === false && each.unpushed === 1), "the branch no checkout has");
+	assert.equal(list.some((each) => each.path === detached), false, "a clean detached checkout at a pushed commit is safe");
 });

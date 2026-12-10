@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { currentAwayUntil, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { worktrees } from "./status.ts";
@@ -19,16 +20,64 @@ import { BY_AWAY_ENDED, type AwayConfig } from "./takeover.ts";
  */
 
 /** One worktree's state as the wind-down checks it: dirty, commits on no remote, no branch. */
-export type Unsafe = { path: string; branch: string | null; dirty: boolean; unpushed: number };
+/** `checkedOut: false`: a branch no checkout has. */
+export type Unsafe = { path: string; branch: string | null; dirty: boolean; unpushed: number; checkedOut?: false };
 
-/** The hero's worktrees that aren't packed safely: uncommitted changes, or commits no remote has. */
+const git = (dir: string, ...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+
+/** Commits on `ref` that no remote has, or 0 when git can't tell. */
+function unpushedOf(dir: string, ref: string): number {
+	const count = git(dir, "rev-list", "--count", ref, "--not", "--remotes");
+	return count.status === 0 ? Number(count.stdout.trim()) || 0 : 0;
+}
+
+/** The subject repos dives work in: each git repo directly under a `workspace/` of the hero, its feats or its worktrees. */
+function subjectRepos(hero: Hero, trees: readonly string[]): string[] {
+	const roots = [join(hero.dir, "workspace"), ...trees.map((tree) => join(tree, "workspace"))];
+	const feats = join(hero.local, "feats");
+	if (existsSync(feats)) for (const feat of readdirSync(feats)) roots.push(join(feats, feat, "workspace"));
+	const out: string[] = [];
+	for (const root of roots) {
+		if (!existsSync(root)) continue;
+		for (const name of readdirSync(root)) {
+			const repo = join(root, name);
+			if (existsSync(join(repo, ".git"))) out.push(repo);
+		}
+	}
+	return out;
+}
+
+/**
+ * What isn't packed safely, checked with git: in the hero's worktrees and the subject repos under any `workspace/`
+ * (`.nosedive/local/feats/<feat>/workspace/<repo>` included), uncommitted changes, a checkout whose commits no remote has,
+ * and any local branch, checked out or not, with commits no remote has. Safe, so left out: a clean detached checkout at a
+ * pushed commit, and a branch whose upstream is gone with nothing unpushed (merged, remote deleted).
+ */
 export function unsafeWorktrees(hero: Hero): Unsafe[] {
 	const out: Unsafe[] = [];
-	for (const tree of worktrees(hero)) {
-		if (!existsSync(tree.path)) continue;
-		const count = spawnSync("git", ["-C", tree.path, "rev-list", "--count", "HEAD", "--not", "--remotes"], { encoding: "utf8" });
-		const unpushed = count.status === 0 ? Number(count.stdout.trim()) || 0 : 0;
-		if (tree.dirty || unpushed > 0 || !tree.branch) out.push({ path: tree.path, branch: tree.branch, dirty: tree.dirty, unpushed });
+	const trees = worktrees(hero).filter((tree) => existsSync(tree.path));
+	const seen = new Set<string>();
+	const checkout = (path: string, branch: string | null, dirty: boolean) => {
+		const unpushed = unpushedOf(path, "HEAD");
+		if (branch) seen.add(`${path}\0${branch}`);
+		if (dirty || unpushed > 0) out.push({ path, branch, dirty, unpushed });
+	};
+	for (const tree of trees) checkout(tree.path, tree.branch, tree.dirty);
+	const repos = subjectRepos(hero, trees.map((tree) => tree.path));
+	for (const repo of repos) {
+		const branch = git(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.trim() || null;
+		checkout(repo, branch, git(repo, "status", "--porcelain").stdout.trim().length > 0);
+	}
+	// Branches no checkout has: the hero's own (its worktrees share them) and each subject repo's.
+	for (const repo of [hero.dir, ...repos]) {
+		const heads = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").stdout.split("\n").filter(Boolean);
+		const out_ = trees.map((tree) => tree.branch);
+		for (const branch of heads) {
+			if (repo === hero.dir && (out_.includes(branch) || git(repo, "symbolic-ref", "--short", "-q", "HEAD").stdout.trim() === branch)) continue;
+			if (seen.has(`${repo}\0${branch}`)) continue;
+			const unpushed = unpushedOf(repo, `refs/heads/${branch}`);
+			if (unpushed > 0) out.push({ path: repo, branch, dirty: false, unpushed, checkedOut: false });
+		}
 	}
 	return out;
 }
@@ -53,7 +102,7 @@ export function span(ms: number): string {
 }
 
 function describe(list: readonly Unsafe[]): string {
-	return list.map((each) => `- \`${each.path}\`${each.branch ? ` (${each.branch})` : " (no branch)"}: ${[each.dirty ? "uncommitted changes" : "", each.unpushed ? `${each.unpushed} commit${each.unpushed === 1 ? "" : "s"} on no remote` : ""].filter(Boolean).join(", ") || "detached"}`).join("\n");
+	return list.map((each) => `- \`${each.path}\`${each.branch ? ` (${each.checkedOut === false ? "branch " : ""}${each.branch}${each.checkedOut === false ? ", not checked out" : ""})` : " (detached)"}: ${[each.dirty ? "uncommitted changes" : "", each.unpushed ? `${each.unpushed} commit${each.unpushed === 1 ? "" : "s"} on no remote` : ""].filter(Boolean).join(", ") || "detached"}`).join("\n");
 }
 
 export type AwayStep = { step: "off" | "running" | "wind-down" | "ended" | "extended"; until?: string; thread?: string };
