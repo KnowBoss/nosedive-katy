@@ -394,7 +394,8 @@ test("--retire --into deletes the idle local branches recording to the retired b
 		assert.equal(r.warnings.length, 2, JSON.stringify(r.warnings));
 		assert.match(r.warnings[0]!, /^01a25000-0000-7000-8000-0000000000f1 records to nosedive\/effort\/alpha and is checked out at .*feat-wt/);
 		assert.match(r.warnings[1]!, /^ahead records to nosedive\/effort\/alpha and has 1 commit\(s\) bravo's branch lacks/);
-		assert.match(r.run, /in order and stop at the first failure/);
+		assert.match(r.run, /^A dry run: no commit and no push yet, so run none of these\. A real run builds the commit and puts its push to the target first/);
+		assert.match((await retireEffortInto(o, "alpha", "bravo")).run, /^Run the commands in order and stop at the first failure: the push to the target first/);
 	} finally {
 		t.done();
 	}

@@ -928,7 +928,9 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
 		pr,
 		commit,
 		commands,
-		run: "Run the commands in order and stop at the first failure: the push to the target first, so nothing is deleted before its root is dropped there.",
+		run: dryRun
+			? "A dry run: no commit and no push yet, so run none of these. A real run builds the commit and puts its push to the target first; run its commands in order and stop at the first failure, so nothing is deleted before the root is dropped there."
+			: "Run the commands in order and stop at the first failure: the push to the target first, so nothing is deleted before its root is dropped there.",
 		warnings,
 		into: { effort: into, branch: t.branch, tip },
 		...(pr ? { hint: `${name} records hero PR ${pr}: close or abandon it, its work is in ${into}'s` } : {}),
