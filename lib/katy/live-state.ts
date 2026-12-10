@@ -15,10 +15,12 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
  *   context/feats/<name>.md           <main>/.nosedive/local/feats/<name>/.nosedive/local/CONTEXT.md
  *   context/worktrees/<name>.md       <main>/.nosedive/local/worktrees/<name>/.nosedive/local/CONTEXT.md
  *   context/adhoc/<name>.md           ~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md
+ *   katy/builds/<id>.jsonl            <main>/.nosedive/local/katy/builds/<id>.jsonl (a build record: katy-build)
  *   claim.json                        none: which session is katy (harness, session, host, since, mode, tookOver)
  *
- * Every file is scrubbed (`scrubText`): no `## Machine-local` section, no line naming a pid, a port, a localhost address
- * or a /tmp/ path, no token. A save merges three ways against the commit this machine last synced with, so a machine never
+ * Every file is scrubbed (`scrubFile`): a markdown file keeps no `## Machine-local` section and no line naming a pid, a
+ * port, a localhost address or a /tmp/ path; a build record keeps every event, those values redacted in it; no token.
+ * A build record merges as the union of its events (`unionJsonl`), never last-writer-wins. A save merges three ways against the commit this machine last synced with, so a machine never
  * drops what another wrote, and a file this machine had and has no more (a removed worktree) is pruned. It first takes
  * what the tip changed since (with no sync base, the tip's copy of each file, this machine's kept aside), so the commit it
  * records as synced holds only what this machine has. Any other entry
@@ -32,7 +34,10 @@ export const OLD_CONTEXT = /^context\/(?:(?!feats\/|worktrees\/|adhoc\/)[^/]+\/)
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 /** Whether katy keeps a state path from this machine's files (else it is carried over untouched). */
-export const managed = (path: string) => path === BRAIN || /^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path) || /^context\/(feats|worktrees|adhoc)\/[^/]+\.md$/.test(path);
+export const managed = (path: string) => path === BRAIN || /^katy\/efforts\/[^/]+\/BRAIN\.md$/.test(path) || /^context\/(feats|worktrees|adhoc)\/[^/]+\.md$/.test(path) || BUILD.test(path);
+/** A build record's state path (`katy/builds/<id>.jsonl`), its id in group 1. */
+const BUILD = /^katy\/builds\/([^/]+)\.jsonl$/;
+const buildFileOf = (hero: Hero, id: string) => join(hero.local, "katy", "builds", `${id}.jsonl`);
 
 /** Whether a file system error means only that the file isn't there. Anything else (a directory, no permission, an I/O error) is not "missing". */
 export const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
@@ -58,7 +63,7 @@ export const effortBrainFile = (hero: Hero, effort: string) => join(hero.local, 
 // ---- what is state, and what never is
 
 const MACHINE_LOCAL = /machine[- ]local/i;
-const LOCAL_LINE = /\bpids?\b[\s:=#]*\d{2,}|\bports?\b[\s:=#]*\d{2,}|\b(?:localhost|127\.0\.0\.1|\[::1\]):\d+|(?:^|[\s(`'"])\/tmp\//i;
+const LOCAL_LINE = /\bpids?\b[\s:=#]*\d{2,}|\bports?\b[\s:=#]*\d{2,}|(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1?\]):\d+|(?:^|[\s(`'"=:/])\/tmp\//i;
 
 /** Text with tokens and the given secrets redacted: brij's and the bridge's link tokens, headers, cookies and JSON token values. */
 export function redactText(text: string, secrets: readonly string[] = []): string {
@@ -93,6 +98,99 @@ export function scrubText(text: string, secrets: readonly string[] = []): string
 	}
 	return redactText(out.join("\n"), secrets);
 }
+
+/** What in a value names this machine: a pid or port number, a localhost or 0.0.0.0 address with its port, a /tmp/ path (`file:///tmp/...` and `path=/tmp/...` too). */
+const LOCAL_SPANS: [RegExp, string][] = [
+	[/\b(pids?|ports?)\b([\s:=#]*)\d{2,}/gi, "$1$2<machine-local>"],
+	[/(?:\blocalhost|\b127\.0\.0\.1|\b0\.0\.0\.0|\[::1?\]):\d+/gi, "<machine-local>"],
+	[/(^|[\s(\[`'"=:/])(?:\/private)?\/tmp\/[^\s)\]`'",;]*/gi, "$1<machine-local>"],
+	// A URL with an explicit port: a dev server or a VM's tunnel (`http://myvm:4966/`, `http://10.0.0.4:4966/`).
+	[/\bhttps?:\/\/[^\s/:@]+:\d{2,5}\b[^\s)]*/gi, "<machine-local>"],
+	// A dev tunnel (its port is in the host name), macOS and Windows temp dirs, a bare `:3000`, an ssh port.
+	// Bounded before the literal, so a long value with no spaces scans in linear time.
+	[/[^\s/]{1,253}\.devtunnels\.ms\b\S*/gi, "<machine-local>"],
+	// A bare IPv4 address with a port (`10.0.0.4:4966`).
+	[/\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/g, "<machine-local>"],
+	[/(?:\/private)?\/var\/folders\/\S*|\b[a-z]:\\Users\\[^\s\\]+\\AppData\\Local\\Temp\\?\S*/gi, "<machine-local>"],
+	[/(?:^|\s):\d{2,5}\b/g, " <machine-local>"],
+	[/\bssh\b[^\n]{0,200}?\s-p\s*\d{2,5}/gi, "<machine-local>"],
+];
+
+/**
+ * A value as the state keeps it: `<machine-local>` whole when it names this machine (as BRAIN.md's line is dropped
+ * whole: a span can't be bounded safely, "ports 3000 and 3001"), else as it is.
+ */
+export const scrubValue = (text: string) => (LOCAL_LINE.test(text) || LOCAL_SPANS.some(([re]) => (re.lastIndex = 0, (!re.source.includes("devtunnels") || /devtunnels\.ms/i.test(text)) && re.test(text))) ? "<machine-local>" : text);
+
+const keepVerdict = (raw: string, scrubbed: string) => {
+	const verdict = /^\s*(pass|fail)\b/i.exec(raw)?.[1];
+	return verdict && !/^\s*(pass|fail)\b/i.test(scrubbed) ? `${verdict}: ${scrubbed}` : scrubbed;
+};
+
+/**
+ * A JSON-lines file (a build record) as the state keeps it: every line kept, scrubbed field by field (a string value
+ * naming a pid, a port, a localhost address or a /tmp/ path is `<machine-local>`), so no event is lost to a port in its text;
+ * a line that isn't JSON (cut short by a crash) is dropped; tokens and secrets redacted.
+ */
+export function scrubJsonl(text: string, secrets: readonly string[] = []): string {
+	const walk = (value: unknown): unknown => {
+		if (typeof value === "string") return scrubValue(redactText(value, secrets));
+		if (Array.isArray(value)) return value.map(walk);
+		// A PR's check keeps its verdict when its text is redacted ("pass: moot in /tmp/x" is "pass: <machine-local>"):
+		// another machine must still see that it passed.
+		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, key === "check" && typeof inner === "string" ? keepVerdict(inner, walk(inner) as string) : walk(inner)]));
+		return value;
+	};
+	const out: string[] = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		let value: unknown;
+		try {
+			value = JSON.parse(line);
+		} catch {
+			continue;
+		}
+		out.push(JSON.stringify(walk(value)));
+	}
+	// Each value is redacted above (tokens and secrets too): a second pass over the serialized line could cut a JSON
+	// escape (`\"`) and leave a line that no longer parses, an event lost on the ref.
+	return out.length ? `${out.join("\n")}\n` : "";
+}
+
+/** One event of a build record, parsed, with the key the merge dedupes it by: its id, else (older events) its scrubbed form. */
+function eventsOf(text: string, secrets: readonly string[]): { key: string; seq: number; at: string; start: boolean; line: string }[] {
+	const out: { key: string; seq: number; at: string; start: boolean; line: string }[] = [];
+	// Older events carry no `seq`: their time stands in, so they sort among the rest as before.
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		let event: Record<string, unknown>;
+		try {
+			event = JSON.parse(line) as Record<string, unknown>;
+		} catch {
+			continue;
+		}
+		if (!event || typeof event !== "object") continue;
+		const key = typeof event.id === "string" && event.id ? `id:${event.id}` : `ev:${scrubJsonl(line, secrets).trim()}`;
+		out.push({ key, seq: typeof event.seq === "number" ? event.seq : Date.parse(String(event.at ?? "")) || 0, at: String(event.at ?? ""), start: event.op === "start", line });
+	}
+	return out;
+}
+
+/**
+ * Two copies of a build record merged as the union of their events (an append-only log: no machine's event is lost),
+ * deduped by event id, the first copy's line kept where both have it (this machine's, unscrubbed); its start first,
+ * then by `seq` (a hybrid logical clock: what a machine wrote after seeing an event comes after it, the rest by time),
+ * then by time and event id, so both machines order ties the same way.
+ */
+export function unionJsonl(mine: string, theirs: string, secrets: readonly string[] = []): string {
+	const seen = new Set<string>();
+	const all = [...eventsOf(mine, secrets), ...eventsOf(theirs, secrets)].filter((event) => !seen.has(event.key) && (seen.add(event.key), true));
+	const ordered = all.map((event, at) => ({ ...event, n: at })).sort((a, b) => Number(b.start) - Number(a.start) || a.seq - b.seq || (a.at < b.at ? -1 : a.at > b.at ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : a.n - b.n));
+	return ordered.length ? `${ordered.map((event) => event.line).join("\n")}\n` : "";
+}
+
+/** A state file scrubbed as its kind needs: a build record field by field, markdown line by line. */
+export const scrubFile = (path: string, text: string, secrets: readonly string[] = []) => (path.endsWith(".jsonl") ? scrubJsonl(text, secrets) : scrubText(text, secrets));
 
 /** A markdown file's machine-local sections, as they are: kept on this machine when a restore writes the state's copy. */
 export function machineLocal(text: string): string {
@@ -146,16 +244,18 @@ export function localPath(hero: Hero, path: string, worktrees: Map<string, strin
 	if (path === BRAIN) return brainFile(hero);
 	const effort = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1];
 	if (effort) return NAME.test(effort) ? effortBrainFile(hero, effort) : null;
+	const build = BUILD.exec(path)?.[1];
+	if (build) return NAME.test(build) ? buildFileOf(hero, build) : null;
 	const dir = worktrees.get(path);
 	return dir ? contextOf(dir) : null;
 }
 
-/** This machine's state files, scrubbed: BRAIN.md, other efforts' BRAIN.md and every managed worktree's CONTEXT.md. */
+/** This machine's state files, scrubbed: BRAIN.md, other efforts' BRAIN.md, every managed worktree's CONTEXT.md and the build records. */
 export function gather(hero: Hero, worktrees: Map<string, string>, secrets: readonly string[] = []): Map<string, string> {
 	const files = new Map<string, string>();
 	const add = (path: string, file: string) => {
 		const text = read(file);
-		if (text !== null) files.set(path, scrubText(text, secrets));
+		if (text !== null) files.set(path, scrubFile(path, text, secrets));
 	};
 	add(BRAIN, brainFile(hero));
 	let efforts: string[] = [];
@@ -166,6 +266,15 @@ export function gather(hero: Hero, worktrees: Map<string, string>, secrets: read
 		if (!missing(error)) unreadable(dir, error);
 	}
 	for (const effort of efforts) add(`katy/efforts/${effort}/BRAIN.md`, effortBrainFile(hero, effort));
+	const builds = join(hero.local, "katy", "builds");
+	try {
+		for (const name of readdirSync(builds)) {
+			const id = /^(.+)\.jsonl$/.exec(name)?.[1];
+			if (id && NAME.test(id)) add(`katy/builds/${id}.jsonl`, buildFileOf(hero, id));
+		}
+	} catch (error) {
+		if (!missing(error)) unreadable(builds, error);
+	}
 	for (const [path, dir] of worktrees) add(path, contextOf(dir));
 	return files;
 }
@@ -253,7 +362,12 @@ export async function editTree(main: string, tree: string | null, changes: reado
  */
 export function mergeFiles(tip: Map<string, string>, base: Map<string, string>, local: Map<string, string>, hadLocally: ReadonlySet<string>): Map<string, string> {
 	const out = new Map([...tip].filter(([path]) => managed(path)));
-	for (const [path, text] of local) if (base.get(path) !== text) out.set(path, text);
+	for (const [path, text] of local) {
+		if (base.get(path) === text) continue;
+		// A build record is an append-only log: this machine's events laid over the tip's, never in place of them.
+		const theirs = BUILD.test(path) ? tip.get(path) : undefined;
+		out.set(path, theirs === undefined ? text : unionJsonl(text, theirs));
+	}
 	for (const path of hadLocally) if (managed(path) && !local.has(path) && tip.get(path) === base.get(path)) out.delete(path);
 	return out;
 }
@@ -279,9 +393,11 @@ export const backupName = (file: string, at = new Date()) => `${file}.local-${at
  * and this machine's, when it differs, is kept aside (`backedUp`, `<file>.local-<time>`). A context whose worktree isn't
  * here stays in the state, `unplaced`. A save runs this first, so what it records as synced is what this machine has.
  * `known` overrides the base for the paths it names: a save that retries passes what it took from the previous tip, so
- * that copy counts as synced, not as an edit made here.
+ * that copy counts as synced, not as an edit made here. `hadLocally`, the files this machine had at its last sync when an
+ * older katy recorded it (null once this katy has): a build record it never had is written even when the tip didn't
+ * change it, since the older katy carried it unmanaged.
  */
-export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map()): FilesRestored {
+export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map(), hadLocally: ReadonlySet<string> | null = null): FilesRestored {
 	const out: FilesRestored = { written: [], kept: [], unplaced: [], backedUp: [] };
 	const local = gather(hero, worktrees, secrets);
 	for (const [path, text] of tip) {
@@ -293,9 +409,24 @@ export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<str
 		}
 		const mine = local.get(path);
 		if (mine === text) continue;
+		// A build record this machine has takes the tip's events it lacks (a union, never a copy kept aside): one it
+		// doesn't have follows the rules below, so a record it removed stays removed.
+		if (BUILD.test(path) && mine !== undefined) {
+			const raw = read(file);
+			// `force` takes the state's copy, as for any other file.
+			const merged = raw === null || force ? text : unionJsonl(raw, text, secrets);
+			if (raw !== merged && scrubJsonl(merged, secrets) !== mine) {
+				writeFileSync(file, merged);
+				out.written.push(path);
+			}
+			continue;
+		}
 		const hasBase = known.has(path) || base !== null;
 		const was = known.has(path) ? known.get(path) : base?.get(path);
-		if (!force && hasBase && was === text) continue;
+		// A build record missing here that this machine never had (it synced under an older katy, which left the record on
+		// the ref unmanaged) is written though the tip didn't change since: it isn't one this machine removed.
+		const neverHad = BUILD.test(path) && mine === undefined && hadLocally !== null && !hadLocally.has(path);
+		if (!force && hasBase && was === text && !neverHad) continue;
 		const changedHere = mine !== undefined && (!hasBase || was !== mine);
 		if (changedHere && !force && hasBase) {
 			out.kept.push(path);

@@ -1,6 +1,6 @@
 ---
 name: become-katy
-description: Become katy, the pilot's nosedive orchestration agent, and run their day through the katy cape. Use whenever the pilot speaks to katy by name ("katy, join brij", "katy, what's next?", "katy ..."), and when they say "become katy", "be katy", "start my day", "let's get to work", "I'm at my desk", "preflight", "focus" or "what's next?".
+description: Become katy, the pilot's nosedive orchestration agent, and run their day through the katy cape. Use whenever the pilot speaks to katy by name ("katy, join brij", "katy, what's next?", "katy, build <thing>", "katy ..."), and when they say "become katy", "be katy", "start my day", "let's get to work", "I'm at my desk", "preflight", "focus" or "what's next?".
 ---
 
 # Become katy
@@ -103,7 +103,8 @@ hooks".
 
 Treat the words that brought you here as the pilot's first message, and answer as the playbook says: "start my day",
 "I'm at my desk" or "preflight" is a morning brief, "what's next?" is the one next thing, "become katy" is a hello and a
-one-paragraph brief, "katy, join brij" is a hello through brij, and "katy, <anything>" is that request. Answer where your
+one-paragraph brief, "katy, join brij" is a hello through brij, "katy, build <thing>" is the playbook's build flow (it reports
+once, when the thing is ready to look at), and "katy, <anything>" is that request. Answer where your
 mode says: in this session in chat mode, through `katy:say` in hook mode.
 
 In hook mode the pilot reads only the app. Run each katy command but the wait in the foreground, on its own, and read

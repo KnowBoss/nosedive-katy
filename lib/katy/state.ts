@@ -274,10 +274,11 @@ async function readSync(channel: KatyChannel): Promise<Record<string, SyncEntry>
 		return {};
 	}
 }
-async function syncOf(channel: KatyChannel, ref: string): Promise<{ base: string | null; local: string[]; pending: Pending | null }> {
+async function syncOf(channel: KatyChannel, ref: string): Promise<{ base: string | null; local: string[]; pending: Pending | null; builds: boolean }> {
 	const entry = (await readSync(channel))[ref];
 	const pending = entry?.pending && typeof entry.pending.commit === "string" ? { commit: entry.pending.commit, local: Array.isArray(entry.pending.local) ? entry.pending.local.map(String) : [] } : null;
-	return { base: typeof entry?.base === "string" ? entry.base : null, local: Array.isArray(entry?.local) ? entry.local.map(String) : [], pending };
+	// `builds`: the sync was recorded by a katy that keeps build records (an older one left them on the ref unmanaged).
+	return { base: typeof entry?.base === "string" ? entry.base : null, local: Array.isArray(entry?.local) ? entry.local.map(String) : [], pending, builds: (entry as { builds?: unknown } | undefined)?.builds === true };
 }
 /**
  * What a restore step compares the tip against: this machine's own offline commit when the tip is that commit (nothing on
@@ -296,7 +297,7 @@ async function writeSync(channel: KatyChannel, ref: string, base: string | null,
 	const refs = await readSync(channel);
 	const was = refs[ref];
 	const local = more.local ?? was?.local;
-	refs[ref] = { base, at: new Date().toISOString(), ...(local ? { local } : {}), ...(more.pending ? { pending: more.pending } : {}) };
+	refs[ref] = { base, at: new Date().toISOString(), ...(local ? { local } : {}), ...(more.pending ? { pending: more.pending } : {}), builds: true } as typeof refs[string];
 	await mkdir(dirname(syncPath(channel)), { recursive: true });
 	await writeFile(syncPath(channel), `${JSON.stringify({ refs }, null, 2)}\n`, { mode: 0o600 });
 }
@@ -424,7 +425,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const talked = theirsText !== text && !(theirsText === undefined && merged.length === 0);
 		const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 		// Behind the tip: take what it changed since this machine's base (all that differs with no base) before merging.
-		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took);
+		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took, sync.builds ? null : new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		for (const path of restored.written) if (!pulled.includes(path)) pulled.push(path);
 		backedUp.push(...restored.backedUp);
 		const localFiles = gather(hero, trees, secrets);
@@ -505,10 +506,18 @@ export async function restoreState(hero: Hero, channel: KatyChannel, config: Sta
 	const sync = await syncOf(channel, config.ref);
 	const tipFiles = await readFiles(hero.dir, tip, (path) => managed(path) || OLD_CONTEXT.test(path) || path === CLAIM);
 	const trees = worktreePaths(hero, options.env);
-	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero));
+	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero), new Map(), sync.builds ? null : new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 	const rest = { files, claim: parseClaim(tipFiles.get(CLAIM)), old: [...tipFiles.keys()].filter((path) => OLD_CONTEXT.test(path)) };
 	// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
-	const done = async () => (offline ? undefined : writeSync(channel, config.ref, tip, { local: [...gather(hero, trees).keys()] }));
+	// A build record this machine had at its last sync, removed here and still on the tip (restore leaves it removed),
+	// stays in the list: the next save prunes it from the ref rather than taking it for one this machine never had.
+	const done = async () => {
+		if (offline) return undefined;
+		const here = [...gather(hero, trees).keys()];
+		// Build records only: a markdown context another machine still edits must stay guarded by "tip unchanged since base".
+		const removed = sync.local.filter((path) => /^katy\/builds\/[^/]+\.jsonl$/.test(path) && !here.includes(path) && tipFiles.has(path));
+		return writeSync(channel, config.ref, tip, { local: [...here, ...removed] });
+	};
 	const theirsText = await readConversation(hero.dir, tip);
 	if (theirsText === undefined) {
 		await done();
