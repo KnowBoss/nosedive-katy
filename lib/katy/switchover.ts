@@ -168,13 +168,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
 		if (held && held !== hero.id) throw new Failed(`this checkout's git config says it belongs to the hero ${held} (${HERO_KEY}), not ${hero.id}`, "hero-mismatch", [`If ${main} really is this hero's checkout, run \`git -C ${main} config ${HERO_KEY} ${hero.id}\` and ask again.`]);
-		// 2. Can it move? Only when it has to. (origin/HEAD first, when missing: katy finds the trunk through it.)
-		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
-			const head = await net(() => git(main, ["remote", "set-head", remote, "--auto"]));
-			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
-			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
-		}
-		const trunk = await trunkOf(main);
+		// 2. Can it move? Only when it has to.
+		let trunk = await trunkOf(main);
 		const target = effort ? await localBranchOf(main, effort) : trunk;
 		if (!(target && branch === target)) {
 			const blocked = await canMove(main);
@@ -189,6 +184,13 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			if (set.code !== 0 || (await out1(main, ["config", "--local", "--get", HERO_KEY])) !== hero.id) throw new Failed(`couldn't set ${HERO_KEY}${set.code !== 0 ? `: ${why(set)}` : ""}`, "config", [`Check that \`git -C ${main} config ${HERO_KEY} ${hero.id}\` works (a read-only or locked .git/config?), then ask again.`]);
 			did.push(`Set \`${HERO_KEY}\` to this hero's id.`);
 		}
+		// origin/HEAD, when missing (katy finds the trunk through it): only once the checkout may move, then the trunk again.
+		if (!(await out1(main, ["symbolic-ref", "-q", `refs/remotes/${remote}/HEAD`]))) {
+			const head = await net(() => git(main, ["remote", "set-head", remote, "--auto"]));
+			if (head.code === 0) did.push(`Set \`${remote}/HEAD\` (katy finds the trunk through it).`);
+			else fix.push(`\`${remote}/HEAD\` isn't set and \`git remote set-head ${remote} --auto\` failed (${why(head)}): katy takes \`main\` as the trunk.`);
+		}
+		trunk = await trunkOf(main);
 		// 3. Fetch what the switch needs, each branch on its own (one missing on the remote doesn't cost the other); offline
 		// or stalled past the deadline, it goes on with what is local and says so.
 		const fetchBranches = [trunk, ...(effort ? [effort.branch] : [])];
@@ -266,7 +268,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 				f.fix.unshift(`I couldn't switch back (${why(r)}): HEAD is on ${await whereHead(main)}, not where it was (${start ? `\`${start}\`` : `the detached ${startSha?.slice(0, 7) ?? "?"}`}). Switch it yourself, or ask me again.`);
 			}
 		}
-		if (brainSwap && (back || !moved)) {
+		if (brainSwap && f.code !== "taken-over" && (back || !moved)) {
 			try {
 				await switchBrain(hero, brainSwap.to, brainSwap.from);
 			} catch (e) {

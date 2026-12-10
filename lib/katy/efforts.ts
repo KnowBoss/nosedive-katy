@@ -648,13 +648,18 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		branch = local;
 	}
 	const moved = await git(o.main, ["switch", "-q", branch]);
+	if (moved.code !== 0 && ahead.forwarded && ahead.from && ahead.to) {
+		// Refused: the branch's ref goes back where it was too, so "nothing moved" holds (only if nothing else moved it).
+		await git(o.main, ["update-ref", "-m", "katy: the effort switch was refused", `refs/heads/${branch}`, ahead.from, ahead.to]);
+	}
 	if (moved.code !== 0) {
 		const files = overwritten(moved.stderr);
 		if (files.length) throw new SwitchBlocked(`can't switch to ${name}: untracked files here would be overwritten by \`${branch}\``, "untracked", files);
 		throw new Error(`can't switch to ${name}: git switch ${branch}: ${moved.stderr.trim().split("\n").filter(Boolean).pop() ?? `exit ${moved.code}`}`);
 	}
 	if (mark) writeMarker(o.main, to, branch);
-	return { from, to, branch, switched: true, ...ahead };
+	const { from: _f, to: _t, ...forwarded } = ahead;
+	return { from, to, branch, switched: true, ...forwarded };
 }
 
 /** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */
@@ -671,13 +676,14 @@ async function against(main: string, branch: string): Promise<{ ahead: number; b
  * Fast-forwards a branch that isn't checked out to its upstream when strictly behind: its ref only (`update-ref` with
  * the old value, so a concurrent change fails it), never a diverged one (then it says by how much).
  */
-async function forwardRef(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number } }> {
+async function forwardRef(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; from?: string; to?: string }> {
 	const a = await against(main, branch);
 	if (!a || !a.behind) return {};
 	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
 	const old = await must(main, ["rev-parse", `refs/heads/${branch}`]);
-	await must(main, ["update-ref", "-m", "katy: fast-forward before the effort switch", `refs/heads/${branch}`, a.upstream, old]);
-	return { forwarded: a.behind };
+	const tip = await must(main, ["rev-parse", a.upstream]);
+	await must(main, ["update-ref", "-m", "katy: fast-forward before the effort switch", `refs/heads/${branch}`, tip, old]);
+	return { forwarded: a.behind, from: old, to: tip };
 }
 
 /**

@@ -20,7 +20,7 @@ import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
-import { logSwitchIssue, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
+import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 
 /**
@@ -868,7 +868,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 			gitTimeoutMs: switchGitTimeout({}, vars),
 			lock: held,
 			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
-		}).then(async (outcome) => {
+		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
 			held.release();

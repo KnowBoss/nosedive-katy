@@ -53,6 +53,7 @@ test("an untracked file in the fast-forward's way fails the switch before anythi
 	try {
 		const { a } = await behind(t, "x.txt");
 		writeFileSync(join(a.main, "x.txt"), "mine, untracked\n");
+		const alphaBefore = sh(a.main, "rev-parse", "alpha");
 		const events: unknown[] = [];
 		const stop = watchEffort(a.main, (e) => events.push(e), 100);
 		await new Promise((r) => setTimeout(r, 300));
@@ -63,6 +64,7 @@ test("an untracked file in the fast-forward's way fails the switch before anythi
 		assert.deepEqual(events, [], "no effort event: HEAD never moved");
 		assert.equal((await runCommand("efforts", {}, { cwd: a.main })).effort, null);
 		assert.equal(readFileSync(join(a.main, "x.txt"), "utf8"), "mine, untracked\n", "never overwritten");
+		assert.equal(sh(a.main, "rev-parse", "alpha"), alphaBefore, "the branch's ref is back where it was: nothing moved");
 		const text = (await said(a.main, r.thread))[1]!;
 		assert.match(text, /Nothing moved: you're still on main/);
 		assert.match(text, /Untracked files in the way: `x\.txt`/);
@@ -502,6 +504,21 @@ test("Ctrl-C on brij (SIGINT to the group, then brij's own SIGTERM after stdin e
 		await exited;
 		assert.equal(lines.filter((l) => l.event === "effort-switch").at(-1)?.state, "ready", JSON.stringify(lines.filter((l) => l.event === "effort-switch")));
 		assert.deepEqual([sh(o.main, "branch", "--show-current"), readMarker(o.main)?.effort, existsSync(switchingFile(o.main))], ["alpha", "alpha", false]);
+	} finally {
+		t.done();
+	}
+});
+
+test("a dirty tree refused leaves origin/HEAD alone too (set only once the checkout may move)", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		sh(o.main, "remote", "set-head", "origin", "--delete");
+		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
+		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		assert.equal(r.code, "dirty");
+		assert.throws(() => sh(o.main, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"));
 	} finally {
 		t.done();
 	}
