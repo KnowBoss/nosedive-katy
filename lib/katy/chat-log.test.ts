@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { UNSORTED_THREAD, UNSORTED_TITLE } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { finalReply, redactCredentials, transcriptEntries } from "./hooks.ts";
+import { finalReply, pilotText, redactCredentials, transcriptEntries } from "./hooks.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -215,4 +215,19 @@ test("the playbook tells chat-mode katy to file each turn before its answer, and
 		assert.match(text, /`katy:say <session> <answer> --reply-to <id>`/);
 		assert.match(text, /Chat \(unsorted\)/);
 	}
+});
+
+test("hook user-prompt logs only the pilot's words: a prompt of harness blocks alone (a task notification, a reminder) is skipped, and those blocks are stripped from the rest", async () => {
+	const h = await chatHero();
+	const notification = "<task-notification>\n<task-id>b1x2</task-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n</task-notification>";
+	const reminder = "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>";
+	const before = messages(h.dir).length;
+	assert.equal((await h.prompt(notification)).why, "harness-only");
+	assert.equal((await h.prompt(`${notification}\n\n${reminder}\n`)).why, "harness-only", "several blocks, nothing else");
+	assert.equal(messages(h.dir).length, before, "nothing logged");
+	const mixed = await h.prompt(`${reminder}\nship it after the tests pass`);
+	assert.equal(mixed.recorded, true);
+	assert.equal(messages(h.dir).at(-1)!.text, "ship it after the tests pass", "the reminder stripped");
+	assert.equal(pilotText("a <task-notification>x</task-notification> b <system-reminder attr=\"1\">y</system-reminder>"), "a  b");
+	assert.equal(pilotText("talk about <task-notification> tags"), "talk about <task-notification> tags", "an unclosed mention is the pilot's text");
 });

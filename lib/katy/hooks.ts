@@ -248,10 +248,25 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
  * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
  * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
  */
+/**
+ * Blocks the harness injects into a prompt, never the pilot's words: Claude Code's `<task-notification>` (a background
+ * command or agent finished) and `<system-reminder>`.
+ */
+const HARNESS_BLOCK = /<(task-notification|system-reminder)\b[^>]*>[\s\S]*?<\/\1\s*>/g;
+
+/** A prompt's own text, without the harness's blocks (empty when it is nothing else). */
+export function pilotText(prompt: string): string {
+	return prompt.replace(HARNESS_BLOCK, "").trim();
+}
+
 export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
 	const held = await chatClaim(channel, input.session);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
+	// A prompt that is only harness blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
+	// (Dan Stace's chat log, 2026-12-09: a `<task-notification>` showed as a pilot message).
+	const own = pilotText(input.prompt);
+	if (!own) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
 	// The entry before this prompt: the transcript may or may not hold the prompt itself yet.
@@ -259,7 +274,7 @@ export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	if (last >= 0 && isPrompt(entries[last]!) && entryText(entries[last]!) === input.prompt.trim()) last--;
 	const anchor = (last >= 0 ? entries[last]!.uuid ?? entries[last]!.timestamp : undefined) ?? "start";
 	const key = `${promptPrefix(session)}${hash(input.prompt, anchor).slice(0, 40)}`;
-	const text = chatText(input.prompt, secretsOf(hero));
+	const text = chatText(own, secretsOf(hero));
 	const result = await channel.chatMessage(session, text, await pilotName(hero, env), key);
 	return { event: "user-prompt", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread };
 }
