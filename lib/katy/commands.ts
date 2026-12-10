@@ -394,9 +394,9 @@ export const COMMANDS: Command[] = [
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
 					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session || "<session>"}${withModel}`, `nosedive katy:status`],
+					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, `nosedive katy:status`],
 				hook: {
-					connect: `nosedive katy:connect ${session || "<session>"}${withModel} --mode hook`,
+					connect: `nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
