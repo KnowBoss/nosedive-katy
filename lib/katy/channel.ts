@@ -114,8 +114,8 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; session: string; attention?: Attention }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; session: string; attention?: Attention; takeover?: { deadline: string } }
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
@@ -1292,14 +1292,31 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * The pilot sets their presence through an app: a presence signal katy hears on its next wait (and sees in status),
 		 * written only when it changes (`changed: false` otherwise).
 		 */
-		async setPresence(value: unknown, pilot?: Pilot) {
+		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue } = {}) {
 			const wanted = cleanPresence(value);
 			return locked(async () => {
 				const was = presenceOf(await events());
+				// An automatic switch (the pilot's action while away) moves only from the presence it names: never out of stop.
+				if (opts.onlyFrom && was.presence !== opts.onlyFrom) return { ...was, changed: false };
 				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
 				if (was.since && was.presence === wanted) return { ...was, changed: false };
 				const result = await signal("presence", { presence: wanted, from: was.presence }, pilot?.user ? pilot : undefined);
 				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
+			});
+		},
+
+		/** The log's raw events, oldest first (for a reader that folds them its own way, such as the idle clock's view). */
+		events,
+
+		/**
+		 * Runs `work` on the log's events under its lock, appending what it returns: for katy's own clocks (the idle
+		 * takeover), which write as katy with no session of their own to prove. Answers what `work` answers.
+		 */
+		async transact<T>(work: (events: KatyEvent[], tools: { mint: () => string; iso: () => string; now: () => number }) => Promise<{ append: KatyEvent[]; result: T }>): Promise<T> {
+			return locked(async () => {
+				const { append: list, result } = await work(await events(), { mint, iso, now });
+				if (list.length) await appendNow(...list);
+				return result;
 			});
 		},
 

@@ -19,6 +19,7 @@ import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
 import { asker } from "./asker.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
+import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -232,8 +233,8 @@ async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel
 
 /** What katy does in each presence, as status, onboard and wait carry it to the session. */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
-	here: "The pilot is here: serve Decides one at a time as their attention allows.",
-	away: "The pilot is away: keep working within their rules, queue every Decide (katy:ask --kind decide) and interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). On their return to here, post one digest thread: done, merged, blocked, waiting on you.",
+	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
+	away: "The pilot is away from the keyboard (they said so, or their idle timer ran out): your cue to ship. Run find-work, pick work their rules allow and send subagents to build it; open draft PRs with Proof, run moots and checks, merge only where their rules allow; mark each finished PR as Look (ready for them to approve) and queue a Decide (katy:ask --kind decide) for anything only they can settle. Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). When they come back to here, post one digest thread, \"While you were away\", that leads with the PRs awaiting their approval, then done, merged, blocked and the Decides waiting.",
 	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
 };
 
@@ -416,7 +417,13 @@ export const COMMANDS: Command[] = [
 			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
 				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
 			}
-			const result = await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
+			// An app's automatic return (the pilot acted in it while away): only away to here, never out of stop; by `auto`.
+			const auto = flag(params, "auto");
+			if (auto && cleanPresence(value) !== "here") throw new KatyError("--auto only brings the pilot back to here.", 400, "invalid");
+			const via = str(params, "via", false);
+			const result = auto
+				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" })
+				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
 			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
 			return { presence: presenceView(result), ...rest };
 		},
@@ -428,7 +435,7 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), newByEffort: newByEffort(await channel.threads()), signoff };
+			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), newByEffort: newByEffort(await channel.threads()), signoff };
 		},
 	},
 	{
