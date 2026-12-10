@@ -22,6 +22,8 @@ test("setup <session> [--confirm]", async () => {
 	assert.deepEqual([agent.code, agent.status], ["untested-setup", 423]);
 	assert.match(agent.message, /katy:setup s1 --confirm/);
 	assert.equal((await runCommand("push", {}, cwd).catch((e) => e)).code, "untested-setup");
+	const bogus = await runCommand("agent", { name: "ada-stone", worktree: clone }, { cwd: hero, writer: { session: "s1", token: "not-a-running-app" } }).catch((e) => e);
+	assert.equal(bogus.code, "untested-setup", "a KATY_TOKEN no running app issued proves nothing");
 	assert.equal((await runCommand("status", {}, cwd)).ok, true, "reads stay allowed");
 
 	const yes = (await runImpl(setup, hero, { session: "s1", confirm: true })).json;
@@ -68,4 +70,22 @@ test("the sign-off made after the yes covers it: in the record and its digest", 
 	assert.equal(signoffDigest(record), signoff.digest);
 	assert.notEqual(signoffDigest({ ...record, setup: null }), signoff.digest, "the digest covers the yes");
 	assert.equal(((await runCommand("signoff", { digest: signoff.digest }, cwd)).signoff as { setup?: unknown }).setup !== undefined, true);
+});
+
+test("a yes given after the sign-off (a reconnect on another model) signs again, covering it", async () => {
+	const hero = makeHero();
+	const cwd = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "opencode", model: "kimi-k3" }, cwd);
+	await runImpl(setup, hero, { session: "s1", confirm: true });
+	const first = (await runCommand("rules", { session: "s1" }, cwd)).signoff as { digest: string; setup: { model: string } };
+	assert.equal(first.setup.model, "kimi-k3");
+	await runCommand("connect", { session: "s1", harness: "opencode", model: "kimi-k4" }, cwd);
+	const yes = (await runImpl(setup, hero, { session: "s1", confirm: true })).json;
+	assert.equal(yes.recorded, true);
+	assert.notEqual(yes.signoff.digest, first.digest);
+	assert.equal(yes.signoff.setup.model, "kimi-k4");
+	const { signoffDigest } = await import("../lib/katy/signatures.ts");
+	assert.equal(signoffDigest(yes.signoff), yes.signoff.digest);
+	assert.equal((await runCommand("signoff", { digest: yes.signoff.digest }, cwd)).ok, true, "the new sign-off is in the conversation");
+	assert.equal(((await runCommand("status", {}, cwd)).signoff as { digest: string }).digest, yes.signoff.digest, "and in force");
 });

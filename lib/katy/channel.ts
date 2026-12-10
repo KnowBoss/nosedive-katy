@@ -977,14 +977,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * claim beside the sign-off and in the conversation, so the state ref carries it. Again for the same setup records
 		 * nothing (`recorded: false`).
 		 */
-		async confirmSetup(session: string): Promise<{ setup: SetupConfirm; recorded: boolean }> {
+		async confirmSetup(session: string): Promise<{ setup: SetupConfirm; recorded: boolean; signoff?: KatySignoff | null }> {
 			return locked(async () => {
 				const current = await holder(session);
 				if (current.setup && confirms(current.setup, current.harness, current.model)) return { setup: current.setup, recorded: false };
 				const setup: SetupConfirm = { at: iso(), harness: current.harness, model: current.model ?? null };
-				await saveClaim({ ...current, seenAt: iso(), setup });
-				await appendNow({ kind: "setup", id: mint(), session, ...setup });
-				return { setup, recorded: true };
+				// A sign-off already made in this session is made again with the yes, so it covers it (same rules, new digest).
+				let signoff = current.signoff;
+				if (signoff) {
+					const at = iso();
+					const digest = signoffDigest({ pilot: signoff.pilot, session, at, rules: signoff.rules, setup });
+					signoff = { ...signoff, id: mint(), at, setup, digest, trailer: `Nosedive-Katy: ${digest}` };
+				}
+				await saveClaim({ ...current, seenAt: iso(), setup, ...(signoff ? { signoff } : {}) });
+				await appendNow({ kind: "setup", id: mint(), session, ...setup }, ...(signoff ? [{ kind: "signoff" as const, ...signoff }] : []));
+				return { setup, recorded: true, signoff: signoff ?? null };
 			});
 		},
 

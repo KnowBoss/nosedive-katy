@@ -50,9 +50,13 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   switches, makes or retires, `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`); an
   app's own call, the pilot's word, passes.
 - `katy:setup <session> --confirm`, on the pilot's yes, records it once for the session: with the claim beside the
-  sign-off, and as a `setup` event in the conversation, so the pilot's state ref carries it. A sign-off made after it
-  covers it (`setup` in the signed record and its digest; a record without one hashes as before). A compaction's
-  reconnect keeps it; a new session, or another harness or model, asks again.
+  sign-off, and as a `setup` event in the conversation, so the pilot's state ref carries it. The sign-off covers it
+  (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,
+  and one already made is made again with it. A compaction's reconnect keeps it; a new session, or another harness or
+  model, asks again. Like the pilot's word on their rules, katy's session records it: the code holds katy to asking,
+  and the yes is the pilot's in the chat, as the playbook says.
+- A session connected before this katy has no model on its claim, so its setup counts as untested: reconnect with
+  `--model` (onboard's `next` carries it).
 
 `katy:doctor` is a read-only preflight of the pilot's machine (Dan Stace, 2026-12-10: "also, can katy check on whatever
 user-local setup is required to run properly?"); onboard carries the same as `doctor`, and the playbook has katy tell the
@@ -100,8 +104,10 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `katy:onboard [--session <id>] [--harness <name>]` | agent | Katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
-| `katy:connect <session> [--harness <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs) |
+| `katy:onboard [--session <id>] [--harness <name>] [--model <name>]` | agent | Whether katy has been tested on this setup (`setup`) and the doctor's preflight (`doctor`), katy's core rules, the help command to check commands against, the playbook, the hero, its rules, katy's commands, what waits, and what to run next |
+| `katy:connect <session> [--harness <name>] [--model <name>] [--mode <mode>] [--take-over]` | agent | Makes the session katy, one at a time, in chat mode (default) or hook mode (`no-app` when no app runs); records its model, and says whether its setup is tested |
+| `katy:setup <session> [--confirm]` | agent | Whether katy has been tested on the session's harness and model; `--confirm`, on the pilot's yes, records it once for the session (and signs again if they signed off) |
+| `katy:doctor [--harness <name>]` | either | A read-only preflight of the pilot's machine: each item ok, missing or unknown, with its fix |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |

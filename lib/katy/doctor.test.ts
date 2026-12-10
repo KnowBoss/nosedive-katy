@@ -38,7 +38,7 @@ const real = (hero: { dir: string }, run: DoctorRun): DoctorRun => (cmd, args, o
 test("a hero with only a GitLab remote: no gh or az check, a git ls-remote reachability check that needs no CLI", async () => {
 	const hero = heroWith([], "git@gitlab.com:team/hero.git");
 	const home = tempDir("katy-home-");
-	const { run, ran } = machine({ "git ls-remote --quiet git@gitlab.com:team/hero.git HEAD": { code: 0 } });
+	const { run, ran } = machine({ "git -c core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15 ls-remote --quiet -- git@gitlab.com:team/hero.git HEAD": { code: 0 } });
 	const result = await doctor(hero, { harness: "claude-code", run: real(hero, run), home, node: "24.3.0", env: { PATH: "" } });
 	const ids = result.items.map((each) => each.id);
 	assert.ok(!ids.includes("gh") && !ids.includes("az") && !ids.includes("az-devops"), `no gh or az: ${ids}`);
@@ -46,12 +46,13 @@ test("a hero with only a GitLab remote: no gh or az check, a git ls-remote reach
 	const gitlab = result.items.find((each) => each.id === "git:gitlab.com")!;
 	assert.equal(gitlab.status, "ok");
 	assert.match(gitlab.detail, /no CLI needed/);
+	assert.ok(ran.some((line) => line.includes("BatchMode=yes") && line.includes("ls-remote --quiet -- ")), "ssh never prompts, and the url is never read as an option");
 });
 
 test("GitHub repos call for gh, Azure DevOps repos for az and its extension, other hosts for git ls-remote", async () => {
 	const hero = heroWith(["https://github.com/org/app.git", "ssh://ablcode@vs-ssh.visualstudio.com/v3/ablcode/Lucid/repo", "git@bitbucket.org:team/lib.git"]);
 	const home = tempDir("katy-home-");
-	const { run, ran } = machine({ "gh auth status": { code: 1 }, "az account show": { code: 0 }, "az extension show": { code: 1 }, "git ls-remote": { code: 128 } });
+	const { run, ran } = machine({ "gh auth status": { code: 1 }, "az account show": { code: 0 }, "az extension show": { code: 1 }, "git -c core.sshCommand": { code: 128 } });
 	const result = await doctor(hero, { harness: "claude-code", run, home, node: "24.0.0", env: { PATH: "" } });
 	assert.deepEqual([status(result.items).gh, status(result.items).az, status(result.items)["az-devops"], status(result.items)["git:bitbucket.org"]], ["missing", "ok", "missing", "unknown"]);
 	assert.equal(result.items.find((each) => each.id === "gh")!.fix, "gh auth login");

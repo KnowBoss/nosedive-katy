@@ -23,7 +23,7 @@ import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortPa
 import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
-import { GUARDED, guardWrite, type Writer } from "./guard.ts";
+import { GUARDED, guardWrite, tokenApp, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
@@ -396,10 +396,13 @@ export const COMMANDS: Command[] = [
 			const claim = await channel.claim();
 			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
 			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).tested) return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
-			const { recorded } = await channel.confirmSetup(session);
+			const { recorded, signoff } = await channel.confirmSetup(session);
+			// A sign-off already made is made again with the yes: kept on the pilot's signatures ref too, as katy:rules does.
+			const config = signoff ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
+			const signature = signoff ? (config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }) : undefined;
 			// The yes travels with the pilot's state (the conversation's `setup` event), as the sign-off does.
 			const state = recorded ? await recordClaim(hero, channel, env, { session, harness: claim.harness, mode: claim.mode ?? "chat" }, `setup confirmed by ${session}`) : null;
-			return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded, ...(state ? { state } : {}) };
+			return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded, ...(signoff ? { signoff, signature } : {}), ...(state ? { state } : {}) };
 		},
 	},
 	{
@@ -1026,8 +1029,10 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
 		}
-		// An untested setup the pilot hasn't said yes to: katy acts on nothing. An app's own call (the pilot's word) passes.
-		if (!env.writer?.rpc?.app && !env.writer?.token) {
+		// An untested setup the pilot hasn't said yes to: katy acts on nothing. An app's own call (the pilot's word) passes:
+		// its named rpc, or a token a running app's rpc issued (any other KATY_TOKEN value proves nothing).
+		const app = Boolean(env.writer?.rpc?.app) || Boolean(env.writer?.token && tokenApp(channel.dir, env.writer.token));
+		if (!app) {
 			const claim = await channel.claim();
 			const check = claim ? checkSetup(claim.harness, claim.model) : null;
 			if (claim && check && !check.tested && !confirms(claim.setup, claim.harness, claim.model)) {

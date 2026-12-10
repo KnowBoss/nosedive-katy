@@ -127,7 +127,7 @@ function hooksCheck(hero: Hero): DoctorItem {
 	const text = JSON.stringify((read.value as { hooks?: unknown })?.hooks ?? {});
 	const absent = HOOK_KINDS.filter((kind) => !text.includes(`katy:hook ${kind}`));
 	return absent.length
-		? item("hooks", what, "missing", `no \`katy:hook\` entry for ${absent.join(", ")}`, fix)
+		? item("hooks", what, "missing", `no \`katy:hook\` entry for ${absent.join(", ")}${/bridge --save-state|bridge --onboard/.test(text) ? " (the hero's bridge hooks do the compaction part: katy:hook install names them, so drop one pair, never run both)" : ""}`, fix)
 		: item("hooks", what, "ok", `\`katy:hook\` entries for ${HOOK_KINDS.join(", ")}`);
 }
 
@@ -226,7 +226,10 @@ async function azChecks(run: DoctorRun): Promise<DoctorItem[]> {
 
 async function reachCheck(run: DoctorRun, host: string, url: string): Promise<DoctorItem> {
 	const what = `git access to ${host} (no CLI needed)`;
-	const got = await run("git", ["ls-remote", "--quiet", url, "HEAD"], { env: { GIT_TERMINAL_PROMPT: "0" } });
+	// Never a prompt: no terminal or credential-manager prompt, and ssh in batch mode unless the pilot set their own ssh command.
+	const own = process.env.GIT_SSH_COMMAND || (await run("git", ["config", "--get", "core.sshCommand"])).code === 0;
+	const ssh = own ? [] : ["-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15"];
+	const got = await run("git", [...ssh, "ls-remote", "--quiet", "--", url, "HEAD"], { env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } });
 	return got.code === 0
 		? item(`git:${host}`, what, "ok", `\`git ls-remote\` reaches ${url}; no CLI needed`)
 		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${url} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${url} HEAD`);
