@@ -859,3 +859,23 @@ test("a dive's work-branch in flow form is read without its trailing comma or br
 	spawnSync("git", ["-C", hero, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dive"]);
 	assert.deepEqual([...(await plannedBranches(hero)).keys()].sort(), ["work/x", "work/y"]);
 });
+
+test("gh's baseline is queried in 14-day slices: a busy repo's baseline CI counts, not n/a", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	// 30 trunk runs a day: 2700 in the 90-day baseline, 420 in each 14-day slice.
+	const all = Array.from({ length: 30 * 200 }, (_, i) => { const at = NOW - i * 48 * 60_000; return { databaseId: i, conclusion: "success", createdAt: new Date(at).toISOString(), updatedAt: new Date(at + 60_000).toISOString(), workflowName: "ci", headBranch: "main", status: "completed" }; });
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (args[0] === "run" && args.includes("push")) {
+			const [from, to] = args[args.indexOf("--created") + 1]!.split("..");
+			return { code: 0, stdout: JSON.stringify(all.filter((r) => r.createdAt.slice(0, 10) >= from! && r.createdAt.slice(0, 10) <= to!).slice(0, 1000)), stderr: "" };
+		}
+		return { code: 0, stdout: "[]", stderr: "" };
+	};
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	const app = p.repos[0]!;
+	assert.ok((app.baseline.trunkRuns ?? 0) > 2000, String(app.baseline.trunkRuns));
+	assert.ok(calls.filter((c) => c[1] === "run" && c.includes("push")).every((c) => { const [f, t] = c[c.indexOf("--created") + 1]!.split(".."); return (Date.parse(t!) - Date.parse(f!)) / 86_400_000 < 14; }));
+});

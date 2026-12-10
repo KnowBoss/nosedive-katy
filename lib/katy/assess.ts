@@ -180,6 +180,12 @@ export function ghSource(run: Runner = runBig): QualitySource {
 			}
 			const tomorrow = day(atDay(day(Date.now())) + DAY);
 			if (!chunks.length || from < tomorrow && !spans?.length) chunks.push({ from, to: tomorrow > from ? tomorrow : day(atDay(from) + DAY) });
+			// No query spans more than 14 days (the baseline's 90 are sliced): GitHub returns 1000 runs at most per query, so a
+			// busy repo's baseline would otherwise hit the cap and read n/a while every window counts.
+			for (let i = 0; i < chunks.length; i++) {
+				const c = chunks[i]!;
+				if (atDay(c.to) - atDay(c.from) > EVERY_DAYS * DAY) chunks.splice(i, 1, { from: c.from, to: day(atDay(c.from) + EVERY_DAYS * DAY) }, { from: day(atDay(c.from) + EVERY_DAYS * DAY), to: c.to });
+			}
 			const until = (span: Span) => `${span.from}..${day(atDay(span.to) - DAY)}`;
 			const capped = { prs: [] as Span[], trunkRuns: [] as Span[], prRuns: [] as Span[] };
 			const raw: Record<string, any>[] = [];
