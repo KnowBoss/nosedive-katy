@@ -629,13 +629,18 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	}
 	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
 	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
+	let made: { local: string; oldSha: string | null; oldConfig: string[] } | null = null;
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
 		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
 		if (!opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
 		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
 		const local = effort ? effort.name : trunk;
-		if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`])) {
+		// What a refused switch puts back: the branch as it was (or none), and its branch.<local>.* config.
+		const oldSha = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`]);
+		const oldConfig = ((await out1(o.main, ["config", "--local", "--get-regexp", `^branch\\.${local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`])) ?? "").split("\n").filter(Boolean);
+		made = { local, oldSha, oldConfig };
+		if (oldSha) {
 			// A branch of that name recording elsewhere: repoint it only when nothing on it would be stranded.
 			const target = branchOfRef((await recordTargets(o.main)).get(local));
 			const ahead = target ? Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${target}`])) ?? "0") : Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${remoteBranch}`])) ?? "0");
@@ -651,6 +656,16 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	if (moved.code !== 0 && ahead.forwarded && ahead.from && ahead.to) {
 		// Refused: the branch's ref goes back where it was too, so "nothing moved" holds (only if nothing else moved it).
 		await git(o.main, ["update-ref", "-m", "katy: the effort switch was refused", `refs/heads/${branch}`, ahead.from, ahead.to]);
+	}
+	if (moved.code !== 0 && made) {
+		// Refused after making or repointing the local branch: put the branch and its config back as they were.
+		const now = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${made.local}`]);
+		if (now) await git(o.main, made.oldSha ? ["update-ref", "-m", "katy: the effort switch was refused", `refs/heads/${made.local}`, made.oldSha, now] : ["update-ref", "-d", `refs/heads/${made.local}`, now]);
+		await git(o.main, ["config", "--local", "--remove-section", `branch.${made.local}`]);
+		for (const line of made.oldConfig) {
+			const at = line.indexOf(" ");
+			await git(o.main, ["config", "--local", "--add", at < 0 ? line : line.slice(0, at), at < 0 ? "" : line.slice(at + 1)]);
+		}
 	}
 	if (moved.code !== 0) {
 		const files = overwritten(moved.stderr);

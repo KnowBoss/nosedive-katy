@@ -523,3 +523,31 @@ test("a dirty tree refused leaves origin/HEAD alone too (set only once the check
 		t.done();
 	}
 });
+
+test("a refused switch puts back a local branch it repointed (and its tracking), or removes one it made", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		await createEffort(a, "alpha");
+		sh(a.main, "switch", "-q", "alpha");
+		commit(a.main, "adds x", { "x.txt": "theirs\n" });
+		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(a.main, "switch", "-q", "main");
+		sh(b.main, "fetch", "-q", "origin");
+		writeFileSync(join(b.main, "x.txt"), "mine, untracked\n");
+		// First switch on b: no local alpha. Refused: none is left behind.
+		const first = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		assert.equal(first.code, "untracked");
+		assert.throws(() => sh(b.main, "rev-parse", "-q", "--verify", "refs/heads/alpha"), "no alpha branch left");
+		assert.throws(() => sh(b.main, "config", "--get", "branch.alpha.merge"));
+		// A local alpha of the pilot's, tracking main: refused, it stays as it was.
+		sh(b.main, "branch", "-q", "--track", "alpha", "origin/main");
+		const before = [sh(b.main, "rev-parse", "alpha"), sh(b.main, "config", "--get", "branch.alpha.merge")];
+		const second = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		assert.equal(second.code, "untracked");
+		assert.deepEqual([sh(b.main, "rev-parse", "alpha"), sh(b.main, "config", "--get", "branch.alpha.merge")], before);
+		assert.match((await said(b.main, second.thread)).at(-1)!, /Nothing moved: you're still on main/);
+	} finally {
+		t.done();
+	}
+});
