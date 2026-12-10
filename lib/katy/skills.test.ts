@@ -172,3 +172,10 @@ test("become-katy names taught, pilotRules and katyRules, asks about every pilot
 	assert.match(text, /a compaction's re-onboard\s+of the same session keeps their word, a new session asks again/);
 	assert.match(text, /cite it \(pilot and digest\) whenever you act on their rules/);
 });
+
+test("after a dirty-tree switch, the playbook has katy's session switch again with its own katy:effort, not the app's request", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	const flat = PLAYBOOK.replace(/\s+/g, " ");
+	assert.match(flat, /`KATY_SESSION=<session> katy:effort <to>` \(never `katy:effort-switch`, the app's request\): it opens a new Switching thread, so say so in this one/);
+	assert.doesNotMatch(flat, /then `katy:effort-switch` again/);
+});
