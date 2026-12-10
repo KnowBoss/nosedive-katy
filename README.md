@@ -57,7 +57,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:disconnect <session>` | agent | Ends the connection |
 | `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
 | `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message, an answer or a request (acking it, in its thread), or as a new titled thread |
-| `katy:ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id; marks the thread New |
+| `katy:ask <session> <question> <options>... [--thread <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id, in a thread or as a new titled thread; marks the thread New |
 | `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
 | `katy:propose <session> <text> --thread <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread>` | agent | Katy closes a thread it is done with; asked to close it, only after saying its finding there (`no-finding`) |
@@ -83,7 +83,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main): a "Switching to <to>" thread, a stand-by message, then katy prepares the git environment and says ready or what failed ([the switchover](#the-effort-switchover)) |
 | `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | both | The pilot's roster changes: written to the roster, and katy hears them (fire: idle only, never the last) |
 | `katy:agents` | both | The roster: each name idle or busy in a worktree, with its feat, dive and last activity |
-| `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>]` / `katy:agent <name> --done` | agent | Gives a name a worktree before katy starts that subagent; releases it on its final report |
+| `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>]` / `katy:agent <name> --done` | agent | Gives a name a worktree (the hero's, or any git work tree, recorded with its repo, branch and PR) before katy starts that subagent; releases it on its final report |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
@@ -105,7 +105,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
 | `katy:hook pre-compact` / `katy:hook session-start` | harness | Compaction hooks: save katy's state before; re-onboard katy's session after |
 | `katy:hook user-prompt` / `katy:hook stop` | harness | Chat-mode hooks: log the pilot's prompt and katy's final reply of each turn |
-| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction and chat hooks (and an `ask` rule for `state compact`) to the hero's Claude Code settings |
+| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction and chat hooks (and an `ask` rule for `state compact`) to the Claude Code settings of the hero checkout it runs in (NOSEDIVE_HERO's, else the cwd's) |
 | `katy:save-state` / `katy:restore-state` | both | The same as `state save` / `state restore`, kept for apps that call them |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
@@ -142,10 +142,12 @@ Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thre
 Katy orchestrates and stays responsive; subagents do the work. The pilot's roster is `orchestrator: { subagents: [...] }`
 in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-subagents` random `first-last` names, else
 4). Who works where is each worktree's own git config, set by `katy:agent` with `git config --worktree`:
-`nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
-in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
+`nosedive.agent`, `nosedive.agentSince`, `nosedive.feat`, `nosedive.dive` and `nosedive.pr`. That needs
+`extensions.worktreeConfig` on in the hero, which katy never sets. Work outside the hero (any git work tree: a cape clone,
+a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
+and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.12.0)
+## Apps: katy over JSON (katy-rpc 1.13.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -182,7 +184,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -298,7 +300,7 @@ prs for me to approve when i am back".
   never act twice; every step is an event in katy's log, so it travels with the state ref. No app running: no clock.
 - `katy:status` shows it as `takeover`: `on`, `afterMs`, `warnMs`, `lastAction`, `deadline`, `warning`.
 
-katy-rpc 1.12.0 added auto-return and the idle timer (above); main took 1.11.0 for the effort switchover (#39). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
+katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
 sign-off). katy-rpc 1.9.0 added the pilot's presence and message kinds (above). katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.
@@ -435,7 +437,7 @@ A harness that compacts a long conversation would leave katy without its context
   session gets nothing. Katy's claim must name the harness's own session id for this to match: in Claude Code, connect
   with `$CLAUDE_CODE_SESSION_ID` (onboard's `harness.session` says so).
 
-**Claude Code.** `nosedive katy:hook install` adds this to the hero's `.claude/settings.json` (`--local` for
+**Claude Code.** `nosedive katy:hook install` adds this to the `.claude/settings.json` of the checkout it runs in, a worktree's own (`--local` for
 `settings.local.json`; `--nosedive nosedive` if nosedive core is installed globally), keeping everything else, and names
 any team-bridge compaction entries it finds (drop those once katy runs the day):
 
