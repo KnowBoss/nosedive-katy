@@ -567,6 +567,53 @@ function cleanShort(value: unknown, what: string, max = 200): string {
 	return text.slice(0, max);
 }
 
+/** The title of a thread katy starts: the one it gave, else one derived from its text, which says so. */
+function titleOf(given: string | undefined, text: string): { title: string; titleDerived?: true } | undefined {
+	if (given) return { title: given };
+	const derived = deriveTitle(text);
+	return derived ? { title: derived, titleDerived: true } : undefined;
+}
+
+/** How long a title katy derives for a thread it starts may be, "…" included. */
+export const DERIVED_TITLE_MAX = 60;
+
+/** One line of markdown as plain text: links and images to their text, code marks and emphasis dropped. */
+function plainLine(line: string): string {
+	return line
+		.replace(/^\s*(?:#{1,6}\s+|>\s?)*/, "")
+		.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+		.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+		.replace(/`+([^`]*)`+/g, "$1")
+		.replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
+		.replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, "$1$2")
+		.replace(/(^|\W)_(?!\s)([^_]+?)_(?!\w)/g, "$1$2")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/**
+ * A title for a thread katy starts without `--title` (goal katy-thread-titles): the first sentence of `text`'s first
+ * line with words, outside code blocks, its markdown stripped, clipped to {@link DERIVED_TITLE_MAX} characters on a
+ * word boundary with "…". A text that is all code falls back to its code. Undefined only when no words are left.
+ */
+export function deriveTitle(text: string): string | undefined {
+	let fenced = false;
+	const prose: string[] = [];
+	const code: string[] = [];
+	for (const line of text.split("\n")) {
+		if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
+		else (fenced ? code : prose).push(line);
+	}
+	const first = [...prose, ...code].map(plainLine).find((line) => /\w/.test(line));
+	if (!first) return undefined;
+	const sentence = (first.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? first).replace(/[\s.,;:]+$/, "");
+	if (sentence.length <= DERIVED_TITLE_MAX) return sentence;
+	const room = sentence.slice(0, DERIVED_TITLE_MAX - 1);
+	const space = room.lastIndexOf(" ");
+	return `${(space >= DERIVED_TITLE_MAX / 2 ? room.slice(0, space) : room).replace(/[\s.,;:(\-–—]+$/, "")}…`;
+}
+
 function cleanPilot(pilot: Pilot): Pilot {
 	const user = typeof pilot?.user === "string" ? pilot.user.trim() : "";
 	if (!user || user.length > 200) throw new KatyError("Name the pilot who speaks (--pilot <user>).", 400, "invalid");
@@ -1057,9 +1104,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				}
 				plan = { request: replyTo!, holdUntil: new Date(now() + window!.ms).toISOString() };
 			}
-			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}), ...(attention ? { attention } : {}), ...(plan ? { plan } : {}) };
+			// A message that starts a thread always names it: its --title, else its first sentence (katy-thread-titles).
+			const named = thread ? undefined : titleOf(title, body);
+			const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session, ...(thread ? { thread } : {}), ...(named ? { title: named.title } : {}), ...(replyTo ? { replyTo } : {}), ...(opts.proposal ? { proposal: true as const } : {}), ...(attention ? { attention } : {}), ...(plan ? { plan } : {}) };
 			await appendNow(event);
-			return { id: event.id, at: event.at, thread: thread ?? event.id, ...(plan ? { plan: { ...plan, windowSeconds: window!.ms / 1_000, ...(window!.warning ? { warning: window!.warning } : {}) } } : {}) };
+			return { id: event.id, at: event.at, thread: thread ?? event.id, ...named, ...(plan ? { plan: { ...plan, windowSeconds: window!.ms / 1_000, ...(window!.warning ? { warning: window!.warning } : {}) } } : {}) };
 		});
 	}
 
@@ -1071,8 +1120,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		let thread = cleanThread(rawThread).thread;
 		if (!given(rawReplyTo)) return thread ? { thread } : {};
 		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
-		const asked = fold(await events()).items.find((item) => "id" in item && item.id === replyTo && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
-		if (!asked || !("id" in asked)) throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run ${command} again with --thread <thread id> alone (no --reply-to).`, 404, "missing");
+		const pilots = fold(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
+		const asked = pilots.find((item) => "id" in item && item.id === replyTo);
+		if (!asked || !("id" in asked)) {
+			// A garbled id (its head right, its tail another id's) is the usual cause: name the pilot's items whose id starts the same.
+			const head = `${replyTo.split("-")[0]}-`;
+			const near = pilots.flatMap((item) => "id" in item && item.id.startsWith(head) ? [item.id] : []).slice(0, 3);
+			throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run ${command} again with --thread <thread id> alone (no --reply-to).${near.length ? ` Did you mean ${near.join(" or ")}?` : ""}`, 404, "missing");
+		}
 		const its = ("thread" in asked && asked.thread) || asked.id;
 		// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
 		if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
@@ -1443,9 +1498,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
 			return locked(async () => {
 				const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, "katy:ask");
-				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
+				const named = thread ? undefined : titleOf(title, question);
+				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...(named ? { title: named.title } : {}), ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
 				await appendNow(event);
-				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...(title ? { title } : {}), ...(replyTo ? { replyTo } : {}) };
+				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...named, ...(replyTo ? { replyTo } : {}) };
 			});
 		},
 

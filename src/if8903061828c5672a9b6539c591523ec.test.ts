@@ -59,3 +59,15 @@ test("ask --reply-to names the pilot's message it answers: in its thread, replyT
 	const plain = await runImpl(ask, hero, { session: "s1", question: "Also?", options: ["a"], thread });
 	assert.equal(((await runCommand("thread", {}, cwd)).items as Record<string, any>[]).find((item) => item.id === plain.json.id)?.replyTo, undefined);
 });
+
+test("ask that starts a thread without --title names it from its question (katy-thread-titles)", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
+	const { json } = await runImpl(ask, hero, { session: "s1", question: "Which of the two open PRs should land first, given both touch the bridge?", options: ["#12", "#13"] });
+	assert.equal(json.ok, true, json.error);
+	assert.deepEqual([json.title, json.titleDerived], ["Which of the two open PRs should land first, given both…", true]);
+	const threads = (await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title?: string }[];
+	assert.equal(threads.find((one) => one.id === json.id)?.title, json.title);
+	const inThread = await runImpl(ask, hero, { session: "s1", question: "And then?", options: ["a"], thread: json.id });
+	assert.equal(inThread.json.title, undefined);
+});

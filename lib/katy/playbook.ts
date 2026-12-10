@@ -111,6 +111,10 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   item under a pilot message only when it names it; with \`--thread\` alone it shows at thread level, so a question you
   composed before their newest message never reads as the answer to it. Refer to messages by topic ("the question about
   deployment"): apps can order messages differently.
+- A \`katy:say\` or \`katy:ask\` with neither \`--thread\` nor \`--reply-to\` starts a new thread: give it \`--title\`, a
+  few words the pilot can scan in a list. Left off, katy names it from your text's first sentence (clipped to about 60
+  characters) and its answer says so (\`titleDerived\`). Copy a \`--reply-to\` id whole from the item: a garbled one is
+  refused as missing, with the pilot's item whose id starts the same when there is one.
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
