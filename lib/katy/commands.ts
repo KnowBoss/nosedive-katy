@@ -404,10 +404,10 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
-			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind") }), "katy");
+			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind"), plan: flag(params, "plan") }), "katy");
 		},
 	},
 	{
@@ -611,7 +611,7 @@ export const COMMANDS: Command[] = [
 	app("close-request", "close-request <thread>", "The pilot asks katy to close a thread if it is done; katy hears the request", (channel, params) => channel.closeRequest(str(params, "thread"), pilot(params))),
 	{
 		name: "thread-request", side: "app", usage: "thread-request <thread> <kind> --pilot <user> [--message <id>] [--until <when>] [--device <id>] [--via <app>]",
-		gist: "The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, or drop it; katy hears the request",
+		gist: "The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, drop it, leave it to katy (carry-on) or hold that; katy hears the request",
 		run: (params, env) => open(env).channel.threadRequest(str(params, "thread"), str(params, "kind"), pilot(params), { message: param(params, "message"), until: param(params, "until") }),
 	},
 	app("unsettle", "unsettle <question>", "The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it", (channel, params) => channel.unsettle(str(params, "question"), pilot(params))),

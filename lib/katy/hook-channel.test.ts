@@ -468,6 +468,44 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "the pilot's ✓: carry-on, katy's plan and a hold reach wait; in a second thread the go comes on katy's clock, closes it, and a late hold is too-late",
+		async run({ hero, ok, wait, call }) {
+			const told = await ok("tell", { text: "tidy the release notes", ...PILOT });
+			await wait();
+			const state = (id: string) => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === id));
+			const ack = await ok("thread-request", { thread: told.thread, kind: "carry-on", ...PILOT });
+			assert.deepEqual([(await state(told.thread)).carried.state, (await state(told.thread)).asked], ["planning", "carry-on"]);
+			assert.equal((await call("thread-request", { thread: told.thread, kind: "carry-on", ...PILOT })).code, "already");
+			const [c1] = await wait();
+			assert.deepEqual([c1!.action, c1!.id, c1!.history.map((line: { text: string }) => line.text)], ["carry-on", ack.id, ["tidy the release notes"]]);
+			const plan = await ok("say", { session: "s1", text: "1. Fix NOTES.md typos\n2. I'll ask you before I push", "reply-to": ack.id, plan: true });
+			assert.equal(plan.plan.request, ack.id);
+			assert.ok(Date.parse(plan.plan.holdUntil) > Date.now() + 60_000, "a two-minute window");
+			assert.equal((await state(told.thread)).carried.state, "holding");
+			await ok("thread-request", { thread: told.thread, kind: "hold", ...PILOT });
+			const [h1] = await wait();
+			assert.deepEqual([h1!.action, h1!.request, h1!.plan], ["hold", ack.id, "1. Fix NOTES.md typos\n2. I'll ask you before I push"]);
+			assert.deepEqual([(await state(told.thread)).state, (await state(told.thread)).carried.state], ["open", "held"]);
+
+			// A second thread: its window runs out (moved into the past here, as katy's clock would reach it).
+			const other = await ok("tell", { text: "close the stale PRs", ...PILOT });
+			await wait();
+			const ack2 = await ok("thread-request", { thread: other.thread, kind: "carry-on", ...PILOT });
+			await wait();
+			const plan2 = await ok("say", { session: "s1", text: "Close #12 and #14 as drafts", "reply-to": ack2.id, plan: true });
+			const log = join(hero, ".nosedive", "local", "katy", "log.jsonl");
+			writeFileSync(log, readFileSync(log, "utf8").replace(plan2.plan.holdUntil, new Date(Date.now() - 1_000).toISOString()));
+			const [g1] = await wait();
+			assert.deepEqual([g1!.action, g1!.thread, g1!.request, g1!.plan, g1!.planMessage], ["go", other.thread, ack2.id, "Close #12 and #14 as drafts", plan2.id]);
+			assert.deepEqual([(await state(other.thread)).state, (await state(other.thread)).carried.state], ["resolved", "going"]);
+			const late = await call("thread-request", { thread: other.thread, kind: "hold", ...PILOT });
+			assert.equal(late.code, "too-late");
+			await ok("say", { session: "s1", text: "Closed #12 and #14 as drafts; nothing else ran.", "reply-to": g1!.id });
+			assert.deepEqual([(await state(other.thread)).state, (await state(other.thread)).carried, (await state(other.thread)).new], ["resolved", null, false]);
+			assert.equal((await call("thread-request", { thread: other.thread, kind: "carry-on", ...PILOT })).code, "closed");
+		},
+	},
+	{
 		row: "settle: katy marks its question answered from the pilot's typed word (via text, linked), only as katy's session, from a later pilot message in that thread; the pilot can undo it and pick again",
 		async run({ hero, ok, wait, call }) {
 			// katy's own session, as its CLI runs with KATY_SESSION: settle is katy's word alone.
@@ -628,7 +666,7 @@ for (const transport of [rpc, cli]) {
 			assert.ok(log.includes("keep me"));
 			assert.equal(existsSync(join(images, "secret.png")), false);
 			const thread = (await call("thread")).result;
-			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, asked: null, snoozed: null, new: false, effort: null, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
+			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, asked: null, snoozed: null, carried: null, new: false, effort: null, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
 			assert.ok(thread.threads.some((one: { id: string }) => one.id === other.thread));
 			assert.equal((await call("delete", { thread: told.thread, ...PILOT })).code, "invalid");
 			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word", "a deleted thread's word is gone too");
