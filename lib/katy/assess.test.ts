@@ -535,14 +535,16 @@ test("az PRs are read by close date, a page of 1000 at a time, until a page come
 			const from = args.find((a) => a.startsWith("searchCriteria.minTime="))!.slice(23, 33);
 			const skip = Number(args.find((a) => a.startsWith("$skip="))!.slice(6));
 			if (!args.includes("searchCriteria.queryTimeRangeType=closed")) return { code: 1, stdout: "", stderr: "not by close date" };
+			// Like the real API: with no searchCriteria.repositoryId, the project's PRs (a sibling repo's included).
+			if (!args.includes("searchCriteria.repositoryId=00000000-0000-4000-8000-0000000000a2")) return { code: 0, stdout: JSON.stringify([{ ...pr(1), repository: { id: "sibling" } }]), stderr: "" };
 			pages.push(`${from}+${skip}`);
-			const all = from === "2026-11-26" ? Array.from({ length: 1500 }, (_, i) => pr(10_000 + i)) : [];
+			const all = from === "2026-11-26" ? [...Array.from({ length: 1500 }, (_, i) => ({ ...pr(10_000 + i), repository: { id: "00000000-0000-4000-8000-0000000000a2" } }))] : [{ ...pr(9), repository: { id: "sibling" } }];
 			return { code: 0, stdout: JSON.stringify(all.slice(skip, skip + 1000)), stderr: "" };
 		}
 		return { code: 0, stdout: args.includes("pullRequestThreads") ? JSON.stringify({ value: [] }) : "[]", stderr: "" };
 	};
 	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
-	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.merged, 1500);
+	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.merged, 1500, "this repo's PRs only, all pages");
 	assert.deepEqual(pages.filter((x) => x.startsWith("2026-11-26")), ["2026-11-26+0", "2026-11-26+1000"]);
 });
 

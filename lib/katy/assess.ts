@@ -261,7 +261,7 @@ export function ghSource(run: Runner = runBig): QualitySource {
 }
 
 /** Only the fields assess reads, so 1000 PRs or runs stay small (az prints every link and identity block otherwise). */
-const AZ_PR_FIELDS = "{pullRequestId:pullRequestId,title:title,sourceRefName:sourceRefName,creationDate:creationDate,closedDate:closedDate,createdBy:{id:createdBy.id,uniqueName:createdBy.uniqueName}}";
+const AZ_PR_FIELDS = "{pullRequestId:pullRequestId,repository:{id:repository.id},title:title,sourceRefName:sourceRefName,creationDate:creationDate,closedDate:closedDate,createdBy:{id:createdBy.id,uniqueName:createdBy.uniqueName}}";
 const AZ_RUN_FIELDS = "{id:id,status:status,result:result,reason:reason,sourceBranch:sourceBranch,startTime:startTime,queueTime:queueTime,finishTime:finishTime,definition:{name:definition.name},repository:{name:repository.name,id:repository.id},triggerInfo:triggerInfo}";
 
 /**
@@ -331,11 +331,13 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			const seenPrs = new Set<string>();
 			for (const chunk of chunks) {
 				for (let page = 0; ; page++) {
-					const r = await invoke("git", "pullRequests", [`repositoryId=${info.id}`], ["searchCriteria.status=completed", `searchCriteria.targetRefName=refs/heads/${trunk}`, "searchCriteria.queryTimeRangeType=closed", `searchCriteria.minTime=${iso(chunk.from)}`, `searchCriteria.maxTime=${iso(chunk.to)}`, "$top=1000", `$skip=${page * 1000}`], `value[].${AZ_PR_FIELDS}`);
+					const r = await invoke("git", "pullRequests", [`repositoryId=${info.id}`], [`searchCriteria.repositoryId=${info.id}`, "searchCriteria.status=completed", `searchCriteria.targetRefName=refs/heads/${trunk}`, "searchCriteria.queryTimeRangeType=closed", `searchCriteria.minTime=${iso(chunk.from)}`, `searchCriteria.maxTime=${iso(chunk.to)}`, "$top=1000", `$skip=${page * 1000}`], `value[].${AZ_PR_FIELDS}`);
 					if (r.code !== 0) return failed("az", r);
 					const got = parseJson<Record<string, any>[]>(r.stdout);
 					if (!Array.isArray(got)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
-					for (const p of got) if (!seenPrs.has(String(p.pullRequestId))) (seenPrs.add(String(p.pullRequestId)), raw.push(p));
+					// The git API answers the project's PRs unless searchCriteria.repositoryId says which repo (the route's is
+					// ignored): kept to this repo's here too.
+					for (const p of got) if ((!p.repository?.id || p.repository.id === info.id) && !seenPrs.has(String(p.pullRequestId))) (seenPrs.add(String(p.pullRequestId)), raw.push(p));
 					if (got.length < 1000) break;
 					if (page === 9) {
 						capped.prs.push(chunk);
