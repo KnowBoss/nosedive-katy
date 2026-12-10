@@ -474,7 +474,7 @@ export async function plannedBranches(heroDir: string): Promise<Map<string, numb
 			at = Number(line.slice(1)) * 1000;
 			continue;
 		}
-		const m = /^\+.*work-branch[:=]\s*"?([^\s"]+)"?/.exec(line);
+		const m = /^\+.*work-branch[:=]\s*["']?([^\s"',}]+)["']?/.exec(line);
 		if (!m) continue;
 		const prev = out.get(m[1]!);
 		if (prev === undefined || at < prev) out.set(m[1]!, at);
@@ -919,47 +919,39 @@ const pct = (n: number | null, of: number | null) => (n === null || of === null 
 const val = (n: number | null) => (n === null ? "n/a" : String(n));
 
 /** Rows of one repo's table: a label and how to read each Metrics as text. */
-const ROWS: [string, (m: Metrics) => string][] = [
-	["Merged PRs", (m) => val(m.merged)],
+/** A count shown per 14 days (`k`, the column's scale): rates read the raw counts, never scaled and rounded ones. */
+const n14 = (n: number | null, k: number) => (n === null ? "n/a" : String(round1(n * k)));
+const ROWS: [string, (m: Metrics, k: number) => string][] = [
+	["Merged PRs", (m, k) => n14(m.merged, k)],
 	["Reverts per 100 merged", (m) => pct(m.reverts, m.merged)],
 	["Fix PRs per 100 merged", (m) => pct(m.fixes, m.merged)],
 	["Follow-up fixes per 100 merged", (m) => pct(m.followUpFixes, m.merged)],
-	["Trunk CI runs failed (of runs)", (m) => (m.trunkRuns === null ? "n/a" : `${m.trunkFailed} of ${m.trunkRuns}`)],
-	["Trunk red spells", (m) => val(m.redSpells)],
-	["Trunk hours red", (m) => val(m.hoursRed)],
+	["Trunk CI runs failed (of runs)", (m, k) => (m.trunkRuns === null ? "n/a" : `${n14(m.trunkFailed, k)} of ${n14(m.trunkRuns, k)}`)],
+	["Trunk red spells", (m, k) => n14(m.redSpells, k)],
+	["Trunk hours red", (m, k) => n14(m.hoursRed, k)],
 	["Review rounds per PR", (m) => val(m.reviewRounds)],
 	["Reviewer comments per PR", (m) => val(m.reviewerComments)],
 	["PR CI catches per 100 merged", (m) => pct(m.checkCatches, m.merged)],
 	["Median hours open to merge", (m) => val(m.openToMerge)],
-	["Median hours plan to merge (dives)", (m) => (m.planToMerge === null ? "n/a" : `${m.planToMerge} (${m.planned})`)],
+	["Median hours plan to merge (dives)", (m, k) => (m.planToMerge === null ? "n/a" : `${m.planToMerge} (${n14(m.planned, k)})`)],
 ];
 
-const KATY_ROWS: [string, (m: KatyMetrics) => string][] = [
-	["Pilot messages", (m) => String(m.pilotMessages)],
-	["Questions katy asked", (m) => String(m.questions)],
-	["Recommendations overruled", (m) => String(m.overruled)],
-	["Approvals denied", (m) => String(m.denied)],
-	["Proposals declined", (m) => String(m.declined)],
-	["Messages retracted", (m) => String(m.retracted)],
+const KATY_ROWS: [string, (m: KatyMetrics, k: number) => string][] = [
+	["Pilot messages", (m, k) => n14(m.pilotMessages, k)],
+	["Questions katy asked", (m, k) => n14(m.questions, k)],
+	["Recommendations overruled", (m, k) => n14(m.overruled, k)],
+	["Approvals denied", (m, k) => n14(m.denied, k)],
+	["Proposals declined", (m, k) => n14(m.declined, k)],
+	["Messages retracted", (m, k) => n14(m.retracted, k)],
 	["Moot catches", () => "not logged"],
 ];
 
-/**
- * A baseline's counts as per 14 days, so its column compares with the windows' (rates, means and medians are as they are):
- * a steady repo reads the same in both, never as a 90-day total beside 14-day ones.
- */
-function per14<T extends Record<string, unknown>>(m: T, days: number): T {
-	const scale = days > 0 ? EVERY_DAYS / days : 1;
-	const counts = new Set(["merged", "reverts", "fixes", "followUpFixes", "trunkRuns", "trunkFailed", "redSpells", "hoursRed", "checkCatches", "planned", "pilotMessages", "questions", "overruled", "denied", "declined", "retracted"]);
-	return Object.fromEntries(Object.entries(m).map(([key, value]) => [key, counts.has(key) && typeof value === "number" ? round1(value * scale) : value])) as T;
-}
-
 const short = (s: Span) => `${s.from.slice(5)}..${s.to.slice(5)}`;
 
-function table<T>(rows: [string, (m: T) => string][], baseline: T, windows: T[], spans: Span[]): string {
+function table<T>(rows: [string, (m: T, k: number) => string][], baseline: T, windows: T[], spans: Span[], scales: { baseline: number; windows: number[] }): string {
 	const head = ["", "Baseline per 14 days", ...spans.map((s, i) => (i === spans.length - 1 ? `**${short(s)}**` : short(s)))];
 	const lines = [`| ${head.join(" | ")} |`, `| ${head.map((_, i) => (i ? "---:" : "---")).join(" | ")} |`];
-	for (const [label, get] of rows) lines.push(`| ${[label, get(baseline), ...windows.map(get)].join(" | ")} |`);
+	for (const [label, get] of rows) lines.push(`| ${[label, get(baseline, scales.baseline), ...windows.map((w, i) => get(w, scales.windows[i] ?? 1))].join(" | ")} |`);
 	return lines.join("\n");
 }
 
@@ -971,6 +963,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 	const baseDays = (atDay(p.baseline.until) - atDay(p.baseline.from)) / DAY;
 	// A shorter oldest window (7 to 13 days) is shown per 14 days too.
 	const spanDays = (span: Span | undefined) => (span ? (atDay(span.to) - atDay(span.from)) / DAY : EVERY_DAYS);
+	const scales = { baseline: baseDays > 0 ? EVERY_DAYS / baseDays : 1, windows: p.windows.map((w) => EVERY_DAYS / (spanDays(w) || EVERY_DAYS)) };
 	const repos = p.repos.map((r) => r.repo);
 	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
 	// Unread repos by their code's fixed text only; a name no repo doc has is no repo of the hero's, so it is left out.
@@ -993,7 +986,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}, its counts (and a shorter first window's) shown per 14 days so the columns compare. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
 	];
 	for (const r of p.repos) {
-		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, per14(r.baseline, baseDays), r.windows.map((w, i) => per14(w, spanDays(p.windows[i]!))), p.windows));
+		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, r.baseline, r.windows, p.windows, scales));
 		const links = [
 			r.links.reverts.length ? `reverts ${r.links.reverts.map(prLink).join(", ")}` : "",
 			r.links.followUpFixes.length ? `follow-up fixes ${r.links.followUpFixes.map(prLink).join(", ")}` : "",
@@ -1001,7 +994,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		if (links.length) body.push("", `This period: ${links.join("; ")}.`);
 		for (const note of r.notes) body.push("", `- ${note}`);
 	}
-	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, per14(p.katy.baseline, baseDays), p.katy.windows.map((w, i) => per14(w, spanDays(p.windows[i]!))), p.windows));
+	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows, scales));
 	body.push("", "## Unread", "", ...(unread.length ? unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
 	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
 }

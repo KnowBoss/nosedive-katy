@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
@@ -841,4 +841,21 @@ test("a shorter oldest window is shown per 14 days too", () => {
 	const p = pulled();
 	const two = { ...p, windows: [{ from: "2026-11-14", to: "2026-11-21" }, ...p.windows], repos: [{ ...p.repos[0]!, windows: [{ ...p.repos[0]!.windows[0]!, merged: 3 }, ...p.repos[0]!.windows] }] };
 	assert.match(renderReport(two, "- Fine.", { id: "01a25000-0000-7000-8000-000000000125", heroRoot: null }).text, /^\| Merged PRs \| [\d.]+ \| 6 \| 3 \|$/m);
+});
+
+test("baseline rates come from its raw counts, not from scaled and rounded ones", () => {
+	const p = pulled();
+	const same = { ...p, repos: [{ ...p.repos[0]!, baseline: { ...p.repos[0]!.baseline, merged: 2, reverts: 1, fixes: 1, checkCatches: 1 }, windows: [{ ...p.repos[0]!.windows[0]!, merged: 2, reverts: 1, fixes: 1, checkCatches: 1 }] }] };
+	const text = renderReport(same, "- Fine.", { id: "01a25000-0000-7000-8000-000000000126", heroRoot: null }).text;
+	assert.match(text, /^\| Merged PRs \| 0\.3 \| 2 \|$/m);
+	for (const row of ["Reverts", "Fix PRs", "PR CI catches"]) assert.match(text, new RegExp(`^\\| ${row} per 100 merged \\| 50 \\| 50 \\|$`, "m"), row);
+});
+
+test("a dive's work-branch in flow form is read without its trailing comma or brace", async () => {
+	const hero = makeHero();
+	mkdirSync(join(hero, "kb"), { recursive: true });
+	writeFileSync(join(hero, "kb", "d.md"), "---\nkind: dive\nid: d\nscopes:\n  - 01a1: {work-branch: work/x, read-only: false}\n  - 01a2: {work-branch: work/y}\n---\n");
+	spawnSync("git", ["-C", hero, "add", "-A"]);
+	spawnSync("git", ["-C", hero, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "dive"]);
+	assert.deepEqual([...(await plannedBranches(hero)).keys()].sort(), ["work/x", "work/y"]);
 });
