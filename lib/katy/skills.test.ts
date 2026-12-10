@@ -180,3 +180,18 @@ test("after a dirty-tree switch, the playbook has katy's session switch again wi
 	assert.match(flat, /`KATY_SESSION=<session> katy:effort <to>` \(never `katy:effort-switch`, the app's request\): it opens a new Switching thread, so say so in this one/);
 	assert.doesNotMatch(flat, /then `katy:effort-switch` again/);
 });
+
+test("the playbook keeps the pilot's hero out of public tool PRs, and every brief carries that rule", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	const flat = PLAYBOOK.replace(/\s+/g, " ");
+	assert.match(flat, /\*\*Public tool PRs carry nothing from the pilot's hero\.\*\*/);
+	for (const what of ["branches, efforts, PRs", "git host org or project", "kb doc or dive ids", "local paths or host names", "pilots or their emails", "customers and products"]) assert.ok(flat.includes(what), what);
+	assert.match(flat, /never quote the pilot with a time/);
+	assert.match(flat, /use synthetic names in fixtures \(`test-pilot`, `example-org`\)/);
+	assert.match(flat, /Take proof from a synthetic hero at neutral paths/);
+	assert.match(flat, /Before you publish or push, check the outgoing diff, body and messages for these/);
+	assert.match(flat, /write the squash message yourself/);
+	assert.match(flat, /The repo's required sign-off line stays/);
+	assert.match(flat, /the rules that bind it \([^)]*\*\*Public tool PRs\*\* whenever it works in a public tool repo/);
+	assert.match(flat, /Each brief requires a draft PR[^.]*kept to \*\*Public tool PRs\*\*/);
+});

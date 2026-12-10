@@ -261,6 +261,15 @@ heads-down and for how long. Reply to every message, even if only "on it".
   \`## Proof\`: \`katy:pr --ensure\` puts both under the feat's heading. Azure DevOps renders no mermaid in a PR
   description: there \`--ensure\` uploads each diagram as an image (mermaid-cli, \`mmdc\`), and \`katy:pr --upload\`
   takes any other image; a video goes in as a link, never inline.
+- **Public tool PRs carry nothing from the pilot's hero.** The public KnowBoss nosedive-* repos (katy's own cape among
+  them) serve every user of the tools. In a public tool repo's PR bodies, commit messages, code comments, docs, tests,
+  fixtures and proof screenshots, never name the hero's branches, efforts, PRs, git host org or project, kb doc or dive
+  ids, local paths or host names, pilots or their emails, or customers and products, and never quote the pilot with a
+  time. Say the need generically ("a pilot asked for …"), give the reason in a comment rather than who said it, and use
+  synthetic names in fixtures (\`test-pilot\`, \`example-org\`). Take proof from a synthetic hero at neutral paths, so no
+  banner shows a home directory. Before you publish or push, check the outgoing diff, body and messages for these. When
+  you squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
+  required sign-off line stays.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.
@@ -300,7 +309,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   always in the brief itself, with "run this once your clone exists": a subagent may refuse a command that reaches it
   only from a hook's note),
   the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
-  hero's agent rules, commits and pushes, and in a signed session the commit trailer: \`signoff.trailer\`, on every
+  hero's agent rules, commits and pushes, **Public tool PRs** whenever it works in a public tool repo, and
+  in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
 - Spec first, every time (Dan Stace, 2026-12-10: "spec first, every time"): a brief's first step writes the change into
@@ -422,7 +432,8 @@ The pilot hands you a thing to build and hears back once, when it is ready for t
    (\`--by <pilot>\`).
 4. **Plan the dives and brief subagents**: one dive per reviewable slice, each to a roster name in its own dive
    worktree (\`katy:agent\`); never build yourself. Each brief requires a draft PR with \`## Proof\` near the top
-   (as the hero's rules say), tests, and a final report with the PR, its head commit and the friction it hit.
+   (as the hero's rules say; in a public tool repo, kept to **Public tool PRs**), tests, and a final report with the
+   PR, its head commit and the friction it hit.
 5. **Check every PR**: run a moot (where the hero wears the moot cape) or a fresh checker subagent on it, and check its
    Proof shows the head commit. Note it with its verdict first: \`note <id> pr <url> --state draft --proof <url|inline>
    --check "pass: <what ran>"\` (or \`"fail: <what failed>"\`, which \`ready\` refuses).
