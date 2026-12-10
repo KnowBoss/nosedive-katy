@@ -152,18 +152,21 @@ and PR, and needs no worktreeConfig. One agent per worktree; a feat may have sev
 mechanical?"), so the pilot's pool shows every subagent katy starts, with or without a worktree yet:
 
 - `katy:hook agent-start`, `PreToolUse` on the Agent tool (matcher `Agent|Task`): only for the session katy's claim
-  names and only katy's own calls (a subagent's call carries `agent_id`: nothing), it holds a roster name for the new
+  names; a subagent's own call (it carries `agent_id`) is only noted, so its subagent takes no name. Katy's call holds a roster name for the new
   subagent, the one the brief gives ("You are <name>") or the first idle one, busy with the call's description and type,
   in `.nosedive/local/katy/started.json` (under a lock: parallel calls get different names), and tells katy who it is.
   It never changes the call's input: in auto mode Claude Code denies an Agent call a hook changed. With every name busy
   it denies, `roster full: <name> (<what it does>), ...`; with `orchestrator: { subagents-limit: soft }` it warns and
   the subagent runs unnamed. While the pilot's presence is stop it denies. A hold no subagent took in 10 minutes (its
-  call was denied or failed) is dropped.
-- `katy:hook agent-brief`, `SubagentStart`: binds the oldest untaken hold of that session and agent type to the
-  subagent's `agent_id` and tells the subagent (its `additionalContext`, before its first prompt) "You are <name>, a
+  call was denied or failed) is dropped, and a bound one whose subagent's transcript went quiet for an hour (its stop
+  never came). Claude Code shows katy the hook's note beside the call's result: for a foreground subagent, once done.
+- `katy:hook agent-brief`, `SubagentStart`: in call order, a subagent's own noted call takes its subagent (no name), and
+  katy's oldest untaken hold of that agent type is bound to the subagent's `agent_id` and tells the subagent (its `additionalContext`, before its first prompt) "You are <name>, a
   katy subagent ...", with the `katy:agent <name> --worktree <path> [--pr <url>]` line to run once its clone exists. A
-  resumed subagent gets its released name back while that name is idle.
-- `katy:hook agent-stop`, `SubagentStop`: releases the name bound to the subagent's `agent_id` (else its Agent call, from
+  resumed subagent gets its released name back while that name is idle, before any new hold. Internal agents (an empty
+  `agent_type`) get nothing. SubagentStart carries no `tool_use_id`, so two parallel subagents of one type may swap
+  names, never share one.
+- `katy:hook agent-stop`, `SubagentStop`: whatever session holds katy's claim now, releases the name bound to the subagent's `agent_id` (else its Agent call, from
   Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. Prints
   nothing: SubagentStop output would keep the subagent running.
 - `katy:agents` shows each held name's `started` (description, type, `agentId`, since) and flags one busy over 5 minutes

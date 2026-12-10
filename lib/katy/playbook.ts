@@ -185,7 +185,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
   work ("ada-voss is porting the roster").
 - With katy's agent hooks (Claude Code, \`katy:hook install\`), naming is mechanical: each Agent call you make holds an
-  idle name (the one your brief gives with "You are <name>", else the first idle one) and tells you which; the subagent
+  idle name (the one your brief gives with "You are <name>", else the first idle one) and tells you which, beside the
+  call's result (a foreground one's once it is done: name it in the brief to know it up front); the subagent
   is told its name and runs \`katy:agent <name> --worktree <path> [--pr <url>]\` itself once its clone or worktree
   exists; its stop releases the name and worktree. A call is denied "roster full: ..." when every name is busy: wait
   for one, or ask the pilot to hire (with \`subagents-limit: soft\` it runs unnamed instead). \`katy:agents\` and

@@ -733,7 +733,7 @@ export const COMMANDS: Command[] = [
 			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
 			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
-			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: (await pilotPresenceOf(hero, channel, env)).presence === "stop" });
+			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop" });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent);
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");

@@ -24,17 +24,18 @@ test("hook agent-stop", async () => {
 	await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
 	assert.equal(assignments(hero).find((a) => a.agent === "ada-voss")?.path, h.a);
 
-	assert.deepEqual(await runHook(agentStop, h.dir, JSON.stringify({ session_id: "s2", agent_id: "a1", hook_event_name: "SubagentStop" })), [], "another session: nothing");
-	assert.equal(started(hero).length, 1);
 	assert.deepEqual(await runHook(agentStop, h.dir, sub("SubagentStop", "someone-else")), [], "an agent katy holds no name for (nested, internal): nothing");
 	assert.equal(started(hero).length, 1);
-	// Its own stop: prints nothing (output would keep it running), and releases the hold and the worktree.
+	// Its own stop, even after another session took katy's claim over: prints nothing (output would keep it running),
+	// and releases the hold and the worktree.
+	await runCommand("connect", { session: "s9", harness: "claude-code", "take-over": true }, { cwd: h.dir });
 	assert.deepEqual(await runHook(agentStop, h.dir, sub("SubagentStop", "a1")), []);
 	assert.equal(started(hero).length, 0);
 	assert.equal(assignments(hero).find((a) => a.agent === "ada-voss"), undefined);
 	assert.deepEqual(await runHook(agentStop, h.dir, sub("SubagentStop", "a1")), [], "again: nothing");
 
 	// Its SubagentStart missed: Claude Code's meta file beside its transcript names the Agent call.
+	await runCommand("connect", { session: "s1", harness: "claude-code", "take-over": true }, { cwd: h.dir });
 	await runHook(agentStart, h.dir, pre("t2"));
 	const dir = join(h.dir, "transcripts", "s1", "subagents");
 	mkdirSync(dir, { recursive: true });

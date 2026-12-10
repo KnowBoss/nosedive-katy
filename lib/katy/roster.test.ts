@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
 import { runCommand } from "./commands.ts";
 import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
@@ -239,7 +239,7 @@ test("a name katy's agent hooks hold is busy: katy:agents shows its subagent, fl
 		const hero = findHero(h.dir, {});
 		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
 		const t0 = Date.now();
-		const hold = (agent: string, agentId: string | null, at: number) => withStarted(hero, (value) => ({ value: { started: [...value.started, { agent, session: "s1", tool: `t-${agent}`, agentId, description: `${agent}'s task`, type: "general-purpose", since: new Date(at).toISOString() }], past: value.past }, result: null }));
+		const hold = (agent: string, agentId: string | null, at: number) => withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent, session: "s1", tool: `t-${agent}`, agentId, description: `${agent}'s task`, type: "general-purpose", since: new Date(at).toISOString() }] }, result: null }));
 		hold("ada-voss", "a1", t0);
 		hold("milo-hart", "a2", t0);
 		assign(hero, "milo-hart", h.a);
@@ -264,4 +264,32 @@ test("a name katy's agent hooks hold is busy: katy:agents shows its subagent, fl
 	} finally {
 		h.done();
 	}
+});
+
+test("started.json's lock: a dead owner's lock is taken at once, a live owner's waits, and only the owner releases it", () => {
+	const hero = { local: tempDir("katy-local-") };
+	const lock = `${startedFile(hero)}.lock`;
+	mkdirSync(lock, { recursive: true });
+	// A pid that isn't running.
+	const dead = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+	writeFileSync(join(lock, "owner"), `${dead} 1`);
+	const t = Date.now();
+	assert.equal(withStarted(hero, () => ({ result: "ran" })), "ran");
+	assert.ok(Date.now() - t < 1_000, "taken at once");
+	assert.equal(existsSync(lock), false, "released");
+	// A live owner (this process, another token): the waiter takes it only once it is stale by age.
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner"), `${process.pid} other`);
+	const t2 = Date.now();
+	assert.equal(withStarted(hero, () => ({ result: "later" })), "later");
+	assert.ok(Date.now() - t2 >= 2_500, "waited for it to go stale");
+});
+
+test("a bound hold whose subagent's transcript went quiet for an hour is gone (its stop never came)", () => {
+	const hero = { local: tempDir("katy-local-") };
+	const transcript = join(hero.local, "agent-a1.jsonl");
+	writeFileSync(transcript, "{}\n");
+	const old = new Date(Date.now() - IDLE_TTL - 60_000).toISOString();
+	withStarted(hero, (value) => ({ value: { ...value, started: [{ agent: "ada-voss", session: "s1", tool: "t1", agentId: "a1", description: "x", type: "general-purpose", since: old, transcript }, { agent: "milo-hart", session: "s1", tool: "t2", agentId: "a2", description: "y", type: "general-purpose", since: old, transcript: join(hero.local, "gone.jsonl") }] }, result: null }));
+	assert.deepEqual(started(hero).map((r) => r.agent), ["ada-voss"], "a written transcript keeps it");
 });

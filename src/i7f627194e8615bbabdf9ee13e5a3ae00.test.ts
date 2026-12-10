@@ -25,7 +25,8 @@ test("hook agent-start", async () => {
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	assert.equal(await out(hero, call("t0", { session_id: "s2" })), null, "another session: nothing");
-	assert.equal(await out(hero, call("t0", { agent_id: "a-sub" })), null, "a subagent's own Agent call: nothing");
+	assert.equal(await out(hero, call("t0", { agent_id: "a-sub" })), null, "a subagent's own Agent call: nothing printed");
+	assert.equal(started(h).length, 0, "and no name held");
 	assert.equal(await out(hero, "{ not json"), null);
 
 	// Katy's call: the first idle name, held with the call's description; the input is never changed (auto mode denies that).
@@ -44,6 +45,8 @@ test("hook agent-start", async () => {
 	assert.equal(running.permissionDecision, "deny");
 	assert.match(running.permissionDecisionReason, /ada-voss is running already/);
 
+	// A brief naming someone not on the roster: another name, and katy is told.
+	// (Checked below, once a name is free again.)
 	// Full: denied, naming who is busy and with what.
 	const full = await out(hero, call("t4"));
 	assert.equal(full.permissionDecision, "deny");
@@ -61,7 +64,7 @@ test("hook agent-start", async () => {
 	value.started[1].since = new Date(Date.now() - 11 * 60_000).toISOString();
 	writeFileSync(file, JSON.stringify(value));
 	assert.deepEqual(started(h).map((r) => r.agent), ["ada-voss"]);
-	assert.match((await out(hero, call("t5"))).additionalContext, /milo-hart/);
+	assert.match((await out(hero, call("t5", {}, "You are zed-zed."))).additionalContext, /this subagent is milo-hart .*Its brief names zed-zed, who isn't on the roster/);
 });
 
 test("hook agent-start denies while the pilot is stopped", async () => {
@@ -84,7 +87,7 @@ test("hook agent-start: parallel hook processes never take the same name", () =>
 const names = ["ada-voss", "milo-hart", "iris-quill", "otto-marsh", "nell-keane", "felix-lund"];
 withStarted({ local: ${JSON.stringify(h.local)} }, (value, now) => {
 	const name = names.find((n) => !value.started.some((r) => r.agent === n));
-	return { value: { started: [...value.started, { agent: name, session: "s1", tool: String(process.pid), agentId: null, description: "", type: "general-purpose", since: new Date(now).toISOString() }], past: value.past }, result: name };
+	return { value: { ...value, started: [...value.started, { agent: name, session: "s1", tool: String(process.pid), agentId: null, description: "", type: "general-purpose", since: new Date(now).toISOString() }] }, result: name };
 });`;
 	// Six processes at once, one shell starting them in the background.
 	const run = spawnSync("sh", ["-c", `${Array.from({ length: 6 }, () => `node --input-type=module -e '${script.replace(/'/g, "'\\''")}' &`).join(" ")} wait`], { encoding: "utf8" });

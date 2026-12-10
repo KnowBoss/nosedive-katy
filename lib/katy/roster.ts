@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -443,14 +443,29 @@ export function release(hero: Hero, name: string): Assignment | null {
 // it to the subagent's `agent_id`, and SubagentStop releases it. A name so held is busy even before the subagent has a
 // worktree (`katy:agent <name> --worktree` gives it one). Kept in the main checkout's `.nosedive/local/katy/started.json`.
 
-/** A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId`. */
-export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string };
+/**
+ * A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId` and its
+ * own transcript (`transcript`, where Claude Code keeps it), whose writes say it is still alive.
+ */
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null };
 /** A subagent a name was released from, so a resumed subagent gets the same name back. */
 type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string };
-type StartedFile = { started: StartedRecord[]; past: PastRecord[] };
+/**
+ * An Agent call a subagent made in katy's session: its subagent starts with katy's session id too, so SubagentStart
+ * takes this, in call order, rather than one of katy's holds.
+ */
+export type NestedCall = { tool: string | null; type: string; since: string };
+export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[] };
 
 /** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
 export const UNBOUND_TTL = 10 * 60_000;
+/** A nested call whose subagent never started within this long is dropped. */
+const NESTED_TTL = 2 * 60_000;
+/**
+ * A bound hold whose subagent's transcript hasn't been written for this long is dropped: its SubagentStop never came
+ * (the session was killed, or ended mid-run).
+ */
+export const IDLE_TTL = 60 * 60_000;
 /** A name busy this long with no worktree is flagged (`unplaced`). */
 export const UNPLACED_AFTER = 5 * 60_000;
 /** How many released subagents are remembered for a resume. */
@@ -464,9 +479,10 @@ function readStartedFile(hero: Pick<Hero, "local">): StartedFile {
 		const value = text ? JSON.parse(text) as Partial<StartedFile> : {};
 		const started = Array.isArray(value.started) ? value.started.filter((r): r is StartedRecord => Boolean(r) && typeof r.agent === "string" && typeof r.since === "string") : [];
 		const past = Array.isArray(value.past) ? value.past.filter((r): r is PastRecord => Boolean(r) && typeof r.agent === "string" && typeof r.agentId === "string") : [];
-		return { started, past };
+		const nested = Array.isArray(value.nested) ? value.nested.filter((r): r is NestedCall => Boolean(r) && typeof r.since === "string") : [];
+		return { started, past, nested };
 	} catch {
-		return { started: [], past: [] };
+		return { started: [], past: [], nested: [] };
 	}
 }
 
@@ -474,12 +490,28 @@ function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
 	const file = startedFile(hero);
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
-	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT) }, null, "\t")}\n`);
+	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested }, null, "\t")}\n`);
 	renameSync(temp, file);
 }
 
-/** The live reservations: an unbound one older than UNBOUND_TTL is gone. */
-const live = (list: StartedRecord[], now: number) => list.filter((r) => r.agentId || now - (Date.parse(r.since) || 0) < UNBOUND_TTL);
+/** When a file was last written, else null. */
+const mtime = (file: string) => {
+	try {
+		return statSync(file).mtimeMs;
+	} catch {
+		return null;
+	}
+};
+
+/**
+ * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent's transcript hasn't been
+ * written for IDLE_TTL (its stop never came).
+ */
+const live = (list: StartedRecord[], now: number) => list.filter((r) => {
+	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
+	const at = r.transcript ? mtime(r.transcript) : null;
+	return Math.max(at ?? 0, Date.parse(r.since) || 0) > now - IDLE_TTL;
+});
 
 /** The names katy's hooks hold now. */
 export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRecord[] {
@@ -488,37 +520,59 @@ export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRec
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** Whether a pid is a running process. */
+const alive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/** A lock older than this is stale whoever holds it: the work under it takes milliseconds. */
+const LOCK_STALE_MS = 3_000;
+
 /**
- * Runs `work` on started.json under its lock (a directory, made atomically), so parallel Agent calls, each its own hook
- * process, never take the same name. A lock held over 10 s is stale and taken.
+ * Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same
+ * name. The lock is a directory made atomically, holding its owner (`pid token`). One whose owner died, or older than
+ * LOCK_STALE_MS, is stale: a waiter renames it aside (only one rename wins) and tries again. Released only by its owner.
  */
 export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedFile, now: number) => { value?: StartedFile; result: T }): T {
 	const lock = `${startedFile(hero)}.lock`;
+	const token = `${process.pid} ${randomInt(2 ** 40)}`;
 	mkdirSync(dirname(lock), { recursive: true });
-	const deadline = Date.now() + 5_000;
+	const deadline = Date.now() + 8_000;
 	for (let attempt = 0; ; attempt++) {
 		try {
 			mkdirSync(lock);
+			writeFileSync(join(lock, "owner"), token);
 			break;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			let age = 0;
-			try {
-				age = Date.now() - statSync(lock).mtimeMs;
-			} catch { /* just released */ }
-			if (age > 10_000) try { rmdirSync(lock); } catch { /* taken meanwhile */ }
-			else if (Date.now() > deadline) throw new KatyError("Katy's roster is locked by another process; try again.", 503, "busy");
+			const owner = read(join(lock, "owner"));
+			const pid = Number(owner?.split(" ")[0]);
+			const age = Date.now() - (mtime(lock) ?? Date.now());
+			// No owner yet is a lock being made: stale only by age.
+			if ((owner && Number.isInteger(pid) && pid > 0 && !alive(pid)) || age > LOCK_STALE_MS) {
+				const aside = `${lock}.stale.${process.pid}.${attempt}`;
+				try {
+					renameSync(lock, aside);
+					rmSync(aside, { recursive: true, force: true });
+				} catch { /* another waiter took it aside first */ }
+			} else if (Date.now() > deadline) throw new KatyError("Katy's roster is locked by another process; try again.", 503, "busy");
 			else sleep(Math.min(50, 5 + attempt * 5));
 		}
 	}
 	try {
 		const now = Date.now();
 		const current = readStartedFile(hero);
-		const { value, result } = work({ started: live(current.started, now), past: current.past }, now);
+		const { value, result } = work({ started: live(current.started, now), past: current.past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) }, now);
 		if (value) writeStartedFile(hero, value);
 		return result;
 	} finally {
-		try { rmdirSync(lock); } catch { /* gone */ }
+		// Only our own lock: one taken aside as stale and made again is another's.
+		if (read(join(lock, "owner")) === token) rmSync(lock, { recursive: true, force: true });
 	}
 }
 
@@ -538,7 +592,7 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 		const found = value.started.find(match);
 		if (!found) return { result: null };
 		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString() }] : value.past;
-		return { value: { started: value.started.filter((r) => r !== found), past }, result: found };
+		return { value: { ...value, started: value.started.filter((r) => r !== found), past }, result: found };
 	});
 }
 

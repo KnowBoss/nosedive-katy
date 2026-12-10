@@ -44,3 +44,26 @@ test("hook agent-brief", async () => {
 	assert.match((await brief(hero, sub("SubagentStart", "a1"))).additionalContext, /^You are ada-voss, a katy subagent \(task t1\)/);
 	assert.equal(started(h).find((r) => r.agent === "ada-voss")?.agentId, "a1");
 });
+
+test("hook agent-brief: a subagent's own subagent, an internal agent and a resume never take katy's new hold", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	// a1 runs as ada-voss and stops.
+	await runHook(agentStart, hero, pre("t1"));
+	assert.match((await brief(hero, sub("SubagentStart", "a1"))).additionalContext, /ada-voss/);
+	// a1 calls the Agent tool itself (its call carries agent_id): noted, no name held.
+	assert.deepEqual(await runHook(agentStart, hero, JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "n1", agent_id: "a1", tool_input: { description: "inner", prompt: "x", subagent_type: "general-purpose" } })), []);
+	// Then katy starts another: milo-hart held.
+	await runHook(agentStart, hero, pre("t2"));
+	// a1's own subagent starts first: it takes the noted call, not milo-hart.
+	assert.equal(await brief(hero, sub("SubagentStart", "inner")), null);
+	// Claude Code's internal agents (empty type) take nothing.
+	assert.equal(await brief(hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStart", agent_id: "internal", agent_type: "" })), null);
+	await runHook(agentStop, hero, sub("SubagentStop", "a1"));
+	// a1 resumed while milo-hart's hold waits: a1 gets ada-voss back, milo-hart stays for the new one.
+	assert.match((await brief(hero, sub("SubagentStart", "a1"))).additionalContext, /^You are ada-voss/);
+	assert.match((await brief(hero, sub("SubagentStart", "a2"))).additionalContext, /^You are milo-hart, a katy subagent \(task t2\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]).sort(), [["ada-voss", "a1"], ["milo-hart", "a2"]]);
+});
