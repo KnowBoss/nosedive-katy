@@ -14,13 +14,15 @@ test("a model matches loosely: its id, its name, a provider prefix, a variant or
 	for (const name of ["claude-opus-5", "claude-sonnet-5-5", "opus 5.50", "gpt-5.5", "claude-opus-5-5-fast"]) assert.equal(checkSetup("claude-code", name).tested, false, name);
 });
 
-test("an untested harness, an untested model or no model at all is untested, with the ask word for word", () => {
-	assert.deepEqual(checkSetup("Claude", "claude-opus-5-5"), { tested: true, harness: "claude-code", model: "claude-opus-5-5", known: [{ harness: "claude-code", model: "opus 5.5" }] }, "`claude` is Claude Code");
+test("an untested harness or model is untested, with the ask word for word; what the session didn't say is unknown, asked of it", () => {
+	assert.deepEqual(checkSetup("Claude", "claude-opus-5-5"), { status: "tested", tested: true, harness: "claude-code", model: "claude-opus-5-5", known: [{ harness: "claude-code", model: "opus 5.5" }] }, "`claude` is Claude Code");
 	assert.equal(checkSetup("codex", "claude-opus-5-5").ask, "katy hasn't been tested on codex with claude-opus-5-5; things may break. Continue?");
 	assert.equal(checkSetup("claude-code", "claude-sonnet-5-5").ask, "katy hasn't been tested on claude-code with claude-sonnet-5-5; things may break. Continue?");
 	const none = checkSetup("claude-code", "");
-	assert.deepEqual([none.tested, none.model, none.ask], [false, null, "katy hasn't been tested on claude-code with no model given; things may break. Continue?"]);
-	assert.equal(checkSetup("", null).ask, "katy hasn't been tested on an unnamed harness with no model given; things may break. Continue?");
+	assert.deepEqual([none.status, none.tested, none.model, none.ask], ["unknown", false, null, undefined], "a tested harness with no model: asked of the session, never the pilot");
+	assert.match(none.hint!, /--model <the model id your harness runs you as>.*Don't ask the pilot/);
+	for (const harness of ["", null, "unknown", "<harness>"]) assert.equal(checkSetup(harness, null).status, "unknown", String(harness));
+	assert.equal(checkSetup("codex", null).ask, "katy hasn't been tested on codex with no model given; things may break. Continue?", "an untested harness is untested whatever the model");
 });
 
 test("a yes holds for the setup it was given to, and no other", () => {

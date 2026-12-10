@@ -18,7 +18,7 @@ test("onboard [--session <id>] [--harness <name>] [--model <name>]", async () =>
 	assert.match(json.playbook, /You are katy/);
 	assert.equal(json.harness.name, "claude-code");
 	assert.equal(json.harness.known, true);
-	assert.deepEqual(json.next[0], "nosedive katy:connect s1 --harness claude-code --model <model>");
+	assert.deepEqual(json.next[0], "nosedive katy:connect s1 --harness claude-code");
 	assert.ok(json.commands.some((c: { command: string }) => c.command === "nosedive katy:wait"));
 	assert.ok(!json.commands.some((c: { command: string }) => c.command === "nosedive katy:tell"), "app-side commands are not taught to katy");
 });
@@ -174,7 +174,11 @@ test("onboard --model: a tested setup goes on; an untested one, or no model, is 
 	assert.deepEqual([untested.setup.tested, untested.setup.pending, untested.setup.harness, untested.setup.model], [false, true, "codex", "gpt-5.5"]);
 	assert.equal(untested.setup.ask, "katy hasn't been tested on codex with gpt-5.5; things may break. Continue?");
 	const none = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code" })).json;
-	assert.deepEqual([none.setup.tested, none.setup.model], [false, null], "no model given is untested");
+	assert.deepEqual([none.setup.status, none.setup.pending, none.setup.model, none.setup.ask], ["unknown", false, null, undefined], "no model given: asked of the session, never the pilot");
+	assert.equal(none.next[0], "nosedive katy:connect s1 --harness claude-code", "next is copy-pasteable: no `<model>` a shell reads as a redirect");
+	for (const line of [...none.next, none.hook.connect]) assert.ok(!/[<>]/.test(line), line);
+	const plain = (await runImpl(onboard, hero, {})).json;
+	assert.deepEqual([plain.setup.status, plain.setup.pending], ["unknown", false], "a plain onboard shows nothing pending");
 	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings"]);
 	assert.match(PLAYBOOK, /katy hasn't been tested on <setup>; things may break\. Continue\?/);
 });

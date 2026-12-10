@@ -41,6 +41,11 @@ export function describeSetup(harness: string, model: string | null): string {
 }
 
 export type SetupCheck = {
+	/**
+	 * `tested`; `untested`, a harness or model katy hasn't been tested on (the pilot's hard ask); or `unknown`, the session
+	 * didn't say its harness or model: katy asks the session to say it (`hint`), never the pilot, and refuses nothing.
+	 */
+	status: "tested" | "untested" | "unknown";
 	tested: boolean;
 	harness: string;
 	model: string | null;
@@ -48,19 +53,26 @@ export type SetupCheck = {
 	known: { harness: string; model: string }[];
 	/** Only for an untested setup: what katy asks the pilot first, word for word. */
 	ask?: string;
+	/** Only for an unknown one: what the session should do (rerun with its harness and model). */
+	hint?: string;
 };
 
 /**
  * Whether katy has been tested on `harness` with `model`. No model given is untested: katy can't tell what it runs on.
  */
 export function checkSetup(harness: string | null | undefined, model: string | null | undefined): SetupCheck {
-	const h = harnessKey(harness);
+	const said = harnessKey(harness);
+	const h = said === "unknown" || said === "<harness>" ? "" : said;
 	const m = (model ?? "").trim() || null;
 	const key = modelKey(m);
-	const tested = Boolean(key) && TESTED_SETUPS.some((setup) => harnessKey(setup.harness) === h && modelKey(setup.model) === key);
 	const known = TESTED_SETUPS.map((setup) => ({ ...setup }));
-	if (tested) return { tested, harness: h, model: m, known };
-	return { tested, harness: h, model: m, known, ask: `katy hasn't been tested on ${describeSetup(h, m)}; things may break. Continue?` };
+	const harnessTested = TESTED_SETUPS.some((setup) => harnessKey(setup.harness) === h);
+	// What the session didn't say isn't a setup katy can judge: a skill or a claim from before --model asks the session, never the pilot.
+	if (!h || (harnessTested && !key)) {
+		return { status: "unknown", tested: false, harness: h, model: m, known, hint: `Say what you run on: rerun katy:onboard (and katy:connect) with --harness <your harness>${m ? "" : " --model <the model id your harness runs you as>"}; it is a self-report, so give your own exact id. Don't ask the pilot.` };
+	}
+	if (harnessTested && TESTED_SETUPS.some((setup) => harnessKey(setup.harness) === h && modelKey(setup.model) === key)) return { status: "tested", tested: true, harness: h, model: m, known };
+	return { status: "untested", tested: false, harness: h, model: m, known, ask: `katy hasn't been tested on ${describeSetup(h, m)}; things may break. Continue?` };
 }
 
 /** The pilot's yes to an untested setup, for one katy session: which setup, and when. */

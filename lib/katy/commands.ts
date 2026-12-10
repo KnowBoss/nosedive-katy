@@ -257,8 +257,8 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 	const held = session && claim?.session === session ? claim : null;
 	// A connected session's own claim wins: it is what the gate checks.
 	const check = checkSetup(held ? held.harness : harness, held ? (held.model ?? "") : model);
-	const confirmed = !check.tested && held && confirms(held.setup, held.harness, held.model) ? held.setup! : null;
-	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: !check.tested && !confirmed };
+	const confirmed = check.status === "untested" && held && confirms(held.setup, held.harness, held.model) ? held.setup! : null;
+	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: check.status === "untested" && !confirmed };
 }
 
 /**
@@ -269,8 +269,9 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 	const claim = await channel.claim();
 	if (!claim) return null;
 	const check = checkSetup(claim.harness, claim.model);
-	if (check.tested || confirms(claim.setup, claim.harness, claim.model)) return null;
-	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. On a tested setup? reconnect with \`katy:connect ${claim.session} --model <id>\`.`;
+	// Only a setup the session named and katy hasn't been tested on: an unknown one (no harness or model said) refuses nothing.
+	if (check.status !== "untested" || confirms(claim.setup, claim.harness, claim.model)) return null;
+	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. On a tested setup? reconnect with \`katy:connect ${claim.session} --harness <harness> --model <id>\`.`;
 }
 
 /**
@@ -354,7 +355,8 @@ export const COMMANDS: Command[] = [
 			const session = str(params, "session", false);
 			const harness = str(params, "harness", false) || "<harness>";
 			const model = str(params, "model", false);
-			const withModel = model ? ` --model ${shellQuote(model)}` : " --model <model>";
+			// Copy-pasteable: only what the session said goes on the line (no `<model>` a shell reads as a redirect).
+			const withModel = `${harness !== "<harness>" ? ` --harness ${shellQuote(harness)}` : ""}${model ? ` --model ${shellQuote(model)}` : ""}`;
 			const presence = await channel.presence();
 			const katyMd = join(hero.dir, "KATY.md");
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
@@ -392,9 +394,9 @@ export const COMMANDS: Command[] = [
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
 					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session || "<session>"} --harness ${harness}${withModel}`, `nosedive katy:status`],
+					: [`nosedive katy:connect ${session || "<session>"}${withModel}`, `nosedive katy:status`],
 				hook: {
-					connect: `nosedive katy:connect ${session || "<session>"} --harness ${harness}${withModel} --mode hook`,
+					connect: `nosedive katy:connect ${session || "<session>"}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
@@ -430,7 +432,7 @@ export const COMMANDS: Command[] = [
 			const session = str(params, "session");
 			const claim = await channel.claim();
 			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
-			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).tested) return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
+			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).status !== "untested") return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
 			const { recorded, signoff } = await channel.confirmSetup(session);
 			// A sign-off already made is made again with the yes: kept on the pilot's signatures ref too, as katy:rules does.
 			const config = signoff ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
@@ -1087,6 +1089,9 @@ export function failure(error: unknown) {
 	};
 }
 
+/** The writer the untested-setup gate judges every call as: katy's own session, whoever really asks. */
+const KATY_ITSELF: Writer = { session: "katy" };
+
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
@@ -1096,8 +1101,12 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
 		}
-		// An untested setup the pilot hasn't said yes to: katy acts on nothing, whoever asks. No writer is exempt (an rpc or
-		// a token is no proof it isn't katy's own session asking), so an app's publishing call waits for the yes too.
+	}
+	// An untested setup the pilot hasn't said yes to: katy acts on nothing, whoever asks. No writer is exempt (an rpc or a
+	// token is no proof it isn't katy's own session asking), so the commands are judged as if katy's own session ran them:
+	// an app's hire, fire or effort-switch waits for the yes too, though Stop lets those through.
+	if (publishes(name, params, KATY_ITSELF)) {
+		const { channel } = open({ ...env, gate: undefined });
 		const untested = await untestedSetup(channel, `katy:${name}`);
 		if (untested) throw new KatyError(`Refused: ${untested}`, 423, "untested-setup");
 	}

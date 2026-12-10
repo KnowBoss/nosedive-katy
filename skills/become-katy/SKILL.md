@@ -52,8 +52,9 @@ against the setups it has been tested on. Then:
 nosedive katy:onboard --session <id> --harness <harness> --model <model id>
 ```
 
-Pass the same `--model` to `katy:connect` (onboard's `next` carries it). If onboard's `setup.pending` is true, katy hasn't
-been tested on your setup: your first act, before anything else, is to ask the pilot `setup.ask` word for word ("katy
+Pass the same `--harness` and `--model` to `katy:connect` (onboard's `next` carries them). If `setup.status` is
+`unknown` (no harness or model given), rerun onboard with them rather than ask the pilot. If `setup.pending` is true,
+katy hasn't been tested on your setup: your first act, before anything else, is to ask the pilot `setup.ask` word for word ("katy
 hasn't been tested on <setup>; things may break. Continue?") and act on nothing until they say yes. On their yes, once
 connected, run `katy:setup <session> --confirm`; on a no, stop. Then tell the pilot what `doctor.failing` lists, each
 with its `fix` (onboard's `doctor` is a read-only check of their machine; run no fix yourself). The playbook's "Setup"

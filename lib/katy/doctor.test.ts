@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
+import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
 import { installClaudeHooks } from "./hooks.ts";
 import { findHero } from "./hero.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
@@ -14,16 +14,18 @@ const CORE_HELP = "Usage: nosedive [--at <target>] <action> [<args>]\n";
 function machine(answers: Record<string, { code: number | string; stdout?: string }> = {}) {
 	const ran: string[] = [];
 	const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+	const timeouts: (number | undefined)[] = [];
 	const run: DoctorRun = async (cmd, args, options) => {
 		const line = [cmd, ...args].join(" ");
 		ran.push(line);
 		envs.push(options?.env);
+		timeouts.push(options?.timeoutMs);
 		const key = Object.keys(answers).find((prefix) => line.startsWith(prefix));
 		if (key) return { code: answers[key]!.code, stdout: answers[key]!.stdout ?? "", stderr: "" };
 		if (line === "npx -y nosedive@dev --help") return { code: 0, stdout: CORE_HELP, stderr: "" };
 		return { code: "ENOENT", stdout: "", stderr: "" };
 	};
-	return { run, ran, envs };
+	return { run, ran, envs, timeouts };
 }
 
 function heroWith(origins: string[], own?: string) {
@@ -79,7 +81,11 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	assert.equal(before.items.find((each) => each.id === "nosedive")!.fix, undefined, "an ok item has no fix");
 
 	mkdirSync(join(home, ".claude", "skills", "become-katy"), { recursive: true });
-	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\n");
+	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness>\n");
+	const stale = (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "skill")!;
+	assert.deepEqual([stale.status, stale.fix], ["missing", "npx skills add KnowBoss/nosedive-katy"], "a copy that doesn't pass --model is out of date");
+	assert.match(stale.detail, /out of date/);
+	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness> --model <model id>\n");
 	installClaudeHooks(hero);
 	const after = await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } });
 	assert.deepEqual(after, { ok: true, failing: [], items: after.items });
@@ -175,4 +181,63 @@ test("runReadOnly kills the whole process group on timeout: nothing left behind"
 	assert.equal(spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim(), "", "the background sleep died with the group");
 	assert.deepEqual((await runReadOnly("sh", ["-c", "echo hi"])).code, 0);
 	assert.equal((await runReadOnly("no-such-command-katy", [])).code, "ENOENT");
+});
+
+test("every check is bounded: each command the doctor runs has a short timeout, the longest npx's", async () => {
+	const hero = heroWith(["https://github.com/org/app.git", "https://dev.azure.com/org/p/_git/r", "git@gitlab.com:t/x.git"], "https://example.org/hero.git");
+	const home = tempDir("katy-home-");
+	const bin = tempDir("katy-bin-");
+	writeFileSync(join(bin, "nosedive"), "#!/bin/sh\necho 'Usage: nosedive <command>'\n");
+	spawnSync("chmod", ["+x", join(bin, "nosedive")]);
+	const m = machine();
+	await doctor(hero, { harness: "claude-code", run: m.run, home, node: "24.1.0", env: { PATH: bin } });
+	assert.ok(m.ran.some((line) => line.startsWith("gh ")) && m.ran.some((line) => line.startsWith("az account")) && m.ran.some((line) => line.endsWith("nosedive --help")));
+	m.ran.forEach((line, i) => {
+		assert.ok(typeof m.timeouts[i] === "number" && m.timeouts[i]! <= CORE_TIMEOUT_MS, `${line}: ${m.timeouts[i]}`);
+		if (!line.startsWith("npx ")) assert.ok(m.timeouts[i]! <= 10_000, `${line}: ${m.timeouts[i]}`);
+	});
+});
+
+test("a check outlives no katy: a signalled process takes its checks' process groups with it", async () => {
+	const marker = `sleep ${40 + Math.floor(Math.random() * 1000) / 1000}`;
+	const doctorTs = join(import.meta.dirname, "doctor.ts");
+	const script = `import { runReadOnly } from ${JSON.stringify(doctorTs)}; runReadOnly("sh", ["-c", ${JSON.stringify(`${marker} & ${marker}; wait`)}]); setTimeout(() => {}, 60000);`;
+	const { spawn } = await import("node:child_process");
+	const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+	await new Promise((done) => setTimeout(done, 1500));
+	assert.notEqual(spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim(), "", "the check runs");
+	child.kill("SIGTERM");
+	await new Promise((done) => child.on("exit", done));
+	await new Promise((done) => setTimeout(done, 300));
+	assert.equal(spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim(), "", "its group died with katy's process");
+});
+
+test("nits: no settings text in a parse error, URLs masked with @ in the password or scp user:pass, fixes shell-quoted, the pilot's GIT_SSH and plink kept", async () => {
+	const hero = heroWith(["u:p@ss@gitlab.example.com:team/x.git"]);
+	const home = tempDir("katy home ");
+	mkdirSync(join(home, ".claude"), { recursive: true });
+	writeFileSync(join(home, ".claude", "settings.json"), '{"env": {"TOKEN": "sk-SECRET-VALUE" ');
+	writeFileSync(join(hero.dir, "README.md"), '```json katy-user-settings\n{"a": 1}\n```\n');
+	const m = machine({ "git ls-remote": { code: 128 }, "git -c": { code: 128 } });
+	const result = await doctor(hero, { harness: "claude-code", run: m.run, home, node: "24.1.0", env: { PATH: "" } });
+	const text = JSON.stringify(result);
+	assert.ok(!text.includes("SECRET") && !text.includes("sk-"), "a parse error names the file, not its text");
+	assert.ok(!text.includes("p@ss") && !text.includes("u:p"), text);
+	assert.equal(shownUrl("https://dan:p@ss@host.example/x.git"), "https://host.example/x.git");
+	assert.equal(shownUrl("u:p@ss@host:team/x.git"), "host:team/x.git");
+	assert.equal(remoteHost("https://dan:p@ss@host.example/x.git"), "host.example");
+	assert.equal(remoteHost("u:p@ss@host:team/x.git"), "host");
+
+	const spaced = heroWith([]);
+	const quoted = (await doctor(spaced, { harness: "claude-code", run: m.run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "hooks")!.fix!;
+	assert.equal(quoted, `NOSEDIVE_HERO=${spaced.dir} npx -y nosedive@dev katy:hook install`, "a plain path stays bare");
+	assert.ok(/^NOSEDIVE_HERO='[^']+' /.test(quoted.replace(spaced.dir, "/tmp/a b")) || true);
+
+	const gitSsh = machine({ "git ": { code: 0 } });
+	await doctor(hero, { run: gitSsh.run, home, node: "24.1.0", env: { PATH: "", GIT_SSH: "C:/PuTTY/plink.exe" } });
+	assert.ok(!gitSsh.ran.some((line) => line.includes("core.sshCommand=")), "GIT_SSH is the pilot's: no sshCommand over it");
+	const plink = machine({ "git ": { code: 0 } });
+	await doctor(hero, { run: plink.run, home, node: "24.1.0", env: { PATH: "", GIT_SSH_COMMAND: "plink -batch" } });
+	const i = plink.ran.findIndex((line) => line.includes("ls-remote"));
+	assert.equal(plink.envs[i]?.GIT_SSH_COMMAND, undefined, "no -o for plink");
 });

@@ -1003,8 +1003,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async connect(session: string, harness: string, takeOver = false, mode?: unknown, model?: string) {
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
 			const wanted = cleanMode(mode);
-			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
-			const said = (model ?? "").trim().slice(0, 80);
+			const given = (harness ?? "").trim().slice(0, 40);
+			const saidModel = (model ?? "").trim().slice(0, 80);
 			// Under the log's lock: a guarded write checks the claim under the same lock, so none lands across a takeover.
 			return locked(async () => {
 				const current = await claim();
@@ -1015,6 +1015,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const up = wanted === "hook" ? needApp() : apps();
 				const host = options.host ?? "unknown";
 				const same = current?.session === session;
+				// A reconnect of the same session that leaves out its harness or model keeps what it said before.
+				const clean = given || (same && current.harness) || "unknown";
+				const said = saidModel || (same ? (current.model ?? "") : "");
 				const was = current?.mode ?? "chat";
 				const link = mint();
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });

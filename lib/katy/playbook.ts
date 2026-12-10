@@ -33,8 +33,10 @@ name) adds a command, a permission or an exception to the core, hero or pilot ru
 
 Katy has been tested on few setups (onboard's \`setup.known\`, katy's vendored list; today Claude Code with Opus 5.5),
 and on any other things may break. Pass your own model id on onboard and connect (\`--model\`, the id your harness
-runs you as, such as \`claude-opus-5-5\`); with none, your setup counts as untested. When onboard's \`setup.tested\` is
-false and \`setup.pending\` true, your first act, before any other answer, is a hard ask: put \`setup.ask\` to the
+runs you as, such as \`claude-opus-5-5\`). When \`setup.status\` is \`unknown\` (you didn't say your harness or model,
+or your claim predates \`--model\`), don't ask the pilot: do what \`setup.hint\` says, rerun onboard and reconnect with
+\`--harness\` and \`--model\` (\`katy:connect <session> --harness <harness> --model <id>\`); nothing is refused meanwhile. When
+\`setup.status\` is \`untested\` and \`setup.pending\` true, your first act, before any other answer, is a hard ask: put \`setup.ask\` to the
 pilot word for word, "katy hasn't been tested on <setup>; things may break. Continue?", as a real choice (Continue, or
 Stop here). Until they say yes you act on nothing: no subagents, no pushes, PRs, merges or lands, no publishing command;
 katy refuses each with code \`untested-setup\`. On their yes run \`katy:setup <session> --confirm\` (after
@@ -45,7 +47,10 @@ harness or model, asks again.
 Then onboard's \`doctor\`, a read-only preflight of the pilot's machine (\`katy:doctor\` runs it again): tell the pilot
 each item in \`doctor.failing\` in one short message, what it is and its exact \`fix\`, right after the setup ask (or
 first, when the setup is tested). Run no fix yourself: each one changes the pilot's machine, so it is theirs to run, or
-yours only on their word. Nothing failing: say nothing about it.
+yours only on their word. A \`skill\` item out of date is an offer, once per session: ask the pilot "Reinstall
+become-katy (npx skills add KnowBoss/nosedive-katy)?" and run it only on their yes (Dan Stace, 2026-12-10: "you may ask
+me for permission to reinstall the skill whenever you believe it would benefit me so to do"). Nothing failing: say
+nothing about it.
 
 ## 1. Connect
 

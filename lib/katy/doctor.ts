@@ -23,8 +23,45 @@ export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[] };
 /** How the doctor runs a read-only command: tests pass their own. `code` is the exit code, or ENOENT/TIMEOUT. */
 export type DoctorRun = (cmd: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
 
-/** A reachability check's budget: an unreachable host answers unknown in seconds, not a minute. */
+/**
+ * Each check's budget, so a dead proxy or host costs seconds, not minutes; the checks run side by side, so the doctor
+ * takes at most about CORE_TIMEOUT_MS: a remote check (gh, az, git ls-remote) 10 s, a local git read 5 s, npx 20 s (it
+ * may fetch nosedive's dist-tag).
+ */
 export const REACH_TIMEOUT_MS = 10_000;
+export const LOCAL_TIMEOUT_MS = 5_000;
+export const CORE_TIMEOUT_MS = 20_000;
+
+/** The process groups of checks still running: killed when katy's own process ends or is signalled, so none outlives it. */
+const live = new Set<number>();
+let reaping = false;
+function killGroup(pid: number) {
+	try {
+		process.kill(-pid, "SIGKILL");
+	} catch { /* gone */ }
+}
+function reapOnExit() {
+	if (reaping || process.platform === "win32") return;
+	reaping = true;
+	process.on("exit", () => { for (const pid of live) killGroup(pid); });
+	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+		const handler = () => {
+			for (const pid of live) killGroup(pid);
+			process.removeListener(signal, handler);
+			// Nobody else handles it: die of it, as without this handler.
+			if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+		};
+		process.on(signal, handler);
+	}
+}
+
+/** Windows runs npx, az and gh as .cmd shims, which need a shell; their args here are fixed words, never input. */
+const WINDOWS_SHIMS = new Set(["npx", "az"]);
+
+/** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
+function shellQuote(value: string): string {
+	return /^[\w./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
 /**
  * Runs a read-only command with no stdin, in its own process group: on timeout the whole group is killed (git's ssh or
@@ -36,10 +73,17 @@ export const runReadOnly: DoctorRun = (cmd, args, options = {}) =>
 		let stderr = "";
 		let timedOut = false;
 		let child: ReturnType<typeof spawn>;
+		const windows = process.platform === "win32";
+		const shim = windows && WINDOWS_SHIMS.has(cmd);
 		try {
-			child = spawn(cmd, args, { cwd: options.cwd ?? tmpdir(), detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GH_PROMPT_DISABLED: "1", AZURE_CORE_ONLY_SHOW_ERRORS: "1", ...options.env } });
+			child = spawn(shim ? `${cmd}.cmd` : cmd, args, { cwd: options.cwd ?? tmpdir(), detached: !windows, shell: shim, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GH_PROMPT_DISABLED: "1", AZURE_CORE_ONLY_SHOW_ERRORS: "1", ...options.env } });
 		} catch {
 			return done({ code: "ENOENT", stdout, stderr });
+		}
+		const pid = child.pid;
+		if (pid && !windows) {
+			reapOnExit();
+			live.add(pid);
 		}
 		const kill = () => {
 			try {
@@ -52,19 +96,23 @@ export const runReadOnly: DoctorRun = (cmd, args, options = {}) =>
 		child.stderr?.on("data", (chunk) => { if (stderr.length < 1 << 22) stderr += chunk; });
 		child.on("error", (error: NodeJS.ErrnoException) => {
 			clearTimeout(timer);
+			if (pid) live.delete(pid);
 			done({ code: error.code === "ENOENT" ? "ENOENT" : 1, stdout, stderr });
 		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
 			// The group may hold a helper still (an ssh git started): end it too.
 			if (!timedOut) kill();
+			if (pid) live.delete(pid);
 			done({ code: timedOut ? "TIMEOUT" : code ?? 1, stdout, stderr });
 		});
 	});
 
 /** A remote URL fit to print: any user info (`user:token@`) in a URL with a scheme is dropped. */
 export function shownUrl(url: string): string {
-	return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+	// The last `@` before the path ends the user info, so a raw `@` in a password goes too; an scp-style `user:pass@host:`
+	// loses its user info, a plain `git@host:` keeps it (no secret there).
+	return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, "$1").replace(/^(?![a-z][a-z0-9+.-]*:\/\/)[^/]*:[^/]*@(?=[^/:@]+:)/i, "");
 }
 
 export type DoctorOptions = {
@@ -119,10 +167,10 @@ const LEGACY_HELP = /Usage: nosedive <command>/;
 async function coreCheck(run: DoctorRun, env: NodeJS.ProcessEnv): Promise<DoctorItem> {
 	const what = "nosedive core, run as `npx -y nosedive@dev`";
 	const [cmd, ...args] = DEFAULT_NOSEDIVE.split(" ");
-	const got = await run(cmd!, [...args, "--help"]);
+	const got = await run(cmd!, [...args, "--help"], { timeoutMs: CORE_TIMEOUT_MS });
 	const text = `${got.stdout}\n${got.stderr}`;
 	const global = onPath("nosedive", env);
-	const legacy = global ? LEGACY_HELP.test(`${(await run(global, ["--help"])).stdout}`) : false;
+	const legacy = global ? LEGACY_HELP.test(`${(await run(global, ["--help"], { timeoutMs: REACH_TIMEOUT_MS })).stdout}`) : false;
 	const note = legacy ? `; a legacy \`nosedive\` is on your PATH (${global}): always run \`${DEFAULT_NOSEDIVE}\`` : "";
 	if (CORE_HELP.test(text)) return item("nosedive", what, "ok", `\`${DEFAULT_NOSEDIVE}\` runs nosedive core${note}`);
 	if (got.code === "ENOENT") return item("nosedive", what, "missing", "npx isn't on your PATH", `nvm install ${NODE_MAJOR}`);
@@ -135,10 +183,19 @@ const SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".confi
 
 function skillCheck(hero: Hero, home: string): DoctorItem {
 	const what = "the become-katy skill";
-	const found = [home, hero.dir].flatMap((base) => SKILL_DIRS.map((dir) => join(base, dir, "become-katy", "SKILL.md"))).find((path) => existsSync(path));
-	return found
-		? item("skill", what, "ok", `installed at ${found}`)
-		: item("skill", what, "missing", "no become-katy skill in your home or the hero", "npx skills add KnowBoss/nosedive-katy");
+	const found = [home, hero.dir].flatMap((base) => SKILL_DIRS.map((dir) => join(base, dir, "become-katy", "SKILL.md"))).filter((path) => existsSync(path));
+	if (!found.length) return item("skill", what, "missing", "no become-katy skill in your home or the hero", "npx skills add KnowBoss/nosedive-katy");
+	// A copy from before `--model` has its session onboard without saying its model: katy then asks it to, every start.
+	const stale = found.filter((path) => {
+		try {
+			return !readFileSync(path, "utf8").includes("--model");
+		} catch {
+			return false;
+		}
+	});
+	return stale.length
+		? item("skill", what, "missing", `installed but out of date (it doesn't pass --model): ${stale.join(", ")}`, "npx skills add KnowBoss/nosedive-katy")
+		: item("skill", what, "ok", `installed at ${found[0]}`);
 }
 
 const HOOK_KINDS = ["pre-compact", "session-start", "user-prompt", "stop"];
@@ -154,11 +211,11 @@ function readJson(path: string): { value: unknown; error?: string } | null {
 
 function hooksCheck(hero: Hero): DoctorItem {
 	const what = "katy's hooks in the hero's .claude/settings.json";
-	const fix = `NOSEDIVE_HERO=${hero.dir} ${DEFAULT_NOSEDIVE} katy:hook install`;
+	const fix = `NOSEDIVE_HERO=${shellQuote(hero.dir)} ${DEFAULT_NOSEDIVE} katy:hook install`;
 	const file = join(hero.dir, ".claude", "settings.json");
 	const read = readJson(file);
 	if (!read) return item("hooks", what, "missing", `${file} doesn't exist`, fix);
-	if (read.error) return item("hooks", what, "unknown", `${file} isn't valid JSON: ${read.error}`, `fix ${file} by hand, then ${fix}`);
+	if (read.error) return item("hooks", what, "unknown", `${file} isn't valid JSON`, `fix ${file} by hand, then ${fix}`);
 	const text = JSON.stringify((read.value as { hooks?: unknown })?.hooks ?? {});
 	const absent = HOOK_KINDS.filter((kind) => !text.includes(`katy:hook ${kind}`));
 	return absent.length
@@ -211,7 +268,7 @@ function userSettingsCheck(hero: Hero, harness: string, home: string): DoctorIte
 	const fix = `add the \`json katy-user-settings\` block in ${join(hero.dir, declared.file)} to ${file} (merge it into what's there)`;
 	const read = readJson(file);
 	if (!read) return item("user-settings", what, "missing", `${file} doesn't exist`, fix);
-	if (read.error) return item("user-settings", what, "unknown", `${file} isn't valid JSON: ${read.error}`, `fix ${file} by hand, then ${fix}`);
+	if (read.error) return item("user-settings", what, "unknown", `${file} isn't valid JSON`, `fix ${file} by hand, then ${fix}`);
 	const gaps = missingSettings(declared.value, read.value);
 	return gaps.length
 		? item("user-settings", what, "missing", `${file} lacks ${gaps.join(", ")} of the hero's ${declared.file} block`, fix)
@@ -220,9 +277,9 @@ function userSettingsCheck(hero: Hero, harness: string, home: string): DoctorIte
 
 /** The host of a git remote URL: `ssh://u@host/…`, `https://host/…`, `u@host:path`; null for a local path. */
 export function remoteHost(url: string): string | null {
-	const scheme = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/i.exec(url);
+	const scheme = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/]*@)?([^/:@]+)/i.exec(url);
 	if (scheme) return /^file$/i.test(url.split(":")[0]!) ? null : scheme[1]!.toLowerCase();
-	const scp = /^(?:[^@/]+@)?([^/:]+):(?!\/\/)/.exec(url);
+	const scp = /^(?:[^/]*@)?([^/:@]+):(?!\/\/)/.exec(url);
 	return scp && !/^[a-z]$/i.test(scp[1]!) ? scp[1]!.toLowerCase() : null;
 }
 
@@ -235,14 +292,14 @@ export function hostKind(host: string): HostKind {
 
 /** The hero's own origin and its repo docs' origins (`.nosedive/repos/*`), each once. */
 async function heroRemotes(hero: Hero, run: DoctorRun): Promise<string[]> {
-	const own = await run("git", ["-C", hero.dir, "remote", "get-url", "origin"]);
+	const own = await run("git", ["-C", hero.dir, "remote", "get-url", "origin"], { timeoutMs: LOCAL_TIMEOUT_MS });
 	const urls = [own.code === 0 ? own.stdout.trim() : "", ...repoDocs(hero.dir).map((doc) => doc.origin ?? "")].filter(Boolean);
 	return [...new Set(urls)];
 }
 
 async function ghCheck(run: DoctorRun): Promise<DoctorItem> {
 	const what = "gh, logged in to github.com (the hero reaches GitHub repos)";
-	const got = await run("gh", ["auth", "status", "--hostname", "github.com"]);
+	const got = await run("gh", ["auth", "status", "--hostname", "github.com"], { timeoutMs: REACH_TIMEOUT_MS });
 	if (got.code === 0) return item("gh", what, "ok", "gh is logged in to github.com");
 	if (got.code === "ENOENT") return item("gh", what, "missing", "gh isn't installed", "install gh (https://cli.github.com), then gh auth login");
 	return item("gh", what, soft(got.code), "gh isn't logged in to github.com", "gh auth login");
@@ -250,9 +307,12 @@ async function ghCheck(run: DoctorRun): Promise<DoctorItem> {
 
 async function azChecks(run: DoctorRun): Promise<DoctorItem[]> {
 	const login = "az, logged in (the hero reaches Azure DevOps repos)";
-	const account = await run("az", ["account", "show", "--output", "none"]);
+	// Side by side, each bounded: the pair costs one budget, not two.
+	const [account, ext] = await Promise.all([
+		run("az", ["account", "show", "--output", "none"], { timeoutMs: REACH_TIMEOUT_MS }),
+		run("az", ["extension", "show", "--name", "azure-devops", "--output", "none"], { timeoutMs: REACH_TIMEOUT_MS }),
+	]);
 	if (account.code === "ENOENT") return [item("az", login, "missing", "the Azure CLI isn't installed", "install the Azure CLI (https://aka.ms/installazurecli), then az login && az extension add -n azure-devops")];
-	const ext = await run("az", ["extension", "show", "--name", "azure-devops", "--output", "none"]);
 	return [
 		account.code === 0 ? item("az", login, "ok", "az is logged in") : item("az", login, soft(account.code), "az isn't logged in", "az login"),
 		ext.code === 0 ? item("az-devops", "az's azure-devops extension", "ok", "installed") : item("az-devops", "az's azure-devops extension", soft(ext.code), "not installed", "az extension add -n azure-devops"),
@@ -265,10 +325,15 @@ async function azChecks(run: DoctorRun): Promise<DoctorItem[]> {
  */
 async function batchSsh(run: DoctorRun, heroDir: string, env: NodeJS.ProcessEnv): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
 	const batch = "-o BatchMode=yes -o ConnectTimeout=10";
-	if (env.GIT_SSH_COMMAND) return { args: [], env: { GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND} ${batch}` } };
-	const own = await run("git", ["config", "--get", "core.sshCommand"], { cwd: heroDir, timeoutMs: REACH_TIMEOUT_MS });
-	const base = own.code === 0 && own.stdout.trim() ? own.stdout.trim() : "ssh";
-	return { args: ["-c", `core.sshCommand=${base} ${batch}`], env: {} };
+	// -o is OpenSSH's: plink and the like (or a GIT_SSH_VARIANT naming one) get the pilot's command as it is.
+	const openssh = (command: string) => !/plink|putty/i.test(command) && !/^(plink|putty|tortoiseplink)$/i.test(env.GIT_SSH_VARIANT ?? "");
+	if (env.GIT_SSH_COMMAND) return openssh(env.GIT_SSH_COMMAND) ? { args: [], env: { GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND} ${batch}` } } : { args: [], env: {} };
+	const own = await run("git", ["config", "--get", "core.sshCommand"], { cwd: heroDir, timeoutMs: LOCAL_TIMEOUT_MS });
+	const configured = own.code === 0 && own.stdout.trim() ? own.stdout.trim() : "";
+	// GIT_SSH (a program, often plink) is the pilot's when no sshCommand is set: setting one would override it.
+	if (!configured && env.GIT_SSH) return { args: [], env: {} };
+	const base = configured || "ssh";
+	return openssh(base) ? { args: ["-c", `core.sshCommand=${base} ${batch}`], env: {} } : { args: [], env: {} };
 }
 
 async function reachCheck(run: DoctorRun, heroDir: string, env: NodeJS.ProcessEnv, host: string, url: string): Promise<DoctorItem> {
@@ -279,7 +344,7 @@ async function reachCheck(run: DoctorRun, heroDir: string, env: NodeJS.ProcessEn
 	const got = await run("git", [...ssh.args, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=10", "ls-remote", "--quiet", "--", url, "HEAD"], { cwd: heroDir, env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...ssh.env }, timeoutMs: REACH_TIMEOUT_MS });
 	return got.code === 0
 		? item(`git:${host}`, what, "ok", `\`git ls-remote\` reaches ${shown}; no CLI needed`)
-		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${shown} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${shown} HEAD`);
+		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${shown} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${shellQuote(shown)} HEAD`);
 }
 
 /** The host checks the hero's repos call for: gh for GitHub, az for Azure DevOps, a reachability check for any other host. */

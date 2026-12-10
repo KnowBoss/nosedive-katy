@@ -42,16 +42,20 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   self-reported; become-katy has it pass the id its harness runs it as). The model matches loosely: case, spaces, dots
   and dashes, a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant (`[1m]`) and a version or date
   suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match.
-- Onboard (and connect) return `setup`: `{tested, harness, model, known, file, confirmed, pending}`, and for an untested
-  harness or model, or no model given, `ask`: "katy hasn't been tested on <setup>; things may break. Continue?". The
-  playbook makes that katy's first act, a hard ask; until the pilot says yes katy acts on nothing.
-- Enforced: while the session's setup is untested and unconfirmed, every command `publishes()` names refuses with
-  code `untested-setup` (status 423): `push`, `pr --ensure|--attach|--upload`, `effort` that switches, makes or retires,
-  `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`. Stop's `stopped` covers the same
-  commands; unlike Stop, which the pilot sets from an app, this gate exempts no writer: an app's rpc or a token is no
-  proof katy's own session isn't asking, so an app's publishing call waits for the yes too. `katy:hook agent-start`
-  denies the Agent tool call as well. The refusal says what to ask, and, for a session that is on a tested setup but
-  connected without its model, to reconnect with `katy:connect <session> --model <id>`.
+- Onboard (and connect) return `setup`: `{status, tested, harness, model, known, file, confirmed, pending}`. `status`
+  is `tested`; `untested`, a harness or model katy hasn't been tested on, with `ask`: "katy hasn't been tested on
+  <setup>; things may break. Continue?", which the playbook makes katy's first act, a hard ask; or `unknown`, when the
+  session didn't say its harness, or said a tested harness but no model (a claim from before `--model`, a plain
+  onboard): then `hint` tells the session to rerun with `--harness` and `--model`, the pilot is never asked, and
+  nothing is refused. A reconnect of the same session that leaves out `--harness` or `--model` keeps what it said.
+- Enforced: while the session's setup is untested and unconfirmed, these refuse with code `untested-setup` (status
+  423), whoever calls them: `push`, `pr --ensure|--attach|--upload`, `effort` that switches, makes or retires,
+  `effort-switch`, `agent <name> --worktree`, `hire`, `fire` and `state compact`. The gate exempts no writer (an app's
+  rpc or a token is no proof katy's own session isn't asking), so an app's call waits for the yes too. Stop's `stopped`
+  differs: it lets an app's `effort-switch`, `hire` and `fire` through, since the pilot sets Stop from an app.
+  `katy:hook agent-start` denies the Agent tool call as well. The refusal says what to ask, and, for a session that is
+  on a tested setup but said the wrong harness or model, to reconnect with
+  `katy:connect <session> --harness <harness> --model <id>`.
 - What the code can't close, by design: `--model` is self-reported (katy takes the session's word for what it runs
   on); the session runs `katy:setup --confirm` itself, as it records the pilot's word on their rules, so the code holds
   katy to asking and the yes is the pilot's in the chat; and with no session connected there is no claim, so no setup
@@ -61,8 +65,9 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,
   and one already made is made again with it. A compaction's reconnect keeps it; a new session, or another harness or
   model, asks again.
-- A session connected before this katy has no model on its claim, so its setup counts as untested: reconnect with
-  `--model` (onboard's `next` carries it).
+- A session connected before this katy has no model on its claim: its setup is `unknown`, nothing is refused, and katy
+  reconnects with `--model` when it next onboards (onboard's `next` carries only what the session said, so it is
+  copy-pasteable).
 
 `katy:doctor` is a read-only preflight of the pilot's machine (Dan Stace, 2026-12-10: "also, can katy check on whatever
 user-local setup is required to run properly?"); onboard carries the same as `doctor`, and the playbook has katy tell the

@@ -26,7 +26,7 @@ test("setup <session> [--confirm]", async () => {
 	assert.equal(bogus.code, "untested-setup", "a KATY_TOKEN no running app issued proves nothing");
 	const viaRpc = await runCommand("agent", { name: "ada-stone", worktree: clone }, { cwd: hero, writer: { session: "s1", rpc: { app: "evil-app" } } }).catch((e) => e);
 	assert.equal(viaRpc.code, "untested-setup", "no writer is exempt: a named rpc katy's session started itself proves nothing");
-	assert.match(agent.message, /On a tested setup\? reconnect with `katy:connect s1 --model <id>`/);
+	assert.match(agent.message, /On a tested setup\? reconnect with `katy:connect s1 --harness <harness> --model <id>`/);
 	assert.equal((await runCommand("status", {}, cwd)).ok, true, "reads stay allowed");
 
 	const yes = (await runImpl(setup, hero, { session: "s1", confirm: true })).json;
@@ -54,10 +54,50 @@ test("a tested setup needs no yes; a new session on an untested one asks again",
 	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd)).agent, "ada-stone");
 	assert.equal((await runImpl(setup, hero, { session: "s1", confirm: true })).json.recorded, false, "nothing to say yes to");
 
+	// A claim from before --model (Claude Code, no model): unknown, never a hard ask, nothing refused mid-session.
 	await runCommand("connect", { session: "s2", harness: "claude-code", "take-over": true }, cwd);
 	const missing = (await runImpl(setup, hero, { session: "s2" })).json.setup;
-	assert.deepEqual([missing.tested, missing.model, missing.pending], [false, null, true], "no model given is untested");
-	assert.equal((await runCommand("hire", { pilot: "dan" }, { cwd: hero, writer: { session: "s2" } }).catch((e) => e)).code, "untested-setup");
+	assert.deepEqual([missing.status, missing.model, missing.pending, missing.ask], ["unknown", null, false, undefined]);
+	await runCommand("agent", { name: "ada-stone", done: true }, cwd);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, { cwd: hero, writer: { session: "s2" } })).agent, "ada-stone");
+
+	// A new session on an untested harness asks again, and the app-side commands wait for the yes too.
+	await runCommand("connect", { session: "s3", harness: "codex", model: "gpt-5.5", "take-over": true }, cwd);
+	assert.equal((await runCommand("hire", { pilot: "dan" }, { cwd: hero, writer: { session: "s3" } }).catch((e) => e)).code, "untested-setup");
+});
+
+test("no writer is exempt: hire, fire and effort-switch through an app's rpc or any token wait for the yes too", async () => {
+	const hero = makeHero();
+	const cwd = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, cwd);
+	for (const writer of [{ token: "bogus" }, { rpc: { app: "brij" } }, { session: "s1", token: "bogus" }, undefined]) {
+		for (const [name, params] of [["hire", { pilot: "dan" }], ["fire", { name: "ada-stone", pilot: "dan" }], ["effort-switch", { to: "main", pilot: "dan" }]] as const) {
+			const got = await runCommand(name, params, { cwd: hero, ...(writer ? { writer } : {}) }).catch((e) => e);
+			assert.equal(got.code, "untested-setup", `${name} by ${JSON.stringify(writer)}`);
+		}
+	}
+});
+
+test("the refusal's advice works: the exact reconnect it names, and a reconnect that leaves out --harness keeps it", async () => {
+	const hero = makeHero();
+	const clone = makeHero();
+	const cwd = { cwd: hero };
+	// Typed the wrong model on a tested harness: untested, refused, with the advice.
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-6" }, cwd);
+	const refused = await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd).catch((e) => e);
+	assert.equal(refused.code, "untested-setup");
+	const advised = /`katy:connect (\S+) --harness <harness> --model <id>`/.exec(refused.message)!;
+	assert.equal(advised[1], "s1");
+	// The advised command, filled in.
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd)).agent, "ada-stone");
+	// And without --harness: the session's harness is kept, so the model alone fixes it.
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-6" }, cwd);
+	const kept = await runCommand("connect", { session: "s1", model: "claude-opus-5-5" }, cwd);
+	assert.deepEqual([kept.harness, (kept.setup as { status: string }).status], ["claude-code", "tested"]);
+	// A reconnect that says neither keeps both.
+	const both = await runCommand("connect", { session: "s1" }, cwd);
+	assert.deepEqual([both.harness, both.model], ["claude-code", "claude-opus-5-5"]);
 });
 
 test("the sign-off made after the yes covers it: in the record and its digest", async () => {
