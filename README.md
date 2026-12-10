@@ -42,8 +42,8 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   self-reported; become-katy has it pass the id its harness runs it as). The model matches loosely: case, spaces, dots
   and dashes, a provider prefix (`anthropic/`, `us.anthropic.`), a bracketed variant (`[1m]`) and a version or date
   suffix don't count, so `claude-opus-5-5` and `Opus 5.5` both match. An alias is never tested: a bare family (`opus`,
-  `sonnet`, `haiku`, with a variant or provider prefix too) or anything `latest` is `unknown`, and the session is asked
-  for its exact id (what an alias runs on moves: a new release, Bedrock, Vertex, `ANTHROPIC_DEFAULT_OPUS_MODEL`). A
+  `sonnet`, `haiku`, with a variant or provider prefix too) or anything `latest` is `untested`, so the pilot's hard ask
+  and the gate hold, and its `hint` tells the session to reconnect with its exact id (what an alias runs on moves: a new release, Bedrock, Vertex, `ANTHROPIC_DEFAULT_OPUS_MODEL`). A
   harness name drops case, and spaces and underscores are dashes: `Claude Code`, `claude_code` and `claude` are all
   `claude-code`, for the setup check and the harness notes alike.
 - Onboard (and connect) return `setup`: `{status, tested, harness, model, known, file, confirmed, pending}`. `status`

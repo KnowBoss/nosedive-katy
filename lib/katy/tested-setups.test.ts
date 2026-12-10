@@ -34,14 +34,14 @@ test("a yes holds for the setup it was given to, and no other", () => {
 	assert.equal(confirms(undefined, "codex", "gpt-5.5"), false);
 });
 
-test("harness names normalise; a model alias is never tested: unknown, asking the session for its exact id", () => {
+test("harness names normalise; a model alias is never tested: untested (the hard ask holds), hinting the exact id", () => {
 	for (const name of ["claude-code", "Claude Code", "claude_code", "CLAUDE  CODE", "claude", " Claude "]) assert.equal(harnessKey(name), "claude-code", name);
 	assert.equal(harnessKey("Open Code"), "open-code");
 	for (const name of ["opus", "Opus", "sonnet", "haiku", "opus[1m]", "bedrock/opus", "anthropic/claude-opus", "claude-opus-latest", "opus-latest", "claude-opus-5-5-latest", "latest"]) {
 		assert.equal(isModelAlias(name), true, name);
 		const check = checkSetup("Claude Code", name);
-		assert.deepEqual([check.status, check.tested, check.ask], ["unknown", false, undefined], name);
-		assert.match(check.hint!, /is an alias, not a model id.*--model <the exact model id.*Don't ask the pilot/, name);
+		assert.deepEqual([check.status, check.tested, check.ask], ["untested", false, `katy hasn't been tested on claude-code with ${name}; things may break. Continue?`], name);
+		assert.match(check.hint!, /is an alias, not a model id.*--model <the exact model id.*the ask is gone/, name);
 	}
 	for (const name of ["claude-opus-5-5", "Opus 5.5", "us.anthropic.claude-opus-5-5-v1:0", "claude-opus-5-5[1m]"]) assert.equal(isModelAlias(name), false, name);
 	assert.equal(checkSetup("codex", "opus").status, "untested", "an untested harness is untested whatever the model");

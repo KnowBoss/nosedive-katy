@@ -68,13 +68,14 @@ export type SetupCheck = {
 	known: { harness: string; model: string }[];
 	/** Only for an untested setup: what katy asks the pilot first, word for word. */
 	ask?: string;
-	/** Only for an unknown one: what the session should do (rerun with its harness and model). */
+	/** For an unknown one, and an untested alias: what the session should do (rerun with its harness and exact model id). */
 	hint?: string;
 };
 
 /**
- * Whether katy has been tested on `harness` with `model`. A harness not given, or a tested harness with no model given
- * or only an alias (`isModelAlias`), is `unknown`: katy asks the session for its exact id, never the pilot. An untested harness, with or without a model, is
+ * Whether katy has been tested on `harness` with `model`. A harness not given, or a tested harness with no model given,
+ * is `unknown`: katy asks the session to say it, never the pilot. A model alias (`isModelAlias`) is `untested`, so the
+ * pilot's hard ask and the gate hold, with a `hint` telling the session to give its exact id instead. An untested harness, with or without a model, is
  * `untested`, as is a tested harness with an untested model.
  */
 export function checkSetup(harness: string | null | undefined, model: string | null | undefined): SetupCheck {
@@ -86,7 +87,8 @@ export function checkSetup(harness: string | null | undefined, model: string | n
 	const harnessTested = TESTED_SETUPS.some((setup) => harnessKey(setup.harness) === h);
 	// What the session didn't say isn't a setup katy can judge: a skill or a claim from before --model asks the session, never the pilot.
 	if (harnessTested && key && isModelAlias(m)) {
-		return { status: "unknown", tested: false, harness: h, model: m, known, hint: `${m} is an alias, not a model id: what it runs on moves (a new release, Bedrock, Vertex, ANTHROPIC_DEFAULT_OPUS_MODEL). Rerun katy:onboard (and katy:connect) with --model <the exact model id your harness runs you as>. Don't ask the pilot.` };
+		// Untested, so the hard ask and the gate hold as for any untested model; the hint lets the session clear it by giving its id.
+		return { status: "untested", tested: false, harness: h, model: m, known, ask: `katy hasn't been tested on ${describeSetup(h, m)}; things may break. Continue?`, hint: `${m} is an alias, not a model id: what it runs on moves (a new release, Bedrock, Vertex, ANTHROPIC_DEFAULT_OPUS_MODEL). Rerun katy:onboard and katy:connect with --model <the exact model id your harness runs you as>; on a tested model the ask is gone.` };
 	}
 	if (!h || (harnessTested && !key)) {
 		return { status: "unknown", tested: false, harness: h, model: m, known, hint: `Say what you run on: rerun katy:onboard (and katy:connect) with --harness <your harness>${m ? "" : " --model <the model id your harness runs you as>"}; it is a self-report, so give your own exact id. Don't ask the pilot.` };
