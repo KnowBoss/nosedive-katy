@@ -12,12 +12,15 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	const bridge = "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev bridge --save-state --reason pre-compact 2>/dev/null; exit 0";
 	writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)"] }, hooks: { PreCompact: [{ hooks: [{ type: "command", command: bridge }] }], PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x" }] }] } }, null, 2) + "\n");
 	const first = (await runImpl(install, hero)).json;
-	assert.deepEqual([first.ok, first.changed, first.added, first.others], [true, true, ["PreCompact", "SessionStart", "UserPromptSubmit", "Stop"], [`PreCompact: ${bridge}`]]);
+	assert.deepEqual([first.ok, first.changed, first.added, first.others], [true, true, ["PreCompact", "SessionStart", "UserPromptSubmit", "Stop", "PreToolUse", "SubagentStart", "SubagentStop"], [`PreCompact: ${bridge}`]]);
 	const text = readFileSync(file, "utf8");
 	assert.match(text, /^\{\n {2}"permissions"/, "the file's two-space indentation is kept");
 	const settings = JSON.parse(text);
 	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"] });
-	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x");
+	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
+	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] });
+	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }]);
+	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }]);
 	assert.equal(settings.hooks.PreCompact.length, 2, "the bridge's entry is left for the pilot to drop");
 	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true");
 	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }]);

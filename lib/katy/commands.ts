@@ -8,7 +8,7 @@ import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
-import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
@@ -16,7 +16,7 @@ import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
+import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
 import { assessCommand, assessmentDue } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -469,7 +469,9 @@ export const COMMANDS: Command[] = [
 			// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
 			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
 			const switchIssues = readSwitchIssues(hero.dir);
-			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
+			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -605,6 +607,7 @@ export const COMMANDS: Command[] = [
 				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
 				const busy = assignments(hero).find((each) => each.agent === agent);
 				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
+				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
 				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero)!;
 				const chosen = work.categories.find((each) => each.key === category);
@@ -657,9 +660,9 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "agents", side: "both", usage: "agents",
-		gist: "Katy's subagent roster: each name idle or busy in a worktree, with its feat, dive and last activity",
+		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced",
 		async run(_params, env) {
-			return rosterView(open(env).hero);
+			return rosterView(open(env).hero, env.now?.() ?? Date.now());
 		},
 	},
 	{
@@ -669,8 +672,9 @@ export const COMMANDS: Command[] = [
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
 			if (flag(params, "done")) {
+				const held = started(hero).some((r) => r.agent === name);
 				const released = release(hero, name);
-				return { agent: name, released: released?.path ?? null };
+				return { agent: name, released: released?.path ?? null, ...(held ? { held: true } : {}) };
 			}
 			const worktree = str(params, "worktree", false) || str(params, "path", false);
 			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
@@ -746,8 +750,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to the Claude Code settings of the checkout it runs in",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook install [--local] [--nosedive <command>]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to the Claude Code settings of the checkout it runs in",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -761,7 +765,11 @@ export const COMMANDS: Command[] = [
 			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
 			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop" });
+			if (step === "agent-brief") return agentBrief(hero, channel, agent);
+			if (step === "agent-stop") return agentStop(hero, channel, agent);
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{

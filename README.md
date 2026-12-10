@@ -82,7 +82,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:push-request --pilot <user> [--effort] [--branch]` | app | Asks katy to push the effort's branch |
 | `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or main): a "Switching to <to>" thread, a stand-by message, then katy prepares the git environment and says ready or what failed ([the switchover](#the-effort-switchover)) |
 | `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | both | The pilot's roster changes: written to the roster, and katy hears them (fire: idle only, never the last) |
-| `katy:agents` | both | The roster: each name idle or busy in a worktree, with its feat, dive and last activity |
+| `katy:agents` | both | The roster: each name idle or busy (in a worktree, or held by the agent hooks for a running subagent), with its feat, dive, subagent and last activity; busy over 5 minutes with no worktree is `unplaced` |
 | `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>]` / `katy:agent <name> --done` | agent | Gives a name a worktree (the hero's, or any git work tree, recorded with its repo, branch and PR) before katy starts that subagent; releases it on its final report |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
@@ -107,7 +107,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
 | `katy:hook pre-compact` / `katy:hook session-start` | harness | Compaction hooks: save katy's state before; re-onboard katy's session after |
 | `katy:hook user-prompt` / `katy:hook stop` | harness | Chat-mode hooks: log the pilot's prompt and katy's final reply of each turn |
-| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction and chat hooks (and an `ask` rule for `state compact`) to the Claude Code settings of the hero checkout it runs in (NOSEDIVE_HERO's, else the cwd's) |
+| `katy:hook agent-start` / `katy:hook agent-brief` / `katy:hook agent-stop` | harness | Agent hooks: hold a roster name for each subagent katy starts (deny when the roster is full), tell the subagent its name, release it when it stops |
+| `katy:hook install [--local] [--nosedive <command>]` | both | Adds the compaction, chat and agent hooks (and an `ask` rule for `state compact`) to the Claude Code settings of the hero checkout it runs in (NOSEDIVE_HERO's, else the cwd's) |
 | `katy:save-state` / `katy:restore-state` | both | The same as `state save` / `state restore`, kept for apps that call them |
 
 Katy's presence is `disconnected`, `listening` (in a wait), `busy` (connected and working) or `stale` (not heard from
@@ -172,7 +173,37 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.16.0)
+**Agent hooks (Claude Code).** Registration is mechanical (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it
+mechanical?"), so the pilot's pool shows every subagent katy starts, with or without a worktree yet:
+
+- `katy:hook agent-start`, `PreToolUse` on the Agent tool (matcher `Agent|Task`): only for the session katy's claim
+  names; a subagent's own call (it carries `agent_id`) is only noted, so its subagent takes no name. Katy's call holds a roster name for the new
+  subagent, the one the brief gives ("You are <name>") or the first idle one, busy with the call's description and type,
+  in `.nosedive/local/katy/started.json` (under a lock: parallel calls get different names), and tells katy who it is.
+  It never changes the call's input: in auto mode Claude Code denies an Agent call a hook changed. With every name busy
+  it denies, `roster full: <name> (<what it does>), ...`; with `orchestrator: { subagents-limit: soft }` it warns and
+  the subagent runs unnamed. While the pilot's presence is stop it denies. A hold no subagent took in 10 minutes (its
+  call was denied or failed) is dropped, and a bound one whose subagent's transcript went quiet for an hour (its stop
+  never came). PreToolUse runs before Claude Code's own permission check: a call refused after it (a deny rule, the
+  classifier, the pilot's no) gets an error result (`is_error: true`) in katy's transcript, and the next agent hook
+  drops its hold (a background launch's own result is no error, so it keeps its hold), so its
+  name is free and its task never passes to the next subagent. A roster-full deny names `katy:agent <name> --done` for
+  a name held by a subagent no longer running. Claude Code shows katy the hook's note beside the call's result: for a foreground subagent, once done.
+- `katy:hook agent-brief`, `SubagentStart`: in call order, a subagent's own noted call takes its subagent (no name), and
+  katy's oldest untaken hold of that agent type is bound to the subagent's `agent_id` and tells the subagent (its `additionalContext`, before its first prompt) "You are <name>, a
+  katy subagent ...", with the `katy:agent <name> --worktree <path> [--pr <url>]` line to run once its clone exists. A
+  resumed subagent gets its released name back while that name is idle, before any new hold. Internal agents (an empty
+  `agent_type`) get nothing. SubagentStart carries no `tool_use_id`, so two parallel subagents of one type may swap
+  names, never share one.
+- `katy:hook agent-stop`, `SubagentStop`: whatever session holds katy's claim now, releases the name bound to the subagent's `agent_id` (else its Agent call, from
+  Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. Prints
+  nothing: SubagentStop output would keep the subagent running.
+- `katy:agents` shows each held name's `started` (description, type, `agentId`, since) and flags one busy over 5 minutes
+  with no worktree as `unplaced`; `katy:status` lists those as `unplacedAgents`. `katy:asker` names a subagent by its
+  held name when its `agent_id` is given. Without these hooks (another harness), `katy:agent` and `--done` work as
+  before.
+
+## Apps: katy over JSON (katy-rpc 1.17.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -325,7 +356,7 @@ prs for me to approve when i am back".
   never act twice; every step is an event in katy's log, so it travels with the state ref. No app running: no clock.
 - `katy:status` shows it as `takeover`: `on`, `afterMs`, `warnMs`, `lastAction`, `deadline`, `warning`.
 
-katy-rpc 1.14.0 added the review screen of the pilot's rules (`katyRules.review`, `rules --review`). katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
+katy-rpc 1.17.0 added the agent hooks (`hook agent-start`, `agent-brief`, `agent-stop`), `started`, `unplaced` and `limit` on `agents`, `held` on `agent --done` and `unplacedAgents` on `status`. katy-rpc 1.14.0 added the review screen of the pilot's rules (`katyRules.review`, `rules --review`). katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
 sign-off). katy-rpc 1.9.0 added the pilot's presence and message kinds (above). katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.
@@ -482,6 +513,15 @@ any team-bridge compaction entries it finds (drop those once katy runs the day):
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] }
+    ],
+    "SubagentStart": [
+      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }
     ]
   }
 }
