@@ -144,7 +144,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; answer?: string; answeredAt?: string; attention?: Attention }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -307,6 +307,11 @@ function fold(events: readonly KatyEvent[]): Folded {
 				};
 				items.push(item);
 				byId.set(event.id, item);
+				// The idle timer's note settles its warning (deferred, cancelled or taken): its buttons are spent.
+				if (event.takeover) {
+					const warning = questions.get(event.takeover.question);
+					if (warning && !warning.answer) warning.expired = true;
+				}
 				if (event.replyTo) {
 					const asked = byId.get(event.replyTo);
 					if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {

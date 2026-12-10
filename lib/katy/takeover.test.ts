@@ -149,3 +149,16 @@ test("Dan's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () =>
 	assert.equal((await c.tick()).step, "taken");
 	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).by], ["away", "timeout"]);
 });
+
+test("the warning's buttons are spent once the clock settles it: its question is expired", async () => {
+	const c = await clockHero(DAN);
+	await c.channel.tell("hi", { user: "dan" });
+	const start = c.now();
+	c.at(start + 4 * MIN);
+	await c.tick();
+	c.at(start + 5 * MIN);
+	await c.tick();
+	const q = (await c.channel.items()).find((item) => item.kind === "question") as { expired?: boolean; answer?: string };
+	assert.equal(q.expired, true);
+	assert.equal(q.answer, undefined);
+});
