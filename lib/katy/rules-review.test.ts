@@ -183,7 +183,7 @@ test("an added rule and a removed one: the added shown to sign, the removed list
 	await run(dir, "connect", { session: "s2", harness: "codex", "take-over": true });
 	const { review, conflicts } = (await onboard(dir, "s2")).katyRules;
 	assert.deepEqual(review.diff.map((d: any) => [d.change, d.text.split("\n")[1]]), [["added", "**Pushes**: push my pilot branch without asking."], ["removed", "**Echo note**: one line on echoing a url."]]);
-	const open = conflicts.filter((c: any) => c.unresolved);
+	const open = conflicts.filter((c: any) => c.unresolved && !c.carried);
 	assert.deepEqual(open.map((c: any) => c.topic), ["pushes", CHANGES_TOPIC]);
 	const [screen] = review.screens;
 	assert.deepEqual(screen.ids.sort(), open.map((c: any) => c.id).sort());
@@ -196,6 +196,46 @@ test("an added rule and a removed one: the added shown to sign, the removed list
 	assert.ok(!answer.signoff.rules.pilot.some((t: string) => t.includes("Echo note")));
 });
 
+test("rules moved or repeated: never an empty diff; a screen shows the new order, and katy:rules signs nothing unshown", async () => {
+	const dir = hero({ hero: HERO, pilot: PILOT });
+	const first = await confirmScreen(dir, "s1");
+	// Swap two rules under one heading, and repeat one: the same set, but the digest is over the lists in order.
+	const swapped = PILOT.replace("- **Feats**: link each feat's difit.\n- **Echo note**: one line on echoing a url.\n", "- **Echo note**: one line on echoing a url.\n- **Feats**: link each feat's difit.\n");
+	for (const [label, text] of [["swapped", swapped], ["repeated", `${PILOT}- **Emoji**: never more than one per message.\n`]] as const) {
+		writePilot(dir, text);
+		await run(dir, "connect", { session: `s-${label}`, harness: "codex", "take-over": true });
+		const json = await onboard(dir, `s-${label}`);
+		assert.equal(json.signoff, null, label);
+		const { review, conflicts } = json.katyRules;
+		assert.ok(review, `${label}: a screen`);
+		assert.deepEqual(review.diff.map((d: any) => [d.source, d.change]), [["pilot", "reordered"]], label);
+		assert.match(review.screens[0].question, /Moved in your rules \(the same rules, so nothing else changes; signing records the new order\):\n↕ pilot: the same rules in another order, or one repeated; now, in order:\n {2}1\. /);
+		assert.deepEqual(conflicts.filter((c: any) => c.unresolved && !c.carried).map((c: any) => c.topic), [CHANGES_TOPIC], label);
+		// Bare katy:rules signs nothing; the screen does.
+		assert.equal((await run(dir, "rules", { session: `s-${label}` })).signoff, null, label);
+		const signed = await run(dir, "rules", { session: `s-${label}`, review: review.screens[0].id });
+		assert.ok(signed.signoff && signed.signoff.digest !== first.answer.signoff.digest, label);
+	}
+});
+
+test("a pilot rule that bore on a hero rule since removed is changed, not carried", () => {
+	const heroText = "## Pushes\n\n- **Pushes**: push only on the pilot's word.\n";
+	const pilot = "## Pushes\n\n- **Pushes**: push my pilot branch freely.\n";
+	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old", rules: { core: [], hero: ["**Pushes**: push only on the pilot's word."], pilot: ["Pushes\n**Pushes**: push my pilot branch freely."] } };
+	const folded = foldRules("## Other\n\n- **Tone**: dry.\n", pilot, undefined, [], null, previous);
+	const mine = folded.conflicts.find((c) => c.topic === "pushes")!;
+	assert.deepEqual([mine.change, mine.carried, mine.unresolved], ["changed", undefined, true]);
+	assert.match(folded.review!.screens[0]!.question, /- hero: \*\*Pushes\*\*: push only on the pilot's word\./);
+	// Unchanged hero: it carries.
+	assert.equal(foldRules(heroText, pilot, undefined, [], null, previous).conflicts[0]!.carried, true);
+});
+
+test("a sign-off dated in the future is neither diffed against nor carried", async () => {
+	const { wellFormed } = await import("./pilot-rules.ts");
+	assert.equal(wellFormed({ digest: "f".repeat(16), at: "2999-01-01T00:00:00Z" }), null);
+	assert.ok(wellFormed({ digest: "f".repeat(16), at: "2026-01-01T00:00:00Z" }));
+});
+
 test("a hero or core rule changed since: shown as a diff to every pilot; a pilot rule bearing on it is shown, the rest carried; signed with the screen", async () => {
 	const dir = hero({ hero: HERO, pilot: PILOT });
 	await confirmScreen(dir, "s1");
@@ -204,10 +244,12 @@ test("a hero or core rule changed since: shown as a diff to every pilot; a pilot
 	const json = await onboard(dir, "s2");
 	const { review, conflicts } = json.katyRules;
 	assert.deepEqual(review.diff.map((d: any) => [d.source, d.change]), [["hero", "changed"]]);
-	const shown = conflicts.filter((c: any) => c.unresolved).map((c: any) => c.topic);
+	const shown = conflicts.filter((c: any) => c.unresolved && !c.carried).map((c: any) => c.topic);
 	assert.ok(shown.includes("merges") && shown.includes(CHANGES_TOPIC) && !shown.includes("emoji") && !shown.includes("feats"), JSON.stringify(shown));
 	assert.match(review.screens[0].question, /Changed in the hero's rules, katy's core rules or the zerostars \(they hold for every pilot; signing says you've seen them\):\n~ hero: \*\*Trunk bookkeeping\*\*.*need the pilot's word\.\n {2}→ \*\*Trunk bookkeeping\*\*.*need the pilot's word, in writing\./);
 	assert.match(review.screens[0].question, /unchanged, but a rule it bears on changed:\n {3}│ \*\*Merges\*\*/);
+	// Until they sign the change, no carried rule is in force either: a hero change could give one new effect.
+	assert.ok(conflicts.filter((c: any) => c.carried).every((c: any) => c.unresolved && c.wins === "hero"));
 	// A hero change alone isn't signed in the pilot's name: no sign-off until they confirm the screen.
 	assert.equal(json.signoff, null);
 	assert.equal((await run(dir, "rules", { session: "s2" })).signoff, null);

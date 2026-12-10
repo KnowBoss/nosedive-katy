@@ -5,7 +5,7 @@ import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
-import { pilotKatyRules, resolvedSet, rulesDigest } from "./pilot-rules.ts";
+import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
@@ -236,8 +236,9 @@ async function restore(params: Params, env: Env) {
  */
 async function previousSignoff(hero: Hero, env: Env) {
 	const pilot = (await stateConfig(hero, env.env ?? process.env).catch(() => null))?.pilot ?? null;
-	const last = pilot && pilot !== "unknown" ? await lastSignature(hero.dir, pilot, null).catch(() => null) : null;
-	return last ? { digest: last.signoff.digest, at: last.signoff.at, session: last.signoff.session, pilot: last.signoff.pilot, rules: last.rules } : null;
+	const last = pilot && pilot !== "unknown" ? await lastSignature(hero.dir, pilot).catch(() => null) : null;
+	// Only a well-formed one from the past is diffed against or carried (a future date, a bad digest: none).
+	return wellFormed(last ? { digest: last.signoff.digest, at: last.signoff.at, session: last.signoff.session, pilot: last.signoff.pilot, rules: last.rules } : null);
 }
 
 /** The pilot's rules folded for a session: its confirmations, carried from their last sign-off, the zerostars compared. */
@@ -649,6 +650,10 @@ export const COMMANDS: Command[] = [
 			const before = await channel.signoffOf(session);
 			// The set their last sign-off signed, unchanged: it carries, and nothing new is signed in their name.
 			const carried = set && before?.rulesDigest !== set.digest ? carriedSignoff(previous, set.digest) : null;
+			// After a sign-off, a new one needs the pilot's word on something this fold asked: never a set nothing showed them
+			// (no screen, nothing open), which katy would otherwise sign in their name.
+			const unshown = !!set && !carried && !!previous && before?.rulesDigest !== set.digest && !fresh.conflicts.some((c) => c.unresolved);
+			if (unshown) throw new KatyError("Refused: the rules in force differ from the pilot's last sign-off, but nothing was shown to them to confirm; katy signs nothing in their name. Run katy:onboard and ask its review screen.", 409, "unshown");
 			const signoff = carried ?? (set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot, zerostars: set.zerostars }, set.digest) : null);
 			const signature = signoff && !carried && signoff.id !== before?.id
 				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }

@@ -149,25 +149,25 @@ async function readSignature(dir: string, commit: string, pilot: string, digest:
 }
 
 /**
- * The pilot's newest sign-off on this machine's signatures ref (no fetch), verified, skipping session `except` (null:
- * any session's); null when there is none, or the newest doesn't verify. A start carries the rules it signed as they are
+ * The pilot's newest sign-off on this machine's signatures ref (no fetch), from any session, verified; null when there is
+ * none, or the newest doesn't verify. A start carries the rules it signed as they are
  * now and diffs against it (katy-rules-reengage, katy-rules-sign-changes).
  */
-export async function lastSignature(dir: string, pilot: string, except: string | null): Promise<Verified | null> {
+export async function lastSignature(dir: string, pilot: string): Promise<Verified | null> {
 	const ref = signaturesRef(pilot);
 	// Read on every onboard, status and rules: kept per ref tip, so a long-lived rpc reads each sign-off once.
 	const tip = (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim();
 	if (!tip) return null;
-	const key = `${dir}\0${pilot}\0${except ?? ""}\0${tip}`;
+	const key = `${dir}\0${pilot}\0${tip}`;
 	if (!lastSeen.has(key)) {
 		if (lastSeen.size > 32) lastSeen.clear();
-		lastSeen.set(key, findLast(dir, tip, pilot, except));
+		lastSeen.set(key, findLast(dir, tip, pilot));
 	}
 	return lastSeen.get(key)!;
 }
 const lastSeen = new Map<string, Promise<Verified | null>>();
 
-async function findLast(dir: string, ref: string, pilot: string, except: string | null): Promise<Verified | null> {
+async function findLast(dir: string, ref: string, pilot: string): Promise<Verified | null> {
 	const log = await git(dir, ["log", "--format=%H%x00%B%x1e", ref]);
 	if (log.code !== 0) return null;
 	for (const entry of log.stdout.split("\x1e")) {
@@ -175,8 +175,7 @@ async function findLast(dir: string, ref: string, pilot: string, except: string 
 		const digest = /^Nosedive-Katy: ([0-9a-f]{16})$/m.exec(body ?? "")?.[1];
 		if (!commit || !digest) continue;
 		const found = await readSignature(dir, commit, pilot, digest).catch(() => null);
-		if (!found?.verified) return null;
-		if (found.signoff.session !== except) return found;
+		return found?.verified ? found : null;
 	}
 	return null;
 }

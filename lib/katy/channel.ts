@@ -88,7 +88,8 @@ export type KatySignoff = {
 	/** A digest of the whole record (pilot, session, time, rules): it names this sign-off alone, and commits carry it. */
 	digest: string;
 	/** The commit trailer for the session's commits: `Nosedive-Katy: <digest>`, beside (never in) `Signed-off-by`. */
-	trailer: string;	/** The pilot's earlier sign-off (another session's, or another day's), carried: it signed exactly the rules in force now. */
+	trailer: string;
+	/** The pilot's earlier sign-off (another session's, or another day's), carried: it signed exactly the rules in force now. */
 	carried?: boolean;
 };
 
