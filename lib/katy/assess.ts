@@ -66,7 +66,7 @@ export type PrRecord = {
 	files: string[] | null; rounds: number | null; comments: number | null;
 	/** What its PR CI runs are keyed by: gh's head branch, az's PR id. */
 	runKey: string;
-	/** Its commits' shas (gh), when known: a run is the PR's only when it ran one of them (fork PRs share branch names). */
+	/** Its commits' shas (gh), when known: a run on another PR's commit isn't this PR's (fork PRs share branch names). */
 	shas?: string[];
 };
 export type RunRecord = { at: number; end: number; ok: boolean | null; workflow: string };
@@ -478,7 +478,10 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 			links: { reverts: [], followUpFixes: [] },
 		};
 	}
-	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged && (!p.shas || !r.sha || p.shas.includes(r.sha)))).length : null;
+	// A run on the PR's branch in its lifetime is its own, unless it ran a commit of another PR (fork PRs share branch
+	// names): a commit force-pushed away still counts, it was this PR's.
+	const others = new Set(data.prs.flatMap((p) => p.shas ?? []));
+	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged && !(r.sha && !(p.shas ?? []).includes(r.sha) && others.has(r.sha)))).length : null;
 	const plans = within.flatMap((p) => {
 		const start = planned.get(p.branch);
 		return start !== undefined && start <= p.merged ? [(p.merged - start) / HOUR] : [];

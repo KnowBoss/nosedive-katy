@@ -750,3 +750,16 @@ test("a reference definition with an escaped ] or a label over two lines is stil
 	assert.match(why("See [the run][a b].\n\n[a\nb]: http:evil.example/x"), /links to/);
 	assert.deepEqual(unsafeLines("- Note: reverts fell. Ratio: 2 to 1.", { hosts: [] }), []);
 });
+
+test("a PR CI catch on a commit force-pushed away still counts for its PR", async () => {
+	const pr = { number: 1, url: "", title: "x", headRefName: "feat", createdAt: iso("2026-11-27"), mergedAt: iso("2026-11-29"), author: { login: "a" }, files: [], commits: [{ oid: "bbbb" }], reviews: [], comments: [] };
+	const runs = [
+		{ conclusion: "failure", createdAt: "2026-11-27T12:00:00Z", headBranch: "feat", headSha: "aaaa", status: "completed" },
+		{ conclusion: "success", createdAt: "2026-11-28T12:00:00Z", headBranch: "feat", headSha: "bbbb", status: "completed" },
+	];
+	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: [pr] }], [["gh", "run", "list", "acme/app", "push"], { stdout: [] }], [["gh", "run", "list", "acme/app", "pull_request"], { stdout: runs }]]);
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.checkCatches, 1);
+});
