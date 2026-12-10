@@ -1319,14 +1319,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * The pilot is active in an app without writing anything katy would hear (typing a draft): an `activity` signal the
-		 * idle clock counts as their last action. One per 20 s at most: a newer one within that is dropped.
+		 * idle clock counts as their last action. One per 5 s at most (an app pings every 10 s while typing): a newer one within that is dropped.
 		 */
 		async activity(pilot: Pilot) {
 			const who = cleanPilot(pilot);
 			return locked(async () => {
 				const list = await events();
 				const last = [...list].reverse().find((event) => event.kind === "signal" && event.type === "activity");
-				if (last && now() - Date.parse(last.at) < 20_000) return { logged: false, at: last.at };
+				if (last && now() - Date.parse(last.at) < 5_000) return { logged: false, at: last.at };
 				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: {}, ...who };
 				await appendNow(event);
 				return { logged: true, at: event.at };

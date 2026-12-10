@@ -280,7 +280,7 @@ prs for me to approve when i am back".
 - **Auto-return**: `presence here --auto` (over an app's rpc) moves the pilot from away to here with `by: auto`; it never
   leaves stop. brij sends it on the pilot's own action in its page (a send, an answer, a button, a close or reopen),
   never on scrolling or reading.
-- **Typing counts**: `presence --active --pilot <user>` (an app's rpc) logs an `activity` signal (at most one per 20 s;
+- **Typing counts**: `presence --active --pilot <user>` (an app's rpc) logs an `activity` signal (at most one per 5 s;
   no item, nothing for katy's wait) that the idle clock counts as the pilot's last action, and while away brings them
   back like any action (by `auto`, never out of stop). brij sends it while the pilot types a draft, which never reaches
   katy otherwise. A chat-mode terminal turn (`katy:hook user-prompt`) logs the pilot's message, so it counts too.
