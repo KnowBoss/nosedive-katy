@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type { KatyPresence } from "./channel.ts";
 import { frontMatter, git, mainCheckout, type Hero } from "./hero.ts";
-import { assignments, worktreeAgent } from "./roster.ts";
+import { assignments, nameOfAgent, worktreeAgent } from "./roster.ts";
 
 // Who asks for an approval, ported from team-nosedive's approve hook (Dan Stace, 2026-12-08: "can we have the approvals say
 // the name of the subagent (or KATY if it's you) asking for the thing? and also list the feat in question, if there is
@@ -103,7 +103,8 @@ export function asker(hero: Hero, presence: KatyPresence, input: { cwd: string; 
 	const outside = assignments(hero).filter((a) => a.external && within(real(a.path))).sort((a, b) => b.path.length - a.path.length)[0] ?? null;
 	const inner = outside && (!worktree || real(outside.path).startsWith(real(worktree) + sep)) ? outside : null;
 	const own = inner ?? (worktree ? worktreeAgent(worktree) : null);
-	const agent = own?.agent ?? null;
+	// Else the name katy's agent hooks hold for the subagent asking (its `agent_id`), wherever it runs.
+	const agent = own?.agent ?? (input.agentId?.trim() ? nameOfAgent(hero, input.agentId.trim()) : null);
 	const checkouts = [worktree, hero.dir];
 	let diveId = input.dive && UUID.test(input.dive) ? input.dive : null;
 	if (!diveId) diveId = own?.dive ?? (worktree && !inner ? DIVE_BRANCH.exec(git(worktree, "symbolic-ref", "-q", "--short", "HEAD").out)?.[1] : null) ?? null;

@@ -465,8 +465,10 @@ export function followUps(all: readonly PrRecord[], within: readonly PrRecord[])
 
 /**
  * A window's trunk CI: runs, failures, the times a workflow went green to red in it, and the hours the trunk was red in
- * it: the union of the workflows' red spells (each from its first failed run's end until a green run's end, or on)
- * clipped to the window and to now, so a trunk already red going in counts there, and never more than the window.
+ * it. The trunk is red while its latest finished run (any workflow, by finish time) failed: a failure counts from its
+ * end until the next run to finish green, in any workflow, or until now, clipped to the window and to now, so a trunk
+ * already red going in counts there, and never more than the window. Cancelled and skipped runs don't count; a
+ * failure and a green finishing at the same time count no red (the green is taken as the later).
  */
 export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now = Infinity) {
 	if (!runs) return { trunkRuns: null, trunkFailed: null, redSpells: null, hoursRed: null };
@@ -474,35 +476,22 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 	const [start, spanEnd] = range(span);
 	const end = Math.min(spanEnd, now);
 	const within = runs.filter((r) => inSpan(span, r.at));
+	// Red spells: the times a workflow went from green (or its first run) to red, by start.
 	const byFlow = new Map<string, RunRecord[]>();
 	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
-	const all = [...runs].filter((r) => r.ok !== null && Number.isFinite(r.at)).sort((a, b) => a.at - b.at);
 	let spells = 0;
-	const reds: [number, number][] = [];
-	for (const list of byFlow.values()) {
-		for (let i = 0; i < list.length; i++) {
-			const r = list[i]!;
-			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !Number.isFinite(r.end)) continue;
-			if (inSpan(span, r.at)) spells++;
-			const green = list.slice(i + 1).find((n) => n.ok === true);
-			// With no green run since: a workflow that hasn't run again while others have (a path-filtered pipeline in a
-			// monorepo, a renamed or deleted one) isn't known to be red past its last run, so its spell ends there; when
-			// nothing at all has run since, the trunk is red now and it runs until now. (A real monorepo, ewt-services,
-			// has dozens of path-filtered pipelines, some failed once and quiet since: counted until now or for 14 days,
-			// their union read the trunk red all the time.)
-			const last = list[list.length - 1]!;
-			const stop = green ? green.end : all.some((n) => n.at > last.end) ? last.end : end;
-			reds.push([Math.max(r.end, start), Math.min(stop, end)]);
-		}
-	}
-	// The trunk is red while any workflow is: the spells' union, so parallel workflows never count an hour twice.
+	for (const list of byFlow.values()) list.forEach((r, i) => { if (r.ok === false && (i === 0 || list[i - 1]!.ok !== false) && Number.isFinite(r.end) && inSpan(span, r.at)) spells++; });
+	// Hours red: latest finished run only (Dan Stace, 2026-12-10). A per-workflow spell to that workflow's own next green
+	// read a monorepo of path-filtered pipelines red nearly all the time: a pipeline that failed once
+	// stays quiet for weeks while every other one builds green. Any later green on the trunk ends the red.
+	const done = runs.filter((r) => r.ok !== null && Number.isFinite(r.end)).sort((a, b) => a.end - b.end || Number(a.ok) - Number(b.ok));
 	let red = 0;
-	let reach = -Infinity;
-	for (const [from, to] of reds.filter(([from, to]) => to > from).sort((a, b) => a[0] - b[0])) {
-		const begin = Math.max(from, reach);
-		if (to > begin) red += to - begin;
-		reach = Math.max(reach, to);
-	}
+	done.forEach((r, i) => {
+		if (r.ok !== false) return;
+		const from = Math.max(r.end, start);
+		const to = Math.min(i + 1 < done.length ? done[i + 1]!.end : end, end);
+		if (to > from) red += to - from;
+	});
 	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(red / HOUR) };
 }
 

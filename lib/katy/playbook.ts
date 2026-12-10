@@ -204,8 +204,16 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Your subagents are the pilot's roster: \`katy:agents\` lists each name (kept in \`.nosedive/local/config.yaml\`, made
   when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
   work ("ada-voss is porting the roster").
-- Before you start one: pick an idle name and its own worktree (one agent per worktree; a feat may have several), then
-  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>] [--pr <url>]\`.
+- With katy's agent hooks (Claude Code, \`katy:hook install\`), naming is mechanical: each Agent call you make holds an
+  idle name (the one your brief gives with "You are <name>", else the first idle one) and tells you which, beside the
+  call's result (a foreground one's once it is done: name it in the brief to know it up front); the subagent
+  is told its name and runs \`katy:agent <name> --worktree <path> [--pr <url>]\` itself once its clone or worktree
+  exists; its stop releases the name and worktree. A call is denied "roster full: ..." when every name is busy: wait
+  for one, or ask the pilot to hire (with \`subagents-limit: soft\` it runs unnamed instead). \`katy:agents\` and
+  \`katy:status\` flag a name busy over 5 minutes with no worktree (\`unplaced\`, \`unplacedAgents\`): have that
+  subagent register, or register it yourself.
+- Without the hooks (another harness): before you start one, pick an idle name and its own worktree (one agent per
+  worktree; a feat may have several), then \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>] [--pr <url>]\`.
   On its final report: \`katy:agent <name> --done\`. Work outside the hero (a cape clone, a dock) is assigned the same
   way, its path any git work tree, with \`--pr\` once its pull request exists, so the pilot's pool shows its repo and PR.
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
@@ -216,7 +224,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   task in its thread (\`katy:propose\`; in chat mode, in your reply). Start nothing before \`find-work-approve\` or the
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
 - Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
-  name, the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
+  name ("You are <name>", which the agent hook honours; leave it out and the hook picks one and tells it), the line to
+  register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`,
+  always in the brief itself, with "run this once your clone exists": a subagent may refuse a command that reaches it
+  only from a hook's note),
+  the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
   hero's agent rules, commits and pushes, and in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
