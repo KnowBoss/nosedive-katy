@@ -178,3 +178,13 @@ test("onboard --model: a tested setup goes on; an untested one, or no model, is 
 	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings"]);
 	assert.match(PLAYBOOK, /katy hasn't been tested on <setup>; things may break\. Continue\?/);
 });
+
+test("onboard runs the doctor once per session: a compaction's re-onboard reuses it", async () => {
+	const hero = makeHero();
+	const first = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code", model: "claude-opus-5-5" })).json.doctor;
+	assert.equal(first.cached, undefined);
+	const again = (await runImpl(onboard, hero, { session: "s1", harness: "claude-code", model: "claude-opus-5-5" })).json.doctor;
+	assert.equal(typeof again.cached, "string");
+	assert.deepEqual(again.items, first.items);
+	assert.equal((await runImpl(onboard, hero, { session: "s2", harness: "claude-code" })).json.doctor.cached, undefined, "a new session runs it afresh");
+});

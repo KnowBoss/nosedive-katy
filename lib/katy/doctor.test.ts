@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost } from "./doctor.ts";
+import { declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
 import { installClaudeHooks } from "./hooks.ts";
 import { findHero } from "./hero.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
@@ -13,15 +13,17 @@ const CORE_HELP = "Usage: nosedive [--at <target>] <action> [<args>]\n";
 /** A fake machine: what each read-only command answers, and every command the doctor ran. */
 function machine(answers: Record<string, { code: number | string; stdout?: string }> = {}) {
 	const ran: string[] = [];
-	const run: DoctorRun = async (cmd, args) => {
+	const envs: (NodeJS.ProcessEnv | undefined)[] = [];
+	const run: DoctorRun = async (cmd, args, options) => {
 		const line = [cmd, ...args].join(" ");
 		ran.push(line);
+		envs.push(options?.env);
 		const key = Object.keys(answers).find((prefix) => line.startsWith(prefix));
 		if (key) return { code: answers[key]!.code, stdout: answers[key]!.stdout ?? "", stderr: "" };
 		if (line === "npx -y nosedive@dev --help") return { code: 0, stdout: CORE_HELP, stderr: "" };
 		return { code: "ENOENT", stdout: "", stderr: "" };
 	};
-	return { run, ran };
+	return { run, ran, envs };
 }
 
 function heroWith(origins: string[], own?: string) {
@@ -38,7 +40,7 @@ const real = (hero: { dir: string }, run: DoctorRun): DoctorRun => (cmd, args, o
 test("a hero with only a GitLab remote: no gh or az check, a git ls-remote reachability check that needs no CLI", async () => {
 	const hero = heroWith([], "git@gitlab.com:team/hero.git");
 	const home = tempDir("katy-home-");
-	const { run, ran } = machine({ "git -c core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15 ls-remote --quiet -- git@gitlab.com:team/hero.git HEAD": { code: 0 } });
+	const { run, ran } = machine({ "git -c core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=10 -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 ls-remote --quiet -- git@gitlab.com:team/hero.git HEAD": { code: 0 } });
 	const result = await doctor(hero, { harness: "claude-code", run: real(hero, run), home, node: "24.3.0", env: { PATH: "" } });
 	const ids = result.items.map((each) => each.id);
 	assert.ok(!ids.includes("gh") && !ids.includes("az") && !ids.includes("az-devops"), `no gh or az: ${ids}`);
@@ -131,4 +133,46 @@ test("the doctor changes nothing: the hero stays clean, the pilot's settings unt
 	await doctor(hero, { harness: "claude-code", run: machine().run, home, node: "24.1.0", env: { PATH: "" } });
 	assert.equal(spawnSync("git", ["-C", hero.dir, "status", "--porcelain"], { encoding: "utf8" }).stdout, "");
 	assert.deepEqual(spawnSync("ls", ["-A", home], { encoding: "utf8" }).stdout, "");
+});
+
+test("a remote's user info never reaches the report: no token in detail or fix", async () => {
+	const hero = heroWith(["https://dan:ghp_SECRET123@gitlab.example.com/team/app.git"]);
+	const home = tempDir("katy-home-");
+	for (const code of [0, 128]) {
+		const { run, ran } = machine({ "git -c core.sshCommand": { code } });
+		const result = await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } });
+		const text = JSON.stringify(result);
+		assert.ok(!text.includes("SECRET") && !text.includes("dan:"), text);
+		assert.match(text, /https:\/\/gitlab\.example\.com\/team\/app\.git/);
+		assert.ok(ran.some((line) => line.includes("ghp_SECRET123@")), "git itself still gets the url as written");
+	}
+	assert.equal(shownUrl("ssh://u:p@host/x"), "ssh://host/x");
+	assert.equal(shownUrl("git@host:x.git"), "git@host:x.git", "an scp-style user is no secret");
+});
+
+test("the reachability check keeps the pilot's own ssh command, in batch mode, and stalls no longer than 10 s", async () => {
+	const hero = heroWith(["git@gitlab.com:team/app.git"]);
+	const home = tempDir("katy-home-");
+	const viaEnv = machine({ "git ls-remote": { code: 0 } });
+	await doctor(hero, { run: viaEnv.run, home, node: "24.1.0", env: { PATH: "", GIT_SSH_COMMAND: "ssh -i ~/.ssh/id_work" } });
+	const i = viaEnv.ran.findIndex((line) => line.includes("ls-remote"));
+	assert.ok(!viaEnv.ran[i]!.includes("core.sshCommand"), "GIT_SSH_COMMAND is the pilot's: not overridden");
+	assert.equal(viaEnv.envs[i]!.GIT_SSH_COMMAND, "ssh -i ~/.ssh/id_work -o BatchMode=yes -o ConnectTimeout=10");
+	assert.match(viaEnv.ran[i]!, /-c http\.lowSpeedLimit=1 -c http\.lowSpeedTime=10/);
+
+	const viaConfig = machine({ "git config --get core.sshCommand": { code: 0, stdout: "ssh -i ~/.ssh/id_client\n" }, "git -c core.sshCommand": { code: 0 } });
+	await doctor(hero, { run: viaConfig.run, home, node: "24.1.0", env: { PATH: "" } });
+	assert.ok(viaConfig.ran.some((line) => line.startsWith("git -c core.sshCommand=ssh -i ~/.ssh/id_client -o BatchMode=yes")), "core.sshCommand, as the hero's checkout reads it (includeIf too), gets BatchMode added");
+});
+
+test("runReadOnly kills the whole process group on timeout: nothing left behind", async () => {
+	const marker = `sleep ${30 + Math.floor(Math.random() * 1000) / 1000}`;
+	const started = Date.now();
+	const got = await runReadOnly("sh", ["-c", `${marker} & ${marker}; wait`], { timeoutMs: 300 });
+	assert.equal(got.code, "TIMEOUT");
+	assert.ok(Date.now() - started < 5000);
+	await new Promise((done) => setTimeout(done, 200));
+	assert.equal(spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim(), "", "the background sleep died with the group");
+	assert.deepEqual((await runReadOnly("sh", ["-c", "echo hi"])).code, 0);
+	assert.equal((await runReadOnly("no-such-command-katy", [])).code, "ENOENT");
 });

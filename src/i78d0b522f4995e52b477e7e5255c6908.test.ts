@@ -24,6 +24,9 @@ test("setup <session> [--confirm]", async () => {
 	assert.equal((await runCommand("push", {}, cwd).catch((e) => e)).code, "untested-setup");
 	const bogus = await runCommand("agent", { name: "ada-stone", worktree: clone }, { cwd: hero, writer: { session: "s1", token: "not-a-running-app" } }).catch((e) => e);
 	assert.equal(bogus.code, "untested-setup", "a KATY_TOKEN no running app issued proves nothing");
+	const viaRpc = await runCommand("agent", { name: "ada-stone", worktree: clone }, { cwd: hero, writer: { session: "s1", rpc: { app: "evil-app" } } }).catch((e) => e);
+	assert.equal(viaRpc.code, "untested-setup", "no writer is exempt: a named rpc katy's session started itself proves nothing");
+	assert.match(agent.message, /On a tested setup\? reconnect with `katy:connect s1 --model <id>`/);
 	assert.equal((await runCommand("status", {}, cwd)).ok, true, "reads stay allowed");
 
 	const yes = (await runImpl(setup, hero, { session: "s1", confirm: true })).json;

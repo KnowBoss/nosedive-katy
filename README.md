@@ -45,17 +45,22 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
 - Onboard (and connect) return `setup`: `{tested, harness, model, known, file, confirmed, pending}`, and for an untested
   harness or model, or no model given, `ask`: "katy hasn't been tested on <setup>; things may break. Continue?". The
   playbook makes that katy's first act, a hard ask; until the pilot says yes katy acts on nothing.
-- Enforced: while the session's setup is untested and unconfirmed, every publishing command refuses with code
-  `untested-setup` (status 423), the same ones Stop refuses (`push`, `pr --ensure|--attach|--upload`, `effort` that
-  switches, makes or retires, `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`), and
-  `katy:hook agent-start` denies the Agent tool call; an app's own call (its named rpc, or a `KATY_TOKEN` a running
-  app's rpc issued), the pilot's word, passes.
+- Enforced: while the session's setup is untested and unconfirmed, every command `publishes()` names refuses with
+  code `untested-setup` (status 423): `push`, `pr --ensure|--attach|--upload`, `effort` that switches, makes or retires,
+  `agent <name> --worktree`, `hire` and `fire` from katy's session, `state compact`. Stop's `stopped` covers the same
+  commands; unlike Stop, which the pilot sets from an app, this gate exempts no writer: an app's rpc or a token is no
+  proof katy's own session isn't asking, so an app's publishing call waits for the yes too. `katy:hook agent-start`
+  denies the Agent tool call as well. The refusal says what to ask, and, for a session that is on a tested setup but
+  connected without its model, to reconnect with `katy:connect <session> --model <id>`.
+- What the code can't close, by design: `--model` is self-reported (katy takes the session's word for what it runs
+  on); the session runs `katy:setup --confirm` itself, as it records the pilot's word on their rules, so the code holds
+  katy to asking and the yes is the pilot's in the chat; and with no session connected there is no claim, so no setup
+  gate (Stop still applies).
 - `katy:setup <session> --confirm`, on the pilot's yes, records it once for the session: with the claim beside the
   sign-off, and as a `setup` event in the conversation, so the pilot's state ref carries it. The sign-off covers it
   (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,
   and one already made is made again with it. A compaction's reconnect keeps it; a new session, or another harness or
-  model, asks again. Like the pilot's word on their rules, katy's session records it: the code holds katy to asking,
-  and the yes is the pilot's in the chat, as the playbook says.
+  model, asks again.
 - A session connected before this katy has no model on its claim, so its setup counts as untested: reconnect with
   `--model` (onboard's `next` carries it).
 
@@ -82,6 +87,13 @@ user-local settings the hero declares, and the logins its repos' hosts need.
   dev.azure.com or visualstudio.com for `az account show` and the azure-devops extension; any other host (GitLab,
   Bitbucket, plain git over ssh or https) gets one `git ls-remote` reachability check and needs no CLI. A hero with no
   GitHub or Azure DevOps repos shows no gh or az item.
+- **Never a prompt, never a secret.** The reachability check runs in the hero's checkout (its repo-local and includeIf
+  config apply), with ssh in batch mode (the pilot's `GIT_SSH_COMMAND` or `core.sshCommand`, with `-o BatchMode=yes`
+  added), no terminal or credential-manager prompt, https giving up after 10 s of no data, and 10 s in all; a timed-out
+  check's whole process group is killed. A URL is printed without its user info (`https://user:token@host/...` shows as
+  `https://host/...`).
+- Onboard runs the doctor once per session (kept in `.nosedive/local/katy/doctor.json`, `cached` its time), so a
+  compaction's re-onboard doesn't run it again; `katy:doctor` always runs it afresh.
 
 ## Commands
 

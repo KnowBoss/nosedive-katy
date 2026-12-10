@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError, cleanPresence, type KatyChannel, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
@@ -23,7 +23,7 @@ import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortPa
 import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
-import { GUARDED, guardWrite, tokenApp, type Writer } from "./guard.ts";
+import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
@@ -270,7 +270,29 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 	if (!claim) return null;
 	const check = checkSetup(claim.harness, claim.model);
 	if (check.tested || confirms(claim.setup, claim.harness, claim.model)) return null;
-	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm.`;
+	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. On a tested setup? reconnect with \`katy:connect ${claim.session} --model <id>\`.`;
+}
+
+/**
+ * Onboard's doctor: run once per session and kept in `.nosedive/local/katy/doctor.json`, so the re-onboard after a
+ * compaction doesn't run its checks again (`cached`: when it ran). `katy:doctor` always runs them afresh.
+ */
+async function sessionDoctor(hero: Hero, session: string, harness: string, env: Env) {
+	const file = join(hero.local, "katy", "doctor.json");
+	if (session) {
+		try {
+			const kept = JSON.parse(readFileSync(file, "utf8")) as { session?: string; harness?: string; at?: string; doctor?: Record<string, unknown> };
+			if (kept.session === session && kept.harness === harness && kept.doctor) return { ...kept.doctor, cached: kept.at };
+		} catch { /* none yet */ }
+	}
+	const result = await doctor(hero, { harness, run: env.run, env: env.env ?? process.env });
+	if (session) {
+		try {
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, JSON.stringify({ session, harness, at: new Date(env.now?.() ?? Date.now()).toISOString(), doctor: result }));
+		} catch { /* a cache only */ }
+	}
+	return result;
 }
 
 /** What katy does in each presence, as status, onboard and wait carry it to the session. */
@@ -350,7 +372,7 @@ export const COMMANDS: Command[] = [
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
-				doctor: await doctor(hero, { harness: harness === "<harness>" ? "" : harness, run: env.run, env: env.env ?? process.env }),
+				doctor: await sessionDoctor(hero, session, harness === "<harness>" ? "" : harness, env),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
 				coreRules: CORE_RULES + zerostarsBlock(zerostars),
@@ -1074,10 +1096,9 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
 		}
-		// An untested setup the pilot hasn't said yes to: katy acts on nothing. An app's own call (the pilot's word) passes:
-		// its named rpc, or a token a running app's rpc issued (any other KATY_TOKEN value proves nothing).
-		const app = Boolean(env.writer?.rpc?.app) || Boolean(env.writer?.token && tokenApp(channel.dir, env.writer.token));
-		const untested = app ? null : await untestedSetup(channel, `katy:${name}`);
+		// An untested setup the pilot hasn't said yes to: katy acts on nothing, whoever asks. No writer is exempt (an rpc or
+		// a token is no proof it isn't katy's own session asking), so an app's publishing call waits for the yes too.
+		const untested = await untestedSetup(channel, `katy:${name}`);
 		if (untested) throw new KatyError(`Refused: ${untested}`, 423, "untested-setup");
 	}
 	let run = params.key === undefined ? env : { ...env, key: params.key };

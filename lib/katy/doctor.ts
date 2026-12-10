@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -21,16 +21,51 @@ export type DoctorItem = { id: string; what: string; status: DoctorStatus; detai
 export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[] };
 
 /** How the doctor runs a read-only command: tests pass their own. `code` is the exit code, or ENOENT/TIMEOUT. */
-export type DoctorRun = (cmd: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
+export type DoctorRun = (cmd: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
 
+/** A reachability check's budget: an unreachable host answers unknown in seconds, not a minute. */
+export const REACH_TIMEOUT_MS = 10_000;
+
+/**
+ * Runs a read-only command with no stdin, in its own process group: on timeout the whole group is killed (git's ssh or
+ * https helper with it), so nothing is left behind. 60 s unless `timeoutMs` says less.
+ */
 export const runReadOnly: DoctorRun = (cmd, args, options = {}) =>
 	new Promise((done) => {
-		execFile(cmd, args, { cwd: options.cwd ?? tmpdir(), timeout: 60_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", AZURE_CORE_ONLY_SHOW_ERRORS: "1", ...options.env } }, (e, stdout, stderr) => {
-			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
-			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
-			done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+		let stdout = "";
+		let stderr = "";
+		let timedOut = false;
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(cmd, args, { cwd: options.cwd ?? tmpdir(), detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GH_PROMPT_DISABLED: "1", AZURE_CORE_ONLY_SHOW_ERRORS: "1", ...options.env } });
+		} catch {
+			return done({ code: "ENOENT", stdout, stderr });
+		}
+		const kill = () => {
+			try {
+				if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+				else child.kill("SIGKILL");
+			} catch { /* gone */ }
+		};
+		const timer = setTimeout(() => { timedOut = true; kill(); }, options.timeoutMs ?? 60_000);
+		child.stdout?.on("data", (chunk) => { if (stdout.length < 1 << 22) stdout += chunk; });
+		child.stderr?.on("data", (chunk) => { if (stderr.length < 1 << 22) stderr += chunk; });
+		child.on("error", (error: NodeJS.ErrnoException) => {
+			clearTimeout(timer);
+			done({ code: error.code === "ENOENT" ? "ENOENT" : 1, stdout, stderr });
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			// The group may hold a helper still (an ssh git started): end it too.
+			if (!timedOut) kill();
+			done({ code: timedOut ? "TIMEOUT" : code ?? 1, stdout, stderr });
 		});
 	});
+
+/** A remote URL fit to print: any user info (`user:token@`) in a URL with a scheme is dropped. */
+export function shownUrl(url: string): string {
+	return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+}
 
 export type DoctorOptions = {
 	/** The harness the session named (`--harness`): katy's hooks and the user settings are Claude Code's. */
@@ -224,19 +259,31 @@ async function azChecks(run: DoctorRun): Promise<DoctorItem[]> {
 	];
 }
 
-async function reachCheck(run: DoctorRun, host: string, url: string): Promise<DoctorItem> {
+/**
+ * The ssh command for a check that must never prompt: the pilot's own (GIT_SSH_COMMAND, or core.sshCommand as the hero's
+ * checkout reads it, includeIf and repo-local config included) with BatchMode added, else plain ssh in batch mode.
+ */
+async function batchSsh(run: DoctorRun, heroDir: string, env: NodeJS.ProcessEnv): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
+	const batch = "-o BatchMode=yes -o ConnectTimeout=10";
+	if (env.GIT_SSH_COMMAND) return { args: [], env: { GIT_SSH_COMMAND: `${env.GIT_SSH_COMMAND} ${batch}` } };
+	const own = await run("git", ["config", "--get", "core.sshCommand"], { cwd: heroDir, timeoutMs: REACH_TIMEOUT_MS });
+	const base = own.code === 0 && own.stdout.trim() ? own.stdout.trim() : "ssh";
+	return { args: ["-c", `core.sshCommand=${base} ${batch}`], env: {} };
+}
+
+async function reachCheck(run: DoctorRun, heroDir: string, env: NodeJS.ProcessEnv, host: string, url: string): Promise<DoctorItem> {
 	const what = `git access to ${host} (no CLI needed)`;
-	// Never a prompt: no terminal or credential-manager prompt, and ssh in batch mode unless the pilot set their own ssh command.
-	const own = process.env.GIT_SSH_COMMAND || (await run("git", ["config", "--get", "core.sshCommand"])).code === 0;
-	const ssh = own ? [] : ["-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15"];
-	const got = await run("git", [...ssh, "ls-remote", "--quiet", "--", url, "HEAD"], { env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" } });
+	const shown = shownUrl(url);
+	// Never a prompt (no terminal, credential-manager or ssh prompt), never a stall: https gives up after 10 s of no data.
+	const ssh = await batchSsh(run, heroDir, env);
+	const got = await run("git", [...ssh.args, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=10", "ls-remote", "--quiet", "--", url, "HEAD"], { cwd: heroDir, env: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", ...ssh.env }, timeoutMs: REACH_TIMEOUT_MS });
 	return got.code === 0
-		? item(`git:${host}`, what, "ok", `\`git ls-remote\` reaches ${url}; no CLI needed`)
-		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${url} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${url} HEAD`);
+		? item(`git:${host}`, what, "ok", `\`git ls-remote\` reaches ${shown}; no CLI needed`)
+		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${shown} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${shown} HEAD`);
 }
 
 /** The host checks the hero's repos call for: gh for GitHub, az for Azure DevOps, a reachability check for any other host. */
-async function hostChecks(hero: Hero, run: DoctorRun): Promise<DoctorItem[]> {
+async function hostChecks(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv): Promise<DoctorItem[]> {
 	const urls = await heroRemotes(hero, run);
 	const kinds = new Set<HostKind>();
 	const others = new Map<string, string>();
@@ -250,7 +297,7 @@ async function hostChecks(hero: Hero, run: DoctorRun): Promise<DoctorItem[]> {
 	const checks: Promise<DoctorItem | DoctorItem[]>[] = [];
 	if (kinds.has("github")) checks.push(ghCheck(run));
 	if (kinds.has("azure")) checks.push(azChecks(run));
-	for (const [host, url] of others) checks.push(reachCheck(run, host, url));
+	for (const [host, url] of others) checks.push(reachCheck(run, hero.dir, env, host, url));
 	return (await Promise.all(checks)).flat();
 }
 
@@ -260,7 +307,7 @@ export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<D
 	const run = options.run ?? (env.KATY_DOCTOR_RUN === "off" ? skipped : runReadOnly);
 	const home = options.home ?? env.HOME ?? homedir();
 	const harness = harnessKey(options.harness);
-	const [core, hosts] = await Promise.all([coreCheck(run, env), hostChecks(hero, run)]);
+	const [core, hosts] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env)]);
 	const items = [
 		nodeCheck(options.node ?? process.versions.node),
 		core,
