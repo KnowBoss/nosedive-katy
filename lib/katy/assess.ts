@@ -485,15 +485,13 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 			if (r.ok !== false || (i > 0 && list[i - 1]!.ok === false) || !Number.isFinite(r.end)) continue;
 			if (inSpan(span, r.at)) spells++;
 			const green = list.slice(i + 1).find((n) => n.ok === true);
-			// With no green run since, a workflow that never ran again while a new one (one that never ran before) did was
-			// renamed or replaced: its spell ends at the new one's first run. One that is simply still red (a nightly, a
-			// path-filtered job, while others run) runs on until now.
+			// With no green run since: a workflow that hasn't run again while others have (a path-filtered pipeline in a
+			// monorepo, a renamed or deleted one) isn't known to be red past its last run, so its spell ends there; when
+			// nothing at all has run since, the trunk is red now and it runs until now. (A real monorepo, ewt-services,
+			// has dozens of path-filtered pipelines, some failed once and quiet since: counted until now or for 14 days,
+			// their union read the trunk red all the time.)
 			const last = list[list.length - 1]!;
-			const after = green ? null : all.find((n) => n.workflow !== r.workflow && n.at > last.end && !all.some((o) => o.workflow === n.workflow && o.at <= last.end));
-			// One that went silent for a whole period while the trunk kept running (disabled, deleted, or a path-filtered
-			// job) isn't known to be red past that: its spell ends EVERY_DAYS after its last run.
-			const silent = !green && !after && all.some((n) => n.workflow !== r.workflow && n.at > last.end + EVERY_DAYS * DAY) ? last.end + EVERY_DAYS * DAY : null;
-			const stop = green ? green.end : after ? after.at : silent ?? end;
+			const stop = green ? green.end : all.some((n) => n.at > last.end) ? last.end : end;
 			reds.push([Math.max(r.end, start), Math.min(stop, end)]);
 		}
 	}

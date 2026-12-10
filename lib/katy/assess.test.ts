@@ -674,19 +674,6 @@ test("the length check reads slashes and bearer tokens; an assessed repo's long 
 	assert.deepEqual(unsafeLines("- [#3](https://github.com/acme/acuity-engineering-workflow-tools-services/pull/3)", { hosts }), []);
 });
 
-test("trunk hours red: the workflows' union, never over the window; a renamed workflow's spell ends at the trunk's next run", () => {
-	const at = (d: string) => Date.parse(`${d}Z`);
-	const flows = ["a", "b", "c"].map((workflow) => ({ at: at("2026-11-01T00:00:00"), end: at("2026-11-01T01:00:00"), ok: false, workflow }));
-	const health = trunkHealth(flows, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-20T00:00:00"));
-	assert.ok(health.hoursRed! <= 336, String(health.hoursRed));
-	// "old" failed, then was renamed "new", which ran green: old's spell ends when new first ran.
-	const renamed = [
-		{ at: at("2026-11-27T00:00:00"), end: at("2026-11-27T01:00:00"), ok: false, workflow: "old" },
-		{ at: at("2026-11-27T05:00:00"), end: at("2026-11-27T06:00:00"), ok: true, workflow: "new" },
-	];
-	assert.equal(trunkHealth(renamed, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-09T00:00:00")).hoursRed, 4);
-});
-
 test("az: a project or repo name with parentheses or an apostrophe still makes a whole link; an origin's credentials stay out of the pull", async () => {
 	const t = team(1);
 	try {
@@ -722,16 +709,6 @@ test("destinations are read as CommonMark reads them: across a line break, in a 
 	assert.deepEqual(unsafeLines("- See [#9](https://github.com/acme/app/pull/9). And [it](https://github.com/acme/app/pull/10), done.", { hosts }), []);
 });
 
-test("trunk hours red: a red workflow that simply hasn't run again stays red while others run green", () => {
-	const at = (d: string) => Date.parse(`${d}Z`);
-	const runs = [
-		{ at: at("2026-11-30T20:00:00"), end: at("2026-11-30T21:00:00"), ok: true, workflow: "nightly-lint" },
-		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T00:00:00"), ok: false, workflow: "build" },
-		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T02:30:00"), ok: true, workflow: "nightly-lint" },
-	];
-	assert.equal(trunkHealth(runs, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-08T00:00:00")).hoursRed, 168);
-});
-
 test("the next assessment reads its repos from the front matter only, not from the findings' text", async () => {
 	const t = team(1);
 	try {
@@ -750,15 +727,6 @@ test("a lone CR ends a line as markdown reads it: no link or quote hides behind 
 	assert.match(why("See [a](\rhttp:evil.example) for more"), /links to/);
 	assert.match(why("See [a](\rjavascript:alert(1)) for more"), /links to/);
 	assert.match(why("Reverts rose.\r> \"LGTM\" said a reviewer"), /quotes/);
-});
-
-test("trunk hours red: a workflow that failed once and went silent for a period while others ran stops counting then", () => {
-	const at = (d: string) => Date.parse(`${d}T00:00:00Z`);
-	const runs = [{ at: at("2026-09-01"), end: at("2026-09-01") + 3_600_000, ok: false, workflow: "release" }];
-	for (let d = at("2026-08-20"); d < at("2026-12-09"); d += 86_400_000) runs.push({ at: d, end: d + 600_000, ok: true, workflow: "build" });
-	const health = (from: string, to: string) => trunkHealth(runs, { from, to }, at("2026-12-09")).hoursRed;
-	assert.equal(health("2026-11-25", "2026-12-09"), 0);
-	assert.equal(health("2026-08-28", "2026-09-11"), 239, "red from 09-01 01:00 to the window's end, inside the 14 days");
 });
 
 test("a quote or a code fence inside a list item is refused too", () => {
@@ -963,4 +931,38 @@ test("a pull queries each span and the 14 days before it, never the gap between 
 	assert.ok(chunks.every((c) => (Date.parse(c.to) - Date.parse(c.from)) / 86_400_000 <= 14));
 	assert.deepEqual(chunks.slice(-3), [{ from: "2026-10-29", to: "2026-11-12" }, ...windows], "each window is one slice, after its 14-day margin");
 	assert.equal(chunks[0]!.from, "2025-08-20");
+});
+
+test("trunk hours red: a spell runs to its workflow's next green; one that hasn't run again stops at its failure while others run; with nothing run since, until now", () => {
+	const at = (d: string) => Date.parse(`${d}Z`);
+	const span = { from: "2026-11-26", to: "2026-12-10" };
+	const now = at("2026-12-08T00:00:00");
+	// The same workflow red twice, then green: red from the first failure's end to the green's end.
+	assert.equal(trunkHealth([
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "ci" },
+		{ at: at("2026-12-01T05:00:00"), end: at("2026-12-01T06:00:00"), ok: false, workflow: "ci" },
+		{ at: at("2026-12-01T09:00:00"), end: at("2026-12-01T10:00:00"), ok: true, workflow: "ci" },
+	], span, now).hoursRed, 9);
+	// Failed once and quiet since, while another workflow keeps running: not known red past its failure.
+	assert.equal(trunkHealth([
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T00:00:00"), ok: false, workflow: "build" },
+		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T02:30:00"), ok: true, workflow: "lint" },
+	], span, now).hoursRed, 0);
+	// Nothing has run since the failure: the trunk is red now.
+	assert.equal(trunkHealth([{ at: at("2026-12-07T00:00:00"), end: at("2026-12-07T01:00:00"), ok: false, workflow: "ci" }], span, now).hoursRed, 23);
+	// Parallel red workflows count each hour once: never more than the window.
+	const three = ["a", "b", "c"].map((workflow) => ({ at: at("2026-11-27T00:00:00"), end: at("2026-11-27T01:00:00"), ok: false, workflow }));
+	assert.ok(trunkHealth(three, span, at("2026-12-20T00:00:00")).hoursRed! <= 336);
+});
+
+test("trunk hours red in a monorepo: path-filtered pipelines that failed once and stayed quiet don't read the trunk red all period", () => {
+	const at = (d: string) => Date.parse(`${d}Z`);
+	const runs = [];
+	// A busy pipeline, green daily; six path-filtered ones, each failing once on a different day and never running again.
+	for (let d = 0; d < 14; d++) runs.push({ at: at(`2026-11-${String(26 + d > 30 ? 26 + d - 30 : 26 + d).padStart(2, "0")}T10:00:00`.replace(/^2026-11-(0[1-9])/, "2026-12-$1")), end: 0, ok: true, workflow: "facilities-api" });
+	for (const r of runs) r.end = r.at + 600_000;
+	for (let k = 0; k < 6; k++) runs.push({ at: at(`2026-11-2${7 + (k % 3)}T0${k}:00:00`), end: at(`2026-11-2${7 + (k % 3)}T0${k}:30:00`), ok: false, workflow: `svc-${k}` });
+	const health = trunkHealth(runs, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-09T12:00:00"));
+	assert.equal(health.redSpells, 6);
+	assert.equal(health.hoursRed, 0);
 });
