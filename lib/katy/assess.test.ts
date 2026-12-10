@@ -933,7 +933,7 @@ test("a pull queries each span and the 14 days before it, never the gap between 
 	assert.equal(chunks[0]!.from, "2025-08-20");
 });
 
-test("trunk hours red: a spell runs to its workflow's next green; one that hasn't run again stops at its failure while others run; with nothing run since, until now", () => {
+test("trunk hours red: latest finished run only; a failure is red until the next green in any workflow, or until now", () => {
 	const at = (d: string) => Date.parse(`${d}Z`);
 	const span = { from: "2026-11-26", to: "2026-12-10" };
 	const now = at("2026-12-08T00:00:00");
@@ -943,26 +943,71 @@ test("trunk hours red: a spell runs to its workflow's next green; one that hasn'
 		{ at: at("2026-12-01T05:00:00"), end: at("2026-12-01T06:00:00"), ok: false, workflow: "ci" },
 		{ at: at("2026-12-01T09:00:00"), end: at("2026-12-01T10:00:00"), ok: true, workflow: "ci" },
 	], span, now).hoursRed, 9);
-	// Failed once and quiet since, while another workflow keeps running: not known red past its failure.
+	// A single-pipeline repo stays red until its own next green, days later.
+	const single = trunkHealth([
+		{ at: at("2026-11-30T00:00:00"), end: at("2026-11-30T01:00:00"), ok: true, workflow: "ci" },
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "ci" },
+		{ at: at("2026-12-02T00:00:00"), end: at("2026-12-02T01:00:00"), ok: false, workflow: "ci" },
+		{ at: at("2026-12-03T09:00:00"), end: at("2026-12-03T10:00:00"), ok: true, workflow: "ci" },
+	], span, now);
+	assert.deepEqual([single.redSpells, single.hoursRed], [1, 57], "12-01 01:00 to 12-03 10:00");
+	// CI fails, Docs passes after: the trunk's latest run is green, so red ends at the Docs green's end.
 	assert.equal(trunkHealth([
-		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T00:00:00"), ok: false, workflow: "build" },
-		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T02:30:00"), ok: true, workflow: "lint" },
-	], span, now).hoursRed, 0);
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T00:30:00"), ok: false, workflow: "CI" },
+		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T02:30:00"), ok: true, workflow: "Docs" },
+		{ at: at("2026-12-05T00:00:00"), end: at("2026-12-05T01:00:00"), ok: true, workflow: "CI" },
+	], span, now).hoursRed, 2);
+	// Two workflows failing one after the other: red from the first failure until a green finishes.
+	assert.equal(trunkHealth([
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "a" },
+		{ at: at("2026-12-01T01:00:00"), end: at("2026-12-01T02:00:00"), ok: false, workflow: "b" },
+		{ at: at("2026-12-01T03:00:00"), end: at("2026-12-01T04:00:00"), ok: true, workflow: "a" },
+	], span, now).hoursRed, 3);
+	// Cancelled runs (no verdict) neither end nor start red.
+	assert.equal(trunkHealth([
+		{ at: at("2026-12-01T00:00:00"), end: at("2026-12-01T01:00:00"), ok: false, workflow: "ci" },
+		{ at: at("2026-12-01T02:00:00"), end: at("2026-12-01T03:00:00"), ok: null, workflow: "ci" },
+		{ at: at("2026-12-01T04:00:00"), end: at("2026-12-01T05:00:00"), ok: true, workflow: "ci" },
+	], span, now).hoursRed, 4);
 	// Nothing has run since the failure: the trunk is red now.
 	assert.equal(trunkHealth([{ at: at("2026-12-07T00:00:00"), end: at("2026-12-07T01:00:00"), ok: false, workflow: "ci" }], span, now).hoursRed, 23);
 	// Parallel red workflows count each hour once: never more than the window.
 	const three = ["a", "b", "c"].map((workflow) => ({ at: at("2026-11-27T00:00:00"), end: at("2026-11-27T01:00:00"), ok: false, workflow }));
-	assert.ok(trunkHealth(three, span, at("2026-12-20T00:00:00")).hoursRed! <= 336);
+	assert.equal(trunkHealth(three, span, at("2026-12-20T00:00:00")).hoursRed, 311, "11-27 01:00 to the window's end, once");
 });
 
-test("trunk hours red in a monorepo: path-filtered pipelines that failed once and stayed quiet don't read the trunk red all period", () => {
+test("trunk hours red in a monorepo: a forgotten red pipeline counts only until another pipeline's next green", () => {
 	const at = (d: string) => Date.parse(`${d}Z`);
+	const day = (d: number) => new Date(at("2026-11-26T10:00:00") + d * 86_400_000).toISOString().slice(0, 19);
 	const runs = [];
-	// A busy pipeline, green daily; six path-filtered ones, each failing once on a different day and never running again.
-	for (let d = 0; d < 14; d++) runs.push({ at: at(`2026-11-${String(26 + d > 30 ? 26 + d - 30 : 26 + d).padStart(2, "0")}T10:00:00`.replace(/^2026-11-(0[1-9])/, "2026-12-$1")), end: 0, ok: true, workflow: "facilities-api" });
-	for (const r of runs) r.end = r.at + 600_000;
+	// A busy pipeline, green daily at 10:00-10:10; six path-filtered ones, each failing once and never running again.
+	for (let d = 0; d < 14; d++) runs.push({ at: at(day(d)), end: at(day(d)) + 600_000, ok: true, workflow: "facilities-api" });
 	for (let k = 0; k < 6; k++) runs.push({ at: at(`2026-11-2${7 + (k % 3)}T0${k}:00:00`), end: at(`2026-11-2${7 + (k % 3)}T0${k}:30:00`), ok: false, workflow: `svc-${k}` });
 	const health = trunkHealth(runs, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-09T12:00:00"));
 	assert.equal(health.redSpells, 6);
-	assert.equal(health.hoursRed, 0);
+	// Each day's first failure to that day's 10:10 green: from 11-27 00:30, 11-28 01:30 and 11-29 02:30, 9h40 + 8h40 + 7h40.
+	assert.equal(health.hoursRed, 26);
+});
+
+test("trunk hours red, through gh and az: a failed pipeline stops counting at the next green in any other pipeline", async () => {
+	const t = (d: string) => `2026-12-0${d}Z`;
+	// "api" fails 12-02 01:00 and never runs again; "web" builds green 12-02 04:00, then fails 12-05 00:30 until it is green 12-05 02:30.
+	const plan = [
+		{ start: t("2T00:00:00"), finish: t("2T01:00:00"), ok: false, flow: "api" },
+		{ start: t("2T03:00:00"), finish: t("2T04:00:00"), ok: true, flow: "web" },
+		{ start: t("5T00:00:00"), finish: t("5T00:30:00"), ok: false, flow: "web" },
+		{ start: t("5T02:00:00"), finish: t("5T02:30:00"), ok: true, flow: "web" },
+	];
+	const gh = makeHero();
+	repos(gh, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	const raw = plan.map((r) => ({ conclusion: r.ok ? "success" : "failure", createdAt: r.start, updatedAt: r.finish, workflowName: r.flow, headBranch: "main", status: "completed" }));
+	const ghRun = fake([[["gh", "pr", "list", "acme/app"], { stdout: [] }], [["gh", "run", "list", "acme/app", "push"], { stdout: raw }], [["gh", "run", "list", "acme/app", "pull_request"], { stdout: [] }]]);
+	const az = makeHero();
+	repos(az, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "https://dev.azure.com/org/Proj/_git/svc", trunk: "main" }]);
+	const builds = plan.map((r) => ({ status: "completed", result: r.ok ? "succeeded" : "failed", reason: "individualCI", sourceBranch: "refs/heads/main", startTime: r.start, finishTime: r.finish, definition: { name: r.flow }, repository: { name: "svc" } }));
+	const azRun = fake([[["az", "devops", "invoke", "pullRequests"], { stdout: [] }], [["az", "devops", "invoke", "builds"], { stdout: builds }]]);
+	for (const p of [await pull(findHero(gh), { now: NOW, baselineUntil: "2026-11-11", run: ghRun }), await pull(findHero(az), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(azRun), az: azSource(azRun) } })]) {
+		const w = p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!;
+		assert.deepEqual([w.trunkRuns, w.trunkFailed, w.redSpells, w.hoursRed], [4, 2, 2, 5], `${p.repos[0]!.repo}: api from its failure to web's green (3 h), web's own spell (2 h)`);
+	}
 });
