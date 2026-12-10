@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -11,7 +11,8 @@ import { parseWorktrees } from "./status.ts";
 // both you and pilot know who is being talked about. they live in local context only"): `orchestrator: { subagents: [...] }`
 // in the main checkout's `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git
 // config (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
-// katy derives it and nothing is posted anywhere.
+// katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has no
+// hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json` instead.
 
 /** How many names a missing roster gets when no `concurrent-subagents` says otherwise. */
 export const DEFAULT_ROSTER = 4;
@@ -217,16 +218,74 @@ export function worktreeAgent(dir: string): WorktreeAgent {
 	return { agent, feat: get("nosedive.feat"), dive: get("nosedive.dive"), since: agent ? get("nosedive.agentSince") : null };
 }
 
-export type Assignment = { path: string; branch: string | null } & WorktreeAgent;
+/**
+ * Where a subagent works: a hero worktree, or (`external`) a git work tree outside the hero, with its repo (origin URL,
+ * null for a hero worktree or a repo with no origin). `pr` is the pull request its work goes to, when katy named one.
+ */
+export type Assignment = { path: string; branch: string | null; repo: string | null; pr: string | null; external: boolean } & WorktreeAgent;
 
-/** Every worktree of the hero but its main checkout, with its assignment. */
-export function assignments(hero: Pick<Hero, "dir">): Assignment[] {
+/** An agent working outside the hero, as `agents.json` keeps it. */
+type ExternalRecord = { path: string; agent: string; repo: string | null; branch: string | null; pr: string | null; feat: string | null; dive: string | null; since: string };
+
+/** Where katy keeps who works outside the hero: the main checkout's `.nosedive/local/katy/agents.json`. */
+export const externalFile = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "agents.json");
+
+/**
+ * The records in `agents.json` (none when it is missing). A file that doesn't parse lists none, and `strict` refuses it
+ * (`bad-agents-file`), so a write never replaces records katy couldn't read.
+ */
+function readExternal(hero: Pick<Hero, "local">, strict = false): ExternalRecord[] {
+	const text = read(externalFile(hero));
+	if (!text) return [];
+	let list: unknown;
+	try {
+		list = (JSON.parse(text) as { worktrees?: unknown }).worktrees;
+	} catch {
+		list = null;
+	}
+	if (!Array.isArray(list)) {
+		if (strict) throw new KatyError(`${externalFile(hero)} isn't katy's agents file ({"worktrees":[...]}): fix or remove it first; katy changed nothing.`, 409, "bad-agents-file");
+		return [];
+	}
+	return list.filter((each): each is ExternalRecord => Boolean(each) && typeof each.path === "string" && typeof each.agent === "string");
+}
+
+/** Writes `agents.json` whole, through a temp file renamed into place, so a reader never sees half of it. */
+function writeExternal(hero: Pick<Hero, "local">, list: ExternalRecord[]): void {
+	const file = externalFile(hero);
+	mkdirSync(dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	writeFileSync(temp, `${JSON.stringify({ worktrees: list }, null, "\t")}\n`);
+	renameSync(temp, file);
+}
+
+/** A work tree's branch now (null when detached or gone). */
+const branchOf = (dir: string) => {
+	const r = existsSync(dir) ? git(dir, "symbolic-ref", "-q", "--short", "HEAD") : { ok: false, out: "" };
+	return r.ok && r.out ? r.out : null;
+};
+
+/** A work tree's origin URL now (null with no origin or gone). */
+const originOf = (dir: string) => {
+	const r = existsSync(dir) ? git(dir, "remote", "get-url", "origin") : { ok: false, out: "" };
+	return r.ok && r.out ? r.out : null;
+};
+
+/** An outside record as an assignment: its branch and repo read now, the recorded ones when it can't be read. */
+const fromExternal = (r: ExternalRecord): Assignment => ({ path: r.path, branch: branchOf(r.path) ?? r.branch, repo: originOf(r.path) ?? r.repo, pr: r.pr, external: true, agent: r.agent, feat: r.feat, dive: r.dive, since: r.since });
+
+/** Every worktree of the hero but its main checkout, with its assignment, then the work trees outside the hero an agent works in. */
+export function assignments(hero: Pick<Hero, "dir" | "local">): Assignment[] {
 	const on = worktreeConfigOn(hero.dir);
 	const list = git(hero.dir, "worktree", "list", "--porcelain");
-	if (!list.ok) return [];
-	return parseWorktrees(list.out)
+	const own = (list.ok ? parseWorktrees(list.out) : [])
 		.filter((w) => resolve(w.path) !== resolve(hero.dir))
-		.map((w) => ({ path: w.path, branch: w.branch, ...(on && existsSync(w.path) ? worktreeAgent(w.path) : { agent: null, feat: null, dive: null, since: null }) }));
+		.map((w) => {
+			const here = on && existsSync(w.path);
+			const pr = here ? git(w.path, "config", "--worktree", "--get", "nosedive.pr") : { ok: false, out: "" };
+			return { path: w.path, branch: w.branch, repo: null, pr: pr.ok && pr.out ? pr.out : null, external: false, ...(here ? worktreeAgent(w.path) : { agent: null, feat: null, dive: null, since: null }) };
+		});
+	return [...own, ...readExternal(hero).map(fromExternal)];
 }
 
 /** At most this many changed files' mtimes are read for a worktree's last activity. */
@@ -284,24 +343,42 @@ export function rosterView(hero: Hero): { roster: RosterEntry[]; generated: stri
 	return { roster, generated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir) };
 }
 
+/** A pull request's URL, as `--pr` takes it. */
+const PR_URL = /^https?:\/\/\S+$/;
+
 /**
- * Gives a roster name a worktree (and its feat and dive): `git config --worktree nosedive.agent` (and `nosedive.feat`,
- * `nosedive.dive`). The name must be on the roster and idle elsewhere, the worktree one of the hero's (not its main
- * checkout, which is katy's) with no other agent. Needs `extensions.worktreeConfig`; it never sets repo-level config.
+ * Gives a roster name a worktree (and its feat, dive and pull request). The name must be on the roster and idle
+ * elsewhere, the work tree free of any other agent. A hero worktree (not its main checkout, which is katy's) records it
+ * in its own git config: `git config --worktree nosedive.agent` (and `nosedive.feat`, `nosedive.dive`, `nosedive.pr`),
+ * which needs `extensions.worktreeConfig`; katy never sets repo-level config. Any other git work tree (a cape clone, a
+ * dock) is recorded in `agents.json`, with its repo (origin URL) and branch.
  */
-export function assign(hero: Hero, name: string, worktree: string, ids: { feat?: string | null; dive?: string | null } = {}): Assignment {
-	if (!worktreeConfigOn(hero.dir)) throw new KatyError(`${hero.dir} doesn't have extensions.worktreeConfig on; the pilot turns it on (git -C ${hero.dir} config extensions.worktreeConfig true): katy never sets repo config.`, 409, "no-worktree-config");
+export function assign(hero: Hero, name: string, worktree: string, ids: { feat?: string | null; dive?: string | null; pr?: string | null } = {}): Assignment {
 	const { names } = ensureRoster(hero);
 	if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}): pick one of those, or have the pilot hire one.`, 404, "missing");
-	for (const [flag, id] of Object.entries(ids)) if (id && !UUID.test(id)) throw new KatyError(`--${flag} takes a ${flag} doc's id, not ${id}.`, 400, "invalid");
+	for (const flag of ["feat", "dive"] as const) if (ids[flag] && !UUID.test(ids[flag]!)) throw new KatyError(`--${flag} takes a ${flag} doc's id, not ${ids[flag]}.`, 400, "invalid");
+	if (ids.pr && !PR_URL.test(ids.pr)) throw new KatyError(`--pr takes a pull request's URL, not ${ids.pr}.`, 400, "invalid");
+	const asked = resolve(worktree);
+	if (!existsSync(asked)) throw new KatyError(`${worktree} is missing.`, 404, "missing");
+	const top = git(asked, "rev-parse", "--show-toplevel");
+	if (!top.ok || !top.out) throw new KatyError(`${worktree} isn't a git work tree.`, 400, "not-a-worktree");
+	const path = resolve(top.out);
+	if (path === resolve(hero.dir)) throw new KatyError(`${worktree} is the hero's main checkout, which is katy's.`, 400, "not-a-worktree");
 	const list = assignments(hero);
-	const path = resolve(worktree);
-	const w = list.find((a) => resolve(a.path) === path);
-	if (!w) throw new KatyError(`${worktree} isn't a worktree of this hero (its main checkout is katy's).`, 400, "not-a-worktree");
-	if (!existsSync(w.path)) throw new KatyError(`${w.path} is missing.`, 404, "missing");
+	const w = list.find((a) => !a.external && resolve(a.path) === path);
+	const other = list.find((a) => a.external && resolve(a.path) === path);
 	const elsewhere = list.find((a) => a.agent === name && resolve(a.path) !== path);
 	if (elsewhere) throw new KatyError(`${name} already works in ${elsewhere.path}; release it there first (katy:agent ${name} --done).`, 409, "busy");
-	if (w.agent && w.agent !== name) throw new KatyError(`${w.agent} already works in ${w.path}: one subagent per worktree.`, 409, "taken");
+	const holder = w?.agent ?? other?.agent ?? null;
+	if (holder && holder !== name) throw new KatyError(`${holder} already works in ${path}: one subagent per worktree.`, 409, "taken");
+	if (!w) {
+		// Outside the hero: kept in agents.json, its repo and branch read now.
+		const since = other?.since ?? new Date().toISOString();
+		const record: ExternalRecord = { path, agent: name, repo: originOf(path), branch: branchOf(path), pr: ids.pr || other?.pr || null, feat: ids.feat || other?.feat || null, dive: ids.dive || other?.dive || null, since };
+		writeExternal(hero, [...readExternal(hero, true).filter((r) => resolve(r.path) !== path), record]);
+		return fromExternal(record);
+	}
+	if (!worktreeConfigOn(hero.dir)) throw new KatyError(`${hero.dir} doesn't have extensions.worktreeConfig on; the pilot turns it on (git -C ${hero.dir} config extensions.worktreeConfig true): katy never sets repo config.`, 409, "no-worktree-config");
 	const set = (key: string, value: string) => {
 		const r = git(w.path, "config", "--worktree", key, value);
 		if (!r.ok) throw new KatyError(`git config --worktree ${key} failed in ${w.path}.`, 500, "git");
@@ -311,18 +388,21 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	set("nosedive.agent", name);
 	if (ids.feat) set("nosedive.feat", ids.feat);
 	if (ids.dive) set("nosedive.dive", ids.dive);
-	return { ...w, ...worktreeAgent(w.path) };
+	if (ids.pr) set("nosedive.pr", ids.pr);
+	return assignments(hero).find((a) => !a.external && resolve(a.path) === path) ?? w;
 }
 
 /**
- * Releases a roster name: unsets `nosedive.agent` and `nosedive.agentSince` in the worktree it works in (its feat and dive
- * stay, for the next one). An idle name is a no-op (null); a name neither on the roster nor busy fails.
+ * Releases a roster name: unsets `nosedive.agent` and `nosedive.agentSince` in the hero worktree it works in (its feat,
+ * dive and pull request stay, for the next one), or drops its record of a work tree outside the hero. An idle name is a
+ * no-op (null); a name neither on the roster nor busy fails.
  */
 export function release(hero: Hero, name: string): Assignment | null {
 	const { names } = ensureRoster(hero);
 	const w = assignments(hero).find((a) => a.agent === name) ?? null;
 	if (!w && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
-	if (w) {
+	if (w?.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
+	else if (w) {
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agentSince");
 	}

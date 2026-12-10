@@ -248,10 +248,38 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
  * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
  * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
  */
+/**
+ * Blocks Claude Code injects as a prompt of their own, never the pilot's words: a `<task-notification>` (a background
+ * command or agent finished; it carries `<task-id>` and `<status>`) and a `<system-reminder>`.
+ */
+const TASK_NOTIFICATION = /^<task-notification>([\s\S]*?)<\/task-notification>/;
+const SYSTEM_REMINDER = /^<system-reminder>[\s\S]*?<\/system-reminder>/;
+/** A task notification's own children, as Claude Code writes them. */
+const isTaskNotification = (inner: string) => /<task-id>[^<]+<\/task-id>/.test(inner) && /<status>[^<]+<\/status>/.test(inner);
+
+/**
+ * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
+ * the pilot's, a block pasted among it included, is the pilot's whole, untouched.
+ */
+export function harnessOnly(prompt: string): boolean {
+	let rest = prompt.trim();
+	if (!rest) return false;
+	while (rest) {
+		const task = TASK_NOTIFICATION.exec(rest);
+		const m = task && isTaskNotification(task[1]!) ? task : SYSTEM_REMINDER.exec(rest);
+		if (!m) return false;
+		rest = rest.slice(m[0].length).trimStart();
+	}
+	return true;
+}
+
 export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
 	const held = await chatClaim(channel, input.session);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
+	// A prompt that is only the harness's blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
+	// (Dan Stace's chat log, 2026-12-09: a `<task-notification>` showed as a pilot message).
+	if (harnessOnly(input.prompt)) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
 	// The entry before this prompt: the transcript may or may not hold the prompt itself yet.
@@ -329,8 +357,8 @@ type Settings = { hooks?: Record<string, { matcher?: string; hooks?: { type?: st
  * `settings.local.json` with `local`), keeping everything else; an entry already running `katy:hook <event>` is replaced,
  * so running it again changes nothing. Names the team bridge's own compaction entries it finds, which do the same job.
  */
-export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosedive?: string } = {}): { file: string; changed: boolean; added: string[]; others: string[] } {
-	const file = join(hero.dir, ".claude", options.local ? "settings.local.json" : "settings.json");
+export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosedive?: string; dir?: string } = {}): { file: string; changed: boolean; added: string[]; others: string[] } {
+	const file = join(options.dir ?? hero.dir, ".claude", options.local ? "settings.local.json" : "settings.json");
 	let settings: Settings = {};
 	if (existsSync(file)) {
 		try {

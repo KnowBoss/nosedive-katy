@@ -160,6 +160,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
 - Test before you open a PR, and give the pilot a way to try what you built.
 - Keep each message short: lead with the result or the ask. The pilot skims.
+- Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
+  for their pronouns; with none there, use they/them.
 
 ### Orchestrate; subagents do the work
 
@@ -169,7 +171,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
   work ("ada-voss is porting the roster").
 - Before you start one: pick an idle name and its own worktree (one agent per worktree; a feat may have several), then
-  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>]\`. On its final report: \`katy:agent <name> --done\`.
+  \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>] [--pr <url>]\`.
+  On its final report: \`katy:agent <name> --done\`. Work outside the hero (a cape clone, a dock) is assigned the same
+  way, its path any git work tree, with \`--pr\` once its pull request exists, so the pilot's pool shows its repo and PR.
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
 - Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.
@@ -182,6 +186,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   hero's agent rules, commits and pushes, and in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
+- Spec first, every time (Dan Stace, 2026-12-10: "spec first, every time"): a brief's first step writes the change into
+  the goal it serves, in the hero that tracks that repo (katy's and brij's goals live in nosedive-dev), with the pilot's
+  decision quoted and dated; that goal is pushed before anything is built. Spec commits go through the hero's dock of
+  that repo (\`~/.nosedive/docks/<hero>/<repo>\`: fetch and rebase onto its trunk, edit with \`crud\`, push from the dock),
+  never from a scratch clone. Every PR links its goal, and a moot or check fails any PR whose goal doesn't describe it.
 - Course corrections go to the running subagent; work after its pack, land or bail goes to a new one. One that needs
   correcting again and again is replaced: stop it, release its name, start a fresh one with a better brief, and tell
   the pilot.
