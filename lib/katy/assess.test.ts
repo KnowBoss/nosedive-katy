@@ -166,7 +166,8 @@ test("repos: the hero's own and the capes it wears are left out by default; the 
 		writeFileSync(join(main, ".nosedive", "capes", "manifest.json"), JSON.stringify([{ repo: "01a25000-0000-7000-8000-0000000000f1" }]));
 		commit(main, "katy comes", { ".nosedive/repos/01a25000-0000-7000-8000-0000000000f1.md": readFileSync(join(main, ".nosedive", "repos", "01a25000-0000-7000-8000-0000000000f1.md"), "utf8") });
 		const run = fake(ghRules());
-		const p = await pull(findHero(main), { now: NOW, run });
+		// The katy repo doc was committed just now: the pull runs now too, whatever today is.
+		const p = await pull(findHero(main), { now: Date.now(), run });
 		assert.deepEqual(p.repos.map((r) => r.repo), ["app"]);
 		assert.equal(p.baseline.until, new Date().toISOString().slice(0, 10), "the katy repo doc's first commit is when katy came");
 	} finally {
@@ -538,17 +539,33 @@ test("gh: a PR's link is built from the origin's slug, so a renamed repo's canon
 	}
 });
 
-test("a capped PR list: windows starting before its oldest merged PR read n/a, with a note, not zero", async () => {
+test("gh is queried span by span: one busy window hitting the cap reads n/a, the baseline and the other windows still count", async () => {
 	const hero = makeHero();
 	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
-	const many = Array.from({ length: 1000 }, (_, i) => ({ number: 100 + i, url: "", title: "x", headRefName: `b${i}`, createdAt: new Date(NOW - i * 1_800_000 - 3_600_000).toISOString(), mergedAt: new Date(NOW - i * 1_800_000).toISOString(), author: { login: "a" }, files: [], reviews: [], comments: [] }));
-	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: many }], [["gh", "run", "list"], { stdout: [] }]]);
-	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	// 1100 PRs merged in the newest window (more than one query holds), and one a week back to the baseline.
+	const pr = (n: number, merged: number) => ({ number: n, url: "", title: "x", headRefName: `b${n}`, createdAt: new Date(merged - 3_600_000).toISOString(), mergedAt: new Date(merged).toISOString(), author: { login: "a" }, files: [], reviews: [], comments: [] });
+	const all = [
+		...Array.from({ length: 1100 }, (_, i) => pr(5000 + i, NOW - i * 900_000)),
+		...Array.from({ length: 20 }, (_, i) => pr(100 + i, Date.parse("2026-11-25T00:00:00Z") - i * 7 * 86_400_000)),
+	];
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (args[0] === "pr") {
+			const [from, to] = args[args.indexOf("--search") + 1]!.replace("merged:", "").split("..");
+			const inRange = all.filter((p) => p.mergedAt.slice(0, 10) >= from! && p.mergedAt.slice(0, 10) <= to!);
+			return { code: 0, stdout: JSON.stringify(inRange.slice(0, 1000)), stderr: "" };
+		}
+		return { code: 0, stdout: "[]", stderr: "" };
+	};
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-09-01", run });
 	const app = p.repos[0]!;
-	assert.deepEqual([app.baseline.merged, app.baseline.reverts, app.baseline.fixes], [null, null, null]);
-	assert.ok((app.windows[app.windows.length - 1]!.merged ?? 0) > 0, "the window inside the list still counts");
-	assert.ok(app.notes.some((n) => /1000 merged PRs at most: those created before/.test(n)));
-	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| n\/a \|/m);
+	assert.ok(calls.filter((c) => c[1] === "pr").length >= 3, "one PR query per span");
+	assert.ok((app.baseline.merged ?? 0) > 0, "the baseline counts");
+	assert.equal(app.windows[app.windows.length - 1]!.merged, null, "the capped window reads n/a");
+	assert.ok((app.windows[app.windows.length - 2]!.merged ?? -1) >= 0, "the window before it counts");
+	assert.ok(app.notes.some((n) => /1000 merged PRs at most: 2026-11-26\.\.2026-12-10 hit it/.test(n)), app.notes.join("; "));
+	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| \d+ \|.* n\/a \|$/m);
 });
 
 test("--write finds this period's report though another machine's pull, a day later, wrote it first", async () => {
@@ -705,4 +722,12 @@ test("trunk hours red: a workflow that failed once and went silent for a period 
 	const health = (from: string, to: string) => trunkHealth(runs, { from, to }, at("2026-12-09")).hoursRed;
 	assert.equal(health("2026-11-25", "2026-12-09"), 0);
 	assert.equal(health("2026-08-28", "2026-09-11"), 239, "red from 09-01 01:00 to the window's end, inside the 14 days");
+});
+
+test("a quote or a code fence inside a list item is refused too", () => {
+	const why = (text: string) => unsafeLines(text, { hosts: ["gh:acme/app"] }).map((u) => u.why).join(" ");
+	assert.match(why("- > Bob wrote: this module is garbage"), /quotes/);
+	assert.match(why("1. > quoted review text"), /quotes/);
+	assert.match(why("- ```\n  code\n  ```"), /code/);
+	assert.deepEqual(unsafeLines("- Reverts > fixes this period", { hosts: [] }), []);
 });

@@ -73,6 +73,8 @@ export type RepoData = {
 	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
 	/** When a run list hit its cap: the oldest run it still holds. A window starting before it reads n/a, not a short count. */
 	trunkRunsFrom?: number | null; prRunsFrom?: number | null; prsFrom?: number | null;
+	/** The spans whose own query hit its cap (gh, queried span by span): a window overlapping one reads n/a. */
+	capped?: { prs: Span[]; trunkRuns: Span[]; prRuns: Span[] };
 };
 export type Read = { ok: true; data: RepoData } | { ok: false; why: string; code: Unread };
 
@@ -120,7 +122,8 @@ export type RepoDoc = { id: string; name: string; origin: string | null; trunk: 
 
 export interface QualitySource {
 	readonly name: "gh" | "az";
-	read(repo: RepoDoc, since: number): Promise<Read>;
+	/** `spans`: the ranges to read, each queried on its own where the host can (gh), so no cap spans the whole history. */
+	read(repo: RepoDoc, since: number, spans?: readonly Span[]): Promise<Read>;
 }
 
 function parseJson<T>(text: string): T | undefined {
@@ -142,11 +145,14 @@ async function call(run: Runner, cmd: string, args: string[]) {
 const BOT = /\[bot\]$|^github-actions$|^dependabot|^renovate/i;
 const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) : NaN);
 
-/** gh, for a GitHub repo: one call each for merged PRs (with files, reviews and comments), trunk runs and PR runs. */
+/**
+ * gh, for a GitHub repo: for each span (the baseline, each window) one call each for merged PRs (with files, reviews and
+ * comments), trunk runs and PR runs, each with its own date range: a cap (1000) cuts one span at most, never the history.
+ */
 export function ghSource(run: Runner = runCmd): QualitySource {
 	return {
 		name: "gh",
-		async read(repo, since) {
+		async read(repo, since, spans) {
 			const o = parseOrigin(repo.origin);
 			if (o?.host !== "github") return { ok: false, why: `origin ${bare(repo.origin)} isn't a GitHub repo`, code: "other-host" };
 			const slug = `${o.owner}/${o.repo}`;
@@ -157,14 +163,32 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 				if (r.code !== 0) return failed("gh", r);
 				trunk = r.stdout.trim() || "main";
 			}
-			const after = day(since);
-			const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:>=${after}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments"]);
-			if (list.code !== 0) return failed("gh", list);
-			const raw = parseJson<Record<string, any>[]>(list.stdout);
-			if (!Array.isArray(raw)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
-			// gh lists newest-created first: at the cap, what is cut is the PRs created before the oldest it holds.
-			const prsFrom = cutAt(raw, 1000, (p) => time(p.createdAt));
-			if (prsFrom !== null) notes.push(`gh lists 1000 merged PRs at most: those created before ${day(prsFrom)} are cut, so a window starting before then reads n/a (and one just after may miss a PR opened before it)`);
+			// The spans to query, oldest first, from `since` on (a gap or the part before the first span is its own chunk).
+			const chunks: Span[] = [];
+			let from = day(since);
+			for (const span of [...(spans ?? [])].sort((a, b) => a.from.localeCompare(b.from))) {
+				if (span.to <= from) continue;
+				if (span.from > from) chunks.push({ from, to: span.from });
+				chunks.push({ from: span.from > from ? span.from : from, to: span.to });
+				from = span.to;
+			}
+			const tomorrow = day(atDay(day(Date.now())) + DAY);
+			if (!chunks.length || from < tomorrow && !spans?.length) chunks.push({ from, to: tomorrow > from ? tomorrow : day(atDay(from) + DAY) });
+			const until = (span: Span) => `${span.from}..${day(atDay(span.to) - DAY)}`;
+			const capped = { prs: [] as Span[], trunkRuns: [] as Span[], prRuns: [] as Span[] };
+			const raw: Record<string, any>[] = [];
+			const seen = new Set<string>();
+			for (const chunk of chunks) {
+				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,createdAt,mergedAt,author,files,reviews,comments"]);
+				if (list.code !== 0) return failed("gh", list);
+				const got = parseJson<Record<string, any>[]>(list.stdout);
+				if (!Array.isArray(got)) return { ok: false, why: "gh printed something that isn't JSON", code: "gh-output" };
+				if (got.length >= 1000) {
+					capped.prs.push(chunk);
+					notes.push(`gh lists 1000 merged PRs at most: ${chunk.from}..${chunk.to} hit it, so a window overlapping it reads n/a`);
+				}
+				for (const p of got) if (!seen.has(String(p.number))) (seen.add(String(p.number)), raw.push(p));
+			}
 			const prs: PrRecord[] = raw.flatMap((p) => {
 				const merged = time(p.mergedAt);
 				if (!Number.isFinite(merged)) return [];
@@ -182,26 +206,34 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 					runKey: String(p.headRefName ?? ""),
 				}];
 			});
-			const cuts: (number | null)[] = [];
-			const runs = async (args: string[], what: string) => {
-				const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", `>=${after}`, "--limit", "1000", "--json", "conclusion,createdAt,updatedAt,workflowName,headBranch,status"]);
-				if (r.code !== 0) {
-					notes.push(`gh run list failed for ${what} (${UNREAD[cliCode("gh", r)]}): its numbers are n/a`);
-					cuts.push(null);
-					return null;
+			const runs = async (args: string[], what: string, into: Span[]) => {
+				const out: Record<string, any>[] = [];
+				const seenRuns = new Set<string>();
+				for (const chunk of chunks) {
+					const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", until(chunk), "--limit", "1000", "--json", "databaseId,conclusion,createdAt,updatedAt,workflowName,headBranch,status"]);
+					if (r.code !== 0) {
+						notes.push(`gh run list failed for ${what} (${UNREAD[cliCode("gh", r)]}): its numbers are n/a`);
+						return null;
+					}
+					const v = parseJson<Record<string, any>[]>(r.stdout);
+					if (!Array.isArray(v)) return null;
+					if (v.length >= 1000) {
+						into.push(chunk);
+						notes.push(`gh lists 1000 ${what} at most: ${chunk.from}..${chunk.to} hit it, so a window overlapping it reads n/a`);
+					}
+					for (const x of v) {
+						const key = x.databaseId !== undefined ? String(x.databaseId) : JSON.stringify(x);
+						if (!seenRuns.has(key)) (seenRuns.add(key), out.push(x));
+					}
 				}
-				const v = parseJson<Record<string, any>[]>(r.stdout);
-				const cut = Array.isArray(v) ? cutAt(v, 1000, (x) => time(x.createdAt)) : null;
-				if (cut !== null) notes.push(`gh lists 1000 ${what} at most: those before ${day(cut)} are cut, so a window starting before then reads n/a`);
-				cuts.push(cut);
-				return Array.isArray(v) ? v : null;
+				return out;
 			};
 			const verdict = (c: unknown): boolean | null => (c === "success" ? true : c === "failure" || c === "timed_out" || c === "startup_failure" ? false : null);
-			const trunkRaw = await runs(["--branch", trunk, "--event", "push"], "trunk CI runs");
+			const trunkRaw = await runs(["--branch", trunk, "--event", "push"], "trunk CI runs", capped.trunkRuns);
 			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
-			const prRaw = await runs(["--event", "pull_request"], "PR CI runs");
+			const prRaw = await runs(["--event", "pull_request"], "PR CI runs", capped.prRuns);
 			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null, prsFrom } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped } };
 		},
 	};
 }
@@ -431,12 +463,13 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	const follow = followUps(data.prs, within);
 	const rounds = within.flatMap((p) => (p.rounds === null ? [] : [p.rounds]));
 	const comments = within.flatMap((p) => (p.comments === null ? [] : [p.comments]));
-	const cut = (from: number | null | undefined) => typeof from === "number" && atDay(span.from) < from;
-	const prRuns = cut(data.prRunsFrom) ? null : data.prRuns;
-	if (cut(data.prsFrom)) {
+	const overlaps = (list: readonly Span[] | undefined) => (list ?? []).some((c) => c.from < span.to && span.from < c.to);
+	const cut = (from: number | null | undefined, list?: readonly Span[]) => (typeof from === "number" && atDay(span.from) < from) || overlaps(list);
+	const prRuns = cut(data.prRunsFrom, data.capped?.prRuns) ? null : data.prRuns;
+	if (cut(data.prsFrom, data.capped?.prs)) {
 		// The PR list was cut after this window began: every PR number reads n/a, not a short count.
 		return {
-			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span, now), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
+			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom, data.capped?.trunkRuns) ? null : data.trunkRuns, span, now), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
 			links: { reverts: [], followUpFixes: [] },
 		};
 	}
@@ -448,7 +481,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	return {
 		metrics: {
 			merged: within.length, reverts: reverts.length, fixes: within.filter(isFix).length, followUpFixes: follow ? follow.length : null,
-			...trunkHealth(cut(data.trunkRunsFrom) ? null : data.trunkRuns, span, now),
+			...trunkHealth(cut(data.trunkRunsFrom, data.capped?.trunkRuns) ? null : data.trunkRuns, span, now),
 			reviewRounds: mean(rounds), reviewerComments: mean(comments), checkCatches: caught,
 			openToMerge: median(within.flatMap((p) => (Number.isFinite(p.created) ? [(p.merged - p.created) / HOUR] : []))),
 			planToMerge: median(plans), planned: plans.length,
@@ -666,7 +699,7 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 			unread.push({ repo: repo.name, ...source });
 			continue;
 		}
-		const read = await source.read(repo, since);
+		const read = await source.read(repo, since, [baseline, ...windows]);
 		if (!read.ok) {
 			unread.push({ repo: repo.name, why: read.why, code: read.code });
 			continue;
@@ -812,8 +845,10 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		}
 		for (const secret of allowed.secrets ?? []) if (secret.length >= 8 && (line.includes(secret) || decoded(line).includes(secret))) out.push({ line: n, why: "it holds a secret katy redacts" });
 		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
-		if (/^\s*(?:```|~~~)/.test(line) || (/^(?: {4}|\t)\S/.test(line) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line))) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
-		if (/^\s*>/.test(line)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
+		// A list item's marker doesn't hide a fence or a quote: `- > ...` renders as a quote.
+		const item = line.replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, "");
+		if (/^\s*(?:```|~~~)/.test(item) || (/^(?: {4}|\t)\S/.test(line) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line))) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
+		if (/^\s*>/.test(item)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
 		// Raw HTML can link or load anything (`<a href>`, `<img src>`, entity-encoded schemes): findings are markdown only.
 		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
 		// Every markdown link destination (inline, reference or autolink) must be a link to an assessed repo, the hero or a
