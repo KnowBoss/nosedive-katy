@@ -111,6 +111,10 @@ async function olderKaty(): Promise<typeof runCommand> {
 	cut(/\tconst build = BUILD\.exec\(path\)\?\.\[1\];\n\tif \(build\) return [^\n]+\n/);
 	cut(/\tconst builds = join\(hero\.local, "katy", "builds"\);\n\ttry \{\n[\s\S]*?\n\t\} catch \(error\) \{\n\t\tif \(!missing\(error\)\) unreadable\(builds, error\);\n\t\}\n/);
 	writeFileSync(join(dir, "live-state.ts"), live);
+	// Nor did it mark its syncs as a build-keeping katy's.
+	const state = readFileSync(join(dir, "state.ts"), "utf8");
+	assert.match(state, /, builds: true \}/);
+	writeFileSync(join(dir, "state.ts"), state.replace(", builds: true }", " }"));
 	return ((await import(join(dir, "commands.ts"))) as { runCommand: typeof runCommand }).runCommand;
 }
 
@@ -189,7 +193,7 @@ test("text after a key updates that item, not a new one", async () => {
 	await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?" });
 	const answered = await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered" });
 	assert.deepEqual(answered.build.questions.map((q: { text: string; state: string; answer: string }) => [q.text, q.state, q.answer]), [["which name, hello or greet?", "answered", "greet"]]);
-	await assert.rejects(runCommand("build", { step: "note", id, what: "friction", text: "f2 nothing there" }, { cwd: hero }), (e: { code: string }) => e.code === "missing");
+	assert.equal((await run({ step: "note", id, what: "friction", text: "f2 nothing there" })).build.friction.length, 1, "no f2 yet: a new item");
 });
 
 test("two machines noting one build at once: the ref and both machines end with every event, none moved aside", async () => {
@@ -450,6 +454,31 @@ test("the record scrub stays fast on a long value with no spaces, and catches a 
 	assert.equal(JSON.parse(scrubJsonl(host)).text, "<machine-local>");
 	assert.ok(Date.now() - again < 1000, `took ${Date.now() - again} ms`);
 	assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "dev server at 10.0.0.4:4966" }))).text, "<machine-local>");
+});
+
+test("a build record deleted here stays deleted through a restore and a save", async () => {
+	const { remote, a, on } = twoMachines();
+	const A = on(a, "a");
+	const { id } = (await A("build", { step: "start", thing: "x" })).build;
+	await A("build", { step: "close", id, reason: "merged" });
+	await A("state", { step: "save", reason: "test" });
+	rmSync(buildFile(findHero(a), id));
+	await A("state", { step: "restore" });
+	await A("state", { step: "save", reason: "test" });
+	assert.doesNotMatch(sh(remote, "ls-tree", "-r", "--name-only", REF), new RegExp(id));
+	assert.throws(() => readFileSync(buildFile(findHero(a), id)));
+});
+
+test("a question or friction may start with its own kind's key when no such item exists yet", async () => {
+	const hero = makeHero();
+	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
+	const { id } = (await run({ step: "start", thing: "x" })).build;
+	assert.deepEqual((await run({ step: "note", id, what: "question", text: "q1 or q2 launch?" })).build.questions.map((q: { key: string; text: string }) => [q.key, q.text]), [["q1", "q1 or q2 launch?"]]);
+	assert.deepEqual((await run({ step: "note", id, what: "friction", text: "f5 key does nothing", owner: "katy" })).build.friction.map((f: { text: string }) => f.text), ["f5 key does nothing"]);
+	await assert.rejects(runCommand("build", { step: "note", id, what: "friction", text: "f9", fix: "x" }, { cwd: hero }), (e: { code: string }) => e.code === "missing");
+	const started = Date.now();
+	scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text: "ssh ".repeat(80_000) }));
+	assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`);
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {

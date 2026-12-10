@@ -38,7 +38,7 @@ const cmd = (id: string, rest: string) => `\`katy:build note ${id} ${rest}\``;
 export const WHATS = ["status", "feat", "dive", "pr", "decision", "question", "friction", "look", "difit", "log"] as const;
 export type What = (typeof WHATS)[number];
 
-export type BuildEvent = { id?: string; seq?: number; target?: string; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
+export type BuildEvent = { id?: string; seq?: number; target?: string; fresh?: boolean; at: string; op: "start" | "note" | "ready" | "close"; what?: What; text?: string; by?: string; ref?: string; state?: string; proof?: string; check?: string; owner?: string; fix?: string; why?: string; thing?: string; feat?: string; session?: string; reason?: string };
 
 /** A keyed item: `key` (`d1`) is its place in the record, `eid` the id of the event that made it, which notes target. */
 type Keyed = { key: string; text: string; at: string; eid?: string | null };
@@ -151,7 +151,7 @@ export function fold(id: string, list: BuildEvent[]): Build {
 	const pending = new Map<string, ((item: Keyed) => void)[]>();
 	const keyed = <T extends Keyed>(items: T[], event: BuildEvent, letter: "d" | "q" | "f", make: (text: string) => T, update: (item: T, text: string | null) => void) => {
 		const { key, rest } = splitKey(event.text ?? "", letter);
-		const found = event.target ? items.find((item) => item.eid === event.target) : key ? items.find((item) => item.key === key) : undefined;
+		const found = event.target ? items.find((item) => item.eid === event.target) : key && !event.fresh ? items.find((item) => item.key === key) : undefined;
 		if (found) update(found, rest);
 		else if (event.target) pending.set(event.target, [...(pending.get(event.target) ?? []), (item) => update(item as T, rest)]);
 		else {
@@ -272,16 +272,19 @@ export function noteBuild(hero: Hero, id: string, what: string, text: string, op
 	const letter = what === "decision" || what === "question" || what === "friction" ? LETTER[what] : null;
 	const { key } = letter ? splitKey(text, letter) : { key: null };
 	let target: string | undefined;
+	let fresh = false;
 	if (key) {
 		const items = what === "decision" ? before.decisions : what === "question" ? before.questions : before.friction;
 		const item = (items as Keyed[]).find((one) => one.key === key);
-		if (!item) throw new KatyError(`Build ${id} has no ${what} ${key}.`, 404, "missing");
-		if (item.eid) target = item.eid;
+		// A key alone must name an item; with text after it and no such item, it is a new item's text ("q1 or q2 launch?").
+		if (!item && !splitKey(text, letter!).rest) throw new KatyError(`Build ${id} has no ${what} ${key}.`, 404, "missing");
+		if (item?.eid) target = item.eid;
+		if (!item) fresh = true;
 	}
 	const now = options.now ?? new Date();
 	const { now: _now, ...rest } = options;
 	const extra = Object.fromEntries(Object.entries(rest).filter(([, value]) => typeof value === "string" && value));
-	append(hero, id, { at: now.toISOString(), op: "note", what: what as What, text, ...extra, ...(target ? { target } : {}) });
+	append(hero, id, { at: now.toISOString(), op: "note", what: what as What, text, ...extra, ...(target ? { target } : {}), ...(fresh ? { fresh } : {}) });
 	const build = readBuild(hero, id);
 	const items = what === "decision" ? build.decisions : what === "question" ? build.questions : what === "friction" ? build.friction : null;
 	const found = items ? ((target ? (items as Keyed[]).find((item) => item.eid === target) : undefined) ?? items.find((item) => item.key === key) ?? items[items.length - 1])!.key : null;

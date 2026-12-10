@@ -113,7 +113,7 @@ const LOCAL_SPANS: [RegExp, string][] = [
 	[/\b(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}\b/g, "<machine-local>"],
 	[/(?:\/private)?\/var\/folders\/\S*|\b[a-z]:\\Users\\[^\s\\]+\\AppData\\Local\\Temp\\?\S*/gi, "<machine-local>"],
 	[/(?:^|\s):\d{2,5}\b/g, " <machine-local>"],
-	[/\bssh\b[^\n]*\s-p\s*\d{2,5}/gi, "<machine-local>"],
+	[/\bssh\b[^\n]{0,200}?\s-p\s*\d{2,5}/gi, "<machine-local>"],
 ];
 
 /**
@@ -393,8 +393,9 @@ export const backupName = (file: string, at = new Date()) => `${file}.local-${at
  * and this machine's, when it differs, is kept aside (`backedUp`, `<file>.local-<time>`). A context whose worktree isn't
  * here stays in the state, `unplaced`. A save runs this first, so what it records as synced is what this machine has.
  * `known` overrides the base for the paths it names: a save that retries passes what it took from the previous tip, so
- * that copy counts as synced, not as an edit made here. `hadLocally`, the files this machine had at its last sync: a build
- * record it never had is written even when the tip didn't change it.
+ * that copy counts as synced, not as an edit made here. `hadLocally`, the files this machine had at its last sync when an
+ * older katy recorded it (null once this katy has): a build record it never had is written even when the tip didn't
+ * change it, since the older katy carried it unmanaged.
  */
 export function restoreFiles(hero: Hero, tip: Map<string, string>, base: Map<string, string> | null, worktrees: Map<string, string>, force = false, secrets: readonly string[] = [], known: ReadonlyMap<string, string> = new Map(), hadLocally: ReadonlySet<string> | null = null): FilesRestored {
 	const out: FilesRestored = { written: [], kept: [], unplaced: [], backedUp: [] };
