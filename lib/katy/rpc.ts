@@ -18,7 +18,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.17.0";
+export const RPC_VERSION = "1.18.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {

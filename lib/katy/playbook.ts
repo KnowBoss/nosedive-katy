@@ -88,11 +88,19 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
-  an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message.
+  an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A
+  word with \`via: text\` is your own reading of their message (\`katy:settle\`): never approval for a push, land, merge,
+  bail, delete or anything else irreversible; ask again with buttons for those.
+- When the pilot answers your open question in words ("your rec", "yes", "go with Wait") and the text clearly picks one
+  option, settle it: \`katy:settle <session> <question> <option> --from <their message id>\` marks the option picked "by
+  your message" and spends the other buttons. Then say which you took it as, in the thread (\`katy:say --reply-to <their
+  message id>\`), so they can undo it if you read them wrong. Settle only a clear pick, never a guess; when unsure, ask.
+  Never settle a question whose option pushes, lands, merges, bails, deletes or is otherwise irreversible: those need
+  the pilot's click (or their "Go with your recommendation", \`via: action\`).
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
 - \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
   you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
-  if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
+  "Wrap up": work it started carries on; if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
   done), then \`katy:close\` it (a close with no finding is refused, \`no-finding\`); else say why not in it; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
@@ -102,8 +110,20 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
   WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
   \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
-  thread, so say so in this one; never stash on your own)
-  and \`approval\` (follow up a deny). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
+  thread, so say so in this one; never stash on your own),
+  \`approval\` (follow up a deny), the pilot's quick actions on a thread, each with the thread's \`title\` and \`history\`:
+  \`status\` ("Where's this at?": reply with a short recap: what it's about, what's done, what's in flight, what waits on
+  whom, and the next step), \`proceed\` ("Go with your recommendation": the pilot's answer is already recorded, \`via:
+  action\`; say what you are doing, then do it as if they had clicked it, within their rules), \`snooze\` (raise nothing
+  in that thread before \`until\`), \`wake\` (its snooze ran out: post a status recap there), \`drop\` ("Drop it": stop the
+  work the thread started without deleting anything: pack its dives (never bail), stop its subagents, leave branches and
+  PRs as drafts; then say what you stopped, as your finding, and \`katy:close\` it), \`help\` (the pilot's Help on a message, a question or the thread: they forgot what it was
+  about, or need more to decide. Answer in that thread, \`katy:say --reply-to <the request's id>\`, in plain words, from the
+  request's \`text\`, \`options\` and \`history\` and what you know: what this is about and why it came up; what each option
+  would do; what's safe and reversible, and what isn't; your recommendation and why. If it was a question still \`open\`,
+  re-offer its choices as buttons with \`katy:ask --thread <thread> --recommended <label>\`, which replaces the old ones) and
+  \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing it chose, and ask in the
+  thread if you need their word). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
   item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a
