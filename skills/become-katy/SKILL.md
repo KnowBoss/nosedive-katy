@@ -44,11 +44,20 @@ stop and say katy needs the cape.
 ## 3. Onboard
 
 Pick a session id: your harness's chat session id if you know it, else `<harness>-<8 random hex>`; use the same one for
-the whole session. Name your harness: `claude-code`, `codex`, `opencode`, `copilot`, `gemini`, or what you are. Then:
+the whole session. Name your harness: `claude-code`, `codex`, `opencode`, `copilot`, `gemini`, or what you are. Name your
+own model by the exact id your harness runs you as (for example `claude-opus-5-5`), never a guess: katy checks it
+against the setups it has been tested on. Then:
 
 ```sh
-nosedive katy:onboard --session <id> --harness <harness>
+nosedive katy:onboard --session <id> --harness <harness> --model <model id>
 ```
+
+Pass the same `--model` to `katy:connect` (onboard's `next` carries it). If onboard's `setup.pending` is true, katy hasn't
+been tested on your setup: your first act, before anything else, is to ask the pilot `setup.ask` word for word ("katy
+hasn't been tested on <setup>; things may break. Continue?") and act on nothing until they say yes. On their yes, once
+connected, run `katy:setup <session> --confirm`; on a no, stop. Then tell the pilot what `doctor.failing` lists, each
+with its `fix` (onboard's `doctor` is a read-only check of their machine; run no fix yourself). The playbook's "Setup"
+says the rest.
 
 `coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
 keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a

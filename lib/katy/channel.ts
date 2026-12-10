@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
+import { confirms, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
@@ -59,7 +60,11 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  * over again, `redelivered`, on the next link.
  */
 /** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules <session> <ids>...`): a new session starts with none. */
-export type KatyClaim = { session: string; harness: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; thread?: string };
+/**
+ * `model` is the model the session says it runs on (`--model`, self-reported); `setup`, the pilot's yes to running katy on
+ * a setup it hasn't been tested on, for this session only (tested-setups.ts).
+ */
+export type KatyClaim = { session: string; harness: string; model?: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
 
 /**
  * The pilot's sign-off for a katy session (Dan Stace, 2026-12-09: "signoff on every resolved KATY rules becomes that
@@ -72,6 +77,8 @@ export type KatySignoff = {
 	session: string;
 	pilot: string;
 	rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] };
+	/** The pilot's yes to an untested setup in this session, when they gave one before signing: the digest covers it. */
+	setup?: SetupConfirm;
 	/** A digest of the resolved rule set alone: the sign-off signs what's in force only while it matches. */
 	rulesDigest: string;
 	/** A digest of the whole record (pilot, session, time, rules): it names this sign-off alone, and commits carry it. */
@@ -110,7 +117,7 @@ export type ThreadAction = "closed" | "reopened" | "deleted" | "seen" | "close-r
 type Who = { user?: string; device?: string; via?: string; key?: string };
 
 export type KatyEvent =
-	| { kind: "connect"; at: string; session: string; harness: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
+	| { kind: "connect"; at: string; session: string; harness: string; model?: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
@@ -132,6 +139,8 @@ export type KatyEvent =
 	| { kind: "import"; id: string; at: string; source: string; ids: string[]; heard: string[]; drop?: string[] }
 	/** The pilot signed off on the session's resolved rules (saved with the conversation to the state ref). */
 	| ({ kind: "signoff" } & KatySignoff)
+	/** The pilot said yes to running katy on a setup it hasn't been tested on, for this session (saved to the state ref). */
+	| ({ kind: "setup"; id: string; session: string } & SetupConfirm)
 	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
 	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string }
 	/** Katy filed these items (a chat message and the replies that answer it) into `thread`; a `title` names a thread it starts. */
@@ -874,10 +883,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * `takeOver`, so two harnesses never answer the pilot at once. Reconnecting the same session keeps its claim but
 		 * starts a new link, so what it was handed and never acked comes again.
 		 */
-		async connect(session: string, harness: string, takeOver = false, mode?: unknown) {
+		async connect(session: string, harness: string, takeOver = false, mode?: unknown, model?: string) {
 			if (!SESSION.test(session)) throw new KatyError(`katy:connect takes the agent's chat session id: ${JSON.stringify(session)} is not one.`, 400, "invalid");
 			const wanted = cleanMode(mode);
 			const clean = (harness || "unknown").trim().slice(0, 40) || "unknown";
+			const said = (model ?? "").trim().slice(0, 80);
 			// Under the log's lock: a guarded write checks the claim under the same lock, so none lands across a takeover.
 			return locked(async () => {
 				const current = await claim();
@@ -893,10 +903,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
 				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
 				// sign-off; any other session starts with none.
-				await saveClaim({ session, harness: clean, host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}) });
-				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
+				// The pilot's yes to an untested setup is the session's too, kept while the setup stays the one they said yes to.
+				const setup = same && confirms(current.setup, clean, said) ? current.setup : undefined;
+				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
+				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, ...(said ? { model: said } : {}), host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
-				return { session, harness: clean, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+				return { session, harness: clean, model: said || null, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
 			});
 		},
 
@@ -948,13 +960,31 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async signOff(session: string, pilot: string, rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }, rulesDigest: string) {
 			return locked(async () => {
 				const current = await holder(session);
-				if (current.signoff?.rulesDigest === rulesDigest) return current.signoff;
+				// The session's yes to an untested setup goes into the sign-off: one made before it is made again with it.
+				const setup = current.setup;
+				if (current.signoff?.rulesDigest === rulesDigest && JSON.stringify(current.signoff.setup ?? null) === JSON.stringify(setup ?? null)) return current.signoff;
 				const at = iso();
-				const digest = signoffDigest({ pilot, session, at, rules });
-				const signoff: KatySignoff = { id: mint(), at, session, pilot, rules, rulesDigest, digest, trailer: `Nosedive-Katy: ${digest}` };
+				const digest = signoffDigest({ pilot, session, at, rules, ...(setup ? { setup } : {}) });
+				const signoff: KatySignoff = { id: mint(), at, session, pilot, rules, ...(setup ? { setup } : {}), rulesDigest, digest, trailer: `Nosedive-Katy: ${digest}` };
 				await saveClaim({ ...current, seenAt: iso(), signoff });
 				await appendNow({ kind: "signoff", ...signoff });
 				return signoff;
+			});
+		},
+
+		/**
+		 * The pilot's yes to running katy on its untested setup, for `session` (it must hold katy): once per session, with the
+		 * claim beside the sign-off and in the conversation, so the state ref carries it. Again for the same setup records
+		 * nothing (`recorded: false`).
+		 */
+		async confirmSetup(session: string): Promise<{ setup: SetupConfirm; recorded: boolean }> {
+			return locked(async () => {
+				const current = await holder(session);
+				if (current.setup && confirms(current.setup, current.harness, current.model)) return { setup: current.setup, recorded: false };
+				const setup: SetupConfirm = { at: iso(), harness: current.harness, model: current.model ?? null };
+				await saveClaim({ ...current, seenAt: iso(), setup });
+				await appendNow({ kind: "setup", id: mint(), session, ...setup });
+				return { setup, recorded: true };
 			});
 		},
 

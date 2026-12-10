@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runCommand } from "../lib/katy/commands.ts";
+import { heroChannel, findHero } from "../lib/katy/hero.ts";
+import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
+import { i78d0b522f4995e52b477e7e5255c6908 as setup } from "./i78d0b522f4995e52b477e7e5255c6908.ts";
+
+const events = async (hero: string) => heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).events();
+
+test("setup <session> [--confirm]", async () => {
+	const hero = makeHero();
+	const clone = makeHero();
+	const cwd = { cwd: hero };
+	const connected = await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, cwd);
+	assert.deepEqual([connected.model, (connected.setup as { tested: boolean; pending: boolean }).tested, (connected.setup as { pending: boolean }).pending], ["gpt-5.5", false, true]);
+	const shown = (await runImpl(setup, hero, { session: "s1" })).json;
+	assert.equal(shown.setup.ask, "katy hasn't been tested on codex with gpt-5.5; things may break. Continue?");
+	assert.equal(shown.recorded, false, "without --confirm it records nothing");
+
+	// Until the pilot's yes, katy publishes and starts nothing: agent --worktree and push are refused, reads are not.
+	const agent = await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd).catch((e) => e);
+	assert.deepEqual([agent.code, agent.status], ["untested-setup", 423]);
+	assert.match(agent.message, /katy:setup s1 --confirm/);
+	assert.equal((await runCommand("push", {}, cwd).catch((e) => e)).code, "untested-setup");
+	assert.equal((await runCommand("status", {}, cwd)).ok, true, "reads stay allowed");
+
+	const yes = (await runImpl(setup, hero, { session: "s1", confirm: true })).json;
+	assert.deepEqual([yes.recorded, yes.setup.pending, yes.setup.confirmed.harness, yes.setup.confirmed.model], [true, false, "codex", "gpt-5.5"]);
+	assert.equal((await runImpl(setup, hero, { session: "s1", confirm: true })).json.recorded, false, "once per session");
+	assert.equal((await events(hero)).filter((e) => e.kind === "setup").length, 1, "the yes is in the conversation, so the state ref carries it");
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd)).agent, "ada-stone");
+
+	// A compaction's reconnect keeps it; another model asks again.
+	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, cwd);
+	assert.equal(((await runImpl(setup, hero, { session: "s1" })).json.setup.pending), false);
+	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-6" }, cwd);
+	assert.equal(((await runImpl(setup, hero, { session: "s1" })).json.setup.pending), true);
+	assert.equal((await runCommand("agent", { name: "ada-stone", done: true }, cwd)).agent, "ada-stone", "a release is no start");
+
+	assert.equal((await runImpl(setup, hero, { session: "s2" })).json.code, "not-connected");
+});
+
+test("a tested setup needs no yes; a new session on an untested one asks again", async () => {
+	const hero = makeHero();
+	const clone = makeHero();
+	const cwd = { cwd: hero };
+	const tested = await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
+	assert.deepEqual([(tested.setup as { tested: boolean }).tested, (tested.setup as { pending: boolean }).pending], [true, false]);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd)).agent, "ada-stone");
+	assert.equal((await runImpl(setup, hero, { session: "s1", confirm: true })).json.recorded, false, "nothing to say yes to");
+
+	await runCommand("connect", { session: "s2", harness: "claude-code", "take-over": true }, cwd);
+	const missing = (await runImpl(setup, hero, { session: "s2" })).json.setup;
+	assert.deepEqual([missing.tested, missing.model, missing.pending], [false, null, true], "no model given is untested");
+	assert.equal((await runCommand("hire", { pilot: "dan" }, { cwd: hero, writer: { session: "s2" } }).catch((e) => e)).code, "untested-setup");
+});
+
+test("the sign-off made after the yes covers it: in the record and its digest", async () => {
+	const hero = makeHero();
+	const cwd = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "opencode", model: "kimi-k3" }, cwd);
+	await runImpl(setup, hero, { session: "s1", confirm: true });
+	const signed = await runCommand("rules", { session: "s1" }, cwd);
+	const signoff = signed.signoff as { setup: { harness: string; model: string }; digest: string };
+	assert.deepEqual([signoff.setup.harness, signoff.setup.model], ["opencode", "kimi-k3"]);
+	const { signoffDigest } = await import("../lib/katy/signatures.ts");
+	const record = signed.signoff as Parameters<typeof signoffDigest>[0];
+	assert.equal(signoffDigest(record), signoff.digest);
+	assert.notEqual(signoffDigest({ ...record, setup: null }), signoff.digest, "the digest covers the yes");
+	assert.equal(((await runCommand("signoff", { digest: signoff.digest }, cwd)).signoff as { setup?: unknown }).setup !== undefined, true);
+});

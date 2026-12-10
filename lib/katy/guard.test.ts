@@ -30,7 +30,7 @@ function cli(hero: string, method: string, params: Record<string, unknown>, as: 
 async function claimed(at?: number) {
 	const hero = makeHero();
 	const env: Env = { cwd: hero, ...(at !== undefined ? { now: () => at } : {}) };
-	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
 	return hero;
 }
 

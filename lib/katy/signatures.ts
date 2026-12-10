@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { git, must, why } from "./gitx.ts";
 import type { KatySignoff } from "./channel.ts";
+import type { SetupConfirm } from "./tested-setups.ts";
 
 /**
  * The pilot's signatures, kept for audit (Dan Stace, 2026-12-09: "can we store the signature in a ref so that we keep it
@@ -13,14 +14,16 @@ import type { KatySignoff } from "./channel.ts";
  * Anyone who can read the hero's origin can read this ref, the pilot's own KATY.md text included.
  */
 
-export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot, zerostars}}) (rules as arrays of texts, in file order; zerostars the session's snapshot list, the key left out when there is none), first 16 hex digits";
+export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot, zerostars}}) (rules as arrays of texts, in file order; zerostars the session's snapshot list, the key left out when there is none; setup, {at, harness, model}, the pilot's yes to an untested setup, only when they gave one), first 16 hex digits";
 
 /** The digest a sign-off record names: over the whole record, so the same rules signed in two sessions give two. */
-export function signoffDigest(record: { pilot: string; session: string; at: string; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] } }): string {
+export function signoffDigest(record: { pilot: string; session: string; at: string; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }; setup?: SetupConfirm | null }): string {
 	const { pilot, session, at, rules } = record;
+	// `setup` joins the hashed record only when the pilot said yes to an untested setup: any other record hashes as it did.
+	const setup = record.setup ? { setup: { at: record.setup.at, harness: record.setup.harness, model: record.setup.model ?? null } } : {};
 	// `zerostars` joins the hashed record only when there are any: a record signed before them (none) hashes as it did.
 	const set = { core: rules.core, hero: rules.hero, pilot: rules.pilot, ...(rules.zerostars?.length ? { zerostars: rules.zerostars } : {}) };
-	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: set })).digest("hex").slice(0, 16);
+	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: set, ...setup })).digest("hex").slice(0, 16);
 }
 
 export const signaturesRef = (pilot: string) => `refs/nosedive/pilot/${pilot}/signatures`;
@@ -31,7 +34,7 @@ const identity = (pilot: string) => ({ GIT_AUTHOR_NAME: "katy", GIT_AUTHOR_EMAIL
 /** The tree of one sign-off: `signoff.json` and `rules/<source>/<nnn>.md`, each rule's text byte for byte. */
 async function treeOf(dir: string, signoff: KatySignoff): Promise<string> {
 	const blob = (text: string) => must(dir, ["hash-object", "-w", "--stdin"], text);
-	const record = { pilot: signoff.pilot, session: signoff.session, at: signoff.at, digest: signoff.digest, algorithm: ALGORITHM };
+	const record = { pilot: signoff.pilot, session: signoff.session, at: signoff.at, ...(signoff.setup ? { setup: signoff.setup } : {}), digest: signoff.digest, algorithm: ALGORITHM };
 	const sources: string[] = [];
 	for (const source of SOURCES) {
 		const entries: string[] = [];
@@ -111,7 +114,7 @@ export async function recordSignature(dir: string, remote: string, signoff: Katy
 	return { ref, commit: (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null, pushed: false, error: `the push was rejected twice: ${error}` };
 }
 
-export type Verified = { commit: string; signoff: { pilot: string; session: string; at: string; digest: string; algorithm: string }; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }; recomputed: string; verified: boolean };
+export type Verified = { commit: string; signoff: { pilot: string; session: string; at: string; setup?: SetupConfirm; digest: string; algorithm: string }; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }; recomputed: string; verified: boolean };
 
 /**
  * Finds the sign-off a digest names on the pilot's signatures ref (fetched first, when the remote answers) and recomputes
@@ -140,7 +143,7 @@ async function readSignature(dir: string, commit: string, pilot: string, digest:
 		const names = (await git(dir, ["ls-tree", "--name-only", `${commit}:rules/${source}`])).stdout.split("\n").filter(Boolean).sort();
 		for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);
 	}
-	const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules });
+	const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules, setup: record.setup ?? null });
 	// It proves the record hashes to its digest, on this pilot's ref; not who wrote it (anyone who can push to origin can).
 	return { commit, signoff: record, rules, recomputed, verified: recomputed === digest && record.digest === digest && record.pilot === pilot };
 }

@@ -39,7 +39,7 @@ test("claimed katy: brij's named rpc switches effort, scripted notes and all; an
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: o.main });
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: o.main });
 		const stray = await rpcSwitch(o.main);
 		assert.equal(stray.find((l) => l.id === 1)!.code, "not-katy");
 		assert.equal(((await runCommand("thread", {}, { cwd: o.main })).threads as { title?: string }[]).some((x) => x.title === "Switching to alpha"), false);
@@ -62,7 +62,7 @@ test("claimed katy: katy:effort <name> from a stray process is refused before an
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: o.main });
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: o.main });
 		const stray = await runCommand("effort", { name: "alpha" }, { cwd: o.main, writer: {} }).then(() => "ok", (e: { code?: string }) => e.code);
 		assert.equal(stray, "not-katy");
 		assert.equal(((await runCommand("thread", {}, { cwd: o.main })).threads as { title?: string }[]).some((x) => x.title === "Switching to alpha"), false);

@@ -1,0 +1,271 @@
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { repoDocs } from "./assess.ts";
+import { DEFAULT_NOSEDIVE } from "./hooks.ts";
+import type { Hero } from "./hero.ts";
+import { harnessKey } from "./tested-setups.ts";
+
+/**
+ * `katy:doctor`: a read-only preflight of the pilot's own machine for katy (Dan Stace, 2026-12-10: "also, can katy check
+ * on whatever user-local setup is required to run properly?"). Each item is `ok`, `missing` or `unknown`, with the exact
+ * command (or edit) that fixes it; the doctor never changes anything itself. Onboard carries its result, and the
+ * playbook has katy tell the pilot what fails right after the tested-setup ask.
+ *
+ * It never assumes a host: the gh and az checks come from the hero's own repos (Dan Stace, 2026-12-10: "not every hero
+ * will have their repos on az or gh"); any other host gets a `git ls-remote` reachability check only.
+ */
+export type DoctorStatus = "ok" | "missing" | "unknown";
+export type DoctorItem = { id: string; what: string; status: DoctorStatus; detail: string; fix?: string };
+export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[] };
+
+/** How the doctor runs a read-only command: tests pass their own. `code` is the exit code, or ENOENT/TIMEOUT. */
+export type DoctorRun = (cmd: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
+
+export const runReadOnly: DoctorRun = (cmd, args, options = {}) =>
+	new Promise((done) => {
+		execFile(cmd, args, { cwd: options.cwd ?? tmpdir(), timeout: 60_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1", AZURE_CORE_ONLY_SHOW_ERRORS: "1", ...options.env } }, (e, stdout, stderr) => {
+			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
+			done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
+		});
+	});
+
+export type DoctorOptions = {
+	/** The harness the session named (`--harness`): katy's hooks and the user settings are Claude Code's. */
+	harness?: string;
+	run?: DoctorRun;
+	/** The pilot's home (`~`), for the skill and the user settings. */
+	home?: string;
+	/** Node's version, `24.1.0`. */
+	node?: string;
+	/** Where `PATH` is read from, to find a global `nosedive`. */
+	env?: NodeJS.ProcessEnv;
+};
+
+/** Node katy needs: the same major its CI runs. */
+export const NODE_MAJOR = 24;
+
+/** A check that didn't run to an answer (timed out, or skipped) is unknown; one that answered no is missing. */
+const soft = (code: number | string): DoctorStatus => (code === "TIMEOUT" || code === "SKIPPED" ? "unknown" : "missing");
+
+/** With `KATY_DOCTOR_RUN=off` (katy's own tests), nothing is spawned: those checks come back unknown. */
+const skipped: DoctorRun = async () => ({ code: "SKIPPED", stdout: "", stderr: "" });
+
+const item = (id: string, what: string, status: DoctorStatus, detail: string, fix?: string): DoctorItem => ({ id, what, status, detail, ...(fix && status !== "ok" ? { fix } : {}) });
+
+function nodeCheck(version: string): DoctorItem {
+	const major = Number(/^v?(\d+)/.exec(version)?.[1]);
+	if (!Number.isFinite(major)) return item("node", "Node.js", "unknown", `can't read Node's version (${version})`, `node --version`);
+	return major >= NODE_MAJOR
+		? item("node", "Node.js", "ok", `Node ${version.replace(/^v/, "")}`)
+		: item("node", "Node.js", "missing", `Node ${version.replace(/^v/, "")} is older than ${NODE_MAJOR}`, `nvm install ${NODE_MAJOR} && nvm use ${NODE_MAJOR}`);
+}
+
+/** A `nosedive` on the PATH, if any: a file, not a dir. */
+function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
+	for (const dir of (env.PATH ?? "").split(delimiter)) {
+		if (!dir) continue;
+		for (const file of process.platform === "win32" ? [`${name}.cmd`, `${name}.exe`, name] : [name]) {
+			const path = join(dir, file);
+			try {
+				if (statSync(path).isFile()) return path;
+			} catch { /* not here */ }
+		}
+	}
+	return null;
+}
+
+/** Core's help starts `Usage: nosedive [--at <target>] <action>`; legacy nosedive's, `Usage: nosedive <command>`. */
+const CORE_HELP = /Usage: nosedive \[--at /;
+const LEGACY_HELP = /Usage: nosedive <command>/;
+
+async function coreCheck(run: DoctorRun, env: NodeJS.ProcessEnv): Promise<DoctorItem> {
+	const what = "nosedive core, run as `npx -y nosedive@dev`";
+	const [cmd, ...args] = DEFAULT_NOSEDIVE.split(" ");
+	const got = await run(cmd!, [...args, "--help"]);
+	const text = `${got.stdout}\n${got.stderr}`;
+	const global = onPath("nosedive", env);
+	const legacy = global ? LEGACY_HELP.test(`${(await run(global, ["--help"])).stdout}`) : false;
+	const note = legacy ? `; a legacy \`nosedive\` is on your PATH (${global}): always run \`${DEFAULT_NOSEDIVE}\`` : "";
+	if (CORE_HELP.test(text)) return item("nosedive", what, "ok", `\`${DEFAULT_NOSEDIVE}\` runs nosedive core${note}`);
+	if (got.code === "ENOENT") return item("nosedive", what, "missing", "npx isn't on your PATH", `nvm install ${NODE_MAJOR}`);
+	if (LEGACY_HELP.test(text)) return item("nosedive", what, "missing", `\`${DEFAULT_NOSEDIVE}\` runs legacy nosedive`, "npm cache clean --force && npx -y nosedive@dev --help");
+	return item("nosedive", what, "unknown", `\`${DEFAULT_NOSEDIVE} --help\` didn't answer as core (exit ${got.code})${note}`, `${DEFAULT_NOSEDIVE} --help`);
+}
+
+/** Where `npx skills add` puts a skill, per agent, in the pilot's home or the hero. */
+const SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".config/opencode/skills", ".opencode/skills", ".gemini/skills", ".github/skills"];
+
+function skillCheck(hero: Hero, home: string): DoctorItem {
+	const what = "the become-katy skill";
+	const found = [home, hero.dir].flatMap((base) => SKILL_DIRS.map((dir) => join(base, dir, "become-katy", "SKILL.md"))).find((path) => existsSync(path));
+	return found
+		? item("skill", what, "ok", `installed at ${found}`)
+		: item("skill", what, "missing", "no become-katy skill in your home or the hero", "npx skills add KnowBoss/nosedive-katy");
+}
+
+const HOOK_KINDS = ["pre-compact", "session-start", "user-prompt", "stop"];
+
+function readJson(path: string): { value: unknown; error?: string } | null {
+	if (!existsSync(path)) return null;
+	try {
+		return { value: JSON.parse(readFileSync(path, "utf8")) };
+	} catch (error) {
+		return { value: null, error: (error as Error).message };
+	}
+}
+
+function hooksCheck(hero: Hero): DoctorItem {
+	const what = "katy's hooks in the hero's .claude/settings.json";
+	const fix = `NOSEDIVE_HERO=${hero.dir} ${DEFAULT_NOSEDIVE} katy:hook install`;
+	const file = join(hero.dir, ".claude", "settings.json");
+	const read = readJson(file);
+	if (!read) return item("hooks", what, "missing", `${file} doesn't exist`, fix);
+	if (read.error) return item("hooks", what, "unknown", `${file} isn't valid JSON: ${read.error}`, `fix ${file} by hand, then ${fix}`);
+	const text = JSON.stringify((read.value as { hooks?: unknown })?.hooks ?? {});
+	const absent = HOOK_KINDS.filter((kind) => !text.includes(`katy:hook ${kind}`));
+	return absent.length
+		? item("hooks", what, "missing", `no \`katy:hook\` entry for ${absent.join(", ")}`, fix)
+		: item("hooks", what, "ok", `\`katy:hook\` entries for ${HOOK_KINDS.join(", ")}`);
+}
+
+/**
+ * The user-local settings a hero declares it needs: a fenced block tagged `json katy-user-settings` in its README.md or
+ * KATY.md (the first found). It holds what the harness's user settings file must contain (Claude Code's
+ * `~/.claude/settings.json`), so katy checks the hero's own list, never one hard-coded for a team.
+ */
+export function declaredUserSettings(heroDir: string): { file: string; value: unknown; error?: string } | null {
+	for (const name of ["README.md", "KATY.md"]) {
+		const path = join(heroDir, name);
+		if (!existsSync(path)) continue;
+		const block = /^([ \t]*)(`{3,}|~{3,})[ \t]*json[ \t]+katy-user-settings[ \t]*\r?\n([\s\S]*?)^\1\2[ \t]*$/m.exec(readFileSync(path, "utf8"));
+		if (!block) continue;
+		try {
+			return { file: name, value: JSON.parse(block[3]!) };
+		} catch (error) {
+			return { file: name, value: null, error: (error as Error).message };
+		}
+	}
+	return null;
+}
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b) || (typeof a === "string" && typeof b === "string" && a.trim() === b.trim());
+
+/** What of `declared` is not in `actual`, as dot paths: every key, every list entry (anywhere in the list), every value. */
+export function missingSettings(declared: unknown, actual: unknown, path = ""): string[] {
+	if (Array.isArray(declared)) {
+		if (!Array.isArray(actual)) return [path || "(root)"];
+		return declared.flatMap((entry, i) => actual.some((have) => missingSettings(entry, have).length === 0 || same(entry, have)) ? [] : [`${path}[${i}]`]);
+	}
+	if (declared && typeof declared === "object") {
+		if (!actual || typeof actual !== "object" || Array.isArray(actual)) return [path || "(root)"];
+		return Object.entries(declared as Record<string, unknown>).flatMap(([key, value]) => missingSettings(value, (actual as Record<string, unknown>)[key], path ? `${path}.${key}` : key));
+	}
+	return same(declared, actual) ? [] : [path || "(root)"];
+}
+
+function userSettingsCheck(hero: Hero, harness: string, home: string): DoctorItem {
+	const what = "the user-local settings this hero declares";
+	const declared = declaredUserSettings(hero.dir);
+	if (!declared) return item("user-settings", what, "ok", "the hero declares none (a ```json katy-user-settings block in its README.md or KATY.md)");
+	if (declared.error) return item("user-settings", what, "unknown", `the katy-user-settings block in the hero's ${declared.file} isn't valid JSON: ${declared.error}`, `fix the block in ${join(hero.dir, declared.file)}`);
+	if (harness && harness !== "claude-code") return item("user-settings", what, "unknown", `the hero's ${declared.file} declares Claude Code user settings; katy can't check ${harness}'s`);
+	const file = join(home, ".claude", "settings.json");
+	const fix = `add the \`json katy-user-settings\` block in ${join(hero.dir, declared.file)} to ${file} (merge it into what's there)`;
+	const read = readJson(file);
+	if (!read) return item("user-settings", what, "missing", `${file} doesn't exist`, fix);
+	if (read.error) return item("user-settings", what, "unknown", `${file} isn't valid JSON: ${read.error}`, `fix ${file} by hand, then ${fix}`);
+	const gaps = missingSettings(declared.value, read.value);
+	return gaps.length
+		? item("user-settings", what, "missing", `${file} lacks ${gaps.join(", ")} of the hero's ${declared.file} block`, fix)
+		: item("user-settings", what, "ok", `${file} holds the hero's ${declared.file} block`);
+}
+
+/** The host of a git remote URL: `ssh://u@host/…`, `https://host/…`, `u@host:path`; null for a local path. */
+export function remoteHost(url: string): string | null {
+	const scheme = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:]+)/i.exec(url);
+	if (scheme) return /^file$/i.test(url.split(":")[0]!) ? null : scheme[1]!.toLowerCase();
+	const scp = /^(?:[^@/]+@)?([^/:]+):(?!\/\/)/.exec(url);
+	return scp && !/^[a-z]$/i.test(scp[1]!) ? scp[1]!.toLowerCase() : null;
+}
+
+export type HostKind = "github" | "azure" | "other";
+export function hostKind(host: string): HostKind {
+	if (host === "github.com" || host.endsWith(".github.com")) return "github";
+	if (host === "dev.azure.com" || host.endsWith(".dev.azure.com") || host === "visualstudio.com" || host.endsWith(".visualstudio.com")) return "azure";
+	return "other";
+}
+
+/** The hero's own origin and its repo docs' origins (`.nosedive/repos/*`), each once. */
+async function heroRemotes(hero: Hero, run: DoctorRun): Promise<string[]> {
+	const own = await run("git", ["-C", hero.dir, "remote", "get-url", "origin"]);
+	const urls = [own.code === 0 ? own.stdout.trim() : "", ...repoDocs(hero.dir).map((doc) => doc.origin ?? "")].filter(Boolean);
+	return [...new Set(urls)];
+}
+
+async function ghCheck(run: DoctorRun): Promise<DoctorItem> {
+	const what = "gh, logged in to github.com (the hero reaches GitHub repos)";
+	const got = await run("gh", ["auth", "status", "--hostname", "github.com"]);
+	if (got.code === 0) return item("gh", what, "ok", "gh is logged in to github.com");
+	if (got.code === "ENOENT") return item("gh", what, "missing", "gh isn't installed", "install gh (https://cli.github.com), then gh auth login");
+	return item("gh", what, soft(got.code), "gh isn't logged in to github.com", "gh auth login");
+}
+
+async function azChecks(run: DoctorRun): Promise<DoctorItem[]> {
+	const login = "az, logged in (the hero reaches Azure DevOps repos)";
+	const account = await run("az", ["account", "show", "--output", "none"]);
+	if (account.code === "ENOENT") return [item("az", login, "missing", "the Azure CLI isn't installed", "install the Azure CLI (https://aka.ms/installazurecli), then az login && az extension add -n azure-devops")];
+	const ext = await run("az", ["extension", "show", "--name", "azure-devops", "--output", "none"]);
+	return [
+		account.code === 0 ? item("az", login, "ok", "az is logged in") : item("az", login, soft(account.code), "az isn't logged in", "az login"),
+		ext.code === 0 ? item("az-devops", "az's azure-devops extension", "ok", "installed") : item("az-devops", "az's azure-devops extension", soft(ext.code), "not installed", "az extension add -n azure-devops"),
+	];
+}
+
+async function reachCheck(run: DoctorRun, host: string, url: string): Promise<DoctorItem> {
+	const what = `git access to ${host} (no CLI needed)`;
+	const got = await run("git", ["ls-remote", "--quiet", url, "HEAD"], { env: { GIT_TERMINAL_PROMPT: "0" } });
+	return got.code === 0
+		? item(`git:${host}`, what, "ok", `\`git ls-remote\` reaches ${url}; no CLI needed`)
+		: item(`git:${host}`, what, "unknown", `\`git ls-remote\` can't reach ${url} (unknown host to katy: no CLI to check; exit ${got.code})`, `git ls-remote ${url} HEAD`);
+}
+
+/** The host checks the hero's repos call for: gh for GitHub, az for Azure DevOps, a reachability check for any other host. */
+async function hostChecks(hero: Hero, run: DoctorRun): Promise<DoctorItem[]> {
+	const urls = await heroRemotes(hero, run);
+	const kinds = new Set<HostKind>();
+	const others = new Map<string, string>();
+	for (const url of urls) {
+		const host = remoteHost(url);
+		if (!host) continue;
+		const kind = hostKind(host);
+		kinds.add(kind);
+		if (kind === "other" && !others.has(host)) others.set(host, url);
+	}
+	const checks: Promise<DoctorItem | DoctorItem[]>[] = [];
+	if (kinds.has("github")) checks.push(ghCheck(run));
+	if (kinds.has("azure")) checks.push(azChecks(run));
+	for (const [host, url] of others) checks.push(reachCheck(run, host, url));
+	return (await Promise.all(checks)).flat();
+}
+
+/** Runs every check (read-only), in parallel where they spawn. */
+export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<Doctor> {
+	const env = options.env ?? process.env;
+	const run = options.run ?? (env.KATY_DOCTOR_RUN === "off" ? skipped : runReadOnly);
+	const home = options.home ?? env.HOME ?? homedir();
+	const harness = harnessKey(options.harness);
+	const [core, hosts] = await Promise.all([coreCheck(run, env), hostChecks(hero, run)]);
+	const items = [
+		nodeCheck(options.node ?? process.versions.node),
+		core,
+		skillCheck(hero, home),
+		...(!harness || harness === "claude-code" ? [hooksCheck(hero)] : []),
+		userSettingsCheck(hero, harness, home),
+		...hosts,
+	];
+	const failing = items.filter((each) => each.status !== "ok").map((each) => each.id);
+	return { ok: failing.length === 0, failing, items };
+}

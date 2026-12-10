@@ -36,7 +36,7 @@ const ask = (hero: string, params: Record<string, unknown>) => runCommand("asker
 
 test("asker: the claiming session is KATY, even in a roster worktree; the feat and the dive on deck are named", async () => {
 	const { hero, wt } = setup();
-	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const me = await ask(hero, { cwd: wt, session: "5c1f0a2b-katy" });
 	assert.deepEqual([me.name, me.kind, me.agent, me.long], ["KATY", "katy", "maud-drake", "KATY (claude-code session 5c1f0a2b)"]);
 	assert.deepEqual([(me.feat as any).name, (me.dive as any).name, (me.dive as any).id, me.worktree], ["x.y.dev-workflow", "6ab246.x.y", DIVE, wt]);
@@ -46,7 +46,7 @@ test("asker: the claiming session is KATY, even in a roster worktree; the feat a
 
 test("asker: a subagent in a roster worktree by its roster name, from a subject repo under it too; nosedive.feat and nosedive.dive win", async () => {
 	const { hero, wt, subject, git } = setup();
-	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const sub = await ask(hero, { cwd: subject, session: "5c1f0a2b-katy", "agent-id": "a04ed4ad38ae96b74", "agent-type": "general-purpose" });
 	assert.deepEqual([sub.name, sub.kind, sub.worktree], ["maud-drake", "agent", wt]);
 	assert.match(String(sub.long), /^maud-drake, a general-purpose subagent \(a04ed4ad\) of KATY \(claude-code session 5c1f0a2b\)$/);
@@ -59,7 +59,7 @@ test("asker: a subagent in a roster worktree by its roster name, from a subject 
 
 test("asker: an unknown one: a subagent where no roster name works, another session, outside the hero", async () => {
 	const { hero } = setup();
-	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const bare = await ask(hero, { cwd: hero, session: "5c1f0a2b-katy", "agent-id": "b04ed4ad38ae96b74" });
 	assert.deepEqual([bare.name, bare.kind, bare.feat], ["a subagent of KATY", "subagent", null]);
 	const other = await ask(hero, { cwd: hero, session: "99999999-other" });
@@ -85,7 +85,7 @@ test("asker: a subagent working outside the hero (katy:agent recorded it) by its
 	const cape = tempDir("katy-cape-");
 	git(cape, "init", "-q", "-b", "work/x");
 	mkdirSync(join(cape, "lib"));
-	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	await runCommand("agent", { name: "ada-stone", worktree: cape, feat: FEAT }, { cwd: hero });
 	const sub = await ask(hero, { cwd: join(cape, "lib"), session: "5c1f0a2b-katy", "agent-id": "a04ed4ad38ae96b74" });
 	assert.deepEqual([sub.name, sub.kind, sub.agent, sub.worktree, (sub.feat as any).name], ["ada-stone", "agent", "ada-stone", null, "x.y.dev-workflow"]);
@@ -93,7 +93,7 @@ test("asker: a subagent working outside the hero (katy:agent recorded it) by its
 
 test("asker: a clone nested in a hero checkout that katy:agent recorded names its own agent, not the checkout's", async () => {
 	const { hero, wt, subject } = setup();
-	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code" }, { cwd: hero });
+	await runCommand("connect", { session: "5c1f0a2b-katy", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	await runCommand("agent", { name: "ada-stone", worktree: subject, feat: FEAT }, { cwd: hero });
 	const sub = await ask(hero, { cwd: subject, session: "5c1f0a2b-katy", "agent-id": "a1" });
 	assert.deepEqual([sub.name, sub.agent, (sub.feat as any).name, sub.dive, sub.worktree], ["ada-stone", "ada-stone", "x.y.dev-workflow", null, wt], "not maud-drake, nor the worktree's dive on deck");

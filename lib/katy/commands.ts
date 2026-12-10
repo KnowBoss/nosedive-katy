@@ -24,6 +24,8 @@ import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
+import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
+import { doctor } from "./doctor.ts";
 import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
 
 /**
@@ -246,6 +248,19 @@ async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel
 	return set?.digest === signoff.rulesDigest ? signoff : null;
 }
 
+/**
+ * The session's setup as onboard and katy:setup show it: tested or not (tested-setups.ts), and for an untested one the
+ * pilot's yes in this session, if they gave it. `pending` is true while katy must ask before acting on anything.
+ */
+async function setupView(channel: KatyChannel, session: string | null, harness: string, model: string) {
+	const claim = await channel.claim();
+	const held = session && claim?.session === session ? claim : null;
+	// A connected session's own claim wins: it is what the gate checks.
+	const check = checkSetup(held ? held.harness : harness, held ? (held.model ?? "") : model);
+	const confirmed = !check.tested && held && confirms(held.setup, held.harness, held.model) ? held.setup! : null;
+	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: !check.tested && !confirmed };
+}
+
 /** What katy does in each presence, as status, onboard and wait carry it to the session. */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
@@ -298,12 +313,14 @@ async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Prom
 
 export const COMMANDS: Command[] = [
 	{
-		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>]",
+		name: "onboard", side: "katy", usage: "onboard [--session <id>] [--harness <name>] [--model <name>]",
 		gist: "Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const session = str(params, "session", false);
 			const harness = str(params, "harness", false) || "<harness>";
+			const model = str(params, "model", false);
+			const withModel = model ? ` --model ${shellQuote(model)}` : " --model <model>";
 			const presence = await channel.presence();
 			const katyMd = join(hero.dir, "KATY.md");
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
@@ -318,6 +335,10 @@ export const COMMANDS: Command[] = [
 				apps,
 				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
+				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
+				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
+				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
+				doctor: await doctor(hero, { harness: harness === "<harness>" ? "" : harness, run: env.run, env: env.env ?? process.env }),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
 				coreRules: CORE_RULES + zerostarsBlock(zerostars),
@@ -337,9 +358,9 @@ export const COMMANDS: Command[] = [
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
 					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session || "<session>"} --harness ${harness}`, `nosedive katy:status`],
+					: [`nosedive katy:connect ${session || "<session>"} --harness ${harness}${withModel}`, `nosedive katy:status`],
 				hook: {
-					connect: `nosedive katy:connect ${session || "<session>"} --harness ${harness} --mode hook`,
+					connect: `nosedive katy:connect ${session || "<session>"} --harness ${harness}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
@@ -349,7 +370,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "connect", side: "katy", usage: "connect <session> [--harness <name>] [--mode <mode>] [--take-over]",
+		name: "connect", side: "katy", usage: "connect <session> [--harness <name>] [--model <name>] [--mode <mode>] [--take-over]",
 		gist: "Makes an agent session katy, refusing while another holds it unless --take-over",
 		async run(params, env) {
 			const { hero, channel } = open(env);
@@ -361,9 +382,32 @@ export const COMMANDS: Command[] = [
 			if (held && held.session !== session && !takeOver) {
 				throw new KatyError(`The pilot's state names ${describeClaim(held)} as katy, not session ${session}. Ask the pilot whether to take over; only on their yes run katy:connect again with --take-over.`, 409, "taken");
 			}
-			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false));
+			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false), str(params, "model", false));
 			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
-			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, queue: queue(await channel.items(1000)) };
+			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)) };
+		},
+	},
+	{
+		name: "setup", side: "katy", usage: "setup <session> [--confirm]",
+		gist: "Whether katy has been tested on the session's harness and model; --confirm records the pilot's yes to an untested one, once per session",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const claim = await channel.claim();
+			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
+			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).tested) return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
+			const { recorded } = await channel.confirmSetup(session);
+			// The yes travels with the pilot's state (the conversation's `setup` event), as the sign-off does.
+			const state = recorded ? await recordClaim(hero, channel, env, { session, harness: claim.harness, mode: claim.mode ?? "chat" }, `setup confirmed by ${session}`) : null;
+			return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded, ...(state ? { state } : {}) };
+		},
+	},
+	{
+		name: "doctor", side: "both", usage: "doctor [--harness <name>]",
+		gist: "A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing",
+		async run(params, env) {
+			const { hero } = open(env);
+			return { doctor: await doctor(hero, { harness: str(params, "harness", false), run: env.run, env: env.env ?? process.env }) };
 		},
 	},
 	{
@@ -981,6 +1025,14 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		const now = await pilotPresenceOf(hero, channel, env);
 		if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
+		}
+		// An untested setup the pilot hasn't said yes to: katy acts on nothing. An app's own call (the pilot's word) passes.
+		if (!env.writer?.rpc?.app && !env.writer?.token) {
+			const claim = await channel.claim();
+			const check = claim ? checkSetup(claim.harness, claim.model) : null;
+			if (claim && check && !check.tested && !confirms(claim.setup, claim.harness, claim.model)) {
+				throw new KatyError(`Refused: katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so katy:${name} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm.`, 423, "untested-setup");
+			}
 		}
 	}
 	let run = params.key === undefined ? env : { ...env, key: params.key };
