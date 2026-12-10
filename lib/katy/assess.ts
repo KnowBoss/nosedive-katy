@@ -75,9 +75,7 @@ export type RunRecord = { at: number; end: number; ok: boolean | null; workflow:
 export type PrRun = { key: string; at: number; failed: boolean; sha?: string };
 export type RepoData = {
 	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
-	/** When a run list hit its cap: the oldest run it still holds. A window starting before it reads n/a, not a short count. */
-	trunkRunsFrom?: number | null; prRunsFrom?: number | null; prsFrom?: number | null;
-	/** The spans whose own query hit its cap (gh, queried span by span): a window overlapping one reads n/a. */
+	/** The spans whose own query hit its cap (each queried on its own): a window overlapping one reads n/a. */
 	capped?: { prs: Span[]; trunkRuns: Span[]; prRuns: Span[] };
 };
 export type Read = { ok: true; data: RepoData } | { ok: false; why: string; code: Unread };
@@ -118,8 +116,6 @@ function cliCode(name: "gh" | "az", r: { code: number | string; stderr: string }
 }
 const failed = (name: "gh" | "az", r: { code: number | string; stderr: string }): Read => ({ ok: false, why: cliHint(name, r), code: cliCode(name, r) });
 
-/** The cut a run list hit at its cap: the oldest run it holds, or null when it wasn't capped. */
-const cutAt = (raw: unknown[], cap: number, at: (run: any) => number) => (raw.length >= cap ? Math.min(...raw.map(at).filter(Number.isFinite)) : null);
 
 /** A repo the hero names in `.nosedive/repos/`: what assess reads. */
 export type RepoDoc = { id: string; name: string; origin: string | null; trunk: string | null; path: string };
@@ -152,6 +148,34 @@ const isBot = (who: unknown) => (who as { is_bot?: boolean })?.is_bot === true |
 const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) : NaN);
 
 /**
+ * What a pull queries, oldest first: each span (the baseline, each window) and the 14 days before it (follow-up fixes
+ * look back that far) where nothing else covers them, sliced so none is over 14 days. The time between the baseline
+ * and the oldest window shown, past that margin, is skipped: nothing reads it. With no spans, `since` to tomorrow.
+ */
+export function chunksFor(since: number, spans?: readonly Span[]): Span[] {
+	const tomorrow = day(atDay(day(Date.now())) + DAY);
+	const slice = (from: string, to: string, out: Span[]) => {
+		for (let f = from; f < to; f = day(Math.min(atDay(f) + EVERY_DAYS * DAY, atDay(to)))) out.push({ from: f, to: day(Math.min(atDay(f) + EVERY_DAYS * DAY, atDay(to))) });
+	};
+	if (!spans?.length) {
+		const out: Span[] = [];
+		slice(day(since), tomorrow, out);
+		return out;
+	}
+	// Cut at the spans' own bounds, so a slice at its cap blanks one window, never two.
+	const out: Span[] = [];
+	let reach = day(since);
+	for (const span of [...spans].sort((a, b) => a.from.localeCompare(b.from))) {
+		const margin = day(Math.max(atDay(reach), atDay(span.from) - EVERY_DAYS * DAY));
+		if (margin < span.from) slice(margin, span.from, out);
+		const from = span.from > reach ? span.from : reach;
+		if (from < span.to) slice(from, span.to, out);
+		if (span.to > reach) reach = span.to;
+	}
+	return out;
+}
+
+/**
  * gh, for a GitHub repo: for each span (the baseline, each window) one call each for merged PRs (with files, reviews and
  * comments), trunk runs and PR runs, each with its own date range: a cap (1000) cuts one span at most, never the history.
  */
@@ -169,23 +193,7 @@ export function ghSource(run: Runner = runBig): QualitySource {
 				if (r.code !== 0) return failed("gh", r);
 				trunk = r.stdout.trim() || "main";
 			}
-			// The spans to query, oldest first, from `since` on (a gap or the part before the first span is its own chunk).
-			const chunks: Span[] = [];
-			let from = day(since);
-			for (const span of [...(spans ?? [])].sort((a, b) => a.from.localeCompare(b.from))) {
-				if (span.to <= from) continue;
-				if (span.from > from) chunks.push({ from, to: span.from });
-				chunks.push({ from: span.from > from ? span.from : from, to: span.to });
-				from = span.to;
-			}
-			const tomorrow = day(atDay(day(Date.now())) + DAY);
-			if (!chunks.length || from < tomorrow && !spans?.length) chunks.push({ from, to: tomorrow > from ? tomorrow : day(atDay(from) + DAY) });
-			// No query spans more than 14 days (the baseline's 90 are sliced): GitHub returns 1000 runs at most per query, so a
-			// busy repo's baseline would otherwise hit the cap and read n/a while every window counts.
-			for (let i = 0; i < chunks.length; i++) {
-				const c = chunks[i]!;
-				if (atDay(c.to) - atDay(c.from) > EVERY_DAYS * DAY) chunks.splice(i, 1, { from: c.from, to: day(atDay(c.from) + EVERY_DAYS * DAY) }, { from: day(atDay(c.from) + EVERY_DAYS * DAY), to: c.to });
-			}
+			const chunks = chunksFor(since, spans);
 			const until = (span: Span) => `${span.from}..${day(atDay(span.to) - DAY)}`;
 			const capped = { prs: [] as Span[], trunkRuns: [] as Span[], prRuns: [] as Span[] };
 			const raw: Record<string, any>[] = [];
@@ -253,8 +261,8 @@ export function ghSource(run: Runner = runBig): QualitySource {
 }
 
 /** Only the fields assess reads, so 1000 PRs or runs stay small (az prints every link and identity block otherwise). */
-const AZ_PRS = "[].{pullRequestId:pullRequestId,title:title,sourceRefName:sourceRefName,creationDate:creationDate,closedDate:closedDate,createdBy:{id:createdBy.id,uniqueName:createdBy.uniqueName}}";
-const AZ_RUNS = "[].{status:status,result:result,reason:reason,sourceBranch:sourceBranch,startTime:startTime,queueTime:queueTime,finishTime:finishTime,definition:{name:definition.name},repository:{name:repository.name,id:repository.id},triggerInfo:triggerInfo}";
+const AZ_PR_FIELDS = "{pullRequestId:pullRequestId,title:title,sourceRefName:sourceRefName,creationDate:creationDate,closedDate:closedDate,createdBy:{id:createdBy.id,uniqueName:createdBy.uniqueName}}";
+const AZ_RUN_FIELDS = "{id:id,status:status,result:result,reason:reason,sourceBranch:sourceBranch,startTime:startTime,queueTime:queueTime,finishTime:finishTime,definition:{name:definition.name},repository:{name:repository.name,id:repository.id},triggerInfo:triggerInfo}";
 
 /**
  * Runs gh or az for the pull: katy:pr's runner, but with room for 1000 items (256 MiB, 3 minutes); output over that is
@@ -290,10 +298,15 @@ type ThreadCounts = { rounds: number; comments: number };
  * az, for an Azure DevOps repo: completed PRs, then each one's threads (`az devops invoke`, cached by PR, counts only),
  * and the project's pipeline runs of this repo on the trunk and for PRs.
  */
+/**
+ * az, for an Azure DevOps repo, span by span (as gh): completed PRs by their close date (`az devops invoke` on the git
+ * API, paged), each PR's threads (cached as counts), and the repo's own builds on the trunk (push-triggered) and for PRs
+ * (the build API, by the repo's id, branch, reason and finish time). No list is the project's, none spans the history.
+ */
 export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource {
 	return {
 		name: "az",
-		async read(repo, since) {
+		async read(repo, since, spans) {
 			const o = parseOrigin(repo.origin);
 			if (o?.host !== "ado") return { ok: false, why: `origin ${bare(repo.origin)} isn't an Azure DevOps repo`, code: "other-host" };
 			const org = `https://dev.azure.com/${o.org}`;
@@ -302,19 +315,35 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			const enc = (part: string) => encodeURIComponent(part).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 			const web = (id: string) => `https://dev.azure.com/${enc(o.org)}/${enc(o.project)}/_git/${enc(o.repo)}/pullrequest/${enc(id)}`;
 			const notes: string[] = [];
-			let trunk = repo.trunk;
-			if (!trunk) {
-				const r = await call(run, "az", ["repos", "show", ...base, "--repository", o.repo, "--query", "defaultBranch", "-o", "tsv"]);
-				if (r.code !== 0) return failed("az", r);
-				trunk = r.stdout.trim().replace(/^refs\/heads\//, "") || "main";
+			// The repo's id (the build API takes no name) and its default branch, in one call.
+			const shown = await call(run, "az", ["repos", "show", ...base, "--repository", o.repo, "--query", "{id:id,defaultBranch:defaultBranch}", "-o", "json"]);
+			if (shown.code !== 0) return failed("az", shown);
+			const info = parseJson<{ id?: string; defaultBranch?: string }>(shown.stdout);
+			if (!info?.id) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
+			const trunk = repo.trunk || String(info.defaultBranch ?? "").replace(/^refs\/heads\//, "") || "main";
+			const invoke = (area: string, resource: string, route: string[], query: string[], fields: string) =>
+				call(run, "az", ["devops", "invoke", "--organization", org, "--area", area, "--resource", resource, "--route-parameters", `project=${o.project}`, ...route, "--query-parameters", ...query, "--api-version", "7.1", "--query", fields, "-o", "json"]);
+			const iso = (d: string) => `${d}T00:00:00Z`;
+			const chunks = chunksFor(since, spans);
+			const capped = { prs: [] as Span[], trunkRuns: [] as Span[], prRuns: [] as Span[] };
+			// PRs closed in each chunk, a page of 1000 at a time (at most 10 pages: past that the chunk reads n/a).
+			const raw: Record<string, any>[] = [];
+			const seenPrs = new Set<string>();
+			for (const chunk of chunks) {
+				for (let page = 0; ; page++) {
+					const r = await invoke("git", "pullRequests", [`repositoryId=${info.id}`], ["searchCriteria.status=completed", `searchCriteria.targetRefName=refs/heads/${trunk}`, "searchCriteria.queryTimeRangeType=closed", `searchCriteria.minTime=${iso(chunk.from)}`, `searchCriteria.maxTime=${iso(chunk.to)}`, "$top=1000", `$skip=${page * 1000}`], `value[].${AZ_PR_FIELDS}`);
+					if (r.code !== 0) return failed("az", r);
+					const got = parseJson<Record<string, any>[]>(r.stdout);
+					if (!Array.isArray(got)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
+					for (const p of got) if (!seenPrs.has(String(p.pullRequestId))) (seenPrs.add(String(p.pullRequestId)), raw.push(p));
+					if (got.length < 1000) break;
+					if (page === 9) {
+						capped.prs.push(chunk);
+						notes.push(`az listed over 10000 completed PRs for ${chunk.from}..${chunk.to}: a window overlapping it reads n/a`);
+						break;
+					}
+				}
 			}
-			const list = await call(run, "az", ["repos", "pr", "list", ...base, "--repository", o.repo, "--status", "completed", "--target-branch", trunk, "--top", "1000", "--query", AZ_PRS, "-o", "json"]);
-			if (list.code !== 0) return failed("az", list);
-			const raw = parseJson<Record<string, any>[]>(list.stdout);
-			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
-			// az lists newest first by id (creation): at the cap, what is cut is the PRs created before the oldest it holds.
-			const prsFrom = cutAt(raw, 1000, (p) => time(p.creationDate));
-			if (prsFrom !== null) notes.push(`az lists 1000 completed PRs at most: those created before ${day(prsFrom)} are cut, so a window starting before then reads n/a (and one just after may miss a PR opened before it)`);
 			const recent = raw.filter((p) => time(p.closedDate) >= since);
 			const threads = async (id: string): Promise<ThreadCounts | null> => {
 				const file = cacheDir ? cacheFile(cacheDir, [o.org, o.project, o.repo], id) : null;
@@ -322,7 +351,7 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 					const hit = parseJson<ThreadCounts>(readFileSync(file, "utf8"));
 					if (hit && typeof hit.rounds === "number" && typeof hit.comments === "number") return hit;
 				}
-				const r = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "pullRequestThreads", "--route-parameters", `project=${o.project}`, `repositoryId=${o.repo}`, `pullRequestId=${id}`, "--api-version", "7.1", "-o", "json"]);
+				const r = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "pullRequestThreads", "--route-parameters", `project=${o.project}`, `repositoryId=${info.id}`, `pullRequestId=${id}`, "--api-version", "7.1", "-o", "json"]);
 				if (r.code !== 0) return null;
 				const v = parseJson<{ value?: Record<string, any>[] }>(r.stdout);
 				if (!v || !Array.isArray(v.value)) return null;
@@ -355,29 +384,36 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 					files: null, rounds: c?.rounds ?? null, comments: c?.comments ?? null, runKey: id,
 				};
 			});
-			const mine = (b: Record<string, any>) => String(b.repository?.name ?? "").toLowerCase() === o.repo.toLowerCase() || String(b.repository?.id ?? "") === o.repo;
-			// The list is the project's, capped at 1000 before it is filtered to this repo: when it hits the cap, the windows
-			// before its oldest run read n/a, not a short count (a busier sibling repo can push all of this one's out).
-			const cuts: (number | null)[] = [];
-			const runs = async (args: string[], what: string) => {
-				const r = await call(run, "az", ["pipelines", "runs", "list", ...base, ...args, "--top", "1000", "--query", AZ_RUNS, "-o", "json"]);
-				if (r.code !== 0) {
-					notes.push(`az pipelines runs list failed for ${what} (${UNREAD[cliCode("az", r)]}): its numbers are n/a`);
-					cuts.push(null);
-					return null;
+			const mine = (b: Record<string, any>) => !b.repository || String(b.repository?.id ?? "") === info.id || String(b.repository?.name ?? "").toLowerCase() === o.repo.toLowerCase();
+			// The repo's own builds that finished in each chunk; a chunk with 1000 reads n/a (the API pages by header only).
+			const runs = async (query: string[], what: string, into: Span[]) => {
+				const out: Record<string, any>[] = [];
+				const seenRuns = new Set<string>();
+				for (const chunk of chunks) {
+					const r = await invoke("build", "builds", [], [`repositoryId=${info.id}`, "repositoryType=TfsGit", ...query, `minTime=${iso(chunk.from)}`, `maxTime=${iso(chunk.to)}`, "queryOrder=finishTimeDescending", "$top=1000"], `value[].${AZ_RUN_FIELDS}`);
+					if (r.code !== 0) {
+						notes.push(`az couldn't list ${what} (${UNREAD[cliCode("az", r)]}): its numbers are n/a`);
+						return null;
+					}
+					const v = parseJson<Record<string, any>[]>(r.stdout);
+					if (!Array.isArray(v)) return null;
+					if (v.length >= 1000) {
+						into.push(chunk);
+						notes.push(`az lists 1000 ${what} at most: ${chunk.from}..${chunk.to} hit it, so a window overlapping it reads n/a`);
+					}
+					for (const b of v.filter(mine)) {
+						const key = b.id !== undefined ? String(b.id) : JSON.stringify(b);
+						if (!seenRuns.has(key)) (seenRuns.add(key), out.push(b));
+					}
 				}
-				const v = parseJson<Record<string, any>[]>(r.stdout);
-				const cut = Array.isArray(v) ? cutAt(v, 1000, (b) => time(b.finishTime ?? b.queueTime)) : null;
-				if (cut !== null) notes.push(`az lists 1000 of the project's pipeline runs at most, across its repos: ${what} before ${day(cut)} are cut, so a window starting before then reads n/a`);
-				cuts.push(cut);
-				return Array.isArray(v) ? v.filter(mine).filter((b) => time(b.finishTime ?? b.queueTime) >= since) : null;
+				return out.filter((b) => time(b.finishTime ?? b.queueTime) >= since);
 			};
 			const verdict = (result: unknown): boolean | null => (result === "succeeded" ? true : result === "failed" || result === "partiallySucceeded" ? false : null);
-			const trunkRaw = await runs(["--branch", `refs/heads/${trunk}`], "trunk CI runs");
+			const trunkRaw = await runs([`branchName=refs/heads/${trunk}`, "reasonFilter=individualCI,batchedCI"], "trunk CI runs", capped.trunkRuns);
 			const trunkRuns = trunkRaw?.filter((b) => ["individualCI", "batchedCI"].includes(String(b.reason)) && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
-			const prRaw = await runs(["--reason", "pullRequest"], "PR CI runs");
+			const prRaw = await runs(["reasonFilter=pullRequest"], "PR CI runs", capped.prRuns);
 			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, trunkRunsFrom: cuts[0] ?? null, prRunsFrom: cuts[1] ?? null, prsFrom } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped } };
 		},
 	};
 }
@@ -500,12 +536,12 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	const rounds = within.flatMap((p) => (p.rounds === null ? [] : [p.rounds]));
 	const comments = within.flatMap((p) => (p.comments === null ? [] : [p.comments]));
 	const overlaps = (list: readonly Span[] | undefined) => (list ?? []).some((c) => c.from < span.to && span.from < c.to);
-	const cut = (from: number | null | undefined, list?: readonly Span[]) => (typeof from === "number" && atDay(span.from) < from) || overlaps(list);
-	const prRuns = cut(data.prRunsFrom, data.capped?.prRuns) ? null : data.prRuns;
-	if (cut(data.prsFrom, data.capped?.prs)) {
+	const cut = (list?: readonly Span[]) => overlaps(list);
+	const prRuns = cut(data.capped?.prRuns) ? null : data.prRuns;
+	if (cut(data.capped?.prs)) {
 		// The PR list was cut after this window began: every PR number reads n/a, not a short count.
 		return {
-			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.trunkRunsFrom, data.capped?.trunkRuns) ? null : data.trunkRuns, span, now), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
+			metrics: { merged: null, reverts: null, fixes: null, followUpFixes: null, ...trunkHealth(cut(data.capped?.trunkRuns) ? null : data.trunkRuns, span, now), reviewRounds: null, reviewerComments: null, checkCatches: null, openToMerge: null, planToMerge: null, planned: 0 },
 			links: { reverts: [], followUpFixes: [] },
 		};
 	}
@@ -522,7 +558,7 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	return {
 		metrics: {
 			merged: within.length, reverts: reverts.length, fixes: within.filter(isFix).length, followUpFixes: follow ? follow.length : null,
-			...trunkHealth(cut(data.trunkRunsFrom, data.capped?.trunkRuns) ? null : data.trunkRuns, span, now),
+			...trunkHealth(cut(data.capped?.trunkRuns) ? null : data.trunkRuns, span, now),
 			reviewRounds: mean(rounds), reviewerComments: mean(comments), checkCatches: caught,
 			openToMerge: median(within.flatMap((p) => (Number.isFinite(p.created) ? [(p.merged - p.created) / HOUR] : []))),
 			planToMerge: median(plans), planned: plans.length,

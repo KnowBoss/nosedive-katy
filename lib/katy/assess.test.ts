@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessmentDue, azSource, chunksFor, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
@@ -23,6 +23,8 @@ function fake(rules: [string[], { code?: number | string; stdout?: unknown; stde
 		for (const [words, answer] of rules) {
 			if (words.every((w) => line.includes(w))) return { code: answer.code ?? 0, stdout: typeof answer.stdout === "string" ? answer.stdout : JSON.stringify(answer.stdout ?? ""), stderr: answer.stderr ?? "" };
 		}
+		// az's repo lookup (its id and default branch), unless a rule above answers it.
+		if (cmd === "az" && args[0] === "repos" && args[1] === "show") return { code: 0, stdout: JSON.stringify({ id: "00000000-0000-4000-8000-0000000000a2", defaultBranch: "refs/heads/main" }), stderr: "" };
 		return { code: 1, stdout: "", stderr: `unexpected ${line.join(" ")}` };
 	};
 }
@@ -112,10 +114,10 @@ test("az: threads give review rounds and comments (cached as counts), runs filte
 	];
 	const calls: string[][] = [];
 	const run = fake([
-		[["az", "repos", "pr", "list", "svc"], { stdout: prs }],
+		[["az", "devops", "invoke", "pullRequests"], { stdout: prs }],
 		[["az", "devops", "invoke", "pullRequestId=41"], { stdout: threads }],
-		[["az", "pipelines", "runs", "list", "pullRequest"], { stdout: runs.filter((r) => r.reason === "pullRequest") }],
-		[["az", "pipelines", "runs", "list", "refs/heads/master"], { stdout: runs }],
+		[["az", "devops", "invoke", "builds", "reasonFilter=pullRequest"], { stdout: runs.filter((r) => r.reason === "pullRequest") }],
+		[["az", "devops", "invoke", "builds", "branchName=refs/heads/master"], { stdout: runs }],
 	], calls);
 	const cache = join(hero, ".nosedive", "local", "katy", "assess", "cache");
 	const h = findHero(hero);
@@ -124,11 +126,11 @@ test("az: threads give review rounds and comments (cached as counts), runs filte
 	const w = svc.windows[svc.windows.length - 1]!;
 	assert.deepEqual([w.merged, w.fixes, w.followUpFixes, w.reviewRounds, w.reviewerComments, w.checkCatches, w.trunkRuns, w.trunkFailed], [1, 1, null, 1, 1, 1, 1, 0]);
 	assert.deepEqual(svc.links.reverts, []);
-	assert.equal(calls.filter((c) => c.includes("invoke")).length, 1, "only PRs since the baseline's start are read");
+	assert.equal(calls.filter((c) => c.includes("pullRequestThreads")).length, 1, "only PRs since the baseline's start are read");
 	const cached = readFileSync(join(cache, "az", "org", "Proj", "svc", "41.json"), "utf8");
 	assert.deepEqual(JSON.parse(cached), { rounds: 1, comments: 1 });
 	await pull(h, { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run, cache) } });
-	assert.equal(calls.filter((c) => c.includes("invoke")).length, 1, "a merged PR's threads come from the cache the second time");
+	assert.equal(calls.filter((c) => c.includes("pullRequestThreads")).length, 1, "a merged PR's threads come from the cache the second time");
 	assert.equal(readFileSync(p.draft, "utf8").includes("private words") || readFileSync(p.draft, "utf8").includes("corp.example"), false);
 });
 
@@ -422,9 +424,9 @@ test("az: the thread cache stays under its dir whatever the origin's parts say",
 	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "git@ssh.dev.azure.com:v3/org/../..", trunk: "master" }]);
 	const prs = [{ pullRequestId: 41, title: "x", sourceRefName: "refs/heads/x", creationDate: iso("2026-12-01"), closedDate: iso("2026-12-02"), createdBy: { id: "u1", uniqueName: "u" } }];
 	const run = fake([
-		[["az", "repos", "pr", "list"], { stdout: prs }],
+		[["az", "devops", "invoke", "pullRequests"], { stdout: prs }],
 		[["az", "devops", "invoke"], { stdout: { value: [] } }],
-		[["az", "pipelines", "runs", "list"], { stdout: [] }],
+		[["az", "devops", "invoke", "builds"], { stdout: [] }],
 	]);
 	const base = join(hero, ".nosedive", "local", "katy", "assess");
 	const cache = join(base, "cache");
@@ -495,20 +497,53 @@ test("links: any scheme in any case, www. and //host are refused; the assessed r
 	assert.deepEqual(unsafeLines("- [#9](HTTPS://GitHub.com/acme/app/pull/9) and [kb](https://github.com/acme/hero/blob/main/kb/x.md); a/b // c", { hosts }), []);
 });
 
-test("a run list at its cap: the windows before its oldest run read n/a, with a note, not a short count", async () => {
+test("az is read slice by slice, by the repo's id and the build's finish time: one slice at its cap reads n/a, the rest count", async () => {
 	const hero = makeHero();
 	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "app", origin: "https://dev.azure.com/org/Proj/_git/app", trunk: "main" }]);
-	// 1000 runs of a busier sibling repo in the last three weeks push this repo's baseline runs out of the project-wide list.
-	const busy = Array.from({ length: 1000 }, (_, i) => ({ status: "completed", result: "succeeded", reason: "individualCI", sourceBranch: "refs/heads/main", startTime: new Date(NOW - i * 1_800_000).toISOString(), finishTime: new Date(NOW - i * 1_800_000).toISOString(), definition: { name: "ci" }, repository: { name: "busy" } }));
-	const run = fake([
-		[["az", "repos", "pr", "list"], { stdout: [] }],
-		[["az", "pipelines", "runs", "list"], { stdout: busy }],
-	]);
+	const build = (at: number) => ({ status: "completed", result: "succeeded", reason: "individualCI", sourceBranch: "refs/heads/main", startTime: new Date(at).toISOString(), finishTime: new Date(at).toISOString(), definition: { name: "ci" }, repository: { name: "app", id: "00000000-0000-4000-8000-0000000000a2" } });
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (args[0] === "repos") return { code: 0, stdout: JSON.stringify({ id: "00000000-0000-4000-8000-0000000000a2", defaultBranch: "refs/heads/main" }), stderr: "" };
+		if (args.includes("builds") && args.includes("reasonFilter=individualCI,batchedCI")) {
+			const from = args.find((a) => a.startsWith("minTime="))!.slice(8, 18);
+			// The newest slice is busy (1000 builds); every older one has two.
+			const busy = from >= "2026-11-26";
+			return { code: 0, stdout: JSON.stringify(busy ? Array.from({ length: 1000 }, (_, i) => ({ ...build(NOW - i * 60_000), id: i })) : [build(Date.parse(`${from}T12:00:00Z`)), build(Date.parse(`${from}T13:00:00Z`))]), stderr: "" };
+		}
+		return { code: 0, stdout: "[]", stderr: "" };
+	};
 	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
 	const app = p.repos[0]!;
-	assert.deepEqual([app.baseline.trunkRuns, app.baseline.hoursRed, app.baseline.checkCatches], [null, null, null]);
-	assert.equal(app.windows[app.windows.length - 1]!.trunkRuns, 0, "the window inside the list still counts");
-	assert.ok(app.notes.some((n) => /1000 of the project's pipeline runs at most/.test(n)), app.notes.join("; "));
+	assert.ok((app.baseline.trunkRuns ?? 0) > 0, "the baseline counts");
+	assert.equal(app.windows[app.windows.length - 1]!.trunkRuns, null, "the busy slice's window reads n/a");
+	assert.ok(app.notes.some((n) => /az lists 1000 trunk CI runs at most: 2026-11-26\.\.2026-12-10 hit it/.test(n)), app.notes.join("; "));
+	const builds = calls.filter((c) => c.includes("builds"));
+	assert.ok(builds.every((c) => c.includes("repositoryId=00000000-0000-4000-8000-0000000000a2") && c.some((a) => a.startsWith("minTime=")) && c.some((a) => a.startsWith("maxTime="))));
+	const slices = builds.filter((c) => c.includes("reasonFilter=individualCI,batchedCI")).map((c) => [c.find((a) => a.startsWith("minTime="))!.slice(8, 18), c.find((a) => a.startsWith("maxTime="))!.slice(8, 18)]);
+	assert.ok(slices.every(([f, t]) => (Date.parse(t!) - Date.parse(f!)) / 86_400_000 <= 14), JSON.stringify(slices));
+});
+
+test("az PRs are read by close date, a page of 1000 at a time, until a page comes back short", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "app", origin: "https://dev.azure.com/org/Proj/_git/app", trunk: "main" }]);
+	const pr = (n: number) => ({ pullRequestId: n, title: "x", sourceRefName: "refs/heads/x", creationDate: iso("2026-12-01"), closedDate: iso("2026-12-02"), createdBy: { id: "u", uniqueName: "u" } });
+	const pages: string[] = [];
+	const run: Runner = async (cmd, args) => {
+		if (args[0] === "repos") return { code: 0, stdout: JSON.stringify({ id: "00000000-0000-4000-8000-0000000000a2", defaultBranch: "refs/heads/main" }), stderr: "" };
+		if (args.includes("pullRequests")) {
+			const from = args.find((a) => a.startsWith("searchCriteria.minTime="))!.slice(23, 33);
+			const skip = Number(args.find((a) => a.startsWith("$skip="))!.slice(6));
+			if (!args.includes("searchCriteria.queryTimeRangeType=closed")) return { code: 1, stdout: "", stderr: "not by close date" };
+			pages.push(`${from}+${skip}`);
+			const all = from === "2026-11-26" ? Array.from({ length: 1500 }, (_, i) => pr(10_000 + i)) : [];
+			return { code: 0, stdout: JSON.stringify(all.slice(skip, skip + 1000)), stderr: "" };
+		}
+		return { code: 0, stdout: args.includes("pullRequestThreads") ? JSON.stringify({ value: [] }) : "[]", stderr: "" };
+	};
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
+	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.merged, 1500);
+	assert.deepEqual(pages.filter((x) => x.startsWith("2026-11-26")), ["2026-11-26+0", "2026-11-26+1000"]);
 });
 
 test("links hidden by markdown emphasis, raw HTML, entities or dot segments are refused; nested bullets are prose", () => {
@@ -659,7 +694,7 @@ test("az: a project or repo name with parentheses or an apostrophe still makes a
 			{ id: "01a25000-0000-7000-8000-0000000000d1", name: "tools", origin: "https://bob:glpat-SuperSecretToken123@gitlab.example.com/acme/app.git" },
 		]);
 		const prs = [{ pullRequestId: 41, title: "Revert \"x\"", sourceRefName: "refs/heads/revert-x", creationDate: iso("2026-12-01"), closedDate: iso("2026-12-02"), createdBy: { id: "u1", uniqueName: "u" } }];
-		const run = fake([[["az", "repos", "pr", "list"], { stdout: prs }], [["az", "devops", "invoke"], { stdout: { value: [] } }], [["az", "pipelines", "runs", "list"], { stdout: [] }]]);
+		const run = fake([[["az", "devops", "invoke", "pullRequests"], { stdout: prs }], [["az", "devops", "invoke"], { stdout: { value: [] } }], [["az", "devops", "invoke", "builds"], { stdout: [] }]]);
 		const hero = findHero(main);
 		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", run });
 		assert.deepEqual(p.repos[0]!.links.reverts, ["https://dev.azure.com/acme/Ops%20%28EU%29/_git/Bob%27s%20app/pullrequest/41"]);
@@ -824,7 +859,7 @@ test("az is asked for only the fields assess reads", async () => {
 	const calls: string[][] = [];
 	const hero = makeHero();
 	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "https://dev.azure.com/org/Proj/_git/svc", trunk: "main" }]);
-	const run = fake([[["az", "repos", "pr", "list"], { stdout: [] }], [["az", "pipelines", "runs", "list"], { stdout: [] }]], calls);
+	const run = fake([[["az", "devops", "invoke", "pullRequests"], { stdout: [] }], [["az", "devops", "invoke", "builds"], { stdout: [] }]], calls);
 	await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
 	for (const call of calls) assert.ok(call.includes("--query"), call.join(" "));
 });
@@ -888,7 +923,7 @@ test("az trunk CI is push-triggered runs only; a first window under 7 days is sh
 		{ status: "completed", result: "failed", reason: "schedule", sourceBranch: "refs/heads/main", startTime: iso("2026-12-02"), finishTime: iso("2026-12-02"), definition: { name: "nightly" }, repository: { name: "svc" } },
 		{ status: "completed", result: "failed", reason: "manual", sourceBranch: "refs/heads/main", startTime: iso("2026-12-03"), finishTime: iso("2026-12-03"), definition: { name: "deploy" }, repository: { name: "svc" } },
 	];
-	const run = fake([[["az", "repos", "pr", "list"], { stdout: [] }], [["az", "pipelines", "runs", "list"], { stdout: runs }]]);
+	const run = fake([[["az", "devops", "invoke", "pullRequests"], { stdout: [] }], [["az", "devops", "invoke", "builds"], { stdout: runs }]]);
 	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
 	const w = p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!;
 	assert.deepEqual([w.trunkRuns, w.trunkFailed, w.redSpells], [1, 0, 0]);
@@ -916,4 +951,14 @@ test("plan to merge counts from the latest plan naming the branch before the PR,
 	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
 	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.planToMerge, 24);
 	assert.deepEqual(unsafeLines("Findings\n==========================================\n- fine\n------------------------------------------", { hosts: [] }), []);
+});
+
+test("a pull queries each span and the 14 days before it, never the gap between the baseline and the windows shown", () => {
+	const baseline = { from: "2025-09-03", to: "2025-12-02" };
+	const windows = [{ from: "2026-11-12", to: "2026-11-26" }, { from: "2026-11-26", to: "2026-12-10" }];
+	const chunks = chunksFor(Date.parse("2025-08-20T00:00:00Z"), [baseline, ...windows]);
+	assert.ok(chunks.every((c) => c.to <= "2025-12-02" || c.from >= "2026-10-29"), JSON.stringify(chunks));
+	assert.ok(chunks.every((c) => (Date.parse(c.to) - Date.parse(c.from)) / 86_400_000 <= 14));
+	assert.deepEqual(chunks.slice(-3), [{ from: "2026-10-29", to: "2026-11-12" }, ...windows], "each window is one slice, after its 14-day margin");
+	assert.equal(chunks[0]!.from, "2025-08-20");
 });
