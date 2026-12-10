@@ -7,6 +7,10 @@ import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
+import { takeoverConfig, takeoverTick } from "./takeover.ts";
+
+/** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
+export const TAKEOVER_TICK_MS = 15_000;
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -14,7 +18,7 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.12.0";
+export const RPC_VERSION = "1.13.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -126,6 +130,23 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: await channel.pilotPresence(),
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
+	// The idle takeover's clock (lib/katy/takeover.ts) runs here, in an app's named rpc, not in katy's session: a session
+	// mid-turn runs no wait loop, and in chat mode none at all, while the app's rpc runs as long as the app does. A tick
+	// is idempotent under the log's lock, so two apps' clocks never act twice.
+	let clock: NodeJS.Timeout | undefined;
+	if (options.app) {
+		const tickMs = Number(env.env?.KATY_TAKEOVER_TICK_MS ?? process.env.KATY_TAKEOVER_TICK_MS) || TAKEOVER_TICK_MS;
+		let ticking = false;
+		clock = setInterval(() => {
+			if (ticking) return;
+			ticking = true;
+			void channel.claim()
+				.then((claim) => takeoverTick(channel, takeoverConfig(hero.local), claim?.session ?? "katy-clock"))
+				.catch(() => undefined)
+				.finally(() => { ticking = false; });
+		}, tickMs);
+		clock.unref();
+	}
 	const lines = createInterface({ input, terminal: false });
 	let parentWatch: NodeJS.Timeout | undefined;
 	if (options.watchParent) {
@@ -211,6 +232,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		await Promise.allSettled(pending);
 	} finally {
 		if (parentWatch) clearInterval(parentWatch);
+		if (clock) clearInterval(clock);
 		unwatch();
 		releaseSlot();
 	}

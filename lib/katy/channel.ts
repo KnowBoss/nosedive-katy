@@ -92,7 +92,7 @@ export type Pilot = { user: string; device?: string; via?: string };
 /** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
 export type KatyCommand = { name: string; instruction?: string };
 /** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "presence";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "activity";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app (Dan Stace, 2026-12-09: "i want an afk toggle"):
  * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
@@ -114,8 +114,8 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention; takeover?: { deadline: string } }
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
@@ -144,7 +144,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -310,6 +310,11 @@ function fold(events: readonly KatyEvent[]): Folded {
 				};
 				items.push(item);
 				byId.set(event.id, item);
+				// The idle timer's note settles its warning (deferred, cancelled or taken): its buttons are spent.
+				if (event.takeover) {
+					const warning = questions.get(event.takeover.question);
+					if (warning && !warning.answer) warning.expired = true;
+				}
 				if (event.replyTo) {
 					const asked = byId.get(event.replyTo);
 					if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {
@@ -367,6 +372,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 			items.push(item);
 			if (heard) forKaty(item);
 			else byId.set(event.id, item);
+		} else if (event.kind === "signal" && event.type === "activity") {
+			// The pilot's activity in an app (typing, katy-rpc 1.12.0): only the idle clock reads it; no item, nothing for katy.
+			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
 			if (thread && thread.state === "resolved") thread.state = "open";
@@ -1309,6 +1317,22 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return signal("approval", { approval: cleanShort(approval, "the approval's id", 120), outcome: verdict, command: cleanShort(command, "the command it was for", 2000) }, pilot?.user ? pilot : undefined);
 		},
 
+		/**
+		 * The pilot is active in an app without writing anything katy would hear (typing a draft): an `activity` signal the
+		 * idle clock counts as their last action. One per 5 s at most (an app pings every 10 s while typing): a newer one within that is dropped.
+		 */
+		async activity(pilot: Pilot) {
+			const who = cleanPilot(pilot);
+			return locked(async () => {
+				const list = await events();
+				const last = [...list].reverse().find((event) => event.kind === "signal" && event.type === "activity");
+				if (last && now() - Date.parse(last.at) < 5_000) return { logged: false, at: last.at };
+				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: {}, ...who };
+				await appendNow(event);
+				return { logged: true, at: event.at };
+			});
+		},
+
 		/** The pilot's presence: here, away or stop (the last presence signal; here when none). */
 		async pilotPresence(): Promise<PilotPresence> {
 			return presenceOf(await events());
@@ -1318,14 +1342,31 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * The pilot sets their presence through an app: a presence signal katy hears on its next wait (and sees in status),
 		 * written only when it changes (`changed: false` otherwise).
 		 */
-		async setPresence(value: unknown, pilot?: Pilot) {
+		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue } = {}) {
 			const wanted = cleanPresence(value);
 			return locked(async () => {
 				const was = presenceOf(await events());
+				// An automatic switch (the pilot's action while away) moves only from the presence it names: never out of stop.
+				if (opts.onlyFrom && was.presence !== opts.onlyFrom) return { ...was, changed: false };
 				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
 				if (was.since && was.presence === wanted) return { ...was, changed: false };
 				const result = await signal("presence", { presence: wanted, from: was.presence }, pilot?.user ? pilot : undefined);
 				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
+			});
+		},
+
+		/** The log's raw events, oldest first (for a reader that folds them its own way, such as the idle clock's view). */
+		events,
+
+		/**
+		 * Runs `work` on the log's events under its lock, appending what it returns: for katy's own clocks (the idle
+		 * takeover), which write as katy with no session of their own to prove. Answers what `work` answers.
+		 */
+		async transact<T>(work: (events: KatyEvent[], tools: { mint: () => string; iso: () => string; now: () => number }) => Promise<{ append: KatyEvent[]; result: T }>): Promise<T> {
+			return locked(async () => {
+				const { append: list, result } = await work(await events(), { mint, iso, now });
+				if (list.length) await appendNow(...list);
+				return result;
 			});
 		},
 
