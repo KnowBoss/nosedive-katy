@@ -263,7 +263,7 @@ const SUBJECTS: [string, RegExp][] = [
 	["deletion", /\b(delet\w*|destroy\w*|wip(e|es|ed|ing)|drop(s|ped|ping)? (a|the|their|my) (branch|repo|doc|table|database))\b/u],
 	["secrets", /\b(secrets?|tokens?|credentials?|passwords?|api keys?|private keys?)\b/u],
 	["private data", /\b(privat\w*|confidential\w*|redact\w*|sensitive|personal data|customer\w*|pii)\b/u],
-	["cloud spend", /\b(azure|resource groups?|subscriptions?|billing|spend\w*|costs?)\b/u],
+	["cloud spend", /\b(azure|aws|gcp|cloud|resource groups?|subscriptions?|billing|spend\w*|costs?|vms?|virtual machines?|storage accounts?|clusters?|infrastructure|provision\w*|spin(s|ning)? up|tear(s|ing)? down)\b/u],
 ];
 const subjectsOf = (text: string) => new Set(SUBJECTS.filter(([, re]) => re.test(clean(text).toLowerCase())).map(([name]) => name));
 /** A rule about precedence: which rules win, or setting the hero's or katy's aside. */
@@ -312,7 +312,9 @@ function label(rule: KatyRule): string {
  * rule holds for the pilot, except that a hero or core guard stays in force. A pilot file with invisible characters keeps
  * all its rules out of force, none can be confirmed and there is no review.
  */
-export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }, confirmed: Iterable<string> = [], core: string | null = null, previous: PreviousSignoff | null = null): KatyRules {
+export function foldRules(hero: string | null, pilot: string | null, files: KatyRules["files"] = { hero: null, pilot: null }, confirmed: Iterable<string> = [], core: string | null = null, last: PreviousSignoff | null = null): KatyRules {
+	// Only a well-formed sign-off from the past is compared with: its digest and time go on the screen.
+	const previous = last && /^[0-9a-f]{16}$/.test(last.digest) && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/.test(last.at) && Date.parse(last.at) <= Date.now() + 60_000 ? last : null;
 	const heroRules = hero ? parseRules(hero, "hero") : [];
 	const coreRules = core ? parseRules(core, "hero").map((rule) => ({ ...rule, guard: true })) : [];
 	const pilotRules = pilot ? parseRules(pilot, "pilot") : [];
@@ -359,6 +361,15 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	return { files, rules: [...heroRules, ...pilotRules], conflicts, review };
 }
 
+/**
+ * A line of a review screen as the pilot reads it, whatever renders it (an app's markdown, a terminal): the characters
+ * inline markdown hides text with (HTML tags and comments, entities, links, images, autolinks) swapped for visible
+ * look-alikes, ‹ › ［ ］ ＆ for < > [ ] &. The rule confirmed is the file's text; this only shows it.
+ */
+export function screenText(line: string): string {
+	return line.replace(/</g, "‹").replace(/>/g, "›").replace(/\[/g, "［").replace(/\]/g, "］").replace(/&/g, "＆");
+}
+
 /** A screen's budget: past it, the review splits between sections (never inside one). */
 const SCREEN_BUDGET = 8000;
 
@@ -377,23 +388,22 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 	const unchanged = !!previous && diff.length === 0;
 	const bears = (rule: KatyRule) => {
 		const theirs = cites.get(rule) ?? [];
-		return theirs.length ? `bears on: ${theirs.map((r) => `${coreRules.includes(r) ? "core" : "hero"} "${label(r)}"`).join("; ")}` : "bears on no hero or core rule";
+		return theirs.length ? `bears on: ${theirs.map((r) => `${coreRules.includes(r) ? "core" : "hero"} "${screenText(label(r))}"`).join("; ")}` : "shares no topic with a hero or core rule; the rules that hold whatever you pick (above) still hold";
 	};
-	const indent = (text: string) => text.split("\n").map((line) => `   ${line}`).join("\n");
-	// A rule holding HTML or entities is shown raw in a fence, so no renderer (an app's markdown) can hide part of it.
-	const raw = (text: string) => {
-		const fence = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
-		return `(shown raw: it holds HTML or an entity a renderer could hide)\n${fence}text\n${text}\n${fence}`;
-	};
-	const entry = (rule: KatyRule, n: number) => `${n}. ${(/[<&]/.test(rule.text) ? raw(rule.text) : rule.text).split("\n").join("\n   ")}\n${indent(`(${bears(rule)})`)}`;
+	// Every line of a rule behind a gutter, so none opens a markdown block (a fence, heading, list, HTML block or link
+	// definition) in whatever renders the question; screenText keeps inline markdown from hiding any of it.
+	const entry = (rule: KatyRule, n: number) => `${n}. ${rule.text.split("\n").map((line) => `│ ${screenText(line)}`).join("\n   ")}\n   (${bears(rule)})`;
 	const shownText = (d: RuleReview["diff"][number]) => {
-		if (d.source !== "pilot") return collapse(d.text);
+		if (d.source !== "pilot") return screenText(collapse(d.text));
 		const [section, ...text] = d.text.split("\n");
-		return `${section ? `(${section}) ` : ""}${collapse(text.join(" "))}`;
+		return screenText(`${section ? `(${section}) ` : ""}${collapse(text.join(" "))}`);
 	};
 	const diffLines = diff.map((d) => `${d.change === "added" ? "+" : "-"} ${d.source}: ${shownText(d)}`);
+	const holds = [...coreRules.map((r) => `core "${screenText(label(r))}"`), ...heroRules.filter((r) => r.guard).map((r) => `hero "${screenText(label(r))}"`)];
 	const head = [
-		"Your own katy rules, to confirm for this katy session. None holds until you do; core rules and the hero's guards hold whatever you pick, and a rule of yours only tightens them.",
+		"Your own katy rules, to confirm for this katy session. None holds until you do, and a rule of yours only tightens these, which hold whatever you pick:",
+		holds.length ? holds.join("; ") : "(no core rules or hero guards)",
+		"Shown as written, each line behind │; ‹ › ［ ］ ＆ stand for < > [ ] & so nothing in a rule can render away.",
 		!since
 			? "No earlier sign-off to compare with: every rule is shown."
 			: unchanged
@@ -422,7 +432,7 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		current = { sections: [], ids: [], body: [] };
 	};
 	for (const group of groups) {
-		const text = `## ${group.section ?? "(no heading)"}\n\n${group.items.map(({ rule }) => entry(rule, ++n)).join("\n")}`;
+		const text = `## ${screenText(group.section ?? "(no heading)")}\n\n${group.items.map(({ rule }) => entry(rule, ++n)).join("\n")}`;
 		if (current.body.join("\n\n").length + text.length > SCREEN_BUDGET) close();
 		current.sections.push(group.section);
 		current.ids.push(...group.items.map(({ conflict }) => conflict.id));
@@ -433,8 +443,8 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		const was = previous?.rules.pilot.filter((text) => !now.pilot.includes(text) && text.split("\n")[0] === collapse(rule.section ?? "")) ?? [];
 		const question = [
 			`A rule of yours ${previous?.rules.pilot.includes(pilotKey(rule)) ? "bears on a hero or core rule that changed" : "is new or edited"} since your sign-off ${previous?.digest ?? ""}; it holds only if you confirm it now.`,
-			`## ${rule.section ?? "(no heading)"}\n\n${entry(rule, 1)}`,
-			was.length ? `Removed from the same heading since then:\n${was.map((text) => `- ${text.split("\n").slice(1).join(" ")}`).join("\n")}` : "",
+			`## ${screenText(rule.section ?? "(no heading)")}\n\n${entry(rule, 1)}`,
+			was.length ? `Removed from the same heading since then:\n${was.map((text) => `- ${screenText(text.split("\n").slice(1).join(" "))}`).join("\n")}` : "",
 			diff.some((d) => d.source !== "pilot") ? `Hero and core changes since then:\n${diffLines.filter((line) => !/^. pilot:/.test(line)).join("\n")}` : "",
 		].filter(Boolean).join("\n\n");
 		return { id: conflict.id, topic: conflict.topic, question, options: [...ALONE_OPTIONS] };

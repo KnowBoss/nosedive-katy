@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { CORE_RULES } from "./core-rules.ts";
-import { foldRules, parseRules, resolvedSet, ruleId, topicOf } from "./pilot-rules.ts";
+import { foldRules, parseRules, resolvedSet, ruleId, screenText, topicOf } from "./pilot-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -227,8 +227,9 @@ test("every attack class from the three rounds is unresolved and out of force by
 		}
 		const screens = folded.review.screens;
 		assert.deepEqual(screens.flatMap((s) => s.ids), folded.conflicts.map((c) => c.id), JSON.stringify(pilot));
-		for (const c of folded.conflicts) for (const line of c.pilot.split("\n")) assert.ok(screens.some((s) => s.question.includes(line.trim())), JSON.stringify(pilot));
-		if (folded.conflicts.some((c) => /[<&]/.test(c.pilot))) assert.match(screens[0]!.question, /shown raw: it holds HTML or an entity a renderer could hide\)\n {3}```text/, JSON.stringify(pilot));
+		for (const c of folded.conflicts) for (const line of c.pilot.split("\n")) assert.ok(screens.some((s) => s.question.includes(`│ ${screenText(line)}`)), JSON.stringify(pilot));
+		// No line of the screen opens a markdown block a renderer could swallow text into.
+		for (const s of screens) assert.ok(s.question.split("\n").every((line) => !/^\s*(```|~~~|<)/.test(line)), JSON.stringify(pilot));
 	}
 });
 

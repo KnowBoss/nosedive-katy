@@ -7,7 +7,7 @@ import { compactState, importEvents, oldContexts, readStateClaim, readStateFile,
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
-import { recordSignature, verifySignature } from "./signatures.ts";
+import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, type Hero } from "./hero.ts";
 import { CORE_RULES } from "./core-rules.ts";
@@ -224,10 +224,11 @@ async function restore(params: Params, env: Env) {
  * changed (the pilot's or the hero's file), so katy asks again before acting on their rules.
  */
 /** The pilot's last sign-off in another session, the start's review diffs against it; null for none. */
-async function previousSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null, env: Env) {
+async function previousSignoff(hero: Hero, session: string | null, env: Env) {
+	// From the pilot's signatures ref (verified), not the conversation: a record written into the log proves nothing.
 	const pilot = (await stateConfig(hero, env.env ?? process.env).catch(() => null))?.pilot ?? null;
-	const last = await channel.lastSignoff(session, pilot);
-	return last ? { digest: last.digest, at: last.at, session: last.session, rules: last.rules } : null;
+	const last = pilot && pilot !== "unknown" ? await lastSignature(hero.dir, pilot, session).catch(() => null) : null;
+	return last ? { digest: last.signoff.digest, at: last.signoff.at, session: last.signoff.session, rules: last.rules } : null;
 }
 
 async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null) {
@@ -317,7 +318,7 @@ export const COMMANDS: Command[] = [
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				// The pilot's rules, each out of force until they confirm it in this katy session; and their sign-off, once all are.
 				// The start's review: one screen (katy:ask) with every rule and only what it bears on, against their last sign-off.
-				...pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session || null), CORE_RULES, await previousSignoff(hero, channel, session || null, env)),
+				...pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session || null), CORE_RULES, await previousSignoff(hero, session || null, env)),
 				signoff: await currentSignoff(hero, channel, session || null),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
@@ -495,7 +496,7 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const session = str(params, "session");
 			const fold = (confirmed: string[]) => pilotKatyRules(hero.dir, hero.local, confirmed, CORE_RULES).katyRules;
-			const fresh = pilotKatyRules(hero.dir, hero.local, [], CORE_RULES, await previousSignoff(hero, channel, session, env)).katyRules;
+			const fresh = pilotKatyRules(hero.dir, hero.local, [], CORE_RULES, await previousSignoff(hero, session, env)).katyRules;
 			// A review screen's id confirms exactly the rules it showed; any edit to either file changes it, so it fails then.
 			const reviews = list(params, "review");
 			const screens = reviews.map((id) => fresh.review?.screens.find((screen) => screen.id === id));

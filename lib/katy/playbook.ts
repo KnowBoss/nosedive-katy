@@ -134,7 +134,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   onboard builds (\`katyRules.review\`; katy's proposal katy-rules-reengage, awaiting the pilot's decision): each of
   \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given, usually one
   screen for the whole file. It shows every pilot rule as written under its heading, with only the hero and core rules
-  it bears on, and the diff since their last sign-off ("none" when nothing changed, so an unchanged set is one click).
+  it bears on, the core rules and hero guards that hold whatever they pick, and the diff since their last sign-off
+  (from their signatures ref; "none" when nothing changed, so an unchanged set is one click). Pass the question as
+  given: don't reformat it, trim it or summarise the rules in it.
   On **Confirm all shown**, record it with \`katy:rules <session> --review <screen>\`: it confirms exactly the rules
   that screen showed, and fails (\`unknown\`) once either file changed, so show the new screen. Then ask each of
   \`review.alone\` on its own (rules added or edited since their last sign-off, or bearing on a hero or core rule that
