@@ -7,6 +7,8 @@ import { findHero, heroChannel } from "./hero.ts";
 import { makeHero } from "./test-hero.ts";
 import { DEFAULT_WARN_MS, parseDuration, parseTakeover, takeoverConfig, takeoverTick } from "./takeover.ts";
 
+const DAN = "# Dan's rules for katy\n\n- Always ask before a land.\n\n## Working in my absence\n\n- **Take over after**: 5m\n- **Warn before**: 1m\n";
+
 test("the idle timer's KATY.md syntax: one list item, bold and colon optional, units short or long; off when absent", () => {
 	assert.equal(parseDuration("30m"), 30 * 60_000);
 	assert.equal(parseDuration("1h 30m"), 90 * 60_000);
@@ -18,7 +20,11 @@ test("the idle timer's KATY.md syntax: one list item, bold and colon optional, u
 	assert.equal(parseDuration("soon"), undefined);
 	assert.deepEqual(parseTakeover("# Me\n\n- **Take over after**: 30m\n"), { afterMs: 30 * 60_000, warnMs: DEFAULT_WARN_MS });
 	assert.deepEqual(parseTakeover("* take-over after = 1h\n- Warn before: 10 minutes"), { afterMs: 3_600_000, warnMs: 600_000 });
-	assert.deepEqual(parseTakeover("- **Take over after**: 2m\n- **Warn before**: 5m"), { afterMs: 120_000, warnMs: 120_000 }, "the lead never exceeds the takeover");
+	assert.deepEqual(parseTakeover("- **Take over after**: 2m\n- **Warn before**: 5m"), { afterMs: 120_000, warnMs: 60_000 }, "a lead past the timer warns at half of it");
+	assert.deepEqual(parseTakeover("- **Take over after**: 2m\n- **Warn before**: 2m"), { afterMs: 120_000, warnMs: 60_000 }, "so does a lead as long as the timer");
+	assert.deepEqual(parseTakeover("- **Take over after**: 3m"), { afterMs: 180_000, warnMs: 90_000 }, "the 5 min default too");
+	// Dan Stace's own setting (his .nosedive/local/KATY.md, 2026-12-10), as written.
+	assert.deepEqual(parseTakeover(DAN), { afterMs: 5 * 60_000, warnMs: 60_000 });
 	assert.equal(parseTakeover("- **Take over after**: off"), null);
 	assert.equal(parseTakeover("- **Take over after**: whenever"), null, "a value katy can't read is off");
 	assert.equal(parseTakeover("- Always ask before a land."), null, "no line: off");
@@ -126,4 +132,20 @@ test("auto return: an app's --auto brings the pilot from away to here (by auto),
 	const stuck = await runCommand("presence", { presence: "here", auto: true }, { cwd: hero }) as { presence: { presence: string }; changed: boolean };
 	assert.deepEqual([stuck.presence.presence, stuck.changed], ["stop", false], "stop never clears automatically");
 	await assert.rejects(runCommand("presence", { presence: "away", auto: true }, { cwd: hero }), (error: { code?: string }) => error.code === "invalid");
+});
+
+test("Dan's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () => {
+	const c = await clockHero(DAN);
+	await c.channel.tell("start my day", { user: "dan" });
+	const start = c.now();
+	c.at(start + 3 * MIN + 59_000);
+	assert.equal((await c.tick()).step, "idle");
+	c.at(start + 4 * MIN);
+	const warned = await c.tick();
+	assert.equal(warned.step, "warned");
+	const head = (await c.channel.items()).find((item) => item.kind === "message" && item.from === "katy" && item.title) as { title: string };
+	assert.equal(head.title, "You look away: in 1 min I'll start shipping");
+	c.at(start + 5 * MIN);
+	assert.equal((await c.tick()).step, "taken");
+	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).by], ["away", "timeout"]);
 });

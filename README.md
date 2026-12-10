@@ -281,7 +281,8 @@ prs for me to approve when i am back".
 - **Idle timer**: the pilot's own `.nosedive/local/KATY.md` turns it on with a list item `- **Take over after**: 30m`
   and may set `- **Warn before**: 5m` (the default). A duration is one or more `<number><unit>` (s, m, h, d, short or
   long: `90s`, `1h 30m`, `45 min`, `2 hours`); a bare number is minutes; `off`, `never`, `none` or `0`, or a value katy
-  can't read, is off; no line is off. The lead never exceeds the timer.
+  can't read, is off; no line is off. A lead as long as the timer or longer warns at half the timer. Dan Stace's own
+  setting, under "## Working in my absence" in his KATY.md: `- **Take over after**: 5m`, `- **Warn before**: 1m`.
 - While the pilot is here, the clock takes their last action (a message, chat-mode turns included, an answer, a thread
   action but seen, a request or switch). At the deadline minus the lead it opens one thread, "You look away: in 5 min I'll
   start shipping", with a Decide: +15 min, +1 h, Not today (to the next local midnight). A pick defers by that chunk;

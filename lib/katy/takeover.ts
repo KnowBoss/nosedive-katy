@@ -12,7 +12,7 @@ import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
  *
  * A duration is one or more `<number><unit>` (s, m, h, d, in short or long form: `90s`, `1h 30m`, `45 min`, `2 hours`); a
  * bare number is minutes; `off`, `never`, `none` or `0` turns it off. Bold, a colon and case are optional. No line: off.
- * The warning's lead defaults to 5 minutes and never exceeds the takeover itself.
+ * The warning's lead defaults to 5 minutes; a lead as long as the timer or longer warns at half the timer.
  *
  * While the pilot is here, katy's clock (lib/katy/rpc.ts runs it in an app's katy:rpc) takes the pilot's last action (a
  * message, chat-mode turns included, an answer, a thread action but seen, any request or switch they made) and:
@@ -70,7 +70,9 @@ export function parseTakeover(text: string): TakeoverConfig | null {
 	if (!afterMs) return null;
 	const warn = setting(text, /warn before/);
 	const parsed = warn === undefined ? DEFAULT_WARN_MS : parseDuration(warn);
-	const warnMs = Math.min(parsed ?? 0, afterMs);
+	// A lead as long as the timer or longer would warn at once: warn at half the timer instead.
+	const lead = parsed ?? 0;
+	const warnMs = lead >= afterMs ? Math.round(afterMs / 2) : lead;
 	return { afterMs, warnMs };
 }
 
