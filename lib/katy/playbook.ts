@@ -344,9 +344,13 @@ I'm shipping", never "I've taken over".
   8h\` opens one "End of day" thread, reminding there at most every \`- **Remind every**: 30m\` while they stay active
   (both in their \`.nosedive/local/KATY.md\`; defaults for any pilot; \`off\` turns it off). Its question offers Wrap up
   for me, Snooze 1 h, Not today and I'm done; the clock answers each in the thread. On **Wrap up for me** (an \`answer\`
-  inbound on that question; the clock marks them away \`by: wrap-up\`): start nothing new, find no work; wind down as for
-  the end of an away: pack each dive in flight (closing turn first), push the pilot branch the no-ask way, save state
-  (\`katy:state save\`), then say in that thread what's left. An away \`by: wrap-up\` is never your cue to ship.
+  inbound on that question; the clock marks them away \`by: wrap-up\`, whose presence rules carry the steps): start
+  nothing new, find no work. First say in that thread what's left (the pilot is gone: a prompt later would stall you);
+  tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
+  push only what needs no ask (the pilot branch, or what \`katy:push\` prints), nothing in main mode or with no
+  pilot-branch convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
+  your cue to ship, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
+  End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing

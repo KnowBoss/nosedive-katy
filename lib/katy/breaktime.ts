@@ -35,7 +35,8 @@ export const DEFAULT_REMIND_MS = 30 * 60_000;
 export const DAY_GAP_MS = 4 * 3_600_000;
 export const SNOOZE_MS = 60 * 60_000;
 export const BREAK_OPTIONS = ["Wrap up for me", "Snooze 1 h", "Not today", "I'm done"] as const;
-export const BY_WRAP_UP = "wrap-up";
+export { BY_WRAP_UP } from "./takeover.ts";
+import { BY_WRAP_UP } from "./takeover.ts";
 export const BREAK_TITLE = "End of day";
 
 /** The reminder the pilot's KATY.md sets: defaults with no line; null when Break after is off. */
@@ -58,7 +59,7 @@ export function breakConfig(local: string): BreakConfig | null {
 	}
 }
 
-export type BreakMark = { day: string; step: "open" | "remind" | "snoozed" | "done" | "wrap-up"; question?: string; until?: string };
+export type BreakMark = { day: string; step: "open" | "remind" | "snoozed" | "done" | "wrap-up" | "stale"; question?: string; until?: string; pick?: string };
 type Mark = BreakMark;
 type Question = Extract<KatyEvent, { kind: "question" }>;
 
@@ -84,6 +85,27 @@ export function workingDay(events: readonly KatyEvent[], now: number) {
 	}
 	if (since !== null) away += Math.max(0, latest - Math.max(since, start));
 	return { start, latest, active: Math.max(0, latest - start - away), day: new Date(start).toISOString() };
+}
+
+/** An answer on an End of day question of a day other than `today`, not answered in its thread yet. */
+function staleBreakPick(events: readonly KatyEvent[], today: string | null): { day: string; question: string; thread: string } | null {
+	const handled = new Set(events.flatMap((e) => (e.kind === "message" && e.from === "katy" && e.breaktime?.question ? [e.breaktime.question] : [])));
+	for (const e of events) {
+		if (e.kind !== "answer" || handled.has(e.question)) continue;
+		const q = events.find((x): x is Question => x.kind === "question" && x.id === e.question);
+		if (q?.breaktime && q.breaktime.day !== today) return { day: q.breaktime.day, question: q.id, thread: q.thread ?? q.id };
+	}
+	return null;
+}
+
+/**
+ * The pilot wrapped up today (Wrap up for me, or I'm done) and hasn't started a new working day (a 4 h gap): the idle
+ * takeover stays quiet, and an app's automatic return doesn't undo a wrap-up's away, so katy never ships overnight.
+ */
+export function wrappedUp(events: readonly KatyEvent[], now: number): boolean {
+	const s = breakState(events, now);
+	if (!s.day || now - s.day.latest >= DAY_GAP_MS) return false;
+	return s.marks.some((m) => m.step === "wrap-up" || (m.step === "done" && m.pick === "I'm done"));
 }
 
 /** What the reminder sees for the current working day: its thread, latest question and answer, and whether it's done. */
@@ -148,6 +170,12 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 	return channel.transact<BreakStep>(async (events, { mint, iso, now }) => {
 		const at = now();
 		const s = breakState(events, at);
+		// A pick on an earlier day's End of day question: it was that day's; say so once, change nothing.
+		const old = staleBreakPick(events, s.day?.day ?? null);
+		if (old) {
+			const message: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: "That was an earlier day's End of day: nothing changes now. Today's comes in its own thread, if it's late.", thread: old.thread, session, attention: "fyi", breaktime: { day: old.day, step: "stale", question: old.question } };
+			return { append: [message], result: { step: "idle" } };
+		}
 		if (!s.day) return { append: [], result: { step: "idle" } };
 		const mark = (m: Omit<Mark, "day">) => ({ ...m, day: s.day!.day });
 		const say = (text: string, thread: string, m: Omit<Mark, "day">): KatyEvent => ({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session, attention: "fyi", breaktime: mark(m) });
@@ -164,11 +192,12 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 			}
 			if (label === "Wrap up for me") {
 				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as her session picks this up, then says here what's left. You're away from now (to wrap up, not to ship): she starts nothing new.", s.thread, { step: "wrap-up", question: q })];
-				if (s.presence.presence === "here") append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: "here", by: BY_WRAP_UP }, user: BY_WRAP_UP });
+				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down, never ship. Never out of stop.
+				if (s.presence.presence !== "stop" && !(s.presence.presence === "away" && s.presence.by === BY_WRAP_UP)) append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: s.presence.presence, by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };
 			}
 			const text = label === "I'm done" ? `Good work today (${active}). No more reminders today.` : "Not today, then: no more reminders today.";
-			return { append: [say(text, s.thread, { step: "done", question: q })], result: { step: "done", thread: s.thread } };
+			return { append: [say(text, s.thread, { step: "done", question: q, pick: label })], result: { step: "done", thread: s.thread } };
 		}
 		if (s.done || s.presence.presence !== "here") return { append: [], result: { step: "idle", active } };
 		// Active: an action within the last Remind every (a pilot who walked away without a word isn't nagged).

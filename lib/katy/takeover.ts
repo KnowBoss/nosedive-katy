@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { wrappedUp } from "./breaktime.ts";
 
 /**
  * Katy's idle takeover (Dan Stace, 2026-12-10: "each pilot can set a timer in the katy.md for how long you should wait
@@ -32,6 +33,8 @@ export const DEFAULT_WARN_MS = 5 * 60_000;
 /** Who an automatic presence switch names: the clock's takeover, or the pilot's action in an app while away. */
 export const BY_TIMEOUT = "timeout";
 export const BY_AUTO = "auto";
+/** Who the End of day's Wrap up for me names (lib/katy/breaktime.ts re-exports it). */
+export const BY_WRAP_UP = "wrap-up";
 
 const UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
 
@@ -92,7 +95,7 @@ export function isPilotAction(event: KatyEvent): boolean {
 	if (event.kind === "message") return event.from === "pilot";
 	if (event.kind === "answer") return true;
 	if (event.kind === "thread") return event.by === "pilot" && event.action !== "seen";
-	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT && event.user !== "wrap-up";
+	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT && event.user !== BY_WRAP_UP;
 	return false;
 }
 
@@ -154,6 +157,11 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		const say = (text: string, thread: string, takeover: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }): KatyEvent =>
 			({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session, attention: "fyi", takeover });
 		const open = state.warning && !state.outcome ? state.warning : undefined;
+		// The pilot wrapped up for the day (End of day): no takeover until their next working day, and an open warning ends.
+		if (wrappedUp(events, at)) {
+			if (open) return { append: [say("You've wrapped up for the day: no takeover until tomorrow.", open.thread ?? open.id, { question: open.id, outcome: "cancelled" })], result: { step: "cancelled", thread: open.thread ?? open.id } };
+			return { append: [], result: { step: "idle" } };
+		}
 		if (open) {
 			const thread = open.thread ?? open.id;
 			if (state.answer && state.label) {

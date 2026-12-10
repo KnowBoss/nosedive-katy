@@ -139,6 +139,10 @@ test("Snooze 1 h waits an hour; Not today and I'm done end it for the day; Wrap 
 	assert.deepEqual([p.presence, p.by], ["away", BY_WRAP_UP]);
 	const st = (await runCommand("status", {}, { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now })) as { presence: { rules: string } };
 	assert.match(st.presence.rules, /wind down, never ship/, "away by wrap-up is no cue to ship");
+	assert.match(st.presence.rules, /First, say in the End of day thread what's left/);
+	assert.match(st.presence.rules, /Tell each running subagent to stop at a safe point/);
+	assert.match(st.presence.rules, /In main mode, or with no pilot-branch convention, push nothing/);
+	assert.match(st.presence.rules, /katy:state save --reason wrap-up/);
 	assert.equal((await c.tick()).step, "idle", "away: no more reminders");
 });
 
@@ -155,4 +159,81 @@ test("away or stop: no reminder; off: no clock; status shows breaktime", async (
 	const status = await runCommand("status", {}, { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now });
 	assert.equal((status as { breaktime: { on: boolean } }).breaktime.on, true);
 	assert.equal((status as { breaktime: { afterMs: number } }).breaktime.afterMs, H);
+});
+
+test("after Wrap up, the pilot's next action leaves away by wrap-up as it is, and the idle takeover stays quiet that working day (no shipping overnight)", async () => {
+	const c = await clockHero("- **Break after**: 1h\n- **Take over after**: 5m\n");
+	const { takeoverConfig, takeoverTick } = await import("./takeover.ts");
+	const takeover = () => takeoverTick(c.channel, takeoverConfig(join(findHero(c.hero, { ...process.env, NOSEDIVE_HERO: "" }).local)), "s1");
+	const env = { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now };
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	for (const m of [20, 40, 61]) {
+		c.at(start + m * MIN);
+		await c.channel.tell("busy", { user: "dan" });
+	}
+	await c.tick();
+	await c.pick("Wrap up for me");
+	await c.tick();
+	c.at(start + 70 * MIN);
+	// brij's auto-return (an action in the page while away) and a typing ping: both leave the wrap-up's away.
+	await runCommand("presence", { presence: "here", auto: true, via: "brij" }, { ...env, writer: { rpc: { app: "brij" } } as never }).catch(() => undefined);
+	await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, { ...env, writer: { rpc: { app: "brij" } } as never }).catch(() => undefined);
+	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).by], ["away", BY_WRAP_UP]);
+	// The pilot's own Here: then no takeover for the rest of the day, however long they leave it.
+	await c.channel.setPresence("here", { user: "dan" });
+	c.at(start + 120 * MIN);
+	assert.equal((await takeover()).step, "idle", "no warning");
+	c.at(start + 180 * MIN);
+	assert.equal((await takeover()).step, "idle", "never away by timeout that night");
+	assert.equal((await c.channel.pilotPresence()).presence, "here");
+	// The next working day (after a 4 h gap): the takeover runs again.
+	c.at(start + 24 * H);
+	await c.channel.tell("morning", { user: "dan" });
+	c.at(start + 24 * H + 3 * MIN);
+	assert.equal((await takeover()).step, "warned", "a new day: the idle timer is back (it warns at half a 5 min timer)");
+});
+
+test("Wrap up while away by the idle timer moves them to away by wrap-up; never out of stop", async () => {
+	const c = await clockHero("- **Break after**: 1h\n");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	c.at(start + 61 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	await c.tick();
+	await c.channel.setPresence("away", { user: "timeout" });
+	await c.pick("Wrap up for me");
+	await c.tick();
+	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).by], ["away", BY_WRAP_UP]);
+	const st = await clockHero("- **Break after**: 1h\n");
+	const s0 = st.now();
+	await st.channel.tell("go", { user: "dan" });
+	st.at(s0 + 61 * MIN);
+	await st.channel.tell("busy", { user: "dan" });
+	await st.tick();
+	await st.pick("Wrap up for me");
+	await st.channel.setPresence("stop", { user: "dan" });
+	await st.tick();
+	assert.equal((await st.channel.pilotPresence()).presence, "stop", "stop stays stop");
+});
+
+test("katy's own session can't answer the End of day question (only the pilot, through an app; katy settles); an earlier day's pick says so", async () => {
+	const c = await clockHero("- **Break after**: 1h\n");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	c.at(start + 61 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	await c.tick();
+	const q = (await c.questions()).pop()!;
+	const env = { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now, writer: { session: "s1" } as never };
+	await assert.rejects(runCommand("answer", { question: q.id, option: q.options[0]!.id, pilot: "dan" }, env), (e: { code?: string }) => e.code === "not-pilot");
+	// The next day, the pilot picks on yesterday's question: it was yesterday's.
+	c.at(start + 24 * H);
+	await c.channel.tell("morning", { user: "dan" });
+	await c.channel.answer(q.id, q.options[3]!.id, { user: "dan" });
+	assert.equal((await c.tick()).step, "idle");
+	const said = (await c.channel.items()).filter((i) => i.kind === "message" && /earlier day's End of day/.test((i as { text: string }).text));
+	assert.equal(said.length, 1);
+	await c.tick();
+	assert.equal((await c.channel.items()).filter((i) => i.kind === "message" && /earlier day's End of day/.test((i as { text: string }).text)).length, 1, "once");
 });

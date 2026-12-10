@@ -10,7 +10,7 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
-import { readFileSync as readDoc } from "node:fs";
+import { readFileSync as readDoc, statSync as statLog } from "node:fs";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
 function docName(dir: string, id: string): string | null {
@@ -150,6 +150,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	if (options.app) {
 		const tickMs = Number(env.env?.KATY_TAKEOVER_TICK_MS ?? process.env.KATY_TAKEOVER_TICK_MS) || TAKEOVER_TICK_MS;
 		let ticking = false;
+		let breakSeen = -1;
+		let breakAt = 0;
 		clock = setInterval(() => {
 			if (ticking) return;
 			ticking = true;
@@ -158,6 +160,11 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 					const session = claim?.session ?? "katy-clock";
 					await takeoverTick(channel, takeoverConfig(hero.local), session).catch(() => undefined);
 					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats (by name) are what's in flight.
+					// Every step of the reminder follows a pilot action, so it reads the log only when the log changed (or every 5 min).
+					const mtime = (() => { try { return statLog(`${channel.dir}/log.jsonl`).mtimeMs; } catch { return 0; } })();
+					if (mtime === breakSeen && Date.now() - breakAt < 300_000) return;
+					breakSeen = mtime;
+					breakAt = Date.now();
 					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`)).catch(() => undefined);
 				})
 				.catch(() => undefined)
