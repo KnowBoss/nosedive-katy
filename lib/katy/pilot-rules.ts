@@ -285,15 +285,20 @@ export function pilotKatyRules(heroDir: string, local: string, confirmed: Iterab
 }
 
 /** What a pilot signs at katy's start: every rule in force for the session, core, hero and pilot, and its digest. */
-export type RuleSet = { core: string[]; hero: string[]; pilot: string[]; digest: string };
+export type RuleSet = { core: string[]; hero: string[]; pilot: string[]; zerostars: string[]; digest: string };
 
 /** The resolved rule set of a fold with nothing unresolved, else null: the texts as folded, and a digest of them. */
-export function resolvedSet(folded: KatyRules, core: string | null): RuleSet | null {
+export function resolvedSet(folded: KatyRules, core: string | null, zerostars: string | null = null): RuleSet | null {
 	if (folded.conflicts.some((c) => c.unresolved)) return null;
 	const set = {
 		core: core ? parseRules(core, "hero").map((rule) => collapse(rule.text)) : [],
 		hero: folded.rules.filter((rule) => rule.source === "hero").map((rule) => collapse(rule.text)),
 		pilot: folded.rules.filter((rule) => rule.source === "pilot").map((rule) => `${collapse(rule.section ?? "")}\n${collapse(rule.text)}`),
+		// The session's zerostars snapshot, byte for byte: core rules, never asked one by one, but signed with the rest.
+		zerostars: zerostars !== null ? [zerostars] : [],
 	};
-	return { ...set, digest: createHash("sha256").update(JSON.stringify(set)).digest("hex").slice(0, 16) };
+	// Hashed as before when there are no zerostars, so a sign-off made before them still matches what's in force.
+	const { zerostars: zs, ...rest } = set;
+	const hashed = zs.length ? set : rest;
+	return { ...set, digest: createHash("sha256").update(JSON.stringify(hashed)).digest("hex").slice(0, 16) };
 }

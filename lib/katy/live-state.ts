@@ -501,7 +501,9 @@ export function foldedIn(files: Map<string, string>): Set<string> {
 
 // ---- efforts
 
-const markerFile = (hero: Hero) => join(hero.local, "katy", "effort.json");
+// Its own file: katy:effort's marker (`katy/effort.json`, efforts.ts) says where the checkout is, in another shape (null
+// for main), and is written last on a switch; this one says which effort BRAIN.md holds.
+const markerFile = (hero: Hero) => join(hero.local, "katy", "brain.json");
 
 /** Which effort BRAIN.md holds now (`main` for main mode), or null when no switch was ever recorded. */
 export function currentBrainEffort(hero: Hero): string | null {

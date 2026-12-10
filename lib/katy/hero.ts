@@ -35,9 +35,13 @@ export function frontMatter(text: string, key: string): string | null {
 	return line.replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
 }
 
+/** Where katy starts looking for the hero: NOSEDIVE_HERO when it names a directory that exists, else `cwd`. */
+export function heroStart(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+	return env.NOSEDIVE_HERO && existsSync(env.NOSEDIVE_HERO) ? env.NOSEDIVE_HERO : cwd;
+}
+
 export function findHero(cwd: string, env: NodeJS.ProcessEnv = process.env): Hero {
-	const start = env.NOSEDIVE_HERO && existsSync(env.NOSEDIVE_HERO) ? env.NOSEDIVE_HERO : cwd;
-	const dir = mainCheckout(start);
+	const dir = mainCheckout(heroStart(cwd, env));
 	const config = join(dir, ".nosedive", "config.yaml");
 	if (!existsSync(config)) throw new KatyHeroError(`${dir} is not seeded with nosedive (no .nosedive/config.yaml).`);
 	const text = readFileSync(config, "utf8");

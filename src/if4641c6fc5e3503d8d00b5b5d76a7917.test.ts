@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { worktreeAgent } from "../lib/katy/roster.ts";
 import { rosterHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i821e0f4b22525ea0866c1d059d7c63f7 as assignImpl } from "./i821e0f4b22525ea0866c1d059d7c63f7.ts";
+import { i43726ee25e35542b973579f2df716ba2 as assignImpl } from "./i43726ee25e35542b973579f2df716ba2.ts";
 import { if4641c6fc5e3503d8d00b5b5d76a7917 as impl } from "./if4641c6fc5e3503d8d00b5b5d76a7917.ts";
 
 test("agent <name> --done", async () => {

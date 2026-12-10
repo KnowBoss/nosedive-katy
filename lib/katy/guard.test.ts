@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand, type Env } from "./commands.ts";
-import { serveRpc } from "./rpc.ts";
+import { RPC_VERSION, serveRpc } from "./rpc.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 
 /**
@@ -96,7 +96,7 @@ test("an app connected through katy:rpc writes: in band, and by the token its re
 	const app = await rpcFor(hero, "brij");
 	try {
 		assert.equal(typeof app.ready.token, "string");
-		assert.equal(app.ready.version, "1.9.0");
+		assert.equal(app.ready.version, RPC_VERSION);
 		const rpcRecord = readFileSync(join(hero, ".nosedive", "local", "katy", "rpc", "brij.json"), "utf8");
 		assert.doesNotMatch(rpcRecord, new RegExp(app.ready.token), "only the token's hash is written down");
 		const inBand = await app.call("tell", { text: "from brij", ...PILOT });
