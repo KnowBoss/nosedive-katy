@@ -114,9 +114,10 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 	if (into && !retiring) throw new KatyError("--into goes with --retire <name>: katy:effort --retire <name> --into <effort>", 400, "invalid");
 	if (retiring && into) {
 		const r = await retireEffortInto(o, retiring, into, dryRun).catch(fail);
-		// Its threads follow its work into the target: retagged by katy, listed only on a dry run.
+		// Its threads follow its work into the target: retagged by katy now (katy runs the pushes after), listed only on a dry run.
 		const threads = retag ? await retag(retiring, into, dryRun) : [];
-		return { retired: { ...r, threads } };
+		const threadsNote = !threads.length ? null : dryRun ? `A real run retags these ${threads.length} thread(s) to ${into} as it builds the commit, before the pushes.` : `These ${threads.length} thread(s) are retagged to ${into} already, before the pushes: if the push to ${r.into.branch} fails, retag them back (katy:retag <session> <thread> ${retiring}).`;
+		return { retired: { ...r, threads, ...(threadsNote ? { threadsNote } : {}) } };
 	}
 	if (retiring) {
 		const e = (await readEfforts(o)).find((x) => x.name === retiring);

@@ -213,9 +213,11 @@ test("effort --retire --into moves the retired effort's threads to the target, a
 		const dry = (await runCommand("effort", { retire: "alpha", into: "bravo", "dry-run": true }, env)).retired as { threads: string[]; commit: string | null };
 		assert.deepEqual([dry.commit, [...dry.threads].sort()], [null, [a1, a2].sort()], "open and resolved ones");
 		assert.equal(await effortOf(a1), "alpha", "a dry run retags nothing");
+		assert.match(((await runCommand("effort", { retire: "alpha", into: "bravo", "dry-run": true }, env)).retired as { threadsNote: string }).threadsNote, /A real run retags these 2 thread\(s\) to bravo/);
 
-		const r = (await runCommand("effort", { retire: "alpha", into: "bravo" }, env)).retired as { threads: string[]; commit: string; into: { effort: string } };
+		const r = (await runCommand("effort", { retire: "alpha", into: "bravo" }, env)).retired as { threads: string[]; commit: string; into: { effort: string }; threadsNote: string };
 		assert.deepEqual([r.into.effort, [...r.threads].sort()], ["bravo", [a1, a2].sort()]);
+		assert.match(r.threadsNote, /retagged to bravo already, before the pushes: if the push to nosedive\/effort\/bravo fails, retag them back/);
 		assert.deepEqual([await effortOf(a1), await effortOf(a2), await effortOf(m)], ["bravo", "bravo", null]);
 		await assert.rejects(runCommand("effort", { into: "bravo" }, env), /--into goes with --retire/);
 	} finally {
