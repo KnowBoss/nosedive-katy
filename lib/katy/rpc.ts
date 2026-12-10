@@ -14,7 +14,7 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.10.0";
+export const RPC_VERSION = "1.11.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -50,7 +50,9 @@ function alive(pid: number): boolean {
  * line `{"id":<same>,"ok":true,"result":{...}}` (what `nosedive katy:<command>` prints, less its `ok`) or
  * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
  * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
- * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed. A refused start writes one
+ * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed, `{"event":"effort",...}` when the
+ * main checkout's effort did, and (1.11.0) `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|
+ * "failed","branch"?,"error"?,"code"?}` as a switchover an `effort-switch` started goes. A refused start writes one
  * `{"event":"refused","code","error"}` and ends. Requests over a named rpc (`--app`) are that app's own: while a session
  * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
  * rpc holds its slot; an unnamed rpc writes as the CLI does (KATY_SESSION or KATY_TOKEN), and reads stay open to both. A named rpc's `ready` also carries `token`, for the app's other processes
@@ -58,7 +60,19 @@ function alive(pid: number): boolean {
  * gone.
  */
 export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
-	const write = (value: unknown) => void output.write(JSON.stringify(value) + "\n");
+	// The app may be gone (brij exited: EPIPE): writes are best-effort then, so a switch in flight still finishes.
+	let gone = false;
+	output.on("error", () => {
+		gone = true;
+	});
+	const write = (value: unknown) => {
+		if (gone || output.destroyed || output.writableEnded) return;
+		try {
+			output.write(JSON.stringify(value) + "\n");
+		} catch {
+			gone = true;
+		}
+	};
 	const refuse = (error: KatyError) => {
 		write({ event: "refused", code: error.code, error: error.message });
 		return { refused: error.code };
@@ -85,6 +99,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		token = mintToken();
 		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
+	const releaseSlot = () => {
+		if (!lock) return;
+		try {
+			if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
+		} catch { /* gone */ }
+	};
 	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow.
 	let lastPresence = (await channel.pilotPresence().catch(() => null))?.presence;
 	const unwatchChannel = await watchKatyChannel(channel, () => {
@@ -115,7 +135,47 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		}, 1_000);
 		parentWatch.unref();
 	}
-	const pending = new Set<Promise<void>>();
+	const pending = new Set<Promise<unknown>>();
+	// What a command runs on after its answer (the effort switchover): its events go out as it goes; stdin ending waits for
+	// it, and so does a SIGTERM, SIGINT or SIGHUP (brij stopping kills its rpc after 2 s): the switch finishes on its own,
+	// then the signal takes effect. Only a SIGKILL cuts it short, and then the next katy (an rpc, effort-switch or
+	// katy:status) says so in its thread (reapSwitch).
+	const deferred = new Set<Promise<unknown>>();
+	let signalled: NodeJS.Signals | null = null;
+	const SIGNALS: NodeJS.Signals[] = ["SIGTERM", "SIGINT", "SIGHUP"];
+	let inputEnded = false;
+	const onSignal = (signal: NodeJS.Signals) => {
+		// A second one while stdin is still open (Ctrl-C twice at a terminal running katy:rpc) means it: exit now, the switch
+		// cut short (the next effort-switch reaps it). After stdin ended (the app is stopping: a group-wide signal, then its
+		// own SIGTERM), signals only wait for the switch.
+		if (signalled && !inputEnded) process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGHUP" ? 1 : 15));
+		signalled = signal;
+	};
+	// Shielded from the request's arrival (before its first event) until its switch is done.
+	let shields = 0;
+	const shield = () => {
+		if (shields++ === 0) for (const signal of SIGNALS) process.on(signal, onSignal);
+		let off = false;
+		return () => {
+			if (off) return;
+			off = true;
+			if (--shields) return;
+			for (const signal of SIGNALS) process.off(signal, onSignal);
+			if (signalled) process.kill(process.pid, signalled);
+		};
+	};
+	const served: Env = { ...env, emit: (event) => write(event), defer: (job) => {
+		const unshield = shield();
+		const held: Promise<unknown> = job.catch(() => undefined).finally(() => {
+			pending.delete(held);
+			deferred.delete(held);
+			unshield();
+		});
+		pending.add(held);
+		deferred.add(held);
+	} };
+	// A switch an earlier katy:rpc died in the middle of is reaped by the next effort-switch (guarded), never at an rpc's
+	// start (before any guard): katy:status reports it meanwhile.
 	try {
 		for await (const line of lines) {
 			if (!line.trim()) continue;
@@ -133,22 +193,26 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
+			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) ? shield() : () => undefined;
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, { ...env, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
+				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
-				.finally(() => pending.delete(job));
+				.finally(() => {
+					pending.delete(job);
+					unshield();
+				});
 			pending.add(job);
 		}
+		inputEnded = true;
+		// Requests first (their writes may need this rpc's app slot), then the slot goes, then the switches run on.
+		await Promise.allSettled([...pending].filter((p) => !deferred.has(p)));
+		releaseSlot();
 		await Promise.allSettled(pending);
 	} finally {
 		if (parentWatch) clearInterval(parentWatch);
 		unwatch();
-		if (lock) {
-			try {
-				if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
-			} catch { /* gone */ }
-		}
+		releaseSlot();
 	}
 	return {};
 }
