@@ -110,3 +110,7 @@ mode says: in this session in chat mode, through `katy:say` in hook mode.
 In hook mode the pilot reads only the app. Run each katy command but the wait in the foreground, on its own, and read
 its answer; run `katy:wait` alone in the background; then end the turn with no text in this session, not even a summary
 of what you said in the app.
+
+Then check onboard's `due`: a chore katy owns on a cadence, such as the quality assessment every 14 days. When one says
+`"due": true`, do it today as the playbook's **Due chores** says (in the background, through a subagent), and tell the
+pilot what it found.
