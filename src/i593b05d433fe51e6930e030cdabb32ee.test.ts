@@ -18,3 +18,29 @@ test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [
 	// A plan answers the pilot's ✓ (a carry-on): with no --reply-to, or replying to anything else, it is refused.
 	assert.equal((await runImpl(say, hero, { session: "s1", text: "plan", thread: said.json.thread, plan: true })).json.code, "invalid");
 });
+
+test("say that starts a thread without --title names it from its first sentence; --title, --thread and --reply-to get none derived (katy-thread-titles)", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
+	const threadsOf = async () => (await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title?: string; titleDerived?: true }[];
+	const pick = (one?: { title?: string; titleDerived?: true }) => [one?.title, one?.titleDerived];
+	const started = await runImpl(say, hero, { session: "s1", text: "**PR #66 is green** and ready for you. It has proof." });
+	assert.equal(started.json.ok, true, started.json.error);
+	assert.deepEqual([started.json.title, started.json.titleDerived], ["PR #66 is green and ready for you", true]);
+	assert.deepEqual(pick((await threadsOf()).find((one) => one.id === started.json.thread)), ["PR #66 is green and ready for you", true], "the thread carries it, marked derived");
+	const titled = await runImpl(say, hero, { session: "s1", text: "Long text here.", title: "Status" });
+	assert.deepEqual([titled.json.title, titled.json.titleDerived], ["Status", undefined], "a given title is kept");
+	assert.deepEqual(pick((await threadsOf()).find((one) => one.id === titled.json.thread)), ["Status", undefined], "a given title isn't marked derived");
+	const inThread = await runImpl(say, hero, { session: "s1", text: "Follow-up.", thread: started.json.thread });
+	assert.deepEqual([inThread.json.title, inThread.json.titleDerived], [undefined, undefined]);
+	assert.equal((await threadsOf()).find((one) => one.id === started.json.thread)?.title, "PR #66 is green and ready for you", "a message in the thread doesn't rename it");
+	const thread = await setup.tell("why no titles?");
+	const told = ((await runCommand("thread", {}, { cwd: hero })).items as Record<string, any>[]).find((item) => item.kind === "message" && item.from === "pilot" && item.text === "why no titles?")!;
+	const reply = await runImpl(say, hero, { session: "s1", text: "Because I left --title off.", "reply-to": told.id });
+	assert.deepEqual([reply.json.ok, reply.json.thread, reply.json.title], [true, thread, undefined], "text with --title in it binds whole; a reply names nothing");
+	// A garbled id (the right head, another id's tail): refused as missing, naming the pilot's item it starts like.
+	const garbled = `${told.id.split("-")[0]}-9c23-40b9-80f8-8f3a5853879f`;
+	const missing = await runImpl(say, hero, { session: "s1", text: "x", "reply-to": garbled });
+	assert.deepEqual([missing.failed, missing.json.code], [true, "missing"]);
+	assert.match(missing.json.error, new RegExp(`Did you mean ${told.id}\\?`));
+});
