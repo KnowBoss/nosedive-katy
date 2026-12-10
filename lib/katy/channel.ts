@@ -364,9 +364,14 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (thread) {
 					if (thread.state === "resolved") thread.state = "open";
 					thread.new = false;
-					// The pilot spoke in it: awake again, and a held ✓ has their word.
+					// The pilot spoke in it: awake again. A held ✓ has their word; one whose window runs is held by it (the safe
+					// reading of "proceed safely": katy answers them, and starts nothing of its plan).
 					thread.snoozed = null;
 					if (thread.carried?.state === "held") thread.carried = null;
+					else if (thread.carried?.state === "planning" || thread.carried?.state === "holding") {
+						thread.carried = { ...thread.carried, state: "held" };
+						if (thread.asked === "carry-on") thread.asked = null;
+					}
 				}
 				const item: KatyItem = {
 					kind: "message", id: event.id, at: event.at, from: "pilot", text: event.text, status: "queued",
@@ -655,11 +660,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	/** Runs `work` holding the log's lock (a directory, made atomically), so a rewrite never loses an append. */
-	async function locked<T>(work: () => Promise<T>): Promise<T> {
+	/** `once`: a reader's try, refused `busy` at once when another holds the lock, never waiting for it. */
+	async function locked<T>(work: () => Promise<T>, once = false): Promise<T> {
 		const held = holding.getStore();
 		if (held?.has(lockPath)) return work();
 		await mkdir(dir, { recursive: true });
-		const deadline = Date.now() + 10_000;
+		const deadline = once ? 0 : Date.now() + 10_000;
 		for (let attempt = 0; ; attempt++) {
 			try {
 				await mkdir(lockPath);
@@ -697,6 +703,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	async function appendNow(...list: KatyEvent[]) {
 		await appendFile(logPath, list.map((event) => JSON.stringify(stamp(event)) + "\n").join(""), { mode: 0o600 });
+	}
+
+	/** katy's own clock events (the ✓'s go and its close): never stamped with the key of the app call that ran the clock. */
+	async function appendClock(...list: KatyEvent[]) {
+		await appendFile(logPath, list.map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
 	}
 
 	async function append(...list: KatyEvent[]) {
@@ -905,13 +916,30 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				{ kind: "thread", id: mint(), at, thread: thread.id, action: "closed", by: "katy", session: SCRIPTED },
 			);
 		}
-		if (writes.length) await appendNow(...writes);
+		if (writes.length) await appendClock(...writes);
 	}
 
 	/** Gives each ripe plan its go; takes the log's lock only when one is due. Every read of the log runs it. */
 	async function goRipe(): Promise<void> {
 		if (ripePlans(fold(await events())).length === 0) return;
 		await locked(goRipeNow);
+	}
+
+	/**
+	 * The log folded for a reader, after katy's clock: one fold when no plan is ripe (the usual read). A ripe one gets its
+	 * go under the lock, and a read that can't get the lock now (`busy`) answers what it read: the next read or wait gives
+	 * the go.
+	 */
+	async function readFolded(): Promise<Folded> {
+		const folded = fold(await events());
+		if (ripePlans(folded).length === 0) return folded;
+		try {
+			await locked(goRipeNow, true);
+		} catch (error) {
+			if ((error as KatyError).code !== "busy") throw error;
+			return folded;
+		}
+		return fold(await events());
 	}
 
 	async function take(session: string, listeningUntil?: number): Promise<KatyInbound[]> {
@@ -1059,7 +1087,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return locked(async () => {
 			await goRipeNow();
 			const { folded, thread: found } = await threadOf(name);
-			if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+			if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, what === "carry-on" ? "closed" : "invalid");
 			const carried = found.carried;
 			let data: Record<string, string>;
 			if (what === "carry-on") {
@@ -1092,12 +1120,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		presence,
 		apps,
 		async items(limit = 200): Promise<KatyItem[]> {
-			await goRipe();
-			return fold(await events()).items.slice(-limit);
+			return (await readFolded()).items.slice(-limit);
 		},
 		async threads(): Promise<KatyThread[]> {
-			await goRipe();
-			return [...fold(await events()).threads.values()];
+			return [...(await readFolded()).threads.values()];
 		},
 		/**
 		 * Tags a thread with its effort (null: main): idempotent, a `tag` event only when it changes. `ifUntagged` tags a

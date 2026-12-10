@@ -14,16 +14,22 @@ export const HOLD_WINDOW_MAX_MS = 30 * 60_000;
 
 /** The pilot's KATY.md line that sets it: a list item or a line `Hold window: <duration>` (bold or not), e.g. `- **Hold window**: 90s`. */
 const LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?hold window(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.+?)\s*$/im;
-const DURATION = /^(\d+(?:\.\d+)?)\s*(s|secs?|seconds?|m|mins?|minutes?)$/i;
+/** One part of a duration: an amount and its unit (seconds or minutes); `1m30s` is two. */
+const PART = /(\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m)(?![a-z])\s*/giy;
 
 export type HoldWindow = { ms: number; source: "default" | "katy.md"; warning?: string };
 
-/** A duration such as `90s`, `2m`, `1.5 minutes`, or null. */
+/** A duration such as `90s`, `2m`, `1m30s`, `1m 30s`, `1.5 minutes`, or null. */
 export function parseHoldDuration(value: string): number | null {
-	const match = DURATION.exec(value.replace(/[*_`]/g, "").trim());
-	if (!match) return null;
-	const amount = Number(match[1]);
-	const ms = /^s/i.test(match[2]!) ? amount * 1_000 : amount * 60_000;
+	const text = value.replace(/[*_`]/g, "").trim();
+	let ms = 0;
+	let at = 0;
+	PART.lastIndex = 0;
+	for (let match = PART.exec(text); match; match = PART.exec(text)) {
+		ms += Number(match[1]) * (/^s/i.test(match[2]!) ? 1_000 : 60_000);
+		at = PART.lastIndex;
+	}
+	if (!text || at !== text.length) return null;
 	return Number.isFinite(ms) && ms > 0 ? Math.round(ms) : null;
 }
 
