@@ -224,9 +224,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   onboard builds (\`katyRules.review\`; katy-rules-reengage, Dan Stace's "Merge it", 2026-12-10): each of
   \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given, usually one
   screen. It shows only what changed since their last sign-off, as a diff: each rule added, each rule changed with its
-  old and new text, each rule removed, a rule of theirs that bears on a changed hero or core rule, and the hero's, core
-  and zerostars changes (the hero's KATY.md holds for every pilot, so its changes are shown to each and signed with the
-  rest). With no earlier sign-off it shows every rule. Each rule comes with only the hero and core rules it bears on, and
+  old and new text, each rule removed, and the hero's, core and zerostars changes (the hero's KATY.md holds for every
+  pilot, so its changes are shown to each and signed with the rest), each hero or core change with the names of their
+  unchanged rules it touches (\`touches your rules: …\`): those carry, and hold again once the change is signed. With no earlier sign-off it shows every rule. Each rule comes with only the hero and core rules it bears on, and
   the core rules and hero guards that hold whatever they pick. Pass the question as given: don't reformat it, trim it or
   summarise the rules in it.
   On **Confirm all shown**, record it with \`katy:rules <session> --review <screen>\`: it confirms exactly what that
