@@ -64,7 +64,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option |
 | `katy:presence [<here\|away\|stop>]` | both | The pilot's presence; reading is open, only the pilot sets it through an app (never katy's session) |
 | `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, and the session's sign-off |
-| `katy:rules <session> [<ids>...]` | agent | Records the pilot's word on their own rules for this katy session; once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
+| `katy:rules <session> [<ids>...] [--review <screen>]` | agent | Records the pilot's word on their own rules for this katy session (`--review`: exactly the rules a review screen showed, while neither KATY.md changed); once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
 | `katy:signoff <digest>` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
 | `katy:tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]` | app | The pilot tells katy something, with images and a `/katy:` command; it waits even while katy is disconnected |
@@ -147,7 +147,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.13.0)
+## Apps: katy over JSON (katy-rpc 1.14.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -300,7 +300,7 @@ prs for me to approve when i am back".
   never act twice; every step is an event in katy's log, so it travels with the state ref. No app running: no clock.
 - `katy:status` shows it as `takeover`: `on`, `afterMs`, `warnMs`, `lastAction`, `deadline`, `warning`.
 
-katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
+katy-rpc 1.14.0 added the review screen of the pilot's rules (`katyRules.review`, `rules --review`). katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
 sign-off). katy-rpc 1.9.0 added the pilot's presence and message kinds (above). katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.
