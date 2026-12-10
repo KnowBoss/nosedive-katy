@@ -8,6 +8,19 @@ import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
+import { breakConfig, breakTick } from "./breaktime.ts";
+import { rosterView } from "./roster.ts";
+import { readFileSync as readDoc, statSync as statLog } from "node:fs";
+
+/** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
+function docName(dir: string, id: string): string | null {
+	if (!/^[0-9a-f-]{36}$/.test(id)) return null;
+	try {
+		return /^name:[ \t]*["']?([^"'\n]+?)["']?[ \t]*$/m.exec(readDoc(`${dir}/kb/${id}.md`, "utf8"))?.[1] ?? null;
+	} catch {
+		return null;
+	}
+}
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
@@ -18,7 +31,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.23.0";
+export const RPC_VERSION = "1.26.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -137,11 +150,23 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	if (options.app) {
 		const tickMs = Number(env.env?.KATY_TAKEOVER_TICK_MS ?? process.env.KATY_TAKEOVER_TICK_MS) || TAKEOVER_TICK_MS;
 		let ticking = false;
+		let breakSeen = -1;
+		let breakAt = 0;
 		clock = setInterval(() => {
 			if (ticking) return;
 			ticking = true;
 			void channel.claim()
-				.then((claim) => takeoverTick(channel, takeoverConfig(hero.local), claim?.session ?? "katy-clock"))
+				.then(async (claim) => {
+					const session = claim?.session ?? "katy-clock";
+					await takeoverTick(channel, takeoverConfig(hero.local), session).catch(() => undefined);
+					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats (by name) are what's in flight.
+					// Every step of the reminder follows a pilot action, so it reads the log only when the log changed (or every 5 min).
+					const mtime = (() => { try { return statLog(`${channel.dir}/log.jsonl`).mtimeMs; } catch { return 0; } })();
+					if (mtime === breakSeen && Date.now() - breakAt < 300_000) return;
+					breakSeen = mtime;
+					breakAt = Date.now();
+					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`)).catch(() => undefined);
+				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });
 		}, tickMs);

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, cleanPresence, type KatyChannel, type KatySignoff, type PilotPresence } from "./channel.ts";
+import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
@@ -26,7 +26,8 @@ import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, st
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
-import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
+import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
+import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -322,8 +323,29 @@ export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
 };
 
+/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down, never ship. */
+export const WRAP_UP_RULES = [
+	"The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down, never ship. Start nothing new, run no find-work, open no PR.",
+	"1. First, say in the End of day thread what's left (dives in flight, unpushed work, open Decides): the pilot is gone, so anything that prompts later would stall you, and they still know.",
+	"2. Tell each running subagent to stop at a safe point (commit, no push) and report; wait for them.",
+	"3. For each dive in flight: write its closing turn (npx -y nosedive@dev pass --turn <dive> - --label handoff), then pack it (npx -y nosedive@dev pack, in its worktree).",
+	"4. Push only what needs no ask: the pilot branch (nosedive/pilot/<pilot>, as the checkout records to it) or what katy:push prints for the current effort. In main mode, or with no pilot-branch convention, push nothing: list it as left.",
+	"5. katy:state save --reason wrap-up, then say in the thread what you did and what's still left. When the pilot comes back to here, carry on as usual.",
+].join(" ");
+
+/** Away by the End of day's wrap-up, on the same working day: an app's automatic return leaves it as it is. */
+async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; events(): Promise<KatyEvent[]> }, env: Env): Promise<boolean> {
+	const p = await channel.pilotPresence();
+	if (p.presence !== "away" || p.by !== BY_WRAP_UP) return false;
+	const events = await channel.events();
+	const now = env.now?.() ?? Date.now();
+	// The next morning's first action may come here before it is logged: after a 4 h gap it is a new day, and they're back.
+	const last = events.filter(isPilotAction).reduce((t, e) => Math.max(t, Date.parse(e.at)), 0);
+	return wrappedUp(events, now) && now - last < DAY_GAP_MS;
+}
+
 function presenceView(value: PilotPresence) {
-	return { ...value, rules: PRESENCE_RULES[value.presence] };
+	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence] };
 }
 
 /** A writer that is katy's own session: a session id, and no app's rpc or token. */
@@ -549,6 +571,8 @@ export const COMMANDS: Command[] = [
 			if (active) {
 				const via = str(params, "via", false);
 				const logged = await channel.activity({ user: str(params, "pilot", false) || "pilot", ...(via ? { via } : {}) });
+				// A wrap-up's away stays until the pilot's own Here or their next working day (lib/katy/breaktime.ts).
+				if (await keepWrapUp(channel, env)) return { active: true, logged: logged.logged, presence: presenceView(await channel.pilotPresence()), changed: false };
 				const back = await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" });
 				return { active: true, logged: logged.logged, presence: presenceView(back), changed: Boolean((back as { changed?: boolean }).changed) };
 			}
@@ -556,6 +580,10 @@ export const COMMANDS: Command[] = [
 			const auto = flag(params, "auto");
 			if (auto && cleanPresence(value) !== "here") throw new KatyError("--auto only brings the pilot back to here.", 400, "invalid");
 			const via = str(params, "via", false);
+			if (auto && (await keepWrapUp(channel, env))) {
+				const kept = await channel.pilotPresence();
+				return { presence: presenceView(kept), changed: false, kept: "wrap-up" };
+			}
 			const result = auto
 				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" })
 				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
@@ -576,7 +604,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -611,6 +639,12 @@ export const COMMANDS: Command[] = [
 		name: "answer", side: "app", usage: "answer <question> <option> --pilot <user> [--device <id>] [--via <app>]",
 		gist: "The pilot's word: picks one option of katy's open question",
 		async run(params, env) {
+			// The End of day question (lib/katy/breaktime.ts) moves the pilot's presence: the pilot's word only. katy's own
+			// session settles a pick from the pilot's message (katy:settle) instead of answering it.
+			if (katySession(env.writer)) {
+				const id = str(params, "question");
+				if ((await open(env).channel.events()).some((e) => e.kind === "question" && e.id === id && e.breaktime)) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
+			}
 			return open(env).channel.answer(str(params, "question"), str(params, "option"), pilot(params));
 		},
 	},

@@ -1,3 +1,4 @@
+import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
 import { confirms, type SetupConfirm } from "./tested-setups.ts";
@@ -127,8 +128,8 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string } }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string }; breaktime?: BreakMark }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -264,6 +265,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
 	const questions = new Map<string, Extract<KatyItem, { kind: "question" }>>();
+	const breakQuestions = new Map<string, KatyItem[]>();
 	/** Each question's standing answer. */
 	const answers = new Map<string, Extract<KatyItem, { kind: "answer" }>>();
 	const threads = new Map<string, KatyThread>();
@@ -432,6 +434,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (thread.carried?.state === "going") thread.carried = null;
 			}
 			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			// End of day (lib/katy/breaktime.ts): a newer reminder's question spends the day's older unanswered ones.
+			if (event.breaktime) {
+				const day = breakQuestions.get(event.breaktime.day) ?? [];
+				for (const q of day) if (q.kind === "question" && !q.answer) q.expired = true;
+				day.push(item);
+				breakQuestions.set(event.breaktime.day, day);
+			}
 			items.push(item);
 			questions.set(event.id, item);
 			if (event.replyTo) repliedTo(event.replyTo);
