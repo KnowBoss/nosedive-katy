@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { BREAK_OPTIONS, BREAK_TITLE, breakConfig, breakTick, BY_WRAP_UP, DEFAULT_BREAK_MS, DEFAULT_REMIND_MS, parseBreak, workingDay } from "./breaktime.ts";
+import { runCommand } from "./commands.ts";
+import { findHero, heroChannel } from "./hero.ts";
+import { makeHero } from "./test-hero.ts";
+
+// goal katy-break-reminder (nosedive-dev 01a260c5; Dan Stace, 2026-12-09: "when working with any developer, if you detect
+// that they have been active for more than 8 hours, remind them once every half hour in an end of day thread, and help
+// them wrap up"; "any pilot, i mean").
+
+const MIN = 60_000;
+const H = 60 * MIN;
+
+async function clockHero(katyMd: string | null) {
+	const hero = makeHero();
+	const local = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }).local;
+	mkdirSync(local, { recursive: true });
+	if (katyMd !== null) writeFileSync(join(local, "KATY.md"), katyMd);
+	let t = Date.parse("2026-12-10T09:00:00.000Z");
+	const now = () => t;
+	const channel = heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), now);
+	const config = breakConfig(local);
+	const tick = () => breakTick(channel, config, "s1", () => ["ada-voss on feat login (feat-a)"]);
+	const questions = async () => (await channel.items()).filter((item) => item.kind === "question") as { id: string; thread?: string; options: { id: string; label: string }[]; attention?: string }[];
+	const pick = async (label: string) => {
+		const q = (await questions()).pop()!;
+		await channel.answer(q.id, q.options.find((o) => o.label === label)!.id, { user: "dan" });
+	};
+	return { hero, channel, config, tick, at: (ms: number) => (t = ms), now, questions, pick };
+}
+
+test("KATY.md: Break after and Remind every, defaults for any pilot, off turns it off", () => {
+	assert.deepEqual(parseBreak(""), { afterMs: DEFAULT_BREAK_MS, everyMs: DEFAULT_REMIND_MS }, "no line: 8 h and 30 min");
+	assert.deepEqual(parseBreak("- **Break after**: 6h\n- **Remind every**: 15m\n"), { afterMs: 6 * H, everyMs: 15 * MIN });
+	assert.deepEqual(parseBreak("Break after = 7 hours 30 min"), { afterMs: 7.5 * H, everyMs: DEFAULT_REMIND_MS });
+	assert.equal(parseBreak("- **Break after**: off"), null);
+	assert.deepEqual(parseBreak("- **Break after**: soon"), { afterMs: DEFAULT_BREAK_MS, everyMs: DEFAULT_REMIND_MS }, "unreadable: the default");
+});
+
+test("the working day starts after a 4 h gap and spans to the latest action; away and stop don't count", () => {
+	const at = (h: number) => new Date(Date.parse("2026-12-10T00:00:00Z") + h * H).toISOString();
+	const msg = (h: number) => ({ kind: "message" as const, id: `m${h}`, at: at(h), from: "pilot" as const, text: "x", user: "dan" });
+	const sig = (h: number, presence: string) => ({ kind: "signal" as const, id: `s${h}`, at: at(h), type: "presence" as const, data: { presence }, user: "dan" });
+	const day = workingDay([msg(1), msg(2), msg(8), msg(9), msg(12)] as never, Date.parse(at(14)))!;
+	assert.deepEqual([day.start, day.latest, day.active], [Date.parse(at(8)), Date.parse(at(12)), 4 * H], "1 and 2 were before a 6 h gap");
+	assert.equal(workingDay([msg(8), msg(12)] as never, Date.parse(at(13)))!.start, Date.parse(at(12)), "a 4 h gap starts a new day");
+	const away = workingDay([msg(8), sig(10, "away"), sig(11, "here"), sig(12, "stop"), msg(14)] as never, Date.parse(at(15)))!;
+	assert.equal(away.active, 6 * H - 1 * H - 2 * H, "away 10 to 11, stopped 12 to 14 (still stopped at the latest action)");
+	assert.equal(workingDay([], Date.now()), null);
+});
+
+test("past Break after while active: one End of day thread, an FYI question with the four options and what's in flight", async () => {
+	const c = await clockHero("- **Break after**: 8h\n");
+	assert.equal((await c.tick()).step, "idle", "no action: no day");
+	const start = c.now();
+	await c.channel.tell("start my day", { user: "dan" });
+	c.at(start + 3 * H);
+	await c.channel.tell("still going", { user: "dan" });
+	c.at(start + 6 * H);
+	await c.channel.tell("still going", { user: "dan" });
+	c.at(start + 7 * H);
+	await c.channel.tell("still going", { user: "dan" });
+	assert.equal((await c.tick()).step, "idle", "7 h: not yet");
+	c.at(start + 8 * H + MIN);
+	await c.channel.tell("one more thing", { user: "dan" });
+	const opened = await c.tick();
+	assert.equal(opened.step, "opened");
+	const items = await c.channel.items();
+	const head = items.find((i) => i.kind === "message" && (i as { title?: string }).title === BREAK_TITLE) as { id: string; text: string; attention?: string };
+	assert.ok(head && head.attention === "fyi", "an FYI titled End of day");
+	assert.match(head.text, /You've been at it 8 h 1 min today, since \d\d:00\./);
+	assert.match(head.text, /- ada-voss on feat login \(feat-a\)/);
+	const q = (await c.questions()).pop()!;
+	assert.deepEqual([q.thread, q.attention, q.options.map((o) => o.label)], [head.id, "fyi", [...BREAK_OPTIONS]]);
+	assert.equal((await c.tick()).step, "idle", "one thread: nothing more yet");
+	assert.equal((await c.channel.threads()).filter((t) => t.title === BREAK_TITLE).length, 1);
+});
+
+test("every Remind every while active, one more reminder in the same thread; never if they stopped acting", async () => {
+	const c = await clockHero("- **Break after**: 1h\n- **Remind every**: 30m\n");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	c.at(start + 61 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	const thread = (await c.tick()).thread;
+	c.at(start + 80 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	assert.equal((await c.tick()).step, "idle", "under 30 min since the last reminder");
+	c.at(start + 92 * MIN);
+	const r = await c.tick();
+	assert.deepEqual([r.step, r.thread], ["reminded", thread], "the same thread");
+	assert.equal((await c.questions()).length, 2);
+	c.at(start + 130 * MIN);
+	assert.equal((await c.tick()).step, "idle", "no action since the last reminder: no nagging");
+	assert.equal((await c.channel.threads()).filter((t) => t.title === BREAK_TITLE).length, 1, "never a new thread");
+});
+
+test("Snooze 1 h waits an hour; Not today and I'm done end it for the day; Wrap up marks them away by wrap-up", async () => {
+	const c = await clockHero("- **Break after**: 1h\n- **Remind every**: 10m\n");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	c.at(start + 61 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	await c.tick();
+	await c.pick("Snooze 1 h");
+	assert.equal((await c.tick()).step, "snoozed");
+	c.at(start + 100 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	assert.equal((await c.tick()).step, "idle", "snoozed for an hour from the pick");
+	c.at(start + 125 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	assert.equal((await c.tick()).step, "reminded");
+	await c.pick("I'm done");
+	assert.equal((await c.tick()).step, "done");
+	c.at(start + 200 * MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	assert.equal((await c.tick()).step, "idle", "done for the day");
+	// The next working day (after a 4 h gap) starts over: Not today, then Wrap up the day after.
+	c.at(start + 24 * H);
+	await c.channel.tell("morning", { user: "dan" });
+	c.at(start + 25 * H + MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	assert.equal((await c.tick()).step, "opened", "a new day, a new End of day thread");
+	await c.pick("Not today");
+	assert.equal((await c.tick()).step, "done");
+	c.at(start + 48 * H);
+	await c.channel.tell("morning", { user: "dan" });
+	c.at(start + 49 * H + MIN);
+	await c.channel.tell("busy", { user: "dan" });
+	await c.tick();
+	await c.pick("Wrap up for me");
+	assert.equal((await c.tick()).step, "wrap-up");
+	const p = await c.channel.pilotPresence();
+	assert.deepEqual([p.presence, p.by], ["away", BY_WRAP_UP]);
+	assert.equal((await c.tick()).step, "idle", "away: no more reminders");
+});
+
+test("away or stop: no reminder; off: no clock; status shows breaktime", async () => {
+	const c = await clockHero("- **Break after**: 1h\n");
+	const start = c.now();
+	await c.channel.tell("go", { user: "dan" });
+	c.at(start + 2 * H);
+	await c.channel.tell("busy", { user: "dan" });
+	await c.channel.setPresence("away", { user: "dan" });
+	assert.equal((await c.tick()).step, "idle");
+	const off = await clockHero("- **Break after**: off\n");
+	assert.equal((await off.tick()).step, "off");
+	const status = await runCommand("status", {}, { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now });
+	assert.equal((status as { breaktime: { on: boolean } }).breaktime.on, true);
+	assert.equal((status as { breaktime: { afterMs: number } }).breaktime.afterMs, H);
+});

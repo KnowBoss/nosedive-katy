@@ -338,6 +338,16 @@ I'm shipping", never "I've taken over".
   it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
   action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
+- **End of day** (Dan Stace, 2026-12-09: "if you detect that they have been active for more than 8 hours, remind them
+  once every half hour in an end of day thread, and help them wrap up"; "any pilot, i mean"): an app's katy:rpc counts
+  the pilot's working day (from their first action after a 4 h gap, away and stop left out) and past \`- **Break after**:
+  8h\` opens one "End of day" thread, reminding there at most every \`- **Remind every**: 30m\` while they stay active
+  (both in their \`.nosedive/local/KATY.md\`; defaults for any pilot; \`off\` turns it off). Its question offers Wrap up
+  for me, Snooze 1 h, Not today and I'm done; the clock answers each in the thread. On **Wrap up for me** (an \`answer\`
+  inbound on that question; the clock marks them away \`by: wrap-up\`): start nothing new, find no work; wind down as for
+  the end of an away: pack each dive in flight (closing turn first), push the pilot branch the no-ask way, save state
+  (\`katy:state save\`), then say in that thread what's left. An away \`by: wrap-up\` is never your cue to ship.
+  \`katy:status\` shows it as \`breaktime\`.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
   commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,

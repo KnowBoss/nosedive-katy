@@ -27,6 +27,7 @@ import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
+import { breakConfig, breakView } from "./breaktime.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -576,7 +577,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), takeover: takeoverView(await channel.events(), takeoverConfig(hero.local)), breaktime: breakView(await channel.events(), breakConfig(hero.local), env.now?.() ?? Date.now()), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{

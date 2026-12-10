@@ -8,6 +8,8 @@ import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
+import { breakConfig, breakTick } from "./breaktime.ts";
+import { rosterView } from "./roster.ts";
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
@@ -18,7 +20,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.23.0";
+export const RPC_VERSION = "1.26.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -141,7 +143,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (ticking) return;
 			ticking = true;
 			void channel.claim()
-				.then((claim) => takeoverTick(channel, takeoverConfig(hero.local), claim?.session ?? "katy-clock"))
+				.then(async (claim) => {
+					const session = claim?.session ?? "katy-clock";
+					await takeoverTick(channel, takeoverConfig(hero.local), session);
+					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats are what's in flight.
+					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on feat ${r.worktree.feat}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`));
+				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });
 		}, tickMs);
