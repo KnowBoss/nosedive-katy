@@ -328,3 +328,9 @@ test("planPush never drops work resolved in a merge commit: on the trunk's tip t
 		h.t.done();
 	}
 });
+
+test("katy's quality reports on an effort branch are a feat of their own, never unclear", () => {
+	assert.equal(featLabel("katy(assess): quality report 2026-11-27..2026-12-11"), "quality-assessment");
+	const g = groupCommits([{ sha: "a", subject: "katy(assess): quality report x", files: ["kb/r.md", "KATY.md"] }]);
+	assert.deepEqual([g.unclear.length, g.groups.map((x) => x.feat)], [0, ["quality-assessment"]]);
+});

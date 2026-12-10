@@ -20,6 +20,8 @@ export const isBookkeeping = (subject: string) => /^seed:/.test(subject) || /^cr
 
 /** The feat a commit's subject labels (`feat(<feat>)`, `jump(<6hex>.<feat>)`, …), its dive token dropped; null: none. */
 export function featLabel(subject: string): string | null {
+	// katy's quality reports (`katy(assess): ...`, on an effort branch the hero's KATY.md names) are one feat of their own.
+	if (/^katy\(assess\):/.test(subject)) return "quality-assessment";
 	const m = subject.match(/^(?:feat|jump|land|pack|bail)\(([^)]+)\)/);
 	return m ? m[1]!.trim().replace(/^[0-9a-f]{6}\./, "") || null : null;
 }

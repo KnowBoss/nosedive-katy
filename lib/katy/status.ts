@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { docks, git, type Hero } from "./hero.ts";
 import type { KatyChannel, KatyItem } from "./channel.ts";
-import { assessmentDue } from "./assess.ts";
+import { dueChores } from "./assess.ts";
 import { listBuilds } from "./build.ts";
 
 /** One checkout of the hero other than its main one: where a piece of work happens. */
@@ -68,7 +68,7 @@ export async function status(hero: Hero, channel: KatyChannel) {
 		worktrees: worktrees(hero),
 		docks: docks(hero),
 		builds: listBuilds(hero),
-		// Periodic chores katy owns: the quality assessment, due every 14 days (read from git, no fetch).
-		due: [await assessmentDue(hero.dir)],
+		// Periodic chores katy owns: the quality assessment when KATY.md opts in (read from git, no fetch).
+		due: await dueChores(hero.dir),
 	};
 }
