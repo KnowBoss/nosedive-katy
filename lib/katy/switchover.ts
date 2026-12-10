@@ -164,6 +164,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 	let branch: string | null = start;
 	let moved = false;
 	let brainSwap: { from: string; to: string } | null = null;
+	// The branch this switch moved the checkout to: the only move it ever undoes (any other is the pilot's own).
+	let switchedTo: string | null = null;
 	try {
 		// 1. nosedive.hero: a checkout that names another hero is not this one's to move; unset, it is set first.
 		const held = await out1(main, ["config", "--local", "--get", HERO_KEY]);
@@ -208,10 +210,17 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			s = await switchEffort(o, to, { mark: false, forward: true, held: true, fetched: true });
 		} catch (error) {
 			if (error instanceof SwitchBlocked) throw new Failed(error.message.replace(/^can't switch to \S+: /, ""), error.code, [`Untracked files in the way: ${error.files.map((f) => `\`${f}\``).join(", ")}.`, "Move or delete them (or commit them on their branch), then ask again. I never delete or overwrite them myself."]);
-			throw new Failed((error as Error).message.replace(/^can't switch to \S+: /, ""), (error as { code?: unknown }).code === "worktree" ? "worktree" : "refused");
+			const message = (error as Error).message.replace(/^can't switch to \S+: /, "");
+			// The tree turned dirty after the check above (the pilot editing meanwhile): the dirty-tree flow, files listed.
+			if (/uncommitted changes/.test(message)) {
+				const files = await dirtyFiles(main);
+				throw new Failed(message.replace(/: commit or stash them first$/, ""), "dirty", [...(files.length ? [`Uncommitted changes in: ${files.map((f) => `\`${f}\``).join(", ")}.`] : []), "Commit them on their branch (or set them aside yourself), then ask again. Or tell me here how you want them kept: I never stash on my own."]);
+			}
+			throw new Failed(message, (error as { code?: unknown }).code === "worktree" ? "worktree" : "refused");
 		}
 		branch = s.branch;
 		moved = s.switched;
+		if (s.switched) switchedTo = s.branch;
 		if (s.forwarded) did.push(`Fast-forwarded \`${s.branch}\` by ${s.forwarded} commit${s.forwarded === 1 ? "" : "s"}.`);
 		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.diverged) fix.push(`\`${s.branch}\` has ${s.diverged.ahead} commit${s.diverged.ahead === 1 ? "" : "s"} its upstream lacks and is ${s.diverged.behind} behind: I left it as it is; rebase it when you're ready.`);
@@ -256,8 +265,13 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		const head = await headBranch(main).catch(() => branch);
 		const headSha = await out1(main, ["rev-parse", "HEAD"]);
 		let back: string | null = null;
-		// Taken over: the checkout is the other switch's now; never move it from here.
-		if (f.code !== "taken-over" && (head !== start || (start === null && headSha !== startSha))) {
+		// Taken over: the checkout is the other switch's now; never move it from here. Only this switch's own move is undone:
+		// HEAD anywhere else was moved by the pilot meanwhile, and stays (said below).
+		const elsewhere = head !== start || (start === null && headSha !== startSha);
+		if (elsewhere && !(switchedTo && head === switchedTo)) {
+			moved = false;
+			if (f.code !== "taken-over") f.fix.unshift(`HEAD is on ${await whereHead(main)}: moved since the switch began, not by me, so I left it there.`);
+		} else if (f.code !== "taken-over" && elsewhere) {
 			moved = true;
 			const r = start ? await git(main, ["switch", "-q", start]) : startSha ? await git(main, ["switch", "-q", "--detach", startSha]) : { code: 1, stdout: "", stderr: "no start to go back to" };
 			if (r.code === 0) {
@@ -293,7 +307,7 @@ function readyText(to: string, branch: string | null, effort: Effort | null, con
 
 function failedText(to: string, from: string | null, f: Failed, moved: boolean, back: string | null, where: string, did: string[], fix: string[]): string {
 	const stay = !moved
-		? `Nothing moved: you're still on ${from === "main" ? "main" : from ?? where}.`
+		? /moved since the switch began, not by me/.test(fix.join("\n")) ? `I moved nothing: HEAD is on ${where}, where you put it.` : `Nothing moved: you're still on ${from === "main" ? "main" : from ?? where}.`
 		: back
 			? `The checkout had moved; I switched it back to ${back}, so you're still on ${from === "main" ? "main" : from ?? back} and the app stays there.`
 			: f.code === "taken-over"

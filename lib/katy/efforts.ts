@@ -629,7 +629,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	}
 	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
 	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
-	let made: { local: string; oldSha: string | null; oldConfig: string[] } | null = null;
+	let made: { local: string; oldSha: string | null; oldConfig: string[]; oldPush: string[] } | null = null;
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
 		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
@@ -639,7 +639,8 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		// What a refused switch puts back: the branch as it was (or none), and its branch.<local>.* config.
 		const oldSha = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`]);
 		const oldConfig = ((await out1(o.main, ["config", "--local", "--get-regexp", `^branch\\.${local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`])) ?? "").split("\n").filter(Boolean);
-		made = { local, oldSha, oldConfig };
+		const oldPush = ((await out1(o.main, ["config", "--local", "--get-regexp", "^remote\\..*\\.push$"])) ?? "").split("\n").filter(Boolean);
+		made = { local, oldSha, oldConfig, oldPush };
 		if (oldSha) {
 			// A branch of that name recording elsewhere: repoint it only when nothing on it would be stranded.
 			const target = branchOfRef((await recordTargets(o.main)).get(local));
@@ -665,6 +666,16 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		for (const line of made.oldConfig) {
 			const at = line.indexOf(" ");
 			await git(o.main, ["config", "--local", "--add", at < 0 ? line : line.slice(0, at), at < 0 ? "" : line.slice(at + 1)]);
+		}
+		// A split home's push refspecs (setRecordTarget adds one for the branch, maybe dropping an old one): as they were.
+		const nowPush = ((await out1(o.main, ["config", "--local", "--get-regexp", "^remote\\..*\\.push$"])) ?? "").split("\n").filter(Boolean);
+		if (nowPush.join("\n") !== made.oldPush.join("\n")) {
+			const keys = new Set([...nowPush, ...made.oldPush].map((l) => l.split(" ")[0]!));
+			for (const key of keys) await git(o.main, ["config", "--local", "--unset-all", key]);
+			for (const line of made.oldPush) {
+				const at = line.indexOf(" ");
+				await git(o.main, ["config", "--local", "--add", line.slice(0, at), line.slice(at + 1)]);
+			}
 		}
 	}
 	if (moved.code !== 0) {

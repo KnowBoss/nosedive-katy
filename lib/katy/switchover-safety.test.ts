@@ -551,3 +551,49 @@ test("a refused switch puts back a local branch it repointed (and its tracking),
 		t.done();
 	}
 });
+
+test("a refused switch from a split home leaves its push refspecs as they were (the pilot's push still works)", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		await createEffort(a, "alpha");
+		sh(a.main, "switch", "-q", "alpha");
+		commit(a.main, "adds x", { "x.txt": "theirs\n" });
+		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(a.main, "switch", "-q", "main");
+		sh(b.main, "fetch", "-q", "origin");
+		sh(b.main, "switch", "-q", "-c", "home");
+		sh(b.main, "config", "branch.home.pushRemote", "origin");
+		sh(b.main, "config", "--add", "remote.origin.push", "refs/heads/home:refs/heads/nosedive/pilot/dan");
+		sh(b.main, "branch", "--set-upstream-to", "origin/main", "home");
+		const before = sh(b.main, "config", "--get-all", "remote.origin.push");
+		writeFileSync(join(b.main, "x.txt"), "mine, untracked\n");
+		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		assert.equal(r.code, "untracked");
+		assert.equal(sh(b.main, "config", "--get-all", "remote.origin.push"), before);
+		sh(b.main, "push", "-q", "--dry-run", "origin");
+	} finally {
+		t.done();
+	}
+});
+
+test("a failed switch never undoes the pilot's own move meanwhile; a tree they dirtied meanwhile is the dirty-tree flow", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		sh(o.main, "branch", "-q", "other");
+		slowFetch(o.main, 3);
+		const p = failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		await new Promise((r) => setTimeout(r, 1_500));
+		sh(o.main, "switch", "-q", "other");
+		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "the pilot's own edit\n");
+		const r = await p;
+		assert.equal(r.code, "dirty");
+		assert.ok((r.fix as string[]).some((f) => new RegExp(`kb/${HERO_ID}\\.md`).test(f)), JSON.stringify(r.fix));
+		assert.deepEqual([sh(o.main, "branch", "--show-current"), readFileSync(join(o.main, "kb", `${HERO_ID}.md`), "utf8")], ["other", "the pilot's own edit\n"]);
+		assert.match((await said(o.main, r.thread)).at(-1)!, /I moved nothing: HEAD is on `other`/);
+	} finally {
+		t.done();
+	}
+});
