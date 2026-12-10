@@ -93,6 +93,8 @@ test("every Remind every while active, one more reminder in the same thread; nev
 	const r = await c.tick();
 	assert.deepEqual([r.step, r.thread], ["reminded", thread], "the same thread");
 	assert.equal((await c.questions()).length, 2);
+	const [older, newer] = (await c.questions()) as { expired?: boolean; answer?: string }[];
+	assert.deepEqual([older!.expired, newer!.expired], [true, undefined], "a reminder spends the older question");
 	c.at(start + 130 * MIN);
 	assert.equal((await c.tick()).step, "idle", "no action since the last reminder: no nagging");
 	assert.equal((await c.channel.threads()).filter((t) => t.title === BREAK_TITLE).length, 1, "never a new thread");
@@ -135,6 +137,8 @@ test("Snooze 1 h waits an hour; Not today and I'm done end it for the day; Wrap 
 	assert.equal((await c.tick()).step, "wrap-up");
 	const p = await c.channel.pilotPresence();
 	assert.deepEqual([p.presence, p.by], ["away", BY_WRAP_UP]);
+	const st = (await runCommand("status", {}, { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now })) as { presence: { rules: string } };
+	assert.match(st.presence.rules, /wind down, never ship/, "away by wrap-up is no cue to ship");
 	assert.equal((await c.tick()).step, "idle", "away: no more reminders");
 });
 

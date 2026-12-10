@@ -10,6 +10,17 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
+import { readFileSync as readDoc } from "node:fs";
+
+/** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
+function docName(dir: string, id: string): string | null {
+	if (!/^[0-9a-f-]{36}$/.test(id)) return null;
+	try {
+		return /^name:[ \t]*["']?([^"'\n]+?)["']?[ \t]*$/m.exec(readDoc(`${dir}/kb/${id}.md`, "utf8"))?.[1] ?? null;
+	} catch {
+		return null;
+	}
+}
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
@@ -145,9 +156,9 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			void channel.claim()
 				.then(async (claim) => {
 					const session = claim?.session ?? "katy-clock";
-					await takeoverTick(channel, takeoverConfig(hero.local), session);
-					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats are what's in flight.
-					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on feat ${r.worktree.feat}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`));
+					await takeoverTick(channel, takeoverConfig(hero.local), session).catch(() => undefined);
+					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats (by name) are what's in flight.
+					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`)).catch(() => undefined);
 				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });

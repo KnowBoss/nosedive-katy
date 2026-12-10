@@ -52,7 +52,7 @@ export function parseDuration(text: string): number | null | undefined {
 }
 
 /** The setting a KATY.md line names (`- **Take over after**: 30m`), or undefined. */
-function setting(text: string, name: RegExp): string | undefined {
+export function setting(text: string, name: RegExp): string | undefined {
 	for (const line of text.split(/\r?\n/)) {
 		const match = /^\s*(?:[-*+]\s+)?(.*)$/.exec(line)!;
 		const body = match[1]!.replace(/[*_`]/g, "").trim();
@@ -92,7 +92,7 @@ export function isPilotAction(event: KatyEvent): boolean {
 	if (event.kind === "message") return event.from === "pilot";
 	if (event.kind === "answer") return true;
 	if (event.kind === "thread") return event.by === "pilot" && event.action !== "seen";
-	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT;
+	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT && event.user !== "wrap-up";
 	return false;
 }
 

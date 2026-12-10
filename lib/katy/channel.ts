@@ -265,6 +265,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
 	const questions = new Map<string, Extract<KatyItem, { kind: "question" }>>();
+	const breakQuestions = new Map<string, KatyItem[]>();
 	/** Each question's standing answer. */
 	const answers = new Map<string, Extract<KatyItem, { kind: "answer" }>>();
 	const threads = new Map<string, KatyThread>();
@@ -433,6 +434,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (thread.carried?.state === "going") thread.carried = null;
 			}
 			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			// End of day (lib/katy/breaktime.ts): a newer reminder's question spends the day's older unanswered ones.
+			if (event.breaktime) {
+				const day = breakQuestions.get(event.breaktime.day) ?? [];
+				for (const q of day) if (q.kind === "question" && !q.answer) q.expired = true;
+				day.push(item);
+				breakQuestions.set(event.breaktime.day, day);
+			}
 			items.push(item);
 			questions.set(event.id, item);
 			if (event.replyTo) repliedTo(event.replyTo);

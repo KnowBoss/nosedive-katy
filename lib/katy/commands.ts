@@ -27,7 +27,7 @@ import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
-import { breakConfig, breakView } from "./breaktime.ts";
+import { breakConfig, breakView, BY_WRAP_UP } from "./breaktime.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -323,8 +323,11 @@ export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
 };
 
+/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down, never ship. */
+export const WRAP_UP_RULES = "The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down, never ship. Start nothing new and run no find-work; pack each dive in flight (its closing turn first), push the pilot branch the no-ask way, save state (katy:state save), then say in the End of day thread what's left. When they come back to here, carry on as usual.";
+
 function presenceView(value: PilotPresence) {
-	return { ...value, rules: PRESENCE_RULES[value.presence] };
+	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence] };
 }
 
 /** A writer that is katy's own session: a session id, and no app's rpc or token. */

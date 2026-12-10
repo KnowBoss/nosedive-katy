@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
-import { isPilotAction, parseDuration } from "./takeover.ts";
+import { isPilotAction, parseDuration, setting } from "./takeover.ts";
 
 /**
  * Katy's end-of-day reminder (goal katy-break-reminder; Dan Stace, 2026-12-09: "when working with any developer, if you
@@ -37,15 +37,6 @@ export const SNOOZE_MS = 60 * 60_000;
 export const BREAK_OPTIONS = ["Wrap up for me", "Snooze 1 h", "Not today", "I'm done"] as const;
 export const BY_WRAP_UP = "wrap-up";
 export const BREAK_TITLE = "End of day";
-
-function setting(text: string, name: RegExp): string | undefined {
-	for (const line of text.split(/\r?\n/)) {
-		const body = /^\s*(?:[-*+]\s+)?(.*)$/.exec(line)![1]!.replace(/[*_`]/g, "").trim();
-		const named = new RegExp(`^${name.source}\\s*[:=-]?\\s*(.+)$`, "i").exec(body);
-		if (named) return named[1]!.trim();
-	}
-	return undefined;
-}
 
 /** The reminder the pilot's KATY.md sets: defaults with no line; null when Break after is off. */
 export function parseBreak(text: string): BreakConfig | null {
@@ -99,18 +90,26 @@ export function workingDay(events: readonly KatyEvent[], now: number) {
 export function breakState(events: readonly KatyEvent[], now: number) {
 	const day = workingDay(events, now);
 	const presence = presenceOf(events);
-	if (!day) return { day: null, presence, thread: null, question: undefined, answer: undefined, label: undefined, marks: [] as (Mark & { at: number })[], done: false };
+	if (!day) return { day: null, presence, thread: null, question: undefined, answer: undefined, label: undefined, marks: [] as (Mark & { at: number })[], done: false, pending: undefined };
 	const marked = (event: KatyEvent): Mark | undefined => ((event.kind === "message" && event.from === "katy") || event.kind === "question" ? event.breaktime : undefined);
 	const mine = events.filter((event) => marked(event)?.day === day.day);
 	const marks = mine.flatMap((event) => (event.kind === "message" ? [{ ...marked(event)!, at: Date.parse(event.at) }] : []));
 	const questions = mine.filter((event): event is Question => event.kind === "question");
 	const question = questions[questions.length - 1];
+	// The pilot's pick on any of the day's questions not handled yet (an older one may be answered after a reminder).
+	const handled = new Set(marks.flatMap((m) => (m.question ? [m.question] : [])));
+	const picks = events.flatMap((event) => {
+		if (event.kind !== "answer") return [];
+		const q = questions.find((x) => x.id === event.question);
+		return q && !handled.has(q.id) ? [{ question: q, answer: event, label: q.options.find((o) => o.id === event.option)?.label }] : [];
+	});
+	const pending = picks[0];
 	const head = mine[0];
 	const thread = head ? (head.kind === "message" || head.kind === "question" ? head.thread ?? head.id : null) : null;
 	const answer = question ? events.find((event): event is Extract<KatyEvent, { kind: "answer" }> => event.kind === "answer" && event.question === question.id) : undefined;
 	const label = answer && question ? question.options.find((option) => option.id === answer.option)?.label : undefined;
 	const done = marks.some((m) => m.step === "done" || m.step === "wrap-up");
-	return { day, presence, thread, question, answer, label, marks, done };
+	return { day, presence, thread, question, answer, label, marks, done, pending };
 }
 
 const hm = (ms: number) => {
@@ -138,13 +137,14 @@ export type BreakStep = { step: "off" | "idle" | "opened" | "reminded" | "snooze
  */
 export async function breakTick(channel: KatyChannel, config: BreakConfig | null, session: string, inFlight: () => string[] = () => []): Promise<BreakStep> {
 	if (!config) return { step: "off" };
-	const lines = (() => {
+	// What's in flight is read only when the thread opens (it runs git in each worktree), once a day.
+	const lines = () => {
 		try {
 			return inFlight();
 		} catch {
 			return [];
 		}
-	})();
+	};
 	return channel.transact<BreakStep>(async (events, { mint, iso, now }) => {
 		const at = now();
 		const s = breakState(events, at);
@@ -155,18 +155,19 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 			({ kind: "question", id: mint(), at: iso(), session, thread, attention: "fyi", text, options: BREAK_OPTIONS.map((label) => ({ id: mint(), label })), breaktime: mark({ step }) });
 		const active = hm(s.day.active);
 		// The pilot's pick on the latest question, once.
-		if (s.question && s.answer && s.label && s.thread && !s.marks.some((m) => m.question === s.question!.id)) {
-			const q = s.question.id;
-			if (s.label === "Snooze 1 h") {
-				const until = Date.parse(s.answer.at) + SNOOZE_MS;
+		if (s.pending?.label && s.thread) {
+			const q = s.pending.question.id;
+			const label = s.pending.label;
+			if (label === "Snooze 1 h") {
+				const until = Date.parse(s.pending.answer.at) + SNOOZE_MS;
 				return { append: [say(`Snoozed: I'll remind you again after ${clock(until)} if you're still at it.`, s.thread, { step: "snoozed", question: q, until: new Date(until).toISOString() })], result: { step: "snoozed", thread: s.thread } };
 			}
-			if (s.label === "Wrap up for me") {
-				const append: KatyEvent[] = [say("Wrapping up for you: I'll pack the dives in flight, push your branch, save state and write the closing turns, then say here what's left. You're away from now; I start nothing new.", s.thread, { step: "wrap-up", question: q })];
-				if (s.presence.presence === "here") append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: "here" }, user: BY_WRAP_UP });
+			if (label === "Wrap up for me") {
+				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as her session picks this up, then says here what's left. You're away from now (to wrap up, not to ship): she starts nothing new.", s.thread, { step: "wrap-up", question: q })];
+				if (s.presence.presence === "here") append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: "here", by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };
 			}
-			const text = s.label === "I'm done" ? `Good work today (${active}). No more reminders today.` : "Not today, then: no more reminders today.";
+			const text = label === "I'm done" ? `Good work today (${active}). No more reminders today.` : "Not today, then: no more reminders today.";
 			return { append: [say(text, s.thread, { step: "done", question: q })], result: { step: "done", thread: s.thread } };
 		}
 		if (s.done || s.presence.presence !== "here") return { append: [], result: { step: "idle", active } };
@@ -175,7 +176,7 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 		if (!s.thread) {
 			if (s.day.active < config.afterMs) return { append: [], result: { step: "idle", active } };
 			const decides = openDecides(events);
-			const flight = [...lines, ...(decides ? [`${decides} open Decide${decides === 1 ? "" : "s"}`] : [])];
+			const flight = [...lines(), ...(decides ? [`${decides} open Decide${decides === 1 ? "" : "s"}`] : [])];
 			const head: Extract<KatyEvent, { kind: "message" }> = {
 				kind: "message", id: mint(), at: iso(), from: "katy", session, attention: "fyi", title: BREAK_TITLE, breaktime: mark({ step: "open" }),
 				text: `You've been at it ${active} today, since ${clock(s.day.start)}.${flight.length ? `\n\nIn flight:\n${flight.map((l) => `- ${l}`).join("\n")}` : "\n\nNothing is in flight."}`,
