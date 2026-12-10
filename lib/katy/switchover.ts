@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
@@ -306,7 +306,7 @@ function failedText(to: string, from: string | null, f: Failed, moved: boolean, 
 
 // ---- what a switch couldn't write, and switches whose rpc died
 
-/** Where a switch logs what it couldn't write (a note, the session's outcome): katy:status shows it once. */
+/** Where a switch logs what it couldn't write (a note, the session's outcome): katy:status lists the last day's. */
 export const switchIssuesFile = (main: string) => join(main, ".nosedive", "local", "katy", "switch-issues.jsonl");
 export type SwitchIssue = { at: string; thread?: string; to: string; what: string; error: string };
 
@@ -323,26 +323,38 @@ export function logSwitchIssue(main: string, issue: Omit<SwitchIssue, "at">): vo
 	} catch {}
 }
 
-/** The logged switch issues, taken: each is shown once. */
-export function takeSwitchIssues(main: string): SwitchIssue[] {
+/** How long katy:status lists a switch issue. */
+export const SWITCH_ISSUE_DAYS = 1;
+
+/**
+ * The switch issues logged in the last day, newest last (at most 20): read, never consumed, so a status any process
+ * asks for (a subagent's) leaves them for katy's session. The log keeps only the last day's.
+ */
+export function readSwitchIssues(main: string): SwitchIssue[] {
 	const file = switchIssuesFile(main);
-	const taken = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+	let text: string;
 	try {
-		renameSync(file, taken);
+		text = readFileSync(file, "utf8");
 	} catch {
 		return [];
 	}
-	try {
-		return readFileSync(taken, "utf8").split("\n").filter(Boolean).flatMap((l) => {
-			try {
-				return [JSON.parse(l) as SwitchIssue];
-			} catch {
-				return [];
-			}
-		});
-	} finally {
-		rmSync(taken, { force: true });
+	const since = Date.now() - SWITCH_ISSUE_DAYS * 86_400_000;
+	const all = text.split("\n").filter(Boolean).flatMap((l) => {
+		try {
+			return [JSON.parse(l) as SwitchIssue];
+		} catch {
+			return [];
+		}
+	});
+	const recent = all.filter((i) => Date.parse(i.at) >= since);
+	if (recent.length < all.length) {
+		try {
+			const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}`;
+			writeFileSync(tmp, recent.map((i) => `${JSON.stringify(i)}\n`).join(""));
+			renameSync(tmp, file);
+		} catch {}
 	}
+	return recent.slice(-20);
 }
 
 /**

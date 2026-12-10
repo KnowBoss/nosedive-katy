@@ -13,17 +13,19 @@ import type { KatySignoff } from "./channel.ts";
  * Anyone who can read the hero's origin can read this ref, the pilot's own KATY.md text included.
  */
 
-export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot}}) (rules as arrays of texts, in file order), first 16 hex digits";
+export const ALGORITHM = "sha256 over JSON.stringify({pilot, session, at, rules: {core, hero, pilot, zerostars}}) (rules as arrays of texts, in file order; zerostars the session's snapshot list, the key left out when there is none), first 16 hex digits";
 
 /** The digest a sign-off record names: over the whole record, so the same rules signed in two sessions give two. */
-export function signoffDigest(record: { pilot: string; session: string; at: string; rules: { core: string[]; hero: string[]; pilot: string[] } }): string {
+export function signoffDigest(record: { pilot: string; session: string; at: string; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] } }): string {
 	const { pilot, session, at, rules } = record;
-	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: { core: rules.core, hero: rules.hero, pilot: rules.pilot } })).digest("hex").slice(0, 16);
+	// `zerostars` joins the hashed record only when there are any: a record signed before them (none) hashes as it did.
+	const set = { core: rules.core, hero: rules.hero, pilot: rules.pilot, ...(rules.zerostars?.length ? { zerostars: rules.zerostars } : {}) };
+	return createHash("sha256").update(JSON.stringify({ pilot, session, at, rules: set })).digest("hex").slice(0, 16);
 }
 
 export const signaturesRef = (pilot: string) => `refs/nosedive/pilot/${pilot}/signatures`;
 
-const SOURCES = ["core", "hero", "pilot"] as const;
+const SOURCES = ["core", "hero", "pilot", "zerostars"] as const;
 const identity = (pilot: string) => ({ GIT_AUTHOR_NAME: "katy", GIT_AUTHOR_EMAIL: `${pilot}@katy.invalid`, GIT_COMMITTER_NAME: "katy", GIT_COMMITTER_EMAIL: `${pilot}@katy.invalid` });
 
 /** The tree of one sign-off: `signoff.json` and `rules/<source>/<nnn>.md`, each rule's text byte for byte. */
@@ -109,7 +111,7 @@ export async function recordSignature(dir: string, remote: string, signoff: Katy
 	return { ref, commit: (await git(dir, ["rev-parse", "-q", "--verify", ref])).stdout.trim() || null, pushed: false, error: `the push was rejected twice: ${error}` };
 }
 
-export type Verified = { commit: string; signoff: { pilot: string; session: string; at: string; digest: string; algorithm: string }; rules: { core: string[]; hero: string[]; pilot: string[] }; recomputed: string; verified: boolean };
+export type Verified = { commit: string; signoff: { pilot: string; session: string; at: string; digest: string; algorithm: string }; rules: { core: string[]; hero: string[]; pilot: string[]; zerostars: string[] }; recomputed: string; verified: boolean };
 
 /**
  * Finds the sign-off a digest names on the pilot's signatures ref (fetched first, when the remote answers) and recomputes
@@ -125,7 +127,7 @@ export async function verifySignature(dir: string, remote: string, pilot: string
 			const [commit, body] = entry.trim().split("\0");
 			if (!commit || !body || !new RegExp(`^Nosedive-Katy: ${digest}$`, "m").test(body)) continue;
 			const record = JSON.parse(await must(dir, ["show", `${commit}:signoff.json`]));
-			const rules = { core: [] as string[], hero: [] as string[], pilot: [] as string[] };
+			const rules = { core: [] as string[], hero: [] as string[], pilot: [] as string[], zerostars: [] as string[] };
 			for (const source of SOURCES) {
 				const names = (await git(dir, ["ls-tree", "--name-only", `${commit}:rules/${source}`])).stdout.split("\n").filter(Boolean).sort();
 				for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);

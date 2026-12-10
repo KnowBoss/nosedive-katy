@@ -6,7 +6,7 @@ import { runCommand } from "./commands.ts";
 import { createEffort } from "./efforts.ts";
 import { serveRpc } from "./rpc.ts";
 import { startApp } from "./test-hero.ts";
-import { team } from "./test-team.ts";
+import { sh, team } from "./test-team.ts";
 
 // refuse-writes x the effort switchover: while katy is claimed, an effort-switch over a running app's named rpc runs, its
 // scripted notes included; over an unnamed rpc it is refused before any thread opens.
@@ -68,6 +68,23 @@ test("claimed katy: katy:effort <name> from a stray process is refused before an
 		assert.equal(((await runCommand("thread", {}, { cwd: o.main })).threads as { title?: string }[]).some((x) => x.title === "Switching to alpha"), false);
 		const own = await runCommand("effort", { name: "alpha" }, { cwd: o.main, writer: { session: "s1" } });
 		assert.deepEqual([own.state, own.branch], ["ready", "alpha"]);
+	} finally {
+		t.done();
+	}
+});
+
+test("the pilot's stop: katy:effort <name> and a shell's effort-switch are refused (stopped); the app's Switch stays the pilot's", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		await runCommand("presence", { presence: "stop", pilot: "dan" }, { cwd: o.main });
+		const code = (name: string, params: Record<string, unknown>, writer?: Record<string, unknown>) => runCommand(name, params, { cwd: o.main, ...(writer ? { writer } : {}) }).then(() => "ok", (e: { code?: string }) => e.code);
+		assert.equal(await code("effort", { name: "alpha" }), "stopped");
+		assert.equal(await code("effort-switch", { to: "alpha", pilot: "dan" }, {}), "stopped");
+		assert.equal(sh(o.main, "branch", "--show-current"), "main");
+		startApp(o.main);
+		assert.equal(await code("effort-switch", { to: "alpha", pilot: "dan", via: "brij" }, { rpc: { app: "brij" } }), "ok");
 	} finally {
 		t.done();
 	}

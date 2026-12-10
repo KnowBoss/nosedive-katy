@@ -14,7 +14,7 @@ import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.9.0";
+export const RPC_VERSION = "1.11.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -51,7 +51,7 @@ function alive(pid: number): boolean {
  * `{"id":<same>,"ok":false,"error","code","status"}`; requests run concurrently, so a `wait` does not hold up a `status`.
  * Katy also writes events with no id: `{"event":"ready","protocol","version","hero","katy","commands"}` first, then
  * `{"event":"changed","katy":<presence>}` whenever what an app shows may have changed, `{"event":"effort",...}` when the
- * main checkout's effort did, and (1.9.0) `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|
+ * main checkout's effort did, and (1.11.0) `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|
  * "failed","branch"?,"error"?,"code"?}` as a switchover an `effort-switch` started goes. A refused start writes one
  * `{"event":"refused","code","error"}` and ends. Requests over a named rpc (`--app`) are that app's own: while a session
  * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
@@ -105,8 +105,15 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
 		} catch { /* gone */ }
 	};
+	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow.
+	let lastPresence = (await channel.pilotPresence().catch(() => null))?.presence;
 	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
+		void channel.pilotPresence().then((now) => {
+			if (now.presence === lastPresence) return;
+			lastPresence = now.presence;
+			write({ event: "presence", ...now });
+		}, () => undefined);
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
@@ -116,7 +123,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
-		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(),
+		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: await channel.pilotPresence(),
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
 	const lines = createInterface({ input, terminal: false });

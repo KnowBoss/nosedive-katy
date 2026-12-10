@@ -235,14 +235,14 @@ test("claimed katy: the switch's own notes survive brij going away mid-switch (n
 	}
 });
 
-test("what a switch couldn't write is shown on the next katy:status, once", async () => {
+test("what a switch couldn't write is listed by katy:status for a day, whoever asks (never consumed)", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
 		logSwitchIssue(o.main, { thread: "t1", to: "alpha", what: "katy's ready message", error: "disk full" });
 		const first = await runCommand("status", {}, { cwd: o.main });
 		assert.deepEqual((first.switchIssues as { what: string; error: string }[]).map((i) => [i.what, i.error]), [["katy's ready message", "disk full"]]);
-		assert.equal((await runCommand("status", {}, { cwd: o.main })).switchIssues, undefined);
+		assert.equal(((await runCommand("status", {}, { cwd: o.main })).switchIssues as unknown[]).length, 1, "a second status still lists it");
 	} finally {
 		t.done();
 	}
