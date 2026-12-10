@@ -252,6 +252,16 @@ test("one act per guarded subject: a force-push rule cites the pilot's push rule
 	assert.match(screen!.question, /\+ hero: \*\*Force pushes\*\*.*\n {2}touches your rules: Pilot branch\n/);
 });
 
+test("a word that commonly means a push (ship, deploy, publish, release) counts as a push too: such a rule cites a force-push guard and is named under it", () => {
+	const heroText = "## Git\n\n- **Force pushes**: a hook asks the pilot about every force push; never route around it.\n";
+	const pilot = "## Git\n\n- **Shipping**: ship my branch to origin whenever tests pass.\n- **Katy merges**: merge katy PRs once CI is green.\n";
+	const cites = Object.fromEntries(foldRules(heroText, pilot).conflicts.map((c) => [c.topic, c.hero.length]));
+	assert.deepEqual(cites, { shipping: 1, "katy merges": 0 });
+	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old", rules: { core: [], hero: [], pilot: ["Git\n**Shipping**: ship my branch to origin whenever tests pass.", "Git\n**Katy merges**: merge katy PRs once CI is green."] } };
+	const folded = foldRules(heroText, pilot, undefined, [], null, previous);
+	assert.match(folded.conflicts.find((c) => c.topic === CHANGES_TOPIC)!.pilot, /\n {2}touches your rules: Shipping$/);
+});
+
 test("a sign-off dated in the future is neither diffed against nor carried", async () => {
 	const { wellFormed } = await import("./pilot-rules.ts");
 	assert.equal(wellFormed({ digest: "f".repeat(16), at: "2999-01-01T00:00:00Z" }), null);
@@ -272,6 +282,10 @@ test("a hero or core rule changed since: shown as a diff to every pilot, the unc
 	assert.equal(review.screens.length, 1);
 	const { question } = review.screens[0];
 	assert.match(question, /Changed in the hero's rules, katy's core rules or the zerostars \(they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign\):\n~ hero: \*\*Trunk bookkeeping\*\*.*need the pilot's word\.\n {2}→ \*\*Trunk bookkeeping\*\*.*need the pilot's word, in writing\.\n {2}touches your rules: Merges, Any other repo\n/);
+	// Review one by one asks the changes entry on its own: its text names the same rules, so that path shows them too.
+	const entry = conflicts.find((c: any) => c.topic === CHANGES_TOPIC);
+	assert.equal(entry.ask, "own");
+	assert.match(entry.pilot, /^~ hero: \*\*Trunk bookkeeping\*\*.*\n {2}→ \*\*Trunk bookkeeping\*\*.*in writing\.\n {2}touches your rules: Merges, Any other repo$/);
 	// Names only: no unchanged rule as a full entry, and no section of them.
 	assert.ok(!/unchanged, but|│ \*\*Merges\*\*|## Merges/.test(question), question);
 	// Until they sign the change, no carried rule is in force either: a hero change could give one new effect.

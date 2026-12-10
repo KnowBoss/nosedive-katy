@@ -257,7 +257,9 @@ export function ruleId(pilot: KatyRule, heroRules: KatyRule[], pilotFile = ""): 
 const SUBJECTS: [string, RegExp][] = [
 	// One act each (katy-rules-sign-changes, "One-line labels"): pushing, merging, landing and releasing were one "releases" subject, so a
 	// rule about force pushes cited every rule that named a merge or a land.
-	["pushes", /\b(push\w*|force[- ]?push\w*)\b/u],
+	// Words that commonly mean a push as well as a release (ship, deploy, publish, release) count as both, so a rule that
+	// ships or publishes a branch still cites a push or force-push guard.
+	["pushes", /\b(push\w*|force[- ]?push\w*|ship(s|ped|ping)?|deploy\w*|publish\w*|releas\w*|upload\w*)\b/u],
 	["merges", /\b(merg\w*)\b/u],
 	["lands", /\b(land(s|ed|ing)?)\b/u],
 	["releases", /\b(publish\w*|deploy\w*|production|releas\w*|ship(s|ped|ping)?)\b/u],
@@ -344,6 +346,17 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 	// Removed rules, reorders and the hero's, core and zerostars changes: one entry the pilot signs with the rest, so none
 	// holds unseen; until they do, no carried rule is in force either (a hero or core change could give one new effect).
 	const others = diff.filter((d) => d.source !== "pilot" || d.change === "removed" || d.change === "reordered");
+	// Each hero or core change names the pilot's carried rules (signed as they are now) that bear on it, one line of names,
+	// never their text (katy-rules-sign-changes, "One-line labels"), in the changes entry itself, so the screen and a
+	// one-by-one ask of that entry both show them; they hold once the change is signed.
+	const carriedRules = before ? pilotRules.filter((mine) => before.has(pilotKey(mine))) : [];
+	const asRule = (d: RuleDiff, text: string) => (d.source === "core" ? coreRules : heroRules).find((r) => collapse(r.text) === text) ?? parseRules(`- ${text}\n`, "hero").map((r) => ({ ...r, guard: r.guard || d.source === "core" }))[0];
+	const withTouches = (d: RuleDiff) => {
+		if (d.source === "pilot" || d.source === "zerostars" || d.change === "reordered") return diffLine(d);
+		const theirs = [d.text, ...(d.was !== undefined ? [d.was] : [])].map((t) => asRule(d, t)).filter((r): r is KatyRule => !!r);
+		const names = [...new Set(carriedRules.filter((mine) => cited(mine, theirs).length > 0).map(name))];
+		return names.length ? `${diffLine(d)}\n  touches your rules: ${names.map(screenText).join(", ")}` : diffLine(d);
+	};
 	const othersId = others.length ? createHash("sha256").update(JSON.stringify({ others, hero: now.hero, pilot: pilot ?? "" })).digest("hex").slice(0, 16) : null;
 	const othersSigned = !othersId || yes.has(othersId);
 	const cites = new Map<KatyRule, KatyRule[]>();
@@ -385,10 +398,10 @@ export function foldRules(hero: string | null, pilot: string | null, files: Katy
 		});
 	}
 	if (othersId) {
-		conflicts.push({ id: othersId, ask: "own", topic: CHANGES_TOPIC, section: null, hero: [], pilot: others.map(diffLine).join("\n"), wins: "hero", unresolved: !othersSigned, why: othersSigned ? "the pilot has seen these changes since their last sign-off" : "the changes since the pilot's last sign-off that no rule of theirs carries (rules they removed or reordered; the hero's, core and zerostars changes): on the review screen, signed with it", change: "changed" });
+		conflicts.push({ id: othersId, ask: "own", topic: CHANGES_TOPIC, section: null, hero: [], pilot: others.map(withTouches).join("\n"), wins: "hero", unresolved: !othersSigned, why: othersSigned ? "the pilot has seen these changes since their last sign-off" : "the changes since the pilot's last sign-off that no rule of theirs carries (rules they removed or reordered; the hero's, core and zerostars changes): on the review screen, signed with it", change: "changed" });
 	}
 	// A first sign-off asks every pilot rule; after one, any change at all (to any source, its order included) is a screen.
-	const review = (previous ? diff.length > 0 : pilotRules.length > 0) ? buildReview(pilotRules, conflicts, cites, coreRules, heroRules, previous, diff) : null;
+	const review = (previous ? diff.length > 0 : pilotRules.length > 0) ? buildReview(pilotRules, conflicts, cites, coreRules, heroRules, previous, diff, withTouches) : null;
 	return { files, rules: [...heroRules, ...pilotRules], conflicts, review };
 }
 
@@ -468,7 +481,7 @@ export function screenText(line: string): string {
 /** A screen's budget: past it, the review splits between sections (never inside one). */
 const SCREEN_BUDGET = 8000;
 
-function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: Map<KatyRule, KatyRule[]>, coreRules: KatyRule[], heroRules: KatyRule[], previous: PreviousSignoff | null, diff: RuleDiff[]): RuleReview {
+function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: Map<KatyRule, KatyRule[]>, coreRules: KatyRule[], heroRules: KatyRule[], previous: PreviousSignoff | null, diff: RuleDiff[], withTouches: (d: RuleDiff) => string): RuleReview {
 	const since = previous ? { digest: previous.digest, at: previous.at, session: previous.session } : null;
 	const bears = (rule: KatyRule) => {
 		const theirs = cites.get(rule) ?? [];
@@ -488,16 +501,6 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 	const removed = diff.filter((d) => d.source === "pilot" && d.change === "removed");
 	const moved = diff.filter((d) => d.source === "pilot" && d.change === "reordered");
 	const others = diff.filter((d) => d.source !== "pilot");
-	// Each hero or core change names the pilot's carried rules that bear on it, one line of names, never their text
-	// (katy-rules-sign-changes, "One-line labels"): they hold once the change is signed.
-	const carried = pilotRules.filter((_, i) => conflicts[i]!.carried);
-	const asRule = (d: RuleDiff, text: string) => (d.source === "core" ? coreRules : heroRules).find((r) => collapse(r.text) === text) ?? parseRules(`- ${text}\n`, "hero").map((r) => ({ ...r, guard: r.guard || d.source === "core" }))[0];
-	const touches = (d: RuleDiff) => {
-		if (d.source === "zerostars" || d.change === "reordered") return "";
-		const theirs = [d.text, ...(d.was !== undefined ? [d.was] : [])].map((t) => asRule(d, t)).filter((r): r is KatyRule => !!r);
-		const names = [...new Set(carried.filter((mine) => cited(mine, theirs).length > 0).map(name))];
-		return names.length ? `\n  touches your rules: ${names.map(screenText).join(", ")}` : "";
-	};
 	const change = conflicts[pilotRules.length];
 	const head = [
 		!since
@@ -508,7 +511,7 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		!since ? "No earlier sign-off to compare with: every rule is shown." : "",
 		removed.length ? `Removed from your rules (they stop applying):\n${removed.map(diffLine).join("\n")}` : "",
 		moved.length ? `Moved in your rules (the same rules, so nothing else changes; signing records the new order):\n${moved.map(diffLine).join("\n")}` : "",
-		others.length ? `Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign):\n${others.map((d) => `${diffLine(d)}${touches(d)}`).join("\n")}` : "",
+		others.length ? `Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign):\n${others.map(withTouches).join("\n")}` : "",
 	].filter(Boolean);
 	// The rules to sign: every one with no earlier sign-off, else only those added or edited.
 	const shown = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => !conflict.carried);
