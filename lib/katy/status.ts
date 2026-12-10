@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { docks, git, type Hero } from "./hero.ts";
 import type { KatyChannel, KatyItem } from "./channel.ts";
+import { assessmentDue } from "./assess.ts";
 
 /** One checkout of the hero other than its main one: where a piece of work happens. */
 export type Worktree = { path: string; branch: string | null; head: string | null; feat: string | null; dive: string | null; agent: string | null; dirty: boolean; context: string | null };
@@ -65,5 +66,7 @@ export async function status(hero: Hero, channel: KatyChannel) {
 		queue: queue(items),
 		worktrees: worktrees(hero),
 		docks: docks(hero),
+		// Periodic chores katy owns: the quality assessment, due every 14 days (read from git, no fetch).
+		due: [await assessmentDue(hero.dir)],
 	};
 }

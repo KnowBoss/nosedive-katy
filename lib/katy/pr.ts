@@ -31,7 +31,8 @@ export function parseOrigin(url: string | null | undefined): Origin | null {
 			return x;
 		}
 	};
-	let m = u.match(/^(?:[^@]+@)?(?:vs-ssh\.visualstudio\.com|ssh\.dev\.azure\.com):v3\/([^/]+)\/([^/]+)\/([^/]+)$/);
+	// scp-style (`git@ssh.dev.azure.com:v3/...`) or ssh:// (`ssh://org@vs-ssh.visualstudio.com/v3/...`, as team heroes clone).
+	let m = u.match(/^(?:ssh:\/\/)?(?:[^@/]+@)?(?:vs-ssh\.visualstudio\.com|ssh\.dev\.azure\.com)(?::|(?::\d+)?\/)v3\/([^/]+)\/([^/]+)\/([^/]+)$/);
 	if (m) return { host: "ado", org: dec(m[1]!), project: dec(m[2]!), repo: dec(m[3]!) };
 	m = u.match(/^https?:\/\/(?:[^@/]+@)?dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/?#]+)/);
 	if (m) return { host: "ado", org: dec(m[1]!), project: dec(m[2]!), repo: dec(m[3]!) };

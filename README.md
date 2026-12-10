@@ -98,6 +98,7 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it: overview kept, feats nested by parent, under 3950 characters; records `hero-pr` |
 | `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
 | `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push katy runs; run again once pushed: describe, realign |
+| `katy:assess [--repos <names>] [--baseline-until <date>]` / `--write <file> [--dry-run]` | agent | The quality assessment, due every 14 days: pulls each repo's numbers through gh or az (no model); commits katy's report, counts and links only, to the hero's trunk |
 | `katy:asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]` | app | Who asks for an approval (KATY, the roster name where the command runs, else a subagent of KATY), with the feat and dive, for an app's approve hook |
 | `katy:rpc [--app <name>] [--protocol <version>]` | app | All of the above as JSON lines over stdio, with change events; one per app, versioned |
 | `katy:state save [--reason <reason>]` | both | Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, merged, never forced |
@@ -125,6 +126,29 @@ hint. `katy:push` never pushes: it answers the one `git push --force-with-lease=
 pilot's force-push prompt guards it, and refuses while a landed dive isn't dropped or a dive recorded on the branch is
 still open (its ref would not survive the rewrite).
 
+## Quality assessment
+
+Every 14 days katy assesses whether relying on it improves the hero's implementation repos, against a pre-katy baseline
+from their own history (Dan Stace, 2026-12-09: "we want a hero to be able to analyze itself in a way that engineers are
+not good at doing of themselves"). `katy:onboard` and `katy:status` answer `due` from git alone (no fetch, no polling):
+the `assessment` item is due when the hero's trunk or HEAD has no `katy:assessment` doc, or the newest is 14 days old.
+
+- `katy:assess` is the pull, a script: per repo, merged PRs, trunk CI and PR CI through `gh` (GitHub) or `az` (Azure
+  DevOps, with each PR's threads through `az devops invoke`, cached as counts), the hero's history and katy's log; for
+  the 90-day baseline and each 14-day window since: reverts, fix and follow-up fix PRs, trunk failures, red spells and
+  hours red, review rounds and reviewer comments per PR, PR CI catches, open-to-merge and plan-to-merge hours, and the
+  pilot's corrections of katy (overruled recommendations, denied approvals, declined proposals, retracts). A repo it
+  can't read is listed under `unread` with the fix; the rest are still assessed. The report says only a fixed reason for
+  each (never an origin, a URL or a CLI's message), and a run list at its cap reads n/a for the windows it cut.
+- `katy:assess --write <file>` takes katy's findings, refuses them if they hold anything but prose, counts and links to
+  the assessed repos and the hero's own (a secret-like string, links included, an email, code, a quote, another link of
+  any scheme), and commits the report doc alone, `katy(assess): quality report <from>..<to>`, on origin's trunk with git
+  plumbing: the pilot's checkout is untouched, the push never forced, retried once on a moved trunk. Once per period: when origin's trunk already holds
+  an assessment under 14 days old (an earlier run's, another machine's), it writes nothing and names that one.
+- The report is for anyone who sees the commit; katy brings its findings to the pilot. Reading Azure DevOps repos needs
+  `az login` with access to their PRs and pipelines and `az extension add -n azure-devops`; GitHub repos need `gh auth
+  login` with read access.
+
 ## Hook mode: what an app sends and katy hears
 
 Each app-side command above queues an item for katy's next hook-mode `wait`, even while no katy is connected, and
@@ -147,7 +171,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.14.0)
+## Apps: katy over JSON (katy-rpc 1.15.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -184,7 +208,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. 1.15.0 added `assess` and `due` on `onboard` and `status`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a

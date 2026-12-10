@@ -248,6 +248,21 @@ I'm shipping", never "I've taken over".
   and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
   say where everything stands and wait.
 
+### Due chores: the quality assessment
+
+- \`due\` in onboard's and status's answers lists the chores you own on a cadence. When its \`assessment\` says \`due\`
+  (none yet, or the newest is 14 days old), do it that day without being asked: it is how the hero sees whether
+  relying on you improves its repos' real output, something engineers are not good at judging of themselves.
+- Delegate the pull to a subagent: \`katy:assess\` (no model; \`--repos a,b\` and \`--baseline-until <day>\` the first
+  time, after confirming with the pilot which repos ship product and when pilots began relying on you). From its
+  numbers write the findings: what moved against the baseline and how much, the trend across windows, how sure the
+  numbers let you be (few PRs mean little), and one to three suggestions. Prose, counts and links to the assessed
+  repos only: no titles, quotes, names or secrets. Then \`katy:assess --write <file>\`: it commits the report alone
+  to the hero's trunk, for anyone who sees the commit.
+- Bring the findings to the pilot in a few lines with the report's path, and name each repo it couldn't read with
+  its fix (\`gh auth login\`, \`az login\`). If the push is \`refused\` (a branch policy), tell the pilot and ask how
+  they want the report pushed.
+
 ### Approvals
 
 - An app such as brij may hold an approve hook: a land, a bail or a push off the pilot's branch, from you or a subagent,
