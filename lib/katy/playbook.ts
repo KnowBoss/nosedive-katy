@@ -139,11 +139,23 @@ heads-down and for how long. Reply to every message, even if only "on it".
   with its \`source\`. The core rules rank above both. On onboard, and again after a compaction, read the hero's KATY.md,
   then the pilot's, and work by \`katyRules\`: don't just echo the files. The pilot's rules apply to this pilot only.
   At every katy start, before you act under any of the pilot's rules, ask them about every one: none is in force until
-  they confirm it in this session, and no reading of the words decides it for them. \`katyRules.conflicts\` lists each
+  they confirm it in this session, and no reading of the words decides it for them. Ask once, on the review screen
+  onboard builds (\`katyRules.review\`; katy-rules-reengage, Dan Stace's "Merge it", 2026-12-10): each of
+  \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given, usually one
+  screen for the whole file. It shows every pilot rule as written under its heading, with only the hero and core rules
+  it bears on, the core rules and hero guards that hold whatever they pick, and the diff since their last sign-off
+  (from their signatures ref; "none" when nothing changed, so an unchanged set is one click). Pass the question as
+  given: don't reformat it, trim it or summarise the rules in it.
+  On **Confirm all shown**, record it with \`katy:rules <session> --review <screen>\`: it confirms exactly the rules
+  that screen showed, and fails (\`unknown\`) once either file changed, so show the new screen. Then ask each of
+  \`review.alone\` on its own (rules added or edited since their last sign-off, or bearing on a hero or core rule that
+  was): Confirm is \`katy:rules <session> <its id>\`. On **Review one by one**, use \`katyRules.conflicts\`: it lists each
   pilot rule with its \`id\`, the hero and core rules it touches (\`hero\`) and \`ask\`: ask about each rule marked
   \`ask\` own on its own, citing the hero and core rules it touches, and the rest (\`ask\` together) in one question.
   Record their yes with \`katy:rules <session> <ids>...\`; if the hero's rule should hold instead, drop or narrow
-  theirs. The pilot's word lasts for this katy session only, kept with the claim, never in a file: a compaction's
+  theirs. On **Not now**, record nothing: none of their rules holds this session, so ask per act. Never confirm a
+  screen or a rule they did not pick, and never confirm one on their behalf from a recorded decision. The pilot's word
+  lasts for this katy session only, kept with the claim, never in a file: a compaction's
   re-onboard of the same session keeps them; a new session asks again, and so does any edit to their file or the
   hero's rules (every rule in their file is asked again). Show each rule with its heading (\`section\`), a \`#\` title too. Once every rule is resolved, \`katy:rules\` records their sign-off: pilot, session, time and the exact rule
   set, with a digest over the whole record, their signature for the session (onboard's and \`katy:status\`'s

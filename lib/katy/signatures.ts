@@ -126,16 +126,41 @@ export async function verifySignature(dir: string, remote: string, pilot: string
 		for (const entry of log.stdout.split("\x1e")) {
 			const [commit, body] = entry.trim().split("\0");
 			if (!commit || !body || !new RegExp(`^Nosedive-Katy: ${digest}$`, "m").test(body)) continue;
-			const record = JSON.parse(await must(dir, ["show", `${commit}:signoff.json`]));
-			const rules = { core: [] as string[], hero: [] as string[], pilot: [] as string[], zerostars: [] as string[] };
-			for (const source of SOURCES) {
-				const names = (await git(dir, ["ls-tree", "--name-only", `${commit}:rules/${source}`])).stdout.split("\n").filter(Boolean).sort();
-				for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);
-			}
-			const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules });
-			// It proves the record hashes to its digest, on this pilot's ref; not who wrote it (anyone who can push to origin can).
-			return { commit, signoff: record, rules, recomputed, verified: recomputed === digest && record.digest === digest && record.pilot === pilot };
+			return readSignature(dir, commit, pilot, digest);
 		}
+	}
+	return null;
+}
+
+/** One sign-off commit read back, its digest recomputed from its `rules/` and record. */
+async function readSignature(dir: string, commit: string, pilot: string, digest: string): Promise<Verified> {
+	const record = JSON.parse(await must(dir, ["show", `${commit}:signoff.json`]));
+	const rules = { core: [] as string[], hero: [] as string[], pilot: [] as string[], zerostars: [] as string[] };
+	for (const source of SOURCES) {
+		const names = (await git(dir, ["ls-tree", "--name-only", `${commit}:rules/${source}`])).stdout.split("\n").filter(Boolean).sort();
+		for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);
+	}
+	const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules });
+	// It proves the record hashes to its digest, on this pilot's ref; not who wrote it (anyone who can push to origin can).
+	return { commit, signoff: record, rules, recomputed, verified: recomputed === digest && record.digest === digest && record.pilot === pilot };
+}
+
+/**
+ * The pilot's newest sign-off from another session on this machine's signatures ref (no fetch), verified; null when there
+ * is none, or the newest doesn't verify. The next start's review diffs against it (katy-rules-reengage); it only shapes
+ * the review, since every rule is still shown and confirmed.
+ */
+export async function lastSignature(dir: string, pilot: string, except: string | null): Promise<Verified | null> {
+	const ref = signaturesRef(pilot);
+	const log = await git(dir, ["log", "--format=%H%x00%B%x1e", ref]);
+	if (log.code !== 0) return null;
+	for (const entry of log.stdout.split("\x1e")) {
+		const [commit, body] = entry.trim().split("\0");
+		const digest = /^Nosedive-Katy: ([0-9a-f]{16})$/m.exec(body ?? "")?.[1];
+		if (!commit || !digest) continue;
+		const found = await readSignature(dir, commit, pilot, digest).catch(() => null);
+		if (!found?.verified) return null;
+		if (found.signoff.session !== except) return found;
 	}
 	return null;
 }
