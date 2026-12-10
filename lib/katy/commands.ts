@@ -9,7 +9,7 @@ import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
-import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -18,7 +18,7 @@ import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
-import { asker } from "./asker.ts";
+import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
@@ -405,11 +405,11 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread or as a new thread with a title; it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
@@ -643,8 +643,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] | agent <name> --done",
-		gist: "Gives a roster name a worktree before katy starts that subagent, or releases it on the subagent's final report",
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done",
+		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, or releases it on the subagent's final report",
 		async run(params, env) {
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
@@ -654,8 +654,8 @@ export const COMMANDS: Command[] = [
 			}
 			const worktree = str(params, "worktree", false) || str(params, "path", false);
 			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
-			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null });
-			return { agent: name, worktree: w.path, branch: w.branch, feat: w.feat, dive: w.dive, since: w.since };
+			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null, pr: str(params, "pr", false) || null });
+			return { agent: name, worktree: w.path, branch: w.branch, repo: w.repo, pr: w.pr, external: w.external, feat: w.feat, dive: w.dive, since: w.since };
 		},
 	},
 	{
@@ -698,11 +698,13 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to the Claude Code settings of the checkout it runs in",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
-			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
+			// The checkout it runs for (NOSEDIVE_HERO's, else the cwd's): a worktree's own settings, not the main checkout's.
+			const dir = heroWorktreeOf(hero, heroStart(env.cwd, env.env ?? process.env)) ?? hero.dir;
+			if (step === "install") return installClaudeHooks(hero, { dir, local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
 			const raw = param(params, "input");
 			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
