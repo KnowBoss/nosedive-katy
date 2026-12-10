@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, presenceOf, type KatyChannel, type KatyEvent, type PilotPresence } from "./channel.ts";
+import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, managed, mergeFiles, missing, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
 
@@ -43,13 +44,24 @@ type RawRun = { code: number; out: Buffer; stderr: string };
  */
 export function gitBytes(dir: string, args: string[], input?: string | Buffer): Promise<RawRun> {
 	return new Promise((done) => {
-		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
 		let failed = "";
 		child.stdout!.on("data", (data: Buffer) => out.push(data));
 		child.stderr!.on("data", (data: Buffer) => err.push(data));
-		const finish = (code: number) => done({ code, out: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") + failed });
+		let settled = false;
+		const finish = (code: number) => {
+			if (settled) return;
+			settled = true;
+			disarm();
+			done({ code, out: Buffer.concat(out), stderr: Buffer.concat(err).toString("utf8") + failed });
+		};
+		// Inside the effort switchover, a deadline: a stalled push or fetch fails instead of holding the switch.
+		const disarm = gitDeadline(child, (why) => {
+			failed = `${failed}${failed ? "\n" : ""}${why}`;
+			finish(-1);
+		});
 		child.on("error", (error) => {
 			failed = error.message;
 			finish(-1);
@@ -551,6 +563,26 @@ export async function compactState(hero: Hero, channel: KatyChannel, config: Sta
 }
 
 /** Who the state names as katy: the tip's `claim.json`, fetched first unless `fetch` is false (then the local ref's). */
+/**
+ * The pilot's presence as the state ref's conversation last saved it (the local copy of the ref, no fetch), or null when
+ * the ref, its conversation or a presence signal in it isn't there: katy fails closed on a log that lost its Stop.
+ */
+export async function readStatePresence(hero: Hero, config: StateConfig): Promise<PilotPresence | null> {
+	const tip = (await git(hero.dir, ["rev-parse", "-q", "--verify", `${config.ref}^{commit}`])).stdout.trim() || null;
+	if (!tip) return null;
+	const run = await git(hero.dir, ["cat-file", "blob", `${tip}:${CONVERSATION}`]);
+	if (run.code !== 0) return null;
+	const events: KatyEvent[] = [];
+	for (const line of run.stdout.split("\n")) {
+		if (!line) continue;
+		try {
+			events.push(JSON.parse(line) as KatyEvent);
+		} catch { /* a cut line */ }
+	}
+	const found = presenceOf(events);
+	return found.since ? found : null;
+}
+
 export async function readStateClaim(hero: Hero, config: StateConfig, fetch = true): Promise<StateClaim | null> {
 	const tip = fetch ? (await fetchTip(hero.dir, config)).tip : (await git(hero.dir, ["rev-parse", "-q", "--verify", `${config.ref}^{commit}`])).stdout.trim() || null;
 	if (!tip) return null;

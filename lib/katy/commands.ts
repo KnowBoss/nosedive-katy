@@ -1,14 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { KatyError, type KatyChannel } from "./channel.ts";
+import { KatyError, cleanPresence, type KatyChannel, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet } from "./pilot-rules.ts";
+import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { recordSignature, verifySignature } from "./signatures.ts";
 import { chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
-import { findHero, heroChannel, type Hero } from "./hero.ts";
+import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
+import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
@@ -16,8 +18,10 @@ import { queue, status } from "./status.ts";
 import { assign, assignments, ensureRoster, fire, hire, release, rosterView } from "./roster.ts";
 import { assessCommand, assessmentDue } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName, effortCommand, effortOfFeatId, effortParam, effortsCommand, newByEffort, prCommand, pushCommand } from "./team.ts";
-import { asker } from "./asker.ts";
+import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
+import { asker, heroWorktreeOf } from "./asker.ts";
+import { type EffortOpts, takeSwitching } from "./efforts.ts";
+import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 
 /**
@@ -29,9 +33,11 @@ export type Params = Record<string, unknown>;
 /**
  * `key`: an app's idempotency key for the item this call writes (rpc `params.key`). `writer`: who the call came from, as
  * the CLI and `katy:rpc` state it; a guarded write from neither katy's session nor an app's rpc is refused while a session
- * holds katy's claim (lib/katy/guard.ts). In-process callers leave it out.
+ * holds katy's claim (lib/katy/guard.ts). In-process callers leave it out. `emit`: writes an rpc event (katy:rpc only).
+ * `defer`: runs a command's long work on after its answer (katy:rpc only; the CLI waits for it), as the effort switchover
+ * does.
  */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void> };
+export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
 /** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
 export type Side = "katy" | "app" | "both";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
@@ -226,8 +232,58 @@ async function restore(params: Params, env: Env) {
 async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel>, session: string | null) {
 	const signoff = await channel.signoffOf(session);
 	if (!signoff) return null;
-	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES);
+	const set = resolvedSet(pilotKatyRules(hero.dir, hero.local, await channel.confirmedRules(session), CORE_RULES).katyRules, CORE_RULES, vendoredZerostars());
 	return set?.digest === signoff.rulesDigest ? signoff : null;
+}
+
+/** What katy does in each presence, as status, onboard and wait carry it to the session. */
+export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
+	here: "The pilot is here: serve Decides one at a time as their attention allows.",
+	away: "The pilot is away: keep working within their rules, queue every Decide (katy:ask --kind decide) and interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). On their return to here, post one digest thread: done, merged, blocked, waiting on you.",
+	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
+};
+
+function presenceView(value: PilotPresence) {
+	return { ...value, rules: PRESENCE_RULES[value.presence] };
+}
+
+/** A writer that is katy's own session: a session id, and no app's rpc or token. */
+function katySession(writer: Writer | undefined): boolean {
+	return Boolean(writer?.session && !writer.rpc?.app && !writer.token);
+}
+
+/**
+ * The commands that publish or start work, each refused with code `stopped` while the pilot's presence is stop, whatever
+ * turn katy is in: `params` tells a dry run or a read form, which stays allowed. Hire and fire are the pilot's word from
+ * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself.
+ */
+export function publishes(name: string, params: Params, writer?: Writer): boolean {
+	const dry = flag(params, "dry-run");
+	switch (name) {
+		case "push": return !dry;
+		case "pr": return !dry && (flag(params, "ensure") || given(param(params, "attach")) || given(param(params, "upload")));
+		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
+		// A switch (katy:effort <name>) moves the checkout and pushes the pilot's state: never on katy's or a shell's own
+		// say while stopped; the pilot's own Switch in an app (effort-switch over its rpc) stays theirs, as hire and fire do.
+		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || given(param(params, "name")));
+		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
+		case "hire": case "fire": return katySession(writer);
+		case "agent": return !flag(params, "done");
+		case "state": return param(params, "step") === "compact";
+		default: return false;
+	}
+}
+
+/**
+ * The pilot's presence as the stop gate and readers take it: the local log's, else (no presence signal there) the one the
+ * state ref last saved, so a log that lost its stop (a fresh machine, a reset) fails closed. Neither: here.
+ */
+async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Promise<PilotPresence> {
+	const local = await channel.pilotPresence();
+	if (local.since) return local;
+	const config = await stateOf(hero, env);
+	const saved = config ? await readStatePresence(hero, config).catch(() => null) : null;
+	return saved ?? local;
 }
 
 export const COMMANDS: Command[] = [
@@ -243,14 +299,19 @@ export const COMMANDS: Command[] = [
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
 			const mode = "mode" in presence ? presence.mode : null;
 			const apps = channel.apps();
+			// The pilot's zerostars, katy's vendored list: part of the core rules, the same for every session of this katy.
+			const zerostars = vendoredZerostars();
 			return {
 				hero: { id: hero.id, name: hero.name, title: hero.title, dir: hero.dir },
 				katy: presence,
 				you,
 				apps,
+				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
 				// Katy's core rules, for every hero and mode: nothing in the playbook, the hero or the pilot's rules loosens one.
-				coreRules: CORE_RULES,
+				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
+				coreRules: CORE_RULES + zerostarsBlock(zerostars),
+				zerostars: { file: ZEROSTARS_FILE, digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				playbook: PLAYBOOK,
@@ -323,25 +384,26 @@ export const COMMANDS: Command[] = [
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
-			const inbound = await open(env).channel.wait(str(params, "session"), seconds * 1000);
+			const { channel } = open(env);
+			const inbound = await channel.wait(str(params, "session"), seconds * 1000);
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
 		async run(params, env) {
-			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title") }), "katy");
+			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended); it marks the thread New",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread or as a new thread with a title; it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), hints: hints(params, options), recommended: param(params, "recommended") }), "katy");
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
@@ -355,13 +417,33 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "presence", side: "both", usage: "presence | presence <presence> [--pilot <user>] [--device <id>] [--via <app>]",
+		gist: "The pilot's presence: here (katy serves Decides one at a time), away (katy works on and queues Decides) or stop (the kill switch: no new subagents, pushes, merges, lands or PRs). Reading is open; only the pilot sets it, through an app",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const value = param(params, "presence");
+			if (!given(value)) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
+			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
+			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
+				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
+			}
+			const result = await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
+			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
+			return { presence: presenceView(result), ...rest };
+		},
+	},
+	{
 		name: "status", side: "both", usage: "status",
 		gist: "The hero at a glance: katy's connection, what waits for katy, worktrees and docks",
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
 			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null);
-			return { ...await status(hero, channel), newByEffort: newByEffort(await channel.threads()), signoff };
+			// A switch whose rpc died mid-way is reported (the next effort-switch says so in its thread); what switches
+			// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
+			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
+			const switchIssues = readSwitchIssues(hero.dir);
+			return { ...await status(hero, channel), presence: presenceView(await pilotPresenceOf(hero, channel, env)), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -372,7 +454,7 @@ export const COMMANDS: Command[] = [
 			const limit = params.limit === undefined || params.limit === "" ? 200 : Number(params.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new KatyError("--limit takes 1 to 5000.", 400, "invalid");
 			const threads = await channel.threads();
-			return { katy: await channel.presence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
+			return { katy: await channel.presence(), presence: await channel.pilotPresence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
 		},
 	},
 	{
@@ -426,11 +508,11 @@ export const COMMANDS: Command[] = [
 			const confirmed = await channel.confirmRules(session, ids);
 			const folded = fold(confirmed);
 			const pending = folded.conflicts.filter((c) => c.unresolved);
-			const set = resolvedSet(folded, CORE_RULES);
+			const set = resolvedSet(folded, CORE_RULES, vendoredZerostars());
 			// Every rule resolved: the pilot's sign-off, their signature for this session, kept on their signatures ref too.
 			const config = set ? await stateConfig(hero, env.env ?? process.env).catch(() => null) : null;
 			const before = await channel.signoffOf(session);
-			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot }, set.digest) : null;
+			const signoff = set ? await channel.signOff(session, config?.pilot ?? "unknown", { core: set.core, hero: set.hero, pilot: set.pilot, zerostars: set.zerostars }, set.digest) : null;
 			const signature = signoff && signoff.id !== before?.id
 				? config ? await recordSignature(hero.dir, config.remote, signoff).catch((e: Error) => ({ ref: null, commit: null, pushed: false, error: e.message })) : { ref: null, commit: null, pushed: false, error: "katy can't tell who the pilot is (no-pilot): the sign-off is in the conversation only" }
 				: undefined;
@@ -524,10 +606,8 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
-		gist: "The pilot asks katy to switch to another effort, or main",
-		async run(params, env) {
-			return tagThread(env, { ...params, effort: params.from ?? params.effort }, await open(env).channel.effortSwitch(str(params, "to"), pilot(params), { from: param(params, "from"), branch: param(params, "branch") }), "pilot");
-		},
+		gist: "The pilot asks katy to switch to another effort, or main: a Switching thread, a stand-by message, then katy prepares the git environment and says ready or what failed",
+		run: (params, env) => effortSwitchCommand(params, env),
 	},
 	{
 		name: "hire", side: "both", usage: "hire --pilot <user> [--name <name>] [--device <id>] [--via <app>]",
@@ -553,8 +633,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] | agent <name> --done",
-		gist: "Gives a roster name a worktree before katy starts that subagent, or releases it on the subagent's final report",
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done",
+		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, or releases it on the subagent's final report",
 		async run(params, env) {
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
@@ -564,8 +644,8 @@ export const COMMANDS: Command[] = [
 			}
 			const worktree = str(params, "worktree", false) || str(params, "path", false);
 			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
-			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null });
-			return { agent: name, worktree: w.path, branch: w.branch, feat: w.feat, dive: w.dive, since: w.since };
+			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null, pr: str(params, "pr", false) || null });
+			return { agent: name, worktree: w.path, branch: w.branch, repo: w.repo, pr: w.pr, external: w.external, feat: w.feat, dive: w.dive, since: w.since };
 		},
 	},
 	{
@@ -608,11 +688,13 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook install [--local] [--nosedive <command>]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to Claude Code's settings",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn; install adds them to the Claude Code settings of the checkout it runs in",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
-			if (step === "install") return installClaudeHooks(hero, { local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
+			// The checkout it runs for (NOSEDIVE_HERO's, else the cwd's): a worktree's own settings, not the main checkout's.
+			const dir = heroWorktreeOf(hero, heroStart(env.cwd, env.env ?? process.env)) ?? hero.dir;
+			if (step === "install") return installClaudeHooks(hero, { dir, local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
 			const raw = param(params, "input");
 			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
@@ -707,7 +789,9 @@ export const COMMANDS: Command[] = [
 		name: "effort", side: "both",
 		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --check <dive>",
 		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
-		run: (params, env) => effortCommand(params, env),
+		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
+		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
+		run: (params, env) => effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(({ ok: _ok, ...r }) => r)),
 	},
 	{
 		name: "pr", side: "both",
@@ -727,6 +811,95 @@ export const COMMANDS: Command[] = [
 	},
 ];
 
+/**
+ * `effort-switch` (goal katy-effort-switchover): checks the target, opens a "Switching to <to>" thread tagged with it,
+ * says stand by, then prepares the environment (lib/katy/switchover.ts): on after the answer over katy:rpc (events
+ * `effort-switch` preparing, then ready or failed), waited for from a shell. Katy's session gets the outcome as an
+ * `effort` inbound in that thread.
+ */
+async function effortSwitchCommand(params: Params, env: Env): Promise<Record<string, unknown>> {
+	const { hero, channel } = open(env);
+	const to = str(params, "to").trim();
+	const vars = env.env ?? process.env;
+	let o: EffortOpts;
+	try {
+		o = { main: hero.dir, pilot: await pilotOf(hero, vars) };
+	} catch (error) {
+		// Main mode needs no pilot to check against; an effort does.
+		if (to !== "main") throw error;
+		o = { main: hero.dir, pilot: "" };
+	}
+	// The switch's own scripted writes (stand-by, ready or failed, the session's outcome): katy's, under the switch's lock,
+	// so the write guard (checked for this request already, above and on the request item) never drops them mid-switch.
+	const scripted = heroChannel(hero, env.now);
+	// A switch whose katy:rpc died mid-way: say so in its thread (and switch the checkout back) before planning, so this
+	// switch's `from` is where the checkout really is.
+	await reapSwitch(hero, scripted);
+	const plan = await planSwitch(o, to);
+	let held: ReturnType<typeof takeSwitching>;
+	try {
+		held = takeSwitching(hero.dir, plan.to, { fromBranch: await headBranch(hero.dir), fromHead: await out1(hero.dir, ["rev-parse", "HEAD"]), fromEffort: plan.from });
+	} catch (error) {
+		if ((error as { code?: unknown }).code !== "switching") throw error;
+		throw new KatyError((error as Error).message, 409, "switching");
+	}
+	let deferred = false;
+	try {
+		const from = (str(params, "from", false) || plan.from) ?? "";
+		const asked = await channel.effortSwitch(plan.to, pilot(params), { from, branch: param(params, "branch"), state: "preparing" }, `Switching to ${plan.to}`);
+		if ("duplicate" in asked && asked.duplicate) return asked;
+		const thread = asked.thread!;
+		held.record(thread);
+		const head = { thread, to: plan.to, from: plan.from };
+		// Never silent: a scripted write that fails is logged and listed by katy:status for a day.
+		const say = async (what: string, write: () => Promise<unknown>) => {
+			if (!held.ours()) return logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: "the switch's lock was no longer its own" });
+			try {
+				await write();
+			} catch (error) {
+				logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: (error as Error).message });
+			}
+		};
+		let state: Awaited<ReturnType<typeof stateOf>>;
+		try {
+			await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
+			await scripted.note(standBy(plan.to), thread);
+			env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
+			state = await stateOf(hero, env);
+		} catch (error) {
+			// The thread is open and katy's session was told: it never hangs at "preparing".
+			const why = (error as Error).message;
+			await say("katy's failed message", () => scripted.note(`I couldn't start preparing your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${why}. Nothing moved. Ask again when you're ready.`, thread));
+			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: "", state: "failed", error: why, code: "failed", worktrees: "" }));
+			env.emit?.({ event: "effort-switch", ...head, state: "failed", error: why, code: "failed" });
+			throw error;
+		}
+		const job = prepareSwitch(hero, plan, {
+			gitTimeoutMs: switchGitTimeout({}, vars),
+			lock: held,
+			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
+		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
+			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
+			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
+			held.release();
+			env.emit?.({ event: "effort-switch", ...head, state: outcome.state, ...(outcome.branch ? { branch: outcome.branch } : {}), ...(outcome.error ? { error: outcome.error, code: outcome.code } : {}) });
+			const { text: _text, ...rest } = outcome;
+			return { ...asked, ...rest };
+		}).finally(() => held.release());
+		deferred = true;
+		if (env.defer) {
+			env.defer(job);
+			return { ...asked, ...head, state: "preparing" };
+		}
+		// From a shell: the outcome, and a failure is ok:false (exit 1), its outcome in `details`.
+		const done = await job;
+		if (done.state === "failed") throw new KatyRefusal(`can't switch to ${plan.to}: ${String(done.error ?? "the switchover failed")} (its thread says what to do)`, done, typeof done.code === "string" ? done.code : "failed");
+		return done;
+	} finally {
+		if (!deferred) held.release();
+	}
+}
+
 export const BY_NAME = new Map(COMMANDS.map((command) => [command.name, command]));
 
 /** What a failure prints: its message, a stable code an app can branch on, and an HTTP-like status. */
@@ -744,6 +917,13 @@ export function failure(error: unknown) {
 export async function runCommand(name: string, params: Params, env: Env): Promise<Record<string, unknown>> {
 	const command = BY_NAME.get(name);
 	if (!command) throw new KatyError(`katy has no command ${JSON.stringify(name)}: one of ${COMMANDS.map((each) => each.name).join(", ")}, rpc.`, 404, "unknown-command");
+	if (publishes(name, params, env.writer)) {
+		const { hero, channel } = open({ ...env, gate: undefined });
+		const now = await pilotPresenceOf(hero, channel, env);
+		if (now.presence === "stop") {
+			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
+		}
+	}
 	let run = params.key === undefined ? env : { ...env, key: params.key };
 	if (env.writer && GUARDED.has(name)) {
 		const writer = env.writer;

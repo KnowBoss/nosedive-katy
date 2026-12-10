@@ -101,6 +101,8 @@ links:
       rel: actions.feat
   - kb/01a25cba-341d-78ab-b430-d81ae0c2a96d.md:
       rel: actions.feat
+  - kb/01a25d06-a838-786b-b3c0-88d4116d5530.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -118,7 +120,7 @@ links:
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
-- [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main
+- [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main: katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
 - [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, main mode, the current one and its Find work
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
@@ -128,6 +130,7 @@ links:
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it
+- [Presence](01a25d06-a838-786b-b3c0-88d4116d5530.md): The pilot's presence, here, away or stop: reading it is open; the pilot sets it through an app
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
 - [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread
 - [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline

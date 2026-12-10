@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix } from "node:path";
+import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, recordTargets, trunkOf } from "./gitx.ts";
 
 // Efforts (goal katy-efforts, ported from team-nosedive's bridge cape): an effort is a root of the hero, any `roots:`
@@ -204,7 +204,10 @@ export async function localBranchOf(main: string, e: Effort): Promise<string | n
  */
 export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
 export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
-	const branch = await headBranch(o.main);
+	// While a switch is in flight HEAD may already be on the target: until the marker says ready, what apps read (efforts,
+	// the PR, find work) stays where the switch started.
+	const inFlight = readSwitching(o.main);
+	const branch = inFlight && inFlight.fromBranch !== undefined ? inFlight.fromBranch : await headBranch(o.main);
 	if (!branch) return { mode: "none", branch };
 	const target = branchOfRef((await recordTargets(o.main)).get(branch));
 	const list = efforts ?? (await readEfforts(o));
@@ -448,7 +451,139 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
 };
 
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean };
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+
+/** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
+export class SwitchBlocked extends Error {
+	readonly code: string;
+	readonly files: string[];
+	constructor(message: string, code: string, files: string[] = []) {
+		super(message);
+		this.code = code;
+		this.files = files;
+	}
+}
+
+/** The files git names as "would be overwritten" in a refused checkout or merge, at most 20. */
+export function overwritten(stderr: string): string[] {
+	const at = stderr.search(/would be overwritten by (?:checkout|merge)/);
+	if (at < 0) return [];
+	return stderr.slice(at).split("\n").slice(1).filter((l) => /^\s+\S/.test(l)).map((l) => l.trim()).slice(0, 20);
+}
+
+// ---- the switch in flight (goal katy-effort-switchover)
+
+/** Where a switch in flight is recorded, machine-local: one at a time per hero, and the watcher keeps quiet meanwhile. */
+export const switchingFile = (main: string) => join(main, ".nosedive", "local", "katy", "switching.json");
+export type Switching = { pid: number; to: string; since: string; thread?: string; fromBranch?: string | null; fromHead?: string | null; fromEffort?: string | null };
+
+const pidAlive = (pid: number) => {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+};
+
+/** The switch in flight, or null: none recorded, or its process is gone (a stale record). */
+export function readSwitching(main: string): Switching | null {
+	return liveSwitching(read(switchingFile(main)));
+}
+
+/**
+ * How long a switch may be in flight before its record counts as stale whatever its pid says (a pid reused after a
+ * reboot): well past a switch's worst case under its git deadlines, and past brij's own wait.
+ */
+export const SWITCH_MAX_MS = 30 * 60_000;
+
+/** A switching record's text as the switch in flight, or null: none, unreadable, its process gone, or too old. */
+function liveSwitching(text: string | null): Switching | null {
+	try {
+		const v = JSON.parse(text ?? "") as Switching;
+		const since = Date.parse(v.since);
+		if (!Number.isFinite(since) || Date.now() - since > SWITCH_MAX_MS) return null;
+		return Number.isInteger(v.pid) && v.pid > 0 && pidAlive(v.pid) ? v : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Writes `text` to a fresh temp file beside `file`: every switching record is whole before any reader can see it. */
+function staged(file: string, text: string): string {
+	const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+	writeFileSync(tmp, text, { flag: "wx" });
+	return tmp;
+}
+
+/**
+ * Records a switch to `to` in flight, or throws (code `switching`) naming the one already running. Atomic across
+ * processes (a shell's effort-switch and katy:rpc's): the record is written whole to a temp file and hard-linked into
+ * place, which fails when one exists. A stale record (its process gone, or unreadable) is moved aside and checked: only
+ * the stale one is removed, a fresh one someone else took meanwhile is put back. Returns the release (idempotent): it
+ * removes the record only while it is still this one.
+ */
+export function takeSwitching(main: string, to: string, from: { fromBranch?: string | null; fromHead?: string | null; fromEffort?: string | null } = {}): { release: () => void; record: (thread: string) => void; ours: () => boolean } {
+	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString(), ...from };
+	const file = switchingFile(main);
+	mkdirSync(dirname(file), { recursive: true });
+	const busy = (held: Switching) => Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
+	for (let attempt = 0; ; attempt++) {
+		const tmp = staged(file, `${JSON.stringify(mine)}\n`);
+		try {
+			linkSync(tmp, file);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		} finally {
+			rmSync(tmp, { force: true });
+		}
+		const seen = read(file);
+		const held = liveSwitching(seen);
+		if (held) throw busy(held);
+		if (attempt >= 3) throw busy({ pid: 0, to: "another effort", since: "just now" });
+		// Stale: move it aside, then make sure what moved was that stale record and not one just taken.
+		const aside = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.stale`;
+		try {
+			renameSync(file, aside);
+		} catch {
+			continue;
+		}
+		const moved = read(aside);
+		if (moved !== seen) {
+			try {
+				linkSync(aside, file);
+			} catch {}
+		}
+		rmSync(aside, { force: true });
+	}
+	const ours = () => {
+		try {
+			const v = JSON.parse(read(file) ?? "") as Switching;
+			return v.pid === mine.pid && v.since === mine.since && v.to === mine.to;
+		} catch {
+			return false;
+		}
+	};
+	let thread: string | undefined;
+	return {
+		release: () => {
+			if (ours()) rmSync(file, { force: true });
+		},
+		record: (t) => {
+			thread = t;
+			if (ours()) renameSync(staged(file, `${JSON.stringify({ ...mine, thread })}\n`), file);
+		},
+		ours,
+	};
+}
+
+/** Throws (code `switching`) while a switch is in flight, unless `held` says the caller is that switch. */
+export function assertNotSwitching(main: string, held = false) {
+	if (held) return;
+	const s = readSwitching(main);
+	if (s) throw Object.assign(new Error(`a switch to ${s.to} is under way (since ${s.since}): wait for it to finish`), { code: "switching" });
+}
 
 /**
  * Switches the main checkout to an effort's branch, or with `main` to the trunk (main mode): refuses, naming why, when
@@ -457,7 +592,9 @@ export type Switched = { from: string | null; to: string | null; branch: string;
  * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
  * and records the marker (the rpc's `effort` event).
  */
-export async function switchEffort(o: EffortOpts, name: string): Promise<Switched> {
+export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
+	assertNotSwitching(o.main, opts.held);
+	const mark = opts.mark ?? true;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
 	const efforts = await readEfforts(o);
@@ -475,17 +612,36 @@ export async function switchEffort(o: EffortOpts, name: string): Promise<Switche
 	if (effort) branch = await localBranchOf(o.main, effort);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
 	if (branch && (await headBranch(o.main)) === branch) {
-		writeMarker(o.main, to, branch);
-		return { from, to, branch, switched: false };
+		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
+		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
+		if (mark) writeMarker(o.main, to, branch);
+		return { from, to, branch, switched: false, ...ahead };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
+	// A branch strictly behind its upstream moves its ref first (never HEAD's), so the one checkout below lands on the
+	// tip, and git refuses it whole, before anything moves, when untracked files are in the way.
+	// A branch checked out in another worktree is that worktree's: never moved from here, its ref included.
+	if (branch) {
+		const list = (await git(o.main, ["worktree", "list", "--porcelain"])).stdout.split("\n\n");
+		const other = list.map((block) => ({ path: block.match(/^worktree (.+)$/m)?.[1], branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] })).find((w) => w.branch === branch && w.path && w.path !== o.main && resolvePath(w.path) !== resolvePath(o.main));
+		if (other) throw Object.assign(new Error(`can't switch to ${name}: \`${branch}\` is checked out in the worktree ${other.path}; switch that worktree off it first`), { code: "worktree" });
+	}
+	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
+	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
+	let made: { local: string; oldSha: string | null; oldConfig: string[]; oldPush: string[] } | null = null;
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
-		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
+		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
+		if (!opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
 		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
 		const local = effort ? effort.name : trunk;
-		if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`])) {
+		// What a refused switch puts back: the branch as it was (or none), and its branch.<local>.* config.
+		const oldSha = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`]);
+		const oldConfig = ((await out1(o.main, ["config", "--local", "--get-regexp", `^branch\\.${local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`])) ?? "").split("\n").filter(Boolean);
+		const oldPush = ((await out1(o.main, ["config", "--local", "--get-regexp", "^remote\\..*\\.push$"])) ?? "").split("\n").filter(Boolean);
+		made = { local, oldSha, oldConfig, oldPush };
+		if (oldSha) {
 			// A branch of that name recording elsewhere: repoint it only when nothing on it would be stranded.
 			const target = branchOfRef((await recordTargets(o.main)).get(local));
 			const ahead = target ? Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${target}`])) ?? "0") : Number((await out1(o.main, ["rev-list", "--count", local, `^refs/remotes/origin/${remoteBranch}`])) ?? "0");
@@ -497,9 +653,84 @@ export async function switchEffort(o: EffortOpts, name: string): Promise<Switche
 		await setRecordTarget(o.main, local, remoteBranch, effort && head && head !== trunk ? await isSplit(o.main, head) : null);
 		branch = local;
 	}
-	await must(o.main, ["switch", "-q", branch]);
-	writeMarker(o.main, to, branch);
-	return { from, to, branch, switched: true };
+	const moved = await git(o.main, ["switch", "-q", branch]);
+	if (moved.code !== 0 && ahead.forwarded && ahead.from && ahead.to) {
+		// Refused: the branch's ref goes back where it was too, so "nothing moved" holds (only if nothing else moved it).
+		await git(o.main, ["update-ref", "-m", "katy: the effort switch was refused", `refs/heads/${branch}`, ahead.from, ahead.to]);
+	}
+	if (moved.code !== 0 && made) {
+		// Refused after making or repointing the local branch: put the branch and its config back as they were.
+		const now = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${made.local}`]);
+		if (now) await git(o.main, made.oldSha ? ["update-ref", "-m", "katy: the effort switch was refused", `refs/heads/${made.local}`, made.oldSha, now] : ["update-ref", "-d", `refs/heads/${made.local}`, now]);
+		await git(o.main, ["config", "--local", "--remove-section", `branch.${made.local}`]);
+		for (const line of made.oldConfig) {
+			const at = line.indexOf(" ");
+			await git(o.main, ["config", "--local", "--add", at < 0 ? line : line.slice(0, at), at < 0 ? "" : line.slice(at + 1)]);
+		}
+		// A split home's push refspecs (setRecordTarget adds one for the branch, maybe dropping an old one): as they were.
+		const nowPush = ((await out1(o.main, ["config", "--local", "--get-regexp", "^remote\\..*\\.push$"])) ?? "").split("\n").filter(Boolean);
+		if (nowPush.join("\n") !== made.oldPush.join("\n")) {
+			const keys = new Set([...nowPush, ...made.oldPush].map((l) => l.split(" ")[0]!));
+			for (const key of keys) await git(o.main, ["config", "--local", "--unset-all", key]);
+			for (const line of made.oldPush) {
+				const at = line.indexOf(" ");
+				await git(o.main, ["config", "--local", "--add", line.slice(0, at), line.slice(at + 1)]);
+			}
+		}
+	}
+	if (moved.code !== 0) {
+		const files = overwritten(moved.stderr);
+		if (files.length) throw new SwitchBlocked(`can't switch to ${name}: untracked files here would be overwritten by \`${branch}\``, "untracked", files);
+		throw new Error(`can't switch to ${name}: git switch ${branch}: ${moved.stderr.trim().split("\n").filter(Boolean).pop() ?? `exit ${moved.code}`}`);
+	}
+	if (mark) writeMarker(o.main, to, branch);
+	const { from: _f, to: _t, ...forwarded } = ahead;
+	return { from, to, branch, switched: true, ...forwarded };
+}
+
+/** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */
+async function against(main: string, branch: string): Promise<{ ahead: number; behind: number; upstream: string } | null> {
+	if (await isSplit(main, branch)) return null;
+	const upstream = await out1(main, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`]);
+	const counts = upstream ? await out1(main, ["rev-list", "--left-right", "--count", `refs/heads/${branch}...${upstream}`]) : null;
+	if (!upstream || !counts) return null;
+	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
+	return { ahead, behind, upstream };
+}
+
+/**
+ * Fast-forwards a branch that isn't checked out to its upstream when strictly behind: its ref only (`update-ref` with
+ * the old value, so a concurrent change fails it), never a diverged one (then it says by how much).
+ */
+async function forwardRef(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; from?: string; to?: string }> {
+	const a = await against(main, branch);
+	if (!a || !a.behind) return {};
+	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
+	const old = await must(main, ["rev-parse", `refs/heads/${branch}`]);
+	const tip = await must(main, ["rev-parse", a.upstream]);
+	await must(main, ["update-ref", "-m", "katy: fast-forward before the effort switch", `refs/heads/${branch}`, tip, old]);
+	return { forwarded: a.behind, from: old, to: tip };
+}
+
+/**
+ * Fast-forwards the checked-out branch to its upstream when strictly behind (never when it has commits of its own: then
+ * it says by how much they diverged). `blocked` (why the checkout can't move) or a merge git refuses (untracked files in
+ * the way) leaves it where it is, behind, saying why.
+ */
+async function forward(main: string, branch: string, blocked: string | null = null): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } }> {
+	const a = await against(main, branch);
+	if (!a || !a.behind) return {};
+	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
+	if (blocked) {
+		const files = /uncommitted/.test(blocked) ? (await git(main, ["status", "--porcelain", "--untracked-files=no"])).stdout.split("\n").filter(Boolean).map((l) => l.slice(3)).slice(0, 20) : [];
+		return { behind: { count: a.behind, why: files.length ? `uncommitted changes in ${files.map((f) => `\`${f}\``).join(", ")}` : blocked.replace(/^\S+ (?:has|is) /, "") } };
+	}
+	const merged = await git(main, ["merge", "-q", "--ff-only", a.upstream]);
+	if (merged.code !== 0) {
+		const files = overwritten(merged.stderr);
+		return { behind: { count: a.behind, why: files.length ? `untracked files would be overwritten: ${files.map((f) => `\`${f}\``).join(", ")}` : merged.stderr.trim().split("\n").filter(Boolean).pop() ?? "git merge --ff-only failed" } };
+	}
+	return { forwarded: a.behind };
 }
 
 // ---- handover and retiring
@@ -637,6 +868,8 @@ export function watchEffort(main: string, onEffort: (e: { effort: string | null;
 	let running = false;
 	const check = async () => {
 		if (running) return;
+		// A switch in flight moves HEAD before it is ready: the marker, written last, says when (katy-effort-switchover).
+		if (readSwitching(main)) return;
 		running = true;
 		try {
 			const marker = read(markerFile(main));

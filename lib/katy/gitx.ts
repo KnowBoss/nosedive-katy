@@ -1,15 +1,63 @@
-import { spawn } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { type ChildProcess, spawn } from "node:child_process";
 
 // Async git for the team commands (efforts, PRs, push): katy keeps answering while they fetch. Never prompts.
 
 export type Run = { code: number; stdout: string; stderr: string };
 
+// A deadline for every git call made inside `withGitTimeout` (the effort switchover's fetches and its state save's
+// push): a stalled connection fails the call instead of holding the switch, and its lock, for as long as the rpc lives.
+const limits = new AsyncLocalStorage<{ timeoutMs?: number; detached?: boolean }>();
+
+/** Runs `fn` with every git call inside it (gitx's and the state's) killed after `timeoutMs`. */
+export function withGitTimeout<T>(timeoutMs: number, fn: () => Promise<T>): Promise<T> {
+	return limits.run({ ...limits.getStore(), timeoutMs }, fn);
+}
+
+/**
+ * Runs `fn` with every git call inside it in a process group of its own: a Ctrl-C or SIGHUP sent to katy's whole group
+ * (brij in a terminal) never reaches a `git switch` half-way through. The effort switchover runs under it.
+ */
+export function withGitDetached<T>(fn: () => Promise<T>): Promise<T> {
+	return limits.run({ ...limits.getStore(), detached: true }, fn);
+}
+
+/** The spawn options the current scope asks for (a process group of its own inside a switch). */
+export function gitSpawnScope(): { detached?: boolean } {
+	return limits.getStore()?.detached && process.platform !== "win32" ? { detached: true } : {};
+}
+
+/**
+ * Arms the current git deadline, if any, on `child`: past it, the child is killed and `finish` called at once (a stalled
+ * transport's helpers may hold the pipes open long after). Returns the disarm.
+ */
+export function gitDeadline(child: ChildProcess, finish: (why: string) => void): () => void {
+	const ms = limits.getStore()?.timeoutMs;
+	if (!ms) return () => undefined;
+	const timer = setTimeout(() => {
+		child.kill("SIGKILL");
+		child.stdout?.destroy();
+		child.stderr?.destroy();
+		finish(`git timed out after ${ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`}`);
+	}, ms);
+	timer.unref();
+	return () => clearTimeout(timer);
+}
+
 /** Runs git in `dir`, with `input` on stdin and `env` added to the environment. */
 export function git(dir: string, args: string[], input?: string, env?: Record<string, string>): Promise<Run> {
-	return new Promise((done) => {
-		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env } });
+	return new Promise((resolve) => {
+		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env } });
 		let stdout = "";
 		let stderr = "";
+		let settled = false;
+		const done = (run: Run) => {
+			if (settled) return;
+			settled = true;
+			disarm();
+			resolve(run);
+		};
+		const disarm = gitDeadline(child, (why) => done({ code: -1, stdout, stderr: `${stderr}${stderr && !stderr.endsWith("\n") ? "\n" : ""}${why}` }));
 		child.stdout!.on("data", (chunk) => (stdout += chunk));
 		child.stderr!.on("data", (chunk) => (stderr += chunk));
 		child.on("error", (error) => done({ code: -1, stdout, stderr: stderr + error.message }));
