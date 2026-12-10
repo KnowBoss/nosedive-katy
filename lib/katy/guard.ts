@@ -93,7 +93,7 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (name === "close" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
 	// presence with no value reads it: open to all.
 	const none = (value: unknown) => value === undefined || value === null || value === "" || value === false;
-	if (name === "presence" && none(params.presence) && none(params.active)) return;
+	if (name === "presence" && none(params.presence) && none(params.extend) && none(params.active)) return;
 	const claim = await channel.claim();
 	if (!claim) return;
 	const app = writer.rpc?.app;

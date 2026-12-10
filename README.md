@@ -147,7 +147,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.13.0)
+## Apps: katy over JSON (katy-rpc 1.14.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -184,7 +184,7 @@ Requests run concurrently. Lines with no `id` are events: `{"event":"ready","pro
 changed (fetch `thread` then), and `{"event":"effort","effort","branch","via"}` when the main checkout's effort may have
 changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, each thread's `effort`, `newByEffort`,
 `threadEffort` on what `wait` hands over, and an `effort` param on `tell`, `say`, `ask`, `find-work` and
-`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
+`push-request`: the app's selected effort, `main` for none. 1.4.0 added `asker`, who asks for an approval. 1.5.0: `say`'s `reply-to` takes a request's id, and `wait`'s answer always carries a `hint`, the hook-mode rules. 1.5.1: a thread's first effort is always recorded, main included, so a thread started in main stays there: katy's own first reply there used to tag it with the current effort, when an app started it with `effort: main` while the checkout was in an effort, or when the checkout switched to an effort before that reply. 1.6.0 added `rules` and `signoff`, and `signoff` on `status`. 1.7.0 added chat-mode turns: `thread-assign`, each thread's `feat`, `katy.thread` (katy's current thread) and the "Chat (unsorted)" thread (id `00000000-0000-4000-8000-000000000c4a`). 1.8.0 added `token` on a named rpc's `ready` and the `not-katy` code ("One katy, one writer"). 1.8.1: `say`'s `reply-to` takes an answer's id too, marking the pilot's pick heard (it stayed delivered, and brij said "sent, not heard yet" under katy's reply). Asked to close a thread, `close` now needs katy's finding said in it first (`no-finding`). 1.9.0 added the pilot's presence (`presence`, the `presence` event, `presence` on `ready`, `status`, `thread`, `onboard` and `wait`, the `stopped` code) and `kind` (decide, look, fyi) on `say` and `ask`, shown as `attention` on items. 1.10.0 added `zerostars` on `onboard`, the Zerostars block in `coreRules` (katy's vendored list), and `rules.zerostars` in a sign-off. 1.11.0: `effort-switch` is the switchover: it answers at once with its `thread`, and `{"event":"effort-switch","thread","to","from","state":"preparing"|"ready"|"failed","branch"?,"error"?,"code"?}` follows it; the `effort` event comes only once it is ready. 1.12.0 added `title` on `ask` (a question starts a titled thread, as `say` does; `title` on its item), and agents working outside the hero: `agent` takes any git work tree and `pr`, and each `agents` worktree has `repo` (its origin URL outside the hero, else null), `pr` and `external`. 1.13.0 added the pilot's idle timer (`takeover` on `status`; `--active` and the `activity` signal; a named rpc runs its clock; `expired` on the warning question once the clock settles it) and `auto` on `presence` (an app's automatic return, away to here only, `by: auto`); presence set by the clock is `by: timeout`. 1.14.0 added the timed away (`until`, `--until`, `--extend`, `not-timed`, the `wind-down` inbound, `by: away-ended`). Params are named as in the usages (`reply-to` or `replyTo`); `images` and `hints` may be
 lists.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
@@ -300,7 +300,30 @@ prs for me to approve when i am back".
   never act twice; every step is an event in katy's log, so it travels with the state ref. No app running: no clock.
 - `katy:status` shows it as `takeover`: `on`, `afterMs`, `warnMs`, `lastAction`, `deadline`, `warning`.
 
-katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
+### Away for a time: wind down, pack safely, stop
+
+Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and you run for that long,
+then stop -- making sure everything is packed safely".
+
+- **A duration on away**: `katy:presence away --until <when>` (over an app's rpc), where `<when>` is a duration from now
+  (`2h`, `30m`), a local time (`17:30`, today or tomorrow), an ISO time, or `open` (the default: open-ended). The
+  presence carries `until`. The idle timeout's away takes the pilot's chunk from their KATY.md, `- **Away for**: 2h`
+  (open-ended when absent).
+- **Wind-down**: at `until` minus the lead (`- **Wind down before**: 15m`, the default; at most half the away), katy's
+  session gets a `wind-down` inbound with `until` and `unsafe` (JSON: each worktree with uncommitted changes, commits on
+  no remote, or no branch), and the pilot a thread "Winding down: your away ends at HH:MM" with +1 h. The playbook says
+  how katy wraps up: no new work, subagents push and report, dives packed, work branches pushed, PRs left as drafts
+  with their state noted, BRAIN.md written and state saved.
+- **At `until`**: presence goes to stop (`by: away-ended`) and katy posts the digest thread, "Back from your 2h: here's
+  what shipped, what's packed, what needs you": the threads katy marked Look, whether every worktree is packed, the
+  Decides waiting, and "Couldn't make safe" with what still isn't, checked again; with +1 h to resume away.
+- **Extend**: +1 h in either thread, or `katy:presence --extend 1h` (brij's header), runs a timed away an hour past its
+  end (or now, if later), keeping its start; after the end it resumes away. Returning early (auto-return, the switch)
+  ends the clock. The clock is the idle timer's: an app's named katy:rpc, one transaction per tick.
+
+katy-rpc 1.14.0 added `until` on presence (`--until`, `--extend`, the `not-timed` code), the `wind-down` inbound, `away` on
+the threads' questions and `by: away-ended`; others may take 1.14.0 in parallel: whichever merges second takes the next
+minor. katy-rpc 1.13.0 added auto-return and the idle timer (above); main took 1.11.0 (#39) and 1.12.0 (#47). katy-rpc 1.12.0 added `ask --title` and agents outside the hero (`repo`, `pr`, `external`; above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
 sign-off). katy-rpc 1.9.0 added the pilot's presence and message kinds (above). katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.

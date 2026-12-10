@@ -22,7 +22,31 @@ import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
-import { BY_AUTO, takeoverConfig, takeoverView } from "./takeover.ts";
+import { BY_AUTO, BY_AWAY_ENDED, parseDuration, takeoverConfig, takeoverView } from "./takeover.ts";
+
+/**
+ * An away's end from `--until`: a duration from now (`2h`, `30m`), a local time today or tomorrow (`17:30`), an ISO time,
+ * or `open` (or nothing) for open-ended. Throws `invalid` on anything else, or a time already past.
+ */
+export function parseUntil(text: string, now: number): string | null {
+	const value = text.trim().toLowerCase();
+	if (!value || value === "open" || value === "none" || value === "open-ended") return null;
+	const clock = /^(\d{1,2}):(\d{2})$/.exec(value);
+	if (clock) {
+		const at = new Date(now);
+		at.setHours(Number(clock[1]), Number(clock[2]), 0, 0);
+		if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+		return at.toISOString();
+	}
+	if (/^\d{4}-\d{2}-\d{2}t/.test(value)) {
+		const at = Date.parse(text.trim());
+		if (Number.isFinite(at) && at > now) return new Date(at).toISOString();
+		throw new KatyError(`--until ${text} is past or not a time.`, 400, "invalid");
+	}
+	const ms = parseDuration(value);
+	if (ms) return new Date(now + ms).toISOString();
+	throw new KatyError(`--until takes a duration (2h), a time (17:30), an ISO time or open, not ${JSON.stringify(text)}.`, 400, "invalid");
+}
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -280,6 +304,9 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
  */
 async function pilotPresenceOf(hero: Hero, channel: KatyChannel, env: Env): Promise<PilotPresence> {
 	const local = await channel.pilotPresence();
+	// A timed away past its end counts as stop even before a clock writes it (no app running to run the clock).
+	const now = env.now ? env.now() : Date.now();
+	if (local.presence === "away" && local.until && Date.parse(local.until) <= now) return { ...local, presence: "stop", by: BY_AWAY_ENDED, from: "away" };
 	if (local.since) return local;
 	const config = await stateOf(hero, env);
 	const saved = config ? await readStatePresence(hero, config).catch(() => null) : null;
@@ -421,7 +448,7 @@ export const COMMANDS: Command[] = [
 			const { hero, channel } = open(env);
 			const value = param(params, "presence");
 			const active = flag(params, "active");
-			if (!given(value) && !active) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
+			if (!given(value) && !active && !given(param(params, "extend"))) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
 			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
 			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
 				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
@@ -438,9 +465,25 @@ export const COMMANDS: Command[] = [
 			const auto = flag(params, "auto");
 			if (auto && cleanPresence(value) !== "here") throw new KatyError("--auto only brings the pilot back to here.", 400, "invalid");
 			const via = str(params, "via", false);
+			const now = env.now ? env.now() : Date.now();
+			const who = str(params, "pilot", false) ? pilot(params) : undefined;
+			// --extend <duration>: a timed away runs longer (from its end, or now if later); an ended one resumes.
+			const extend = str(params, "extend", false);
+			if (extend) {
+				const ms = parseDuration(extend);
+				if (!ms) throw new KatyError(`--extend takes a duration such as 1h or 30m, not ${JSON.stringify(extend)}.`, 400, "invalid");
+				const was = await channel.pilotPresence();
+				const running = was.presence === "away" && was.until;
+				if (!running && !(was.presence === "stop" && was.by === BY_AWAY_ENDED)) throw new KatyError("Only a timed away, or one that just ended, can be extended.", 409, "not-timed");
+				const base = running ? Math.max(Date.parse(was.until!), now) : now;
+				const result = await channel.setPresence("away", who, { until: new Date(base + ms).toISOString(), ...(running && was.since ? { keepSince: was.since } : {}) });
+				const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
+				return { presence: presenceView(result), ...rest };
+			}
+			const until = cleanPresence(value) === "away" ? parseUntil(str(params, "until", false), now) : null;
 			const result = auto
 				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" })
-				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
+				: await channel.setPresence(cleanPresence(value), who, { until });
 			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
 			return { presence: presenceView(result), ...rest };
 		},

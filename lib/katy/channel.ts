@@ -92,7 +92,7 @@ export type Pilot = { user: string; device?: string; via?: string };
 /** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
 export type KatyCommand = { name: string; instruction?: string };
 /** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "activity";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "wind-down" | "activity";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app (Dan Stace, 2026-12-09: "i want an afk toggle"):
  * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
@@ -100,7 +100,8 @@ export type SignalType = "request" | "roster" | "effort" | "approval" | "presenc
  */
 export type PilotPresenceValue = "here" | "away" | "stop";
 export const PRESENCES: readonly PilotPresenceValue[] = ["here", "away", "stop"];
-export type PilotPresence = { presence: PilotPresenceValue; since: string | null; by: string | null; from: PilotPresenceValue | null };
+/** `until`: when an away the pilot timed ends (katy winds down before it, then stops); null when open-ended. */
+export type PilotPresence = { presence: PilotPresenceValue; since: string | null; by: string | null; from: PilotPresenceValue | null; until?: string | null };
 /** What a message of katy's asks of the pilot: a decision (Decide), a look at something (Look), or nothing (FYI). */
 export type Attention = "decide" | "look" | "fyi";
 export const ATTENTIONS: readonly Attention[] = ["decide", "look", "fyi"];
@@ -115,7 +116,7 @@ export type KatyEvent =
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention; takeover?: { deadline: string } }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention; takeover?: { deadline: string }; away?: { kind: "wind-down" | "ended"; until: string } }
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
@@ -144,7 +145,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true; away?: "wind-down" | "ended" }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -162,7 +163,7 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string }
 	| { kind: "thread"; id: string; at: string; thread: string; action: "closed" | "reopened" | "deleted" }
-	| ({ kind: "request" | "roster" | "effort" | "approval" | "presence"; id: string; at: string; thread?: string } & Record<string, string | boolean | null | undefined>)
+	| ({ kind: "request" | "roster" | "effort" | "approval" | "presence" | "wind-down"; id: string; at: string; thread?: string } & Record<string, string | boolean | null | undefined>)
 	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string }
 );
 
@@ -335,7 +336,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				thread.new = true;
 				if (thread.state === "resolved") thread.state = "open";
 			}
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.attention ? { attention: event.attention } : {}), ...(event.away ? { away: event.away.kind } : {}) };
 			items.push(item);
 			questions.set(event.id, item);
 			byId.set(event.id, item);
@@ -391,6 +392,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 		} else if (event.kind === "connect") items.push({ kind: "connect", at: event.at, session: event.session, harness: event.harness, mode: event.mode ?? "chat" });
 		else if (event.kind === "mode") items.push({ kind: "mode", at: event.at, session: event.session, mode: event.mode, from: event.from, ...(event.reason ? { reason: event.reason } : {}) });
 		else if (event.kind === "disconnect") items.push({ kind: "disconnect", at: event.at, session: event.session });
+	}
+	// A timed away's +1 h is live only for the away it was asked about (running, or just ended): any other is spent.
+	const live = currentAwayUntil(events);
+	for (const event of events) {
+		if (event.kind !== "question" || !event.away) continue;
+		const item = questions.get(event.id);
+		if (item && !item.answer && event.away.until !== live) item.expired = true;
 	}
 	for (const [id, effort] of tags) {
 		const thread = threads.get(id);
@@ -461,13 +469,31 @@ export function cleanPresence(value: unknown): PilotPresenceValue {
 	throw new KatyError(`The pilot's presence is here, away or stop, not ${JSON.stringify(value)}.`, 400, "invalid");
 }
 
+/**
+ * The timed away a +1 h can still act on: the running away's `until`, or the one whose end just stopped the pilot
+ * (`by: away-ended`); null otherwise. An away question for any other `until` is spent.
+ */
+export function currentAwayUntil(events: readonly KatyEvent[]): string | null {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const event = events[i]!;
+		if (event.kind !== "signal" || event.type !== "presence") continue;
+		if (event.data.presence === "away") return event.data.until ?? null;
+		if (event.data.presence === "stop" && event.user === "away-ended") return event.data.until ?? null;
+		return null;
+	}
+	return null;
+}
+
 /** The pilot's presence as the log has it: its last presence signal, else here. */
 export function presenceOf(events: readonly KatyEvent[]): PilotPresence {
 	for (let i = events.length - 1; i >= 0; i--) {
 		const event = events[i]!;
 		if (event.kind === "signal" && event.type === "presence" && (PRESENCES as readonly string[]).includes(event.data.presence ?? "")) {
 			const from = event.data.from as PilotPresenceValue | undefined;
-			return { presence: event.data.presence as PilotPresenceValue, since: event.at, by: event.user ?? null, from: from && (PRESENCES as readonly string[]).includes(from) ? from : null };
+			const value = event.data.presence as PilotPresenceValue;
+			// An extension keeps the away's start: `since` is when this away began, `until` its latest end.
+			const since = value === "away" && event.data.since ? event.data.since : event.at;
+			return { presence: value, since, by: event.user ?? null, from: from && (PRESENCES as readonly string[]).includes(from) ? from : null, until: value === "away" && event.data.until ? event.data.until : null };
 		}
 	}
 	return { presence: "here", since: null, by: null, from: null };
@@ -689,7 +715,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (item.action === "seen") return [];
 				return [{ kind: "thread", id, at: item.at, thread: item.thread, action: item.action, ...again }];
 			}
-			if (item.kind === "request" || item.kind === "roster" || item.kind === "effort" || item.kind === "approval" || item.kind === "presence") {
+			if (item.kind === "request" || item.kind === "roster" || item.kind === "effort" || item.kind === "approval" || item.kind === "presence" || item.kind === "wind-down") {
 				return [{ ...item.data, kind: item.kind, id, at: item.at, ...thread, ...again } as KatyInbound];
 			}
 			return [];
@@ -1342,16 +1368,17 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * The pilot sets their presence through an app: a presence signal katy hears on its next wait (and sees in status),
 		 * written only when it changes (`changed: false` otherwise).
 		 */
-		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue } = {}) {
+		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue; until?: string | null; keepSince?: string } = {}) {
 			const wanted = cleanPresence(value);
+			const until = wanted === "away" && opts.until ? opts.until : null;
 			return locked(async () => {
 				const was = presenceOf(await events());
 				// An automatic switch (the pilot's action while away) moves only from the presence it names: never out of stop.
 				if (opts.onlyFrom && was.presence !== opts.onlyFrom) return { ...was, changed: false };
 				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
-				if (was.since && was.presence === wanted) return { ...was, changed: false };
-				const result = await signal("presence", { presence: wanted, from: was.presence }, pilot?.user ? pilot : undefined);
-				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
+				if (was.since && was.presence === wanted && (was.until ?? null) === until) return { ...was, changed: false };
+				const result = await signal("presence", { presence: wanted, from: was.presence, ...(until ? { until } : {}), ...(opts.keepSince && wanted === "away" ? { since: opts.keepSince } : {}) }, pilot?.user ? pilot : undefined);
+				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, until, id: result.id, changed: true };
 			});
 		},
 

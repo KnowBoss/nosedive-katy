@@ -31,6 +31,8 @@ const DEFER_MS: Record<string, number> = { "+15 min": 15 * 60_000, "+1 h": 60 * 
 export const DEFAULT_WARN_MS = 5 * 60_000;
 /** Who an automatic presence switch names: the clock's takeover, or the pilot's action in an app while away. */
 export const BY_TIMEOUT = "timeout";
+/** Who stops the pilot's timed away at its end (lib/katy/away.ts). */
+export const BY_AWAY_ENDED = "away-ended";
 export const BY_AUTO = "auto";
 
 const UNITS: Record<string, number> = { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
@@ -76,6 +78,31 @@ export function parseTakeover(text: string): TakeoverConfig | null {
 	return { afterMs, warnMs };
 }
 
+/**
+ * How long a timed away lasts and its wind-down lead (Dan Stace, 2026-12-10: "i think the pilot should pick an amount of
+ * time they are away for and you run for that long, then stop -- making sure everything is packed safely"), from the
+ * pilot's KATY.md: `- **Away for**: 2h` (the idle timeout's away; open-ended when absent or off) and
+ * `- **Wind down before**: 15m` (the default).
+ */
+export type AwayConfig = { awayForMs: number | null; windDownMs: number };
+export const DEFAULT_WIND_DOWN_MS = 15 * 60_000;
+export function parseAway(text: string): AwayConfig {
+	const forText = setting(text, /away for/);
+	const awayForMs = forText === undefined ? null : parseDuration(forText) ?? null;
+	const wind = setting(text, /wind[\s-]?down before/);
+	const windDownMs = wind === undefined ? DEFAULT_WIND_DOWN_MS : parseDuration(wind) ?? 0;
+	return { awayForMs, windDownMs };
+}
+
+export function awayConfig(local: string): AwayConfig {
+	const file = join(local, "KATY.md");
+	try {
+		return existsSync(file) ? parseAway(readFileSync(file, "utf8")) : { awayForMs: null, windDownMs: DEFAULT_WIND_DOWN_MS };
+	} catch {
+		return { awayForMs: null, windDownMs: DEFAULT_WIND_DOWN_MS };
+	}
+}
+
 /** The takeover in the pilot's own `.nosedive/local/KATY.md`, or null. */
 export function takeoverConfig(local: string): TakeoverConfig | null {
 	const file = join(local, "KATY.md");
@@ -92,7 +119,7 @@ export function isPilotAction(event: KatyEvent): boolean {
 	if (event.kind === "message") return event.from === "pilot";
 	if (event.kind === "answer") return true;
 	if (event.kind === "thread") return event.by === "pilot" && event.action !== "seen";
-	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT;
+	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT && event.user !== BY_AWAY_ENDED;
 	return false;
 }
 
@@ -146,7 +173,7 @@ export function takeoverState(events: readonly KatyEvent[], config: TakeoverConf
  * log under its lock. `session` is who katy's events name (the claim's, else `katy-clock`). Answers what it did.
  */
 export type TakeoverStep = { step: "off" | "idle" | "warned" | "deferred" | "cancelled" | "taken"; deadline?: string; thread?: string };
-export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig | null, session: string): Promise<TakeoverStep> {
+export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig | null, session: string, awayForMs: number | null = null): Promise<TakeoverStep> {
 	if (!config) return { step: "off" };
 	return channel.transact<TakeoverStep>(async (events, { mint, iso, now }) => {
 		const state = takeoverState(events, config);
@@ -169,7 +196,9 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 			}
 			const deadline = Date.parse(open.takeover!.deadline);
 			if (at < deadline) return { append: [], result: { step: "warned", deadline: open.takeover!.deadline, thread } };
-			const away: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: state.presence.presence }, user: BY_TIMEOUT };
+			// The pilot's default chunk (`- **Away for**:`) times it; open-ended without one.
+			const until = awayForMs ? new Date(at + awayForMs).toISOString() : undefined;
+			const away: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: state.presence.presence, ...(until ? { until } : {}) }, user: BY_TIMEOUT };
 			return {
 				append: [away, say("You're away; I'm shipping. I'll find work your rules allow, build it, and line up draft PRs for you to approve, queuing anything only you can settle. Any action in brij brings you back, and the digest leads with the PRs awaiting you.", thread, { question: open.id, outcome: "taken" })],
 				result: { step: "taken", thread },
