@@ -899,3 +899,21 @@ test("az trunk CI is push-triggered runs only; a first window under 7 days is sh
 	assert.equal(why("- Basic misconfigurations dominated fixes"), "");
 	assert.match(why("- sent Authorization: Basic dXNlcjpwYXNzd29yZDEyMw=="), /authorization header/);
 });
+
+test("plan to merge counts from the latest plan naming the branch before the PR, not its first ever; a rule line isn't a secret", async () => {
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
+	mkdirSync(join(hero, "kb"), { recursive: true });
+	const plan = (name: string, date: string) => {
+		writeFileSync(join(hero, "kb", `${name}.md`), `---\nkind: dive\nid: ${name}\nscopes:\n  - 01a25000-0000-7000-8000-0000000000a1:\n      work-branch: work/feat-x\n---\n`);
+		spawnSync("git", ["-C", hero, "add", "-A"]);
+		spawnSync("git", ["-C", hero, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", name], { env: { ...process.env, GIT_COMMITTER_DATE: `${date}T00:00:00Z`, GIT_AUTHOR_DATE: `${date}T00:00:00Z` } });
+	};
+	plan("d1", "2026-09-01");
+	plan("d2", "2026-12-07");
+	const prs = [{ number: 3, url: "", title: "x", headRefName: "work/feat-x", createdAt: "2026-12-07T12:00:00Z", mergedAt: "2026-12-08T00:00:00Z", author: { login: "a" }, files: [], reviews: [], comments: [] }];
+	const run = fake([[["gh", "pr", "list", "acme/app"], { stdout: prs }], [["gh", "run", "list"], { stdout: [] }]]);
+	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
+	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.planToMerge, 24);
+	assert.deepEqual(unsafeLines("Findings\n==========================================\n- fine\n------------------------------------------", { hosts: [] }), []);
+});

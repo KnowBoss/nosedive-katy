@@ -470,10 +470,14 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 	return { trunkRuns: within.length, trunkFailed: within.filter((r) => r.ok === false).length, redSpells: spells, hoursRed: round1(red / HOUR) };
 }
 
-/** The hero's dives' work branches, each with when the hero first named it (`work-branch`), from HEAD's history. */
-export async function plannedBranches(heroDir: string): Promise<Map<string, number>> {
-	const out = new Map<string, number>();
-	const r = await git(heroDir, ["log", "--format=%x00%ct", "-G", "work-branch", "-p", "--no-color", "--no-ext-diff", "HEAD", "--", "*.md"]);
+/**
+ * The hero's dives' work branches, each with every time a commit named it (`work-branch`), oldest first, from HEAD's
+ * history since `since` (the pull's start: the whole history can take minutes on a big hero). A feat's dives land on
+ * one branch one after another, so a PR is measured from the latest naming at or before it, not the first ever.
+ */
+export async function plannedBranches(heroDir: string, since?: number): Promise<Map<string, number[]>> {
+	const out = new Map<string, number[]>();
+	const r = await git(heroDir, ["log", "--format=%x00%ct", ...(since !== undefined ? [`--since=${Math.floor(since / 1000)}`] : []), "-G", "work-branch", "-p", "--no-color", "--no-ext-diff", "HEAD", "--", "*.md"]);
 	if (r.code !== 0) return out;
 	let at = 0;
 	for (const line of r.stdout.split("\n")) {
@@ -483,13 +487,13 @@ export async function plannedBranches(heroDir: string): Promise<Map<string, numb
 		}
 		const m = /^\+.*work-branch[:=]\s*["']?([^\s"',}]+)["']?/.exec(line);
 		if (!m) continue;
-		const prev = out.get(m[1]!);
-		if (prev === undefined || at < prev) out.set(m[1]!, at);
+		out.set(m[1]!, [...(out.get(m[1]!) ?? []), at]);
 	}
+	for (const times of out.values()) times.sort((a, b) => a - b);
 	return out;
 }
 
-export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<string, number>, now = Infinity): { metrics: Metrics; links: { reverts: string[]; followUpFixes: string[] } } {
+export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<string, readonly number[]>, now = Infinity): { metrics: Metrics; links: { reverts: string[]; followUpFixes: string[] } } {
 	const within = data.prs.filter((p) => inSpan(span, p.merged));
 	const reverts = within.filter(isRevert);
 	const follow = followUps(data.prs, within);
@@ -510,8 +514,10 @@ export function metricsOf(data: RepoData, span: Span, planned: ReadonlyMap<strin
 	const others = new Set(data.prs.flatMap((p) => p.shas ?? []));
 	const caught = prRuns ? within.filter((p) => prRuns.some((r) => r.failed && r.key === p.runKey && r.at >= p.created - HOUR && r.at <= p.merged && !(r.sha && !(p.shas ?? []).includes(r.sha) && others.has(r.sha)))).length : null;
 	const plans = within.flatMap((p) => {
-		const start = planned.get(p.branch);
-		return start !== undefined && start <= p.merged ? [(p.merged - start) / HOUR] : [];
+		// The latest plan naming the branch at or before the PR opened (else before it merged): its own dive's.
+		const times = planned.get(p.branch) ?? [];
+		const start = times.filter((t) => t <= p.created).pop() ?? times.filter((t) => t <= p.merged).pop();
+		return start !== undefined ? [(p.merged - start) / HOUR] : [];
 	});
 	return {
 		metrics: {
@@ -725,7 +731,7 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 	const baseline: Span = { from: day(atDay(until) - BASELINE_DAYS * DAY), to: until };
 	const windows = windowsFor(until, now);
 	const since = atDay(baseline.from) - EVERY_DAYS * DAY;
-	const planned = await plannedBranches(hero.dir);
+	const planned = await plannedBranches(hero.dir, since);
 	const repos: RepoResult[] = [];
 	const hosts = new Set<string>();
 	for (const repo of chosen) {
@@ -878,7 +884,7 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		const seen = new Set<string>();
 		for (const form of [raw, line, decoded(line)]) {
 			for (const [re, what] of SECRET) {
-				if (seen.has(what) || (what === LONG && allowed.long === false) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
+				if (seen.has(what) || (what === LONG && (allowed.long === false || /^\s*[-=_*]+\s*$/.test(form))) || !re.test(what === LONG ? (form === line ? shas : decoded(shas)) : form)) continue;
 				seen.add(what);
 				out.push({ line: n, why: `it looks like ${what}` });
 			}
