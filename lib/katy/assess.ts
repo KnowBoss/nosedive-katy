@@ -5,7 +5,8 @@ import { uuid7 } from "./efforts.ts";
 import { git, out1, trunkOf, why } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { editTree } from "./live-state.ts";
-import { cliHint, parseOrigin, runCmd, type Origin, type Runner } from "./pr.ts";
+import { execFile } from "node:child_process";
+import { cliHint, parseOrigin, type Origin, type Runner } from "./pr.ts";
 import { primaryRoot } from "./commands.ts";
 import { parseLog, pushFailure, secretsOf } from "./state.ts";
 
@@ -154,7 +155,7 @@ const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) 
  * gh, for a GitHub repo: for each span (the baseline, each window) one call each for merged PRs (with files, reviews and
  * comments), trunk runs and PR runs, each with its own date range: a cap (1000) cuts one span at most, never the history.
  */
-export function ghSource(run: Runner = runCmd): QualitySource {
+export function ghSource(run: Runner = runBig): QualitySource {
 	return {
 		name: "gh",
 		async read(repo, since, spans) {
@@ -244,6 +245,24 @@ export function ghSource(run: Runner = runCmd): QualitySource {
 	};
 }
 
+/** Only the fields assess reads, so 1000 PRs or runs stay small (az prints every link and identity block otherwise). */
+const AZ_PRS = "[].{pullRequestId:pullRequestId,title:title,sourceRefName:sourceRefName,creationDate:creationDate,closedDate:closedDate,createdBy:{id:createdBy.id,uniqueName:createdBy.uniqueName}}";
+const AZ_RUNS = "[].{status:status,result:result,reason:reason,sourceBranch:sourceBranch,startTime:startTime,queueTime:queueTime,finishTime:finishTime,definition:{name:definition.name},repository:{name:repository.name,id:repository.id},triggerInfo:triggerInfo}";
+
+/**
+ * Runs gh or az for the pull: katy:pr's runner, but with room for 1000 items (256 MiB, 3 minutes); output over that is
+ * said as such, never as a generic failure.
+ */
+export const runBig: Runner = (cmd, args) =>
+	new Promise((done) => {
+		execFile(cmd, args, { timeout: 180_000, windowsHide: true, maxBuffer: 1 << 28, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
+			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+			const big = err?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : big ? 1 : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
+			done({ code, stdout: big ? "" : String(stdout ?? ""), stderr: big ? `${cmd} printed more than 256 MiB` : String(stderr ?? "") || (err ? String(err.message ?? "") : "") });
+		});
+	});
+
 /** A cache path segment from an origin's part or a PR id: no separator, no `.` or `..`, so nothing lands outside the cache. */
 const segment = (part: string) => {
 	const s = part.replace(/[^A-Za-z0-9._ -]/g, "_");
@@ -264,7 +283,7 @@ type ThreadCounts = { rounds: number; comments: number };
  * az, for an Azure DevOps repo: completed PRs, then each one's threads (`az devops invoke`, cached by PR, counts only),
  * and the project's pipeline runs of this repo on the trunk and for PRs.
  */
-export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource {
+export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource {
 	return {
 		name: "az",
 		async read(repo, since) {
@@ -282,7 +301,7 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 				if (r.code !== 0) return failed("az", r);
 				trunk = r.stdout.trim().replace(/^refs\/heads\//, "") || "main";
 			}
-			const list = await call(run, "az", ["repos", "pr", "list", ...base, "--repository", o.repo, "--status", "completed", "--target-branch", trunk, "--top", "1000", "-o", "json"]);
+			const list = await call(run, "az", ["repos", "pr", "list", ...base, "--repository", o.repo, "--status", "completed", "--target-branch", trunk, "--top", "1000", "--query", AZ_PRS, "-o", "json"]);
 			if (list.code !== 0) return failed("az", list);
 			const raw = parseJson<Record<string, any>[]>(list.stdout);
 			if (!Array.isArray(raw)) return { ok: false, why: "az printed something that isn't JSON", code: "az-output" };
@@ -334,7 +353,7 @@ export function azSource(run: Runner = runCmd, cacheDir?: string): QualitySource
 			// before its oldest run read n/a, not a short count (a busier sibling repo can push all of this one's out).
 			const cuts: (number | null)[] = [];
 			const runs = async (args: string[], what: string) => {
-				const r = await call(run, "az", ["pipelines", "runs", "list", ...base, ...args, "--top", "1000", "-o", "json"]);
+				const r = await call(run, "az", ["pipelines", "runs", "list", ...base, ...args, "--top", "1000", "--query", AZ_RUNS, "-o", "json"]);
 				if (r.code !== 0) {
 					notes.push(`az pipelines runs list failed for ${what} (${UNREAD[cliCode("az", r)]}): its numbers are n/a`);
 					cuts.push(null);
@@ -744,6 +763,7 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 const SECRET: [RegExp, string][] = [
 	[/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/, "a private key"],
 	[/\bglpat-[A-Za-z0-9_-]{20,}/, "a GitLab token"],
+	[/\b[0-9a-f]{32}\b/i, "a 32-hex key"],
 	[/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/, "a GitHub token"],
 	[/\bxox[abposr]-[A-Za-z0-9-]{10,}/, "a Slack token"],
 	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "an AWS key"],
@@ -860,7 +880,9 @@ export function unsafeLines(text: string, allowed: { hosts: readonly string[]; s
 		if (/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(line)) out.push({ line: n, why: "it holds an email address" });
 		// A list item's marker doesn't hide a fence or a quote: `- > ...` renders as a quote.
 		const item = line.replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)+/, "");
-		if (/^\s*(?:```|~~~)/.test(item) || (/^(?: {4}|\t)\S/.test(line) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line))) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
+		// An indented code block: 4 or more columns in, after a blank line (or first), and not a list item.
+		const indented = /^(?: {4,}| {0,3}\t)\s*\S/.test(line) && (i === 0 || !lines[i - 1]!.trim()) && !/^\s+(?:[-*+]|\d+[.)])\s/.test(line);
+		if (/^\s*(?:```|~~~)/.test(item) || indented) out.push({ line: n, why: "it is code: findings are prose, counts and links" });
 		if (/^\s*>/.test(item)) out.push({ line: n, why: "it quotes: no PR, comment or chat text goes in a report" });
 		// Raw HTML can link or load anything (`<a href>`, `<img src>`, entity-encoded schemes): findings are markdown only.
 		if (/<(?![a-z][a-z0-9+.-]*:)\/?[a-z!][^>]*>|&(?:#x?[0-9a-f]+|[a-z][a-z0-9]*);/i.test(line)) out.push({ line: n, why: "it holds HTML or an HTML entity: findings are markdown prose, counts and links" });
@@ -947,6 +969,8 @@ const prLink = (url: string) => `[#${/(\d+)\/?$/.exec(url)?.[1] ?? "?"}](${url})
 export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRoot: string | null }): { path: string; name: string; text: string } {
 	const name = `quality-${p.assessed}`;
 	const baseDays = (atDay(p.baseline.until) - atDay(p.baseline.from)) / DAY;
+	// A shorter oldest window (7 to 13 days) is shown per 14 days too.
+	const spanDays = (span: Span | undefined) => (span ? (atDay(span.to) - atDay(span.from)) / DAY : EVERY_DAYS);
 	const repos = p.repos.map((r) => r.repo);
 	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
 	// Unread repos by their code's fixed text only; a name no repo doc has is no repo of the hero's, so it is left out.
@@ -966,10 +990,10 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		"", `# Quality assessment ${p.period.from} to ${p.period.to}`, "",
 		"## Findings", "", writeUp.trim() || "- No findings written.", "",
 		"## Numbers", "",
-		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}, its counts shown per 14 days so the columns compare. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
+		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}, its counts (and a shorter first window's) shown per 14 days so the columns compare. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
 	];
 	for (const r of p.repos) {
-		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, per14(r.baseline, baseDays), r.windows, p.windows));
+		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, per14(r.baseline, baseDays), r.windows.map((w, i) => per14(w, spanDays(p.windows[i]!))), p.windows));
 		const links = [
 			r.links.reverts.length ? `reverts ${r.links.reverts.map(prLink).join(", ")}` : "",
 			r.links.followUpFixes.length ? `follow-up fixes ${r.links.followUpFixes.map(prLink).join(", ")}` : "",
@@ -977,7 +1001,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		if (links.length) body.push("", `This period: ${links.join("; ")}.`);
 		for (const note of r.notes) body.push("", `- ${note}`);
 	}
-	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, per14(p.katy.baseline, baseDays), p.katy.windows, p.windows));
+	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, per14(p.katy.baseline, baseDays), p.katy.windows.map((w, i) => per14(w, spanDays(p.windows[i]!))), p.windows));
 	body.push("", "## Unread", "", ...(unread.length ? unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
 	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
 }

@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessmentDue, azSource, newestAssessment, ghSource, katyMetrics, linkAllowed, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
@@ -807,4 +807,38 @@ test("GitLab tokens and PGP private key blocks are refused", () => {
 	const why = (text: string) => unsafeLines(text, { hosts: [] }).map((u) => u.why).join(" ");
 	assert.match(why("- token glpat-AbCdEfGhIjKlMnOpQrSt"), /GitLab token/);
 	assert.match(why("-----BEGIN PGP PRIVATE KEY BLOCK-----"), /private key/);
+});
+
+test("the pull's runner takes 1000 big az items (no 4 MiB cap), and says when output is too big", async () => {
+	const bin = join(makeHero(), "bin");
+	mkdirSync(bin, { recursive: true });
+	const script = join(bin, "fake-az");
+	writeFileSync(script, `#!/usr/bin/env node\nconst run = { status: "completed", result: "succeeded", reason: "individualCI", pad: "x".repeat(6500) };\nprocess.stdout.write(JSON.stringify(Array.from({ length: 1000 }, () => run)));\n`);
+	chmodSync(script, 0o755);
+	const r = await runBig(script, []);
+	assert.equal(r.code, 0);
+	assert.equal((JSON.parse(r.stdout) as unknown[]).length, 1000);
+});
+
+test("az is asked for only the fields assess reads", async () => {
+	const calls: string[][] = [];
+	const hero = makeHero();
+	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000b1", name: "svc", origin: "https://dev.azure.com/org/Proj/_git/svc", trunk: "main" }]);
+	const run = fake([[["az", "repos", "pr", "list"], { stdout: [] }], [["az", "pipelines", "runs", "list"], { stdout: [] }]], calls);
+	await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", sources: { gh: ghSource(run), az: azSource(run) } });
+	for (const call of calls) assert.ok(call.includes("--query"), call.join(" "));
+});
+
+test("an indented code block is code after a blank line, a continuation line is prose; a 32-hex key is refused", () => {
+	const why = (text: string) => unsafeLines(text, { hosts: ["gh:acme/app"] }).map((u) => u.why).join(" ");
+	assert.match(why("Findings:\n\n     const key = load();"), /code/);
+	assert.match(why("- item\n\n      const k = 1;"), /code/);
+	assert.equal(why("prose\n    continued line of the paragraph"), "");
+	assert.match(why("- api key 9f86d081884c7d659a2feaeb0e6d2f1b used"), /32-hex/);
+});
+
+test("a shorter oldest window is shown per 14 days too", () => {
+	const p = pulled();
+	const two = { ...p, windows: [{ from: "2026-11-14", to: "2026-11-21" }, ...p.windows], repos: [{ ...p.repos[0]!, windows: [{ ...p.repos[0]!.windows[0]!, merged: 3 }, ...p.repos[0]!.windows] }] };
+	assert.match(renderReport(two, "- Fine.", { id: "01a25000-0000-7000-8000-000000000125", heroRoot: null }).text, /^\| Merged PRs \| [\d.]+ \| 6 \| 3 \|$/m);
 });
