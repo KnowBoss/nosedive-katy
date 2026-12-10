@@ -410,7 +410,8 @@ const ROWS: Row[] = [
 			// Go with your recommendation: refused with no open question; else the pilot's answer, via action, and katy hears the request.
 			assert.equal((await call("thread-request", { thread: told.thread, kind: "proceed", ...PILOT })).code, "nothing-to-proceed");
 			const asked = await ok("ask", { session: "s1", question: "Land 46dae7 now?", options: ["Land", "Wait"], thread: told.thread, recommended: "Wait" });
-			const go = await ok("thread-request", { thread: told.thread, kind: "proceed", ...PILOT });
+			assert.equal((await call("thread-request", { thread: told.thread, kind: "proceed", message: told.thread, ...PILOT })).code, "stale", "not the question the pilot saw");
+			const go = await ok("thread-request", { thread: told.thread, kind: "proceed", message: asked.id, ...PILOT });
 			assert.equal(go.label, "Wait");
 			const items = (await ok("thread")).items as Record<string, any>[];
 			assert.equal(items.find((item) => item.id === asked.id)!.answer, go.option, "the button reads picked");
@@ -435,7 +436,17 @@ const ROWS: Row[] = [
 			await ok("say", { session: "s1", text: "Not done: the land is pending.", thread: told.thread });
 			await ok("thread-request", { thread: told.thread, kind: "drop", ...PILOT });
 			assert.equal((await thread()).asked, "drop");
-			assert.deepEqual((await wait()).map((item) => item.action), ["close", "drop"]);
+			const closing = await wait();
+			assert.deepEqual(closing.map((item) => item.action), ["close", "drop"]);
+			assert.ok(closing[0]!.history.length > 0, "Wrap up carries the thread's history too");
+			// A snooze that runs out wakes the thread: katy's wait gets a wake, and snoozed clears.
+			await ok("say", { session: "s1", text: "Dropping: packed its dive.", thread: told.thread });
+			const soon = new Date(Date.now() + 1_500).toISOString();
+			await ok("thread-request", { thread: told.thread, kind: "snooze", until: soon, ...PILOT });
+			const woke: Record<string, any>[] = [];
+			for (let i = 0; i < 10 && !woke.some((item) => item.action === "wake"); i++) woke.push(...await wait());
+			assert.deepEqual(woke.filter((item) => item.action === "wake").map((item) => [item.thread, item.until]), [[told.thread, soon]]);
+			assert.equal((await thread()).snoozed, null);
 			assert.equal((await call("thread-request", { thread: told.thread, kind: "nap", ...PILOT })).code, "invalid");
 		},
 	},

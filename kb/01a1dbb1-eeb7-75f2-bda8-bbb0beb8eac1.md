@@ -153,10 +153,10 @@ links:
 - [Retag](01a25bff-e80c-79da-b664-18c5312299f9.md): Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
 - [Rules](01a25cb6-7ccc-7655-8258-990cd5dc2dbd.md): Records the pilot's word on their own rules for this katy session, and their sign-off once every rule is resolved
-- [Settle](01a2608c-c2a9-7bea-af61-418b14741e18.md): Katy settles its open question from the pilot's typed answer: the pilot's pick, via text, linked to their message; the pilot can undo it
 - [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Same as katy:state save, kept for apps that call it
 - [Say](01a25325-cb68-7fee-a413-ef3248986e44.md): Katy tells the pilot something, optionally inside a thread
 - [Seen](01a25ba1-f310-7b19-9eba-8b261d77a33d.md): The pilot has seen a thread: clears its New mark
+- [Settle](01a2608c-c2a9-7bea-af61-418b14741e18.md): Katy settles its open question from the pilot's typed answer: the pilot's pick, via text, linked to their message; the pilot can undo it
 - [Signoff](01a25cba-341d-78ab-b430-d81ae0c2a96d.md): Shows the pilot's sign-off a commit's Nosedive-Katy trailer names: pilot, session, time and the rule set they resolved
 - [State](01a25bf8-c5df-7a74-b98b-f7a50539e6e8.md): Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word
 - [State file](01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md): Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads
@@ -165,8 +165,8 @@ links:
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
 - [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
 - [Thread request](01a26098-aa58-75e8-9b20-86a05c90d1e1.md): The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, or drop it; katy hears the request
-- [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
 - [Unsettle](01a2608c-c56e-7dc4-8bdd-e17baf32e6ee.md): The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it
+- [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
 - [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not
 

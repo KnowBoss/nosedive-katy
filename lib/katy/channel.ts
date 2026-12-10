@@ -195,7 +195,7 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	 * carries what katy needs with no memory of it: the item's text, a question's options, recommendation and answer, and
 	 * the thread's title and recent history.
 	 */
-	| { kind: "request"; action: "help" | "status" | "proceed" | "drop" | "snooze"; until?: string; option?: string; label?: string; question?: string; id: string; at: string; thread: string; about: HelpAbout; message?: string; title?: string; text?: string; options?: KatyOption[]; recommended?: string; answer?: string; open?: boolean; history: HelpLine[] }
+	| { kind: "request"; action: "help" | "status" | "proceed" | "drop" | "snooze" | "wake" | "close"; until?: string; option?: string; label?: string; question?: string; id: string; at: string; thread: string; about: HelpAbout; message?: string; title?: string; text?: string; options?: KatyOption[]; recommended?: string; answer?: string; open?: boolean; history: HelpLine[] }
 );
 
 /** katy's connection as an app shows it: connected, and if so listening (in a wait) or busy (working). */
@@ -781,15 +781,32 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (item.kind === "answer") return [{ kind: "answer", id, at: item.at, question: item.question, questionText: questions.get(item.question) ?? "", option: item.option, label: item.label, ...thread, ...again }];
 			if (item.kind === "retract") return [{ kind: "retract", id, at: item.at, message: item.message, ...thread, ...again }];
 			if (item.kind === "thread") {
-				if (item.action === "close-request") return [{ kind: "request", id, at: item.at, action: "close", thread: item.thread, ...again }];
+				if (item.action === "close-request") return [{ ...help(folded, item.thread, { action: "close" }, item.at), id, ...again }];
 				if (item.action === "seen") return [];
 				return [{ kind: "thread", id, at: item.at, thread: item.thread, action: item.action, ...again }];
 			}
-			if (item.kind === "request" && (ASKS.has(item.data.action ?? "") || item.data.action === "snooze") && item.thread) return [{ ...help(folded, item.thread, item.data, item.at), id, ...again }];
+			if (item.kind === "request" && (ASKS.has(item.data.action ?? "") || item.data.action === "snooze" || item.data.action === "wake") && item.thread) return [{ ...help(folded, item.thread, item.data, item.at), id, ...again }];
 			if (item.kind === "request" || item.kind === "roster" || item.kind === "effort" || item.kind === "approval" || item.kind === "presence") {
 				return [{ ...item.data, kind: item.kind, id, at: item.at, ...thread, ...again } as KatyInbound];
 			}
 			return [];
+		});
+	}
+
+	/**
+	 * A snooze that ran out: a \`wake\` request in its thread, which clears \`snoozed\` and is handed to katy's wait with the
+	 * thread's history, so katy posts its recap there (the playbook).
+	 */
+	async function wakeSnoozed() {
+		const ripe = [...fold(await events()).threads.values()].filter((thread) => thread.state === "open" && thread.snoozed && Date.parse(thread.snoozed) <= now());
+		if (ripe.length === 0) return;
+		await locked(async () => {
+			const { threads } = fold(await events());
+			for (const { id } of ripe) {
+				const thread = threads.get(id);
+				if (!thread?.snoozed || thread.state !== "open" || Date.parse(thread.snoozed) > now()) continue;
+				await appendNow({ kind: "signal", id: mint(), at: iso(), type: "request", data: { action: "wake", until: thread.snoozed }, thread: id });
+			}
 		});
 	}
 
@@ -1259,7 +1276,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (its !== name) throw new KatyError(`${target} is in thread ${its}, not ${name}.`, 409, "thread-mismatch");
 				about = item.kind === "question" ? "question" : "message";
 			}
-			if (found.asked === "help") {
+			{
 				const items = folded.items;
 				const asked = items.findLastIndex((item) => item.kind === "request" && item.thread === name && item.data.action === "help" && (item.data.message ?? "") === (target ?? ""));
 				const answered = asked >= 0 && items.slice(asked + 1).some((item) => (item.kind === "question" || (item.kind === "message" && item.from === "katy")) && (item.thread ?? item.id) === name);
@@ -1306,12 +1323,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					const open = [...items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && !item.answer && !item.expired);
 					const chosen = open?.kind === "question" && open.recommended ? open.options.find(({ id }) => id === open.recommended) : undefined;
 					if (open?.kind !== "question" || !chosen) throw new KatyError("There is no open question of katy's with a recommendation in this thread to go with.", 409, "nothing-to-proceed");
+					// The question the pilot saw: a newer one katy asked since isn't what they agreed to.
+					if (given(extra.message) && extra.message !== open.id) throw new KatyError("katy asked something newer in this thread: read it, then pick again.", 409, "stale");
 					const id = mint();
 					const at = iso();
-					await appendNow({ kind: "signal", id, at, type: "request", data: { action: "proceed", about: "question", message: open.id, question: open.id, option: chosen.id, label: chosen.label }, thread: name, ...who });
-					// The pilot's answer, as if they had clicked the recommended option: katy's own record of it (heard), the request is what katy hears.
+					// The pilot's answer first, as if they had clicked the recommended option (katy's own record of it, heard), then
+					// the request katy hears: a reader between the two sees an answered question, never a request with no answer.
 					const answer: KatyEvent = { kind: "answer", id: randomUUID(), at, question: open.id, option: chosen.id, user: who.user, ...(who.device ? { device: who.device } : {}), via: "action", from: id };
 					await appendNow(answer);
+					await appendNow({ kind: "signal", id, at, type: "request", data: { action: "proceed", about: "question", message: open.id, question: open.id, option: chosen.id, label: chosen.label }, thread: name, ...who });
 					return { id, at, thread: name, kind: what, question: open.id, option: chosen.id, label: chosen.label, answer: answer.id };
 				});
 			}
@@ -1620,6 +1640,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 						await touch(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
 						renewAt = now() + LISTEN_RENEW;
 					}
+					await wakeSnoozed();
 					if (due(fold(await events()), link).length > 0) {
 						const got = await take(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
 						if (got.length > 0) return got;
