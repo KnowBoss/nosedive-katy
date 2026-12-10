@@ -17,7 +17,7 @@ import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
-import { assessCommand, assessmentDue } from "./assess.ts";
+import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker, heroWorktreeOf } from "./asker.ts";
@@ -343,8 +343,9 @@ export const COMMANDS: Command[] = [
 					apps: apps.map(({ name }) => name),
 					...(apps.length ? {} : { hint: START_HINT }),
 				},
-				// Periodic chores katy owns, read from git (no polling): the quality assessment, due every 14 days.
-				due: [await assessmentDue(hero.dir, env.now?.())],
+				// Periodic chores katy owns, read from git (no polling): the quality assessment, when the hero's KATY.md opts in,
+				// with the past reports its target branch lists and katy's performance in them.
+				due: await dueChores(hero.dir, env.now?.()),
 			};
 		},
 	},
@@ -873,8 +874,9 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "assess", side: "katy", usage: "assess [--repos <names>] [--baseline-until <date>] | assess --write <file> [--dry-run]",
-		gist: "Assesses the hero's implementation repos every 14 days against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the hero's trunk",
-		run: (params, env) => assessCommand(params, { ...env, hero: findHero(env.cwd, env.env) }),
+		gist: "Assesses the hero's implementation repos on the cadence its KATY.md section opts into, against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the section's target branch",
+		// The pull's progress goes to stderr, so stdout stays one line of JSON.
+		run: (params, env) => assessCommand(params, { ...env, hero: findHero(env.cwd, env.env), progress: (line) => process.stderr.write(`${line}\n`) }),
 	},
 ];
 

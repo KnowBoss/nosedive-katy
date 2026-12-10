@@ -266,10 +266,11 @@ test("--write commits the doc alone on the trunk, never touching the pilot's che
 		const due = await assessmentDue(main, NOW);
 		assert.deepEqual([due.due, due.ageDays, due.last?.path], [false, 0, w.path]);
 		assert.equal((await assessmentDue(main, NOW + 14 * 86_400_000)).due, true, "14 days on: due again");
+		// Without KATY.md's Quality assessment section the hero hasn't opted in: onboard and status list no chore.
 		const onboard = await runCommand("onboard", {}, { cwd: main, now: () => NOW });
-		assert.deepEqual((onboard.due as { due: boolean }[]).map((d) => d.due), [false]);
+		assert.deepEqual(onboard.due, []);
 		const status = await runCommand("status", {}, { cwd: main });
-		assert.equal((status.due as { kind: string }[])[0]!.kind, "assessment");
+		assert.deepEqual(status.due, []);
 	} finally {
 		t.done();
 	}
@@ -1016,3 +1017,151 @@ test("trunk hours red, through gh and az: a failed pipeline stops counting at th
 		assert.deepEqual([w.trunkRuns, w.trunkFailed, w.redSpells, w.hoursRed], [4, 2, 2, 5], `${p.repos[0]!.repo}: api from its failure to web's green (3 h), web's own spell (2 h)`);
 	}
 });
+
+// ---- KATY.md's Quality assessment section (goal katy-quality-assessment, katy-md-section; Dan Stace, 2026-12-10)
+
+const DAYS = 86_400_000;
+
+/** Commits KATY.md (with the section) to the trunk and pushes it: the config every pilot shares. */
+function optIn(main: string, section: string) {
+	commit(main, "katy: opt in", { "KATY.md": `# KATY\n\n## Pushes\n\n- never force\n\n${section}` });
+	sh(main, "push", "-q", "origin", "main");
+}
+
+/** A draft of another period, so the next --write is a new report. */
+function draftAt(hero: ReturnType<typeof findHero>, assessed: string, at: number, change: (p: Pull) => Pull = (p) => p) {
+	const dir = join(hero.local, "katy", "assess");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, `${assessed}.json`), JSON.stringify(change({ ...pulled(), assessed })));
+	writeFileSync(join(dir, "latest.json"), JSON.stringify({ draft: join(dir, `${assessed}.json`), at }));
+}
+
+test("reports to a separate branch: made from the trunk when missing, the doc and its Reports link in one commit; the trunk untouched; onboard reads them back by git", async () => {
+	const t = team(1);
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- **Repos**: app\n- **Adopted**: 2026-11-11\n- **Reports to**: quality-reports\n");
+		const trunkBefore = sh(t.remote, "rev-parse", "main");
+		const due0 = (await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[];
+		assert.equal(due0.length, 1, "opted in: the assessment is a chore");
+		assert.deepEqual([due0[0]!.due, due0[0]!.target, due0[0]!.reports, due0[0]!.performance], [true, { branch: "quality-reports", effort: null, fetched: false }, [], null]);
+		const w = await writeReport(hero, "- Reverts are up.", { now: NOW });
+		assert.deepEqual([w.pushed, w.branch, w.created], [true, "quality-reports", true]);
+		assert.equal(sh(t.remote, "rev-parse", "main"), trunkBefore, "the trunk is untouched");
+		assert.equal(sh(t.remote, "rev-parse", "quality-reports^"), trunkBefore, "the branch is made from the trunk's tip");
+		assert.deepEqual(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "quality-reports").split("\n").sort(), ["KATY.md", w.path].sort(), "one commit: the doc and its link");
+		const katyMd = sh(t.remote, "show", "quality-reports:KATY.md");
+		assert.match(katyMd, new RegExp(`### Reports\\n\\n- 2026-12-09: \\[quality-2026-12-09\\]\\(${w.path}\\), 3 merged PRs, reverts 33\\.3 per 100 \\(baseline 0\\), trunk hours red 6 \\(baseline n/a\\)$`));
+		assert.match(katyMd, /## Pushes\n\n- never force/, "the rest of KATY.md as the trunk has it");
+		assert.match(sh(t.remote, "show", `quality-reports:${w.path}`), /^ {2}headline:\n {4}merged: \{"period":3,"baseline":0\.2\}$/m);
+		// Onboard, on the pilot's checkout (still on the trunk): due no more, the report listed, katy's performance read.
+		const due1 = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[])[0]!;
+		assert.deepEqual([due1.due, due1.last.path, due1.target.fetched], [false, w.path, true]);
+		assert.deepEqual(due1.reports.map((r: { path: string }) => r.path), [w.path]);
+		assert.deepEqual(due1.performance.last.headline.revertsPer100, { period: 33.3, baseline: 0 });
+		assert.equal(due1.performance.trend.find((x: { metric: string }) => x.metric === "revertsPer100").vs, "worse");
+		assert.equal(due1.performance.trend.find((x: { metric: string }) => x.metric === "merged").vs, "better");
+		assert.match(due1.performance.say, /^Last report 2026-12-09, against the baseline per 14 days: merged 3 vs 0\.2 \(better\); revertsPer100 33\.3 vs 0 \(worse\)/);
+		// Fourteen days on: a second report on the same branch, linked first; the trend runs oldest first.
+		draftAt(hero, "2026-12-23", NOW + 14 * DAYS, (p) => ({ ...p, repos: p.repos.map((r) => ({ ...r, windows: r.windows.map((m) => ({ ...m, merged: 4, reverts: 0 })) })) }));
+		assert.equal(((await runCommand("status", {}, { cwd: main })).due as { due: boolean }[])[0]!.due, false, "status reads it too");
+		const w2 = await writeReport(hero, "- Reverts are down.", { now: NOW + 14 * DAYS });
+		assert.deepEqual([w2.pushed, w2.created], [true, undefined]);
+		assert.equal(sh(t.remote, "rev-parse", "quality-reports^"), w.commit, "built on the branch, never forced");
+		const due2 = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW + 14 * DAYS })).due as Record<string, any>[])[0]!;
+		assert.deepEqual(due2.reports.map((r: { path: string }) => r.path), [w2.path, w.path]);
+		assert.deepEqual(due2.performance.trend.find((x: { metric: string }) => x.metric === "revertsPer100").series, [33.3, 0]);
+		assert.equal(due2.performance.trend.find((x: { metric: string }) => x.metric === "revertsPer100").vs, "flat");
+		assert.equal(sh(t.remote, "rev-parse", "main"), trunkBefore, "still nothing on the trunk");
+	} finally {
+		t.done();
+	}
+});
+
+test("reports to the trunk (the default): one commit holds the doc and the link in the trunk's own section", async () => {
+	const t = team(1);
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n\n### Reports\n\n- 2026-11-25: [quality-2026-11-25](kb/gone.md)\n");
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.deepEqual([w.pushed, w.branch, w.created], [true, "main", undefined]);
+		assert.deepEqual(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "main").split("\n").sort(), ["KATY.md", w.path].sort());
+		assert.match(sh(t.remote, "show", "main:KATY.md"), new RegExp(`### Reports\\n\\n- 2026-12-09: \\[quality-2026-12-09\\]\\(${w.path}\\).*\\n- 2026-11-25: `));
+		sh(main, "pull", "-q", "--ff-only");
+		const due = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[])[0]!;
+		assert.deepEqual(due.performance.missing, ["kb/gone.md"], "a listed report the branch doesn't hold is named, not fatal");
+		assert.deepEqual(due.performance.trend.find((x: { metric: string }) => x.metric === "merged").series, [3]);
+		// The rules fold leaves the section out: the link landing changed no rule.
+		const onboard = await runCommand("onboard", {}, { cwd: main, now: () => NOW });
+		assert.doesNotMatch(JSON.stringify((onboard.katyRules as { rules: unknown[] }).rules), /quality-2026/);
+	} finally {
+		t.done();
+	}
+});
+
+test("reports to an effort: its name means its branch; a bad section value is a warning, never a failure", async () => {
+	const t = team(1);
+	try {
+		const { main, hero } = withDraft(t);
+		const effort = "efforts/quality/01a25000-0000-7000-8000-00000000e001.md";
+		commit(main, "effort", {
+			[effort]: "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-00000000e001\nname: quality\ngist: The quality effort\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/quality\n---\n\n# quality\n",
+			".nosedive/config.yaml": `${readFileSync(join(main, ".nosedive", "config.yaml"), "utf8")}  - ${effort}\n`,
+		});
+		optIn(main, "## Quality assessment\n\n- Reports to: quality\n- Cadence: fortnightly\n");
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.deepEqual([w.branch, w.effort, w.created], ["nosedive/effort/quality", "quality", true]);
+		const due = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[])[0]!;
+		assert.deepEqual([due.every, due.target.effort, due.warnings.length], [14, "quality", 1]);
+	} finally {
+		t.done();
+	}
+});
+
+test("the pull: the section's repos (not every repo doc), progress on stderr, three repos at a time, and a budget that marks what it didn't read", async () => {
+	const hero = makeHero();
+	repos(hero, Array.from({ length: 5 }, (_, i) => ({ id: `01a25000-0000-7000-8000-00000000f00${i}`, name: `r${i}`, origin: `https://github.com/acme/r${i}.git`, trunk: "main" })));
+	writeFileSync(join(hero, "KATY.md"), "## Quality assessment\n\n- Repos: r0, r1, r2, r3\n- Adopted: 2026-11-11\n");
+	let open = 0;
+	let most = 0;
+	const slow: Runner = async (cmd, args) => {
+		open++;
+		most = Math.max(most, open);
+		await new Promise((r) => setTimeout(r, 15));
+		open--;
+		return { code: 0, stdout: "[]", stderr: "" };
+	};
+	const lines: string[] = [];
+	const h = findHero(hero);
+	const all = await pull(h, { now: NOW, run: slow, progress: (l) => lines.push(l) });
+	assert.deepEqual(all.repos.map((r) => r.repo), ["r0", "r1", "r2", "r3"], "the section's repos, in its order; r4 isn't read");
+	assert.equal(most, 3, "three at a time");
+	assert.equal(all.partial, undefined);
+	assert.match(lines[0]!, /^katy:assess: 4 repos, 3 at a time, budget 480s/);
+	assert.ok(lines.some((l) => /^r2 \(gh\): merged PRs 2026-\d\d-\d\d\.\.2026-\d\d-\d\d \[\d+\/\d+\]$/.test(l)), "each slice is said");
+	assert.match(lines.at(-1)!, /^katy:assess: done in \d+s, 4 read, 0 unread$/);
+	// A budget that runs out partway: repos not started are unread (`budget`), a repo under way reads n/a past it.
+	const slower: Runner = async () => (await new Promise((r) => setTimeout(r, 300)), { code: 0, stdout: "[]", stderr: "" });
+	const cut = await pull(h, { now: NOW, run: slower, budgetMs: 500, concurrency: 1, progress: () => {} });
+	assert.equal(cut.partial, true);
+	assert.ok(cut.unread.some((u) => u.code === "budget"), "a repo not started is unread");
+	assert.ok(cut.repos.length >= 1);
+	assert.match(cut.repos[0]!.notes.join("\n"), /the pull's time budget ran out before/);
+	assert.equal(cut.repos[0]!.windows.at(-1)!.merged, null, "what it didn't read reads n/a, not 0");
+	const doc = renderReport(cut, "- Partial.", { id: "01a25000-0000-7000-8000-000000000124", heroRoot: null });
+	assert.match(doc.text, /^ {2}partial: true$/m);
+	assert.match(doc.text, /^Partial: the pull's time budget ran out/m);
+	assert.match(doc.text, /^- r\d: the pull's time budget ran out before it was read/m);
+});
+
+test("katy:assess without the section refuses with a template; with it, the pull's progress goes to stderr, not stdout", async () => {
+	const hero = makeHero();
+	const off = await runCommand("assess", { "baseline-until": "2026-11-01" }, { cwd: hero }).catch((e) => e);
+	assert.equal(off.code, "opt-in");
+	assert.match(off.message, /## Quality assessment\n\n- \*\*Repos\*\*: app, api/);
+	assert.deepEqual(await assessmentDueOf(hero), [], "and no chore is due");
+});
+
+async function assessmentDueOf(hero: string) {
+	return (await runCommand("status", {}, { cwd: hero })).due;
+}

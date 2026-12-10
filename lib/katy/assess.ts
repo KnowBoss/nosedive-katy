@@ -9,14 +9,18 @@ import { execFile } from "node:child_process";
 import { cliHint, parseOrigin, type Origin, type Runner } from "./pr.ts";
 import { primaryRoot } from "./commands.ts";
 import { parseLog, pushFailure, secretsOf } from "./state.ts";
+import { addReport, configText, DEFAULT_BUDGET_MS, findSection, parseConfig, parseReports, TEMPLATE, TEMPLATE_HELP, type QualityConfig, type ReportLink } from "./assess-config.ts";
+import { effortsAt } from "./efforts.ts";
 
 // Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
 // improves the hero's implementation repos, against a pre-katy baseline from their own history. The pull is a script, no
 // model: merged PRs, trunk CI and PR CI through gh or az (as katy:pr picks them by origin), the hero's git and katy's own
 // log. What it keeps, prints and commits is counts, rates, trends and links to the repos' own PRs: titles, bodies,
 // comments, file paths, authors and branch names are read in memory to classify, then dropped. `--write` commits katy's
-// report as one doc, alone, on the hero's trunk, built on origin's tip with git plumbing (the pilot's checkout untouched),
-// never forced.
+// report on the target branch, built on origin's tip with git plumbing (the pilot's checkout untouched), never forced.
+// Opt-in (Dan Stace, 2026-12-10): only a hero whose root KATY.md has a `## Quality assessment` section is assessed, by
+// its parameters (assess-config.ts); each report's commit links it from that section on the target branch, and onboard
+// reads those links back as katy's performance.
 
 export const EVERY_DAYS = 14;
 export const BASELINE_DAYS = 90;
@@ -75,6 +79,8 @@ export type RunRecord = { at: number; end: number; ok: boolean | null; workflow:
 export type PrRun = { key: string; at: number; failed: boolean; sha?: string };
 export type RepoData = {
 	trunk: string; prs: PrRecord[]; trunkRuns: RunRecord[] | null; prRuns: PrRun[] | null; notes: string[];
+	/** Set when the pull's time budget ran out partway: what it didn't read is in `capped`, so it reads n/a. */
+	partial?: boolean;
 	/** The spans whose own query hit its cap (each queried on its own): a window overlapping one reads n/a. */
 	capped?: { prs: Span[]; trunkRuns: Span[]; prRuns: Span[] };
 };
@@ -99,6 +105,7 @@ export const UNREAD = {
 	"az-timeout": "az timed out",
 	"az-failed": "az couldn't read it (no access, no such repo, or an az error): run katy:assess to see az's message",
 	"az-output": "az printed something that isn't JSON",
+	budget: "the pull's time budget ran out before it was read: run katy:assess again, or raise the Budget in KATY.md's Quality assessment section",
 } as const;
 export type Unread = keyof typeof UNREAD;
 /** Codes that say nothing about a repo of the hero: left out of the report, never carried to the next assessment. */
@@ -120,11 +127,18 @@ const failed = (name: "gh" | "az", r: { code: number | string; stderr: string })
 /** A repo the hero names in `.nosedive/repos/`: what assess reads. */
 export type RepoDoc = { id: string; name: string; origin: string | null; trunk: string | null; path: string };
 
+/** How a pull steers a source: a line on what it reads now (stderr), and the wall-clock time (ms) its budget runs out. */
+export type PullCtl = { progress?: (line: string) => void; deadline?: number };
+
 export interface QualitySource {
 	readonly name: "gh" | "az";
 	/** `spans`: the ranges to read, each queried on its own where the host can (gh), so no cap spans the whole history. */
-	read(repo: RepoDoc, since: number, spans?: readonly Span[]): Promise<Read>;
+	read(repo: RepoDoc, since: number, spans?: readonly Span[], ctl?: PullCtl): Promise<Read>;
 }
+
+/** Whether the pull's budget has run out (by the wall clock, never the pull's `now`). */
+const late = (ctl?: PullCtl) => ctl?.deadline !== undefined && Date.now() >= ctl.deadline;
+const budgetNote = (what: string, chunk: Span) => `the pull's time budget ran out before ${what} from ${chunk.from}: a window overlapping what it didn't read reads n/a`;
 
 function parseJson<T>(text: string): T | undefined {
 	try {
@@ -182,7 +196,7 @@ export function chunksFor(since: number, spans?: readonly Span[]): Span[] {
 export function ghSource(run: Runner = runBig): QualitySource {
 	return {
 		name: "gh",
-		async read(repo, since, spans) {
+		async read(repo, since, spans, ctl) {
 			const o = parseOrigin(repo.origin);
 			if (o?.host !== "github") return { ok: false, why: `origin ${bare(repo.origin)} isn't a GitHub repo`, code: "other-host" };
 			const slug = `${o.owner}/${o.repo}`;
@@ -198,7 +212,15 @@ export function ghSource(run: Runner = runBig): QualitySource {
 			const capped = { prs: [] as Span[], trunkRuns: [] as Span[], prRuns: [] as Span[] };
 			const raw: Record<string, any>[] = [];
 			const seen = new Set<string>();
-			for (const chunk of chunks) {
+			let partial = false;
+			for (const [i, chunk] of chunks.entries()) {
+				if (late(ctl)) {
+					capped.prs.push(...chunks.slice(i));
+					notes.push(budgetNote("merged PRs", chunk));
+					partial = true;
+					break;
+				}
+				ctl?.progress?.(`${repo.name} (gh): merged PRs ${chunk.from}..${chunk.to} [${i + 1}/${chunks.length}]`);
 				const list = await call(run, "gh", ["pr", "list", "--repo", slug, "--state", "merged", "--base", trunk, "--search", `merged:${until(chunk)}`, "--limit", "1000", "--json", "number,url,title,headRefName,headRefOid,createdAt,mergedAt,author,files,reviews,comments"]);
 				if (list.code !== 0) return failed("gh", list);
 				const got = parseJson<Record<string, any>[]>(list.stdout);
@@ -231,7 +253,14 @@ export function ghSource(run: Runner = runBig): QualitySource {
 			const runs = async (args: string[], what: string, into: Span[]) => {
 				const out: Record<string, any>[] = [];
 				const seenRuns = new Set<string>();
-				for (const chunk of chunks) {
+				for (const [i, chunk] of chunks.entries()) {
+					if (late(ctl)) {
+						into.push(...chunks.slice(i));
+						notes.push(budgetNote(what, chunk));
+						partial = true;
+						break;
+					}
+					ctl?.progress?.(`${repo.name} (gh): ${what} ${chunk.from}..${chunk.to} [${i + 1}/${chunks.length}]`);
 					const r = await call(run, "gh", ["run", "list", "--repo", slug, ...args, "--created", until(chunk), "--limit", "1000", "--json", "databaseId,conclusion,createdAt,updatedAt,workflowName,headBranch,headSha,status"]);
 					if (r.code !== 0) {
 						notes.push(`gh run list failed for ${what} (${UNREAD[cliCode("gh", r)]}): its numbers are n/a`);
@@ -255,7 +284,7 @@ export function ghSource(run: Runner = runBig): QualitySource {
 			const trunkRuns = trunkRaw?.filter((r) => r.status === "completed").map((r) => ({ at: time(r.createdAt), end: time(r.updatedAt), ok: verdict(r.conclusion), workflow: String(r.workflowName ?? "") })) ?? null;
 			const prRaw = await runs(["--event", "pull_request"], "PR CI runs", capped.prRuns);
 			const prRuns = prRaw?.filter((r) => r.status === "completed").map((r) => ({ key: String(r.headBranch ?? ""), at: time(r.createdAt), failed: verdict(r.conclusion) === false, ...(r.headSha ? { sha: String(r.headSha) } : {}) })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped } };
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped, ...(partial ? { partial } : {}) } };
 		},
 	};
 }
@@ -306,7 +335,7 @@ type ThreadCounts = { rounds: number; comments: number };
 export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource {
 	return {
 		name: "az",
-		async read(repo, since, spans) {
+		async read(repo, since, spans, ctl) {
 			const o = parseOrigin(repo.origin);
 			if (o?.host !== "ado") return { ok: false, why: `origin ${bare(repo.origin)} isn't an Azure DevOps repo`, code: "other-host" };
 			const org = `https://dev.azure.com/${o.org}`;
@@ -329,7 +358,15 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			// PRs closed in each chunk, a page of 1000 at a time (at most 10 pages: past that the chunk reads n/a).
 			const raw: Record<string, any>[] = [];
 			const seenPrs = new Set<string>();
-			for (const chunk of chunks) {
+			let partial = false;
+			for (const [i, chunk] of chunks.entries()) {
+				if (late(ctl)) {
+					capped.prs.push(...chunks.slice(i));
+					notes.push(budgetNote("completed PRs", chunk));
+					partial = true;
+					break;
+				}
+				ctl?.progress?.(`${repo.name} (az): completed PRs ${chunk.from}..${chunk.to} [${i + 1}/${chunks.length}]`);
 				for (let page = 0; ; page++) {
 					const r = await invoke("git", "pullRequests", [`repositoryId=${info.id}`], [`searchCriteria.repositoryId=${info.id}`, "searchCriteria.status=completed", `searchCriteria.targetRefName=refs/heads/${trunk}`, "searchCriteria.queryTimeRangeType=closed", `searchCriteria.minTime=${iso(chunk.from)}`, `searchCriteria.maxTime=${iso(chunk.to)}`, "$top=1000", `$skip=${page * 1000}`], `value[].${AZ_PR_FIELDS}`);
 					if (r.code !== 0) return failed("az", r);
@@ -353,6 +390,11 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 					const hit = parseJson<ThreadCounts>(readFileSync(file, "utf8"));
 					if (hit && typeof hit.rounds === "number" && typeof hit.comments === "number") return hit;
 				}
+				// Past the budget, a PR's threads go unread: its review rounds and comments are left out, as an unreadable one's.
+				if (late(ctl)) {
+					partial = true;
+					return null;
+				}
 				const r = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "pullRequestThreads", "--route-parameters", `project=${o.project}`, `repositoryId=${info.id}`, `pullRequestId=${id}`, "--api-version", "7.1", "-o", "json"]);
 				if (r.code !== 0) return null;
 				const v = parseJson<{ value?: Record<string, any>[] }>(r.stdout);
@@ -374,7 +416,10 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			};
 			const counted = new Map<string, ThreadCounts | null>();
 			const ids = recent.map((p) => String(p.pullRequestId));
-			for (let i = 0; i < ids.length; i += 6) await Promise.all(ids.slice(i, i + 6).map(async (id) => counted.set(id, await threads(id))));
+			for (let i = 0; i < ids.length; i += 6) {
+				if (i % 60 === 0) ctl?.progress?.(`${repo.name} (az): PR threads ${i + 1}..${Math.min(i + 60, ids.length)} of ${ids.length}`);
+				await Promise.all(ids.slice(i, i + 6).map(async (id) => counted.set(id, await threads(id))));
+			}
 			const missed = [...counted.values()].filter((c) => c === null).length;
 			if (missed) notes.push(`az couldn't read the threads of ${missed} PR${missed === 1 ? "" : "s"}: their review rounds and comments are left out`);
 			const prs: PrRecord[] = recent.map((p) => {
@@ -391,7 +436,14 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			const runs = async (query: string[], what: string, into: Span[]) => {
 				const out: Record<string, any>[] = [];
 				const seenRuns = new Set<string>();
-				for (const chunk of chunks) {
+				for (const [i, chunk] of chunks.entries()) {
+					if (late(ctl)) {
+						into.push(...chunks.slice(i));
+						notes.push(budgetNote(what, chunk));
+						partial = true;
+						break;
+					}
+					ctl?.progress?.(`${repo.name} (az): ${what} ${chunk.from}..${chunk.to} [${i + 1}/${chunks.length}]`);
 					const r = await invoke("build", "builds", [], [`repositoryId=${info.id}`, "repositoryType=TfsGit", ...query, `minTime=${iso(chunk.from)}`, `maxTime=${iso(chunk.to)}`, "queryOrder=finishTimeDescending", "$top=1000"], `value[].${AZ_RUN_FIELDS}`);
 					if (r.code !== 0) {
 						notes.push(`az couldn't list ${what} (${UNREAD[cliCode("az", r)]}): its numbers are n/a`);
@@ -415,7 +467,8 @@ export function azSource(run: Runner = runBig, cacheDir?: string): QualitySource
 			const trunkRuns = trunkRaw?.filter((b) => ["individualCI", "batchedCI"].includes(String(b.reason)) && b.status === "completed").map((b) => ({ at: time(b.startTime ?? b.queueTime), end: time(b.finishTime), ok: verdict(b.result), workflow: String(b.definition?.name ?? "") })) ?? null;
 			const prRaw = await runs(["reasonFilter=pullRequest"], "PR CI runs", capped.prRuns);
 			const prRuns = prRaw?.filter((b) => b.status === "completed").map((b) => ({ key: /^refs\/pull\/(\d+)\//.exec(String(b.sourceBranch ?? ""))?.[1] ?? String(b.triggerInfo?.["pr.number"] ?? ""), at: time(b.startTime ?? b.queueTime), failed: verdict(b.result) === false })) ?? null;
-			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped } };
+			if (partial && missed) notes.push("the pull's time budget ran out before some PRs' threads: their review rounds and comments are left out");
+			return { ok: true, data: { trunk, prs, trunkRuns, prRuns, notes, capped, ...(partial ? { partial } : {}) } };
 		},
 	};
 }
@@ -639,10 +692,14 @@ const norm = (url: string | null | undefined) => {
 
 export type Newest = { id: string; path: string; assessed: string; repos: string[]; until: string | null; ref: string };
 
-/** The newest `katy:assessment` doc on the trunk's fetched tip and on HEAD, by `meta.assessed`; null with none. */
-export async function newestAssessment(heroDir: string, trunk?: string): Promise<Newest | null> {
+/**
+ * The newest `katy:assessment` doc on the report target's and the trunk's fetched tips and on HEAD, by `meta.assessed`;
+ * null with none. `target` defaults to the one KATY.md's section names (the trunk without one).
+ */
+export async function newestAssessment(heroDir: string, trunk?: string, target?: string): Promise<Newest | null> {
 	const t = trunk ?? (await trunkOf(heroDir));
-	return newestOn(heroDir, [`refs/remotes/origin/${t}`, "HEAD"]);
+	const to = target ?? (await qualityOf(heroDir, t).then((q) => (q ? targetOf(heroDir, q.config, t) : null)).catch(() => null))?.branch ?? t;
+	return newestOn(heroDir, [...new Set([`refs/remotes/origin/${to}`, `refs/remotes/origin/${t}`]), "HEAD"]);
 }
 
 /** The newest `katy:assessment` doc on any of `refs`, by `meta.assessed`. */
@@ -671,21 +728,195 @@ async function newestOn(heroDir: string, refs: readonly string[]): Promise<Newes
 	return best;
 }
 
-export type DueItem = { kind: "assessment"; due: boolean; every: number; last: { id: string; path: string; assessed: string } | null; ageDays: number | null; run: string; write: string };
+export type DueItem = {
+	kind: "assessment"; due: boolean; every: number; last: { id: string; path: string; assessed: string } | null; ageDays: number | null; run: string; write: string;
+	/** With KATY.md's section: the branch reports land on (and the effort it is, if one), the past reports its section there lists, katy's performance, and what the section says that katy couldn't read. */
+	target?: { branch: string; effort: string | null; fetched: boolean };
+	reports?: ReportLink[];
+	performance?: Performance | null;
+	warnings?: string[];
+};
 
-/** Whether the quality assessment is due: none yet, or the newest is EVERY_DAYS old. Reads git only: no fetch, no network. */
-export async function assessmentDue(heroDir: string, now = Date.now()): Promise<DueItem> {
+/**
+ * Whether the quality assessment is due: none yet, or the newest is `every` days old (EVERY_DAYS, or the section's
+ * cadence). Reads git only: no fetch, no network.
+ */
+export async function assessmentDue(heroDir: string, now = Date.now(), quality?: Quality | null): Promise<DueItem> {
+	const trunk = await trunkOf(heroDir).catch(() => "main");
+	const target = quality ? await targetOf(heroDir, quality.config, trunk).catch(() => ({ branch: trunk, effort: null })) : null;
 	let last: Newest | null = null;
 	try {
-		last = await newestAssessment(heroDir);
+		last = await newestAssessment(heroDir, trunk, target?.branch ?? trunk);
 	} catch {
 		last = null;
 	}
+	const every = quality?.config.cadenceDays ?? EVERY_DAYS;
 	const age = last ? Math.floor((atDay(day(now)) - atDay(last.assessed)) / DAY) : null;
-	return {
-		kind: "assessment", due: age === null || age >= EVERY_DAYS, every: EVERY_DAYS,
+	const item: DueItem = {
+		kind: "assessment", due: age === null || age >= every, every,
 		last: last ? { id: last.id, path: last.path, assessed: last.assessed } : null, ageDays: age,
 		run: "nosedive katy:assess", write: "nosedive katy:assess --write <file>",
+	};
+	if (!quality || !target) return item;
+	const ref = `refs/remotes/origin/${target.branch}`;
+	const fetched = (await git(heroDir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code === 0;
+	const reports = fetched ? await reportsOn(heroDir, ref) : [];
+	return { ...item, target: { ...target, fetched }, reports, performance: fetched ? await performanceOn(heroDir, ref, reports) : null, warnings: quality.config.warnings };
+}
+
+/**
+ * The periodic chores katy owns, for onboard and status: the quality assessment only when the hero opted in, by a
+ * `## Quality assessment` section in its root KATY.md (Dan Stace, 2026-12-10); none without one.
+ */
+export async function dueChores(heroDir: string, now = Date.now()): Promise<DueItem[]> {
+	const quality = await qualityOf(heroDir).catch(() => null);
+	return quality ? [await assessmentDue(heroDir, now, quality)] : [];
+}
+
+// ---- KATY.md's section: the opt-in, the parameters, the target branch, the past reports
+
+export type Quality = { config: QualityConfig; /** The section's config text (no Reports list), to copy to a target branch that has none. */ section: string; source: "trunk" | "checkout" };
+
+/**
+ * The hero's `## Quality assessment` section: the trunk's fetched KATY.md's (the config every pilot shares), else the
+ * checkout's (a hero with no origin, or a section not pushed yet); null when neither has one, so katy doesn't assess.
+ */
+export async function qualityOf(heroDir: string, trunk?: string): Promise<Quality | null> {
+	const t = trunk ?? (await trunkOf(heroDir));
+	const onTrunk = await git(heroDir, ["show", `refs/remotes/origin/${t}:KATY.md`]);
+	const fromTrunk = onTrunk.code === 0 ? findSection(onTrunk.stdout) : null;
+	if (fromTrunk) return { config: parseConfig(fromTrunk), section: configText(fromTrunk), source: "trunk" };
+	const path = join(heroDir, "KATY.md");
+	const local = existsSync(path) ? findSection(readFileSync(path, "utf8")) : null;
+	return local ? { config: parseConfig(local), section: configText(local), source: "checkout" } : null;
+}
+
+/**
+ * The branch reports land on: the section's `Reports to`, an effort's name meaning its branch (an effort root on HEAD,
+ * the trunk or an effort branch on origin), else a branch by that name; the trunk without one.
+ */
+export async function targetOf(heroDir: string, config: QualityConfig, trunk: string): Promise<{ branch: string; effort: string | null }> {
+	const want = config.reportsTo;
+	if (!want || want === trunk) return { branch: trunk, effort: null };
+	const effortRefs = (await out1(heroDir, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/effort/"]))?.split("\n").filter(Boolean) ?? [];
+	for (const rev of ["HEAD", `refs/remotes/origin/${trunk}`, ...effortRefs]) {
+		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`])).code !== 0) continue;
+		const hit = (await effortsAt(heroDir, rev).catch(() => [])).find((e) => e.name === want);
+		if (hit) return { branch: hit.branch, effort: hit.name };
+	}
+	return { branch: want, effort: null };
+}
+
+/** The past reports a ref's KATY.md section lists, newest first, read with git: no checkout of that branch. */
+export async function reportsOn(heroDir: string, ref: string): Promise<ReportLink[]> {
+	const r = await git(heroDir, ["show", `${ref}:KATY.md`]);
+	return r.code === 0 ? parseReports(findSection(r.stdout)) : [];
+}
+
+// ---- headline numbers: what katy reads of its own performance
+
+/** One headline number: this period's, and the baseline's per 14 days. */
+export type Pair = { period: number | null; baseline: number | null };
+export const HEADLINE = ["merged", "revertsPer100", "fixesPer100", "catchesPer100", "hoursRed", "overruled"] as const;
+export type Headline = Record<(typeof HEADLINE)[number], Pair>;
+/** Whether more is better (merged), worse (reverts, fixes, hours red, overruled), or neither (catches: the checks did their job, but there was a break to catch). */
+const BETTER: Record<(typeof HEADLINE)[number], 1 | -1 | 0> = { merged: 1, revertsPer100: -1, fixesPer100: -1, catchesPer100: 0, hoursRed: -1, overruled: -1 };
+
+/** The report's headline: every repo's newest window summed against the baseline's per 14 days, rates from summed counts. */
+export function headlineOf(p: Pull): Headline {
+	const spanDays = (span: Span) => (atDay(span.to) - atDay(span.from)) / DAY;
+	const baseScale = (() => {
+		const d = (atDay(p.baseline.until) - atDay(p.baseline.from)) / DAY;
+		return d > 0 ? EVERY_DAYS / d : 1;
+	})();
+	const last = p.windows[p.windows.length - 1];
+	const periodScale = last && spanDays(last) >= 7 ? EVERY_DAYS / spanDays(last) : 1;
+	const sum = (pick: (m: Metrics) => number | null, which: "baseline" | "period") => {
+		const xs = p.repos.map((r) => (which === "baseline" ? r.baseline : r.windows[r.windows.length - 1])).map((m) => (m ? pick(m) : null)).filter((x): x is number => x !== null);
+		return xs.length ? xs.reduce((a, b) => a + b, 0) : null;
+	};
+	const rate = (pick: (m: Metrics) => number | null, which: "baseline" | "period") => {
+		// Only repos that have both the count and merged PRs: a rate never mixes a repo's n/a in.
+		const rows = p.repos.map((r) => (which === "baseline" ? r.baseline : r.windows[r.windows.length - 1])).filter((m): m is Metrics => !!m && m.merged !== null && pick(m) !== null);
+		const merged = rows.reduce((a, m) => a + m.merged!, 0);
+		return rows.length ? (merged ? round1((100 * rows.reduce((a, m) => a + pick(m)!, 0)) / merged) : 0) : null;
+	};
+	const scaled = (n: number | null, k: number) => (n === null ? null : round1(n * k));
+	const pair = (pick: (m: Metrics) => number | null, per100: boolean): Pair => per100
+		? { period: rate(pick, "period"), baseline: rate(pick, "baseline") }
+		: { period: scaled(sum(pick, "period"), periodScale), baseline: scaled(sum(pick, "baseline"), baseScale) };
+	return {
+		merged: pair((m) => m.merged, false),
+		revertsPer100: pair((m) => m.reverts, true),
+		fixesPer100: pair((m) => m.fixes, true),
+		catchesPer100: pair((m) => m.checkCatches, true),
+		hoursRed: pair((m) => m.hoursRed, false),
+		overruled: p.katy ? { period: scaled(p.katy.windows[p.katy.windows.length - 1]?.overruled ?? null, periodScale), baseline: scaled(p.katy.baseline.overruled, baseScale) } : { period: null, baseline: null },
+	};
+}
+
+/** A report doc's `meta.headline`, as `--write` writes it (one JSON mapping per line); null without one. */
+export function readHeadline(text: string): Headline | null {
+	const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+	const block = /^ {2}headline:[ \t]*\r?\n((?: {4}\S.*(?:\r?\n|$))+)/m.exec(head)?.[1];
+	if (!block) return null;
+	const out = {} as Headline;
+	for (const key of HEADLINE) {
+		const v = parseJson<Pair>(new RegExp(`^ {4}${key}: (\\{.*\\})[ \t]*$`, "m").exec(block)?.[1] ?? "");
+		const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+		out[key] = { period: num(v?.period), baseline: num(v?.baseline) };
+	}
+	return out;
+}
+
+export type Trend = { metric: (typeof HEADLINE)[number]; series: (number | null)[]; baseline: number | null; last: number | null; vs: "better" | "worse" | "flat" | "up" | "down" | "n/a" };
+export type Performance = {
+	last: { assessed: string; path: string; partial: boolean; headline: Headline } | null;
+	/** Each headline number across the listed reports, oldest first, the last said against the baseline. */
+	trend: Trend[];
+	/** Listed reports the target branch doesn't hold (a typo, a dropped doc). */
+	missing: string[];
+	say: string;
+};
+
+/** Up to this many past reports make the trend. */
+export const TREND_REPORTS = 6;
+
+/** The last report's headline and the trend across the listed reports, read with git from `ref`. */
+export async function performanceOn(heroDir: string, ref: string, reports: readonly ReportLink[]): Promise<Performance | null> {
+	if (!reports.length) return null;
+	const read: { link: ReportLink; headline: Headline | null; partial: boolean }[] = [];
+	const missing: string[] = [];
+	for (const link of reports.slice(0, TREND_REPORTS)) {
+		const r = await git(heroDir, ["show", `${ref}:${link.path}`]);
+		if (r.code !== 0) {
+			missing.push(link.path);
+			continue;
+		}
+		read.push({ link, headline: readHeadline(r.stdout), partial: /^ {2}partial:[ \t]*true[ \t]*$/m.test(r.stdout) });
+	}
+	const withNumbers = read.filter((x) => x.headline);
+	const newest = withNumbers[0];
+	if (!newest) return { last: null, trend: [], missing, say: "The listed reports hold no headline numbers yet (written before katy:assess wrote them): the next report starts the trend." };
+	const series = [...withNumbers].reverse();
+	const trend: Trend[] = HEADLINE.map((metric) => {
+		const xs = series.map((x) => x.headline![metric].period);
+		const last = newest.headline![metric].period;
+		const baseline = newest.headline![metric].baseline;
+		let vs: Trend["vs"] = "n/a";
+		if (last !== null && baseline !== null) {
+			const flat = Math.abs(last - baseline) <= Math.max(0.1 * Math.abs(baseline), 0.05);
+			const up = last > baseline;
+			vs = flat ? "flat" : BETTER[metric] === 0 ? (up ? "up" : "down") : (up === (BETTER[metric] === 1) ? "better" : "worse");
+		}
+		return { metric, series: xs, baseline, last, vs };
+	});
+	const word = (t: Trend) => `${t.metric} ${t.last} vs ${t.baseline} (${t.vs})`;
+	const said = trend.filter((t) => t.vs !== "n/a");
+	return {
+		last: { assessed: newest.link.assessed, path: newest.link.path, partial: newest.partial, headline: newest.headline! },
+		trend, missing,
+		say: `Last report ${newest.link.assessed}${newest.partial ? " (partial)" : ""}, against the baseline per 14 days: ${said.length ? said.map(word).join("; ") : "no number to compare"}.`,
 	};
 }
 
@@ -718,9 +949,23 @@ export type Pull = {
 	katy: { baseline: KatyMetrics; windows: KatyMetrics[] } | null;
 	/** Origins (normalized) the write-up may link to: the assessed repos' and the hero's own. */
 	hosts: string[];
+	/** Set when the time budget ran out: a repo it didn't start is unread (`budget`), a slice it didn't read is n/a. */
+	partial?: boolean;
 };
 
-export type PullOpts = { now?: number; repos?: string[]; baselineUntil?: string; sources?: { gh: QualitySource; az: QualitySource }; run?: Runner };
+/** Repos read at once. */
+export const CONCURRENCY = 3;
+
+export type PullOpts = {
+	now?: number; repos?: string[]; baselineUntil?: string; sources?: { gh: QualitySource; az: QualitySource }; run?: Runner;
+	/** KATY.md's section (read from git when left out; null for none). */
+	quality?: Quality | null;
+	/** A line on what the pull reads now: katy:assess writes it to stderr. */
+	progress?: (line: string) => void;
+	/** The time budget, ms (the section's, else 8 minutes). */
+	budgetMs?: number;
+	concurrency?: number;
+};
 
 export function draftDir(hero: Hero) {
 	return join(hero.local, "katy", "assess");
@@ -731,15 +976,21 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 	const now = opts.now ?? Date.now();
 	const dir = draftDir(hero);
 	const sources = opts.sources ?? { gh: ghSource(opts.run), az: azSource(opts.run, join(dir, "cache")) };
-	const newest = await newestAssessment(hero.dir).catch(() => null);
+	const quality = opts.quality !== undefined ? opts.quality : await qualityOf(hero.dir).catch(() => null);
+	const trunk = await trunkOf(hero.dir).catch(() => "main");
+	const target = quality ? await targetOf(hero.dir, quality.config, trunk).catch(() => null) : null;
+	const newest = await newestAssessment(hero.dir, trunk, target?.branch ?? trunk).catch(() => null);
+	const progress = opts.progress ?? (() => {});
 	const all = repoDocs(hero.dir);
 	const ownUrl = await out1(hero.dir, ["config", "--get", "remote.origin.url"]);
 	const own = norm(ownUrl);
 	const unread: UnreadRepo[] = [];
 	let chosen: RepoDoc[];
-	if (opts.repos?.length) {
+	// --repos, else the section's Repos, else the newest assessment's, else every implementation repo doc.
+	const named = opts.repos?.length ? opts.repos : quality?.config.repos?.length ? quality.config.repos : null;
+	if (named) {
 		chosen = [];
-		for (const want of opts.repos) {
+		for (const want of named) {
 			const hit = all.find((r) => r.name === want || r.id === want);
 			if (hit) chosen.push(hit);
 			else unread.push({ repo: want, why: UNREAD["no-doc"], code: "no-doc" });
@@ -750,43 +1001,77 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 		const capes = capeRepos(hero.dir);
 		chosen = all.filter((r) => r.origin && norm(r.origin) !== own && !capes.has(r.id));
 	}
-	const until = opts.baselineUntil ?? newest?.until ?? (await katySince(hero.dir));
+	const until = opts.baselineUntil ?? quality?.config.adopted ?? newest?.until ?? (await katySince(hero.dir));
 	if (!until || !isDay(until)) throw new KatyError("katy can't tell when it came to this hero (no katy repo doc or KATY.md in its history): give --baseline-until <YYYY-MM-DD>, the day pilots began relying on katy.", 400, "invalid");
 	if (atDay(until) > now) throw new KatyError(`--baseline-until ${until} is in the future.`, 400, "invalid");
 	const baseline: Span = { from: day(atDay(until) - BASELINE_DAYS * DAY), to: until };
 	const windows = windowsFor(until, now);
 	const since = atDay(baseline.from) - EVERY_DAYS * DAY;
 	const planned = await plannedBranches(hero.dir, since);
-	const repos: RepoResult[] = [];
 	const hosts = new Set<string>();
-	for (const repo of chosen) {
-		const source = sourceFor(repo.origin, sources);
-		if (!("read" in source)) {
-			unread.push({ repo: repo.name, ...source });
-			continue;
+	// Up to CONCURRENCY repos at once, each said on stderr as it starts and ends, until the time budget runs out (by the
+	// wall clock): a repo not started by then is unread (`budget`); one under way stops at its next slice, and what it
+	// didn't read reads n/a. Results keep the list's order.
+	const budgetMs = opts.budgetMs ?? quality?.config.budgetMs ?? DEFAULT_BUDGET_MS;
+	const started = Date.now();
+	const ctl: PullCtl = { progress, deadline: started + budgetMs };
+	const slots: ({ ok: RepoResult } | { unread: UnreadRepo } | null)[] = chosen.map(() => null);
+	let partial = false;
+	let next = 0;
+	const secs = () => Math.round((Date.now() - started) / 1000);
+	const lanes = Math.max(1, Math.min(opts.concurrency ?? CONCURRENCY, chosen.length));
+	progress(`katy:assess: ${chosen.length} repo${chosen.length === 1 ? "" : "s"}, ${lanes} at a time, budget ${Math.round(budgetMs / 1000)}s; baseline ${baseline.from}..${until}, ${windows.length} window${windows.length === 1 ? "" : "s"}`);
+	const worker = async () => {
+		for (let i = next++; i < chosen.length; i = next++) {
+			const repo = chosen[i]!;
+			const source = sourceFor(repo.origin, sources);
+			if (!("read" in source)) {
+				slots[i] = { unread: { repo: repo.name, ...source } };
+				continue;
+			}
+			if (late(ctl)) {
+				partial = true;
+				progress(`${repo.name}: not started, the budget ran out (${secs()}s)`);
+				slots[i] = { unread: { repo: repo.name, why: UNREAD.budget, code: "budget" } };
+				continue;
+			}
+			progress(`${repo.name} (${source.name}): reading (${secs()}s)`);
+			const read = await source.read(repo, since, [baseline, ...windows], ctl);
+			if (!read.ok) {
+				progress(`${repo.name}: unread, ${read.code} (${secs()}s)`);
+				slots[i] = { unread: { repo: repo.name, why: read.why, code: read.code } };
+				continue;
+			}
+			if (read.data.partial) partial = true;
+			progress(`${repo.name}: ${read.data.partial ? "partly read, the budget ran out" : "read"} (${secs()}s)`);
+			const per = windows.map((w) => metricsOf(read.data, w, planned, now));
+			slots[i] = { ok: {
+				repo: repo.name, id: repo.id, provider: source.name, trunk: read.data.trunk,
+				// Plan to merge is katy-era only: the baseline gets no dives' plans (a hero's dives may predate katy).
+				baseline: metricsOf(read.data, baseline, new Map(), now).metrics, windows: per.map((p) => p.metrics),
+				links: per[per.length - 1]?.links ?? { reverts: [], followUpFixes: [] }, notes: read.data.notes,
+			} };
 		}
-		const read = await source.read(repo, since, [baseline, ...windows]);
-		if (!read.ok) {
-			unread.push({ repo: repo.name, why: read.why, code: read.code });
-			continue;
-		}
-		hosts.add(norm(repo.origin));
-		const per = windows.map((w) => metricsOf(read.data, w, planned, now));
-		repos.push({
-			repo: repo.name, id: repo.id, provider: source.name, trunk: read.data.trunk,
-			// Plan to merge is katy-era only: the baseline gets no dives' plans (a hero's dives may predate katy).
-			baseline: metricsOf(read.data, baseline, new Map(), now).metrics, windows: per.map((p) => p.metrics),
-			links: per[per.length - 1]?.links ?? { reverts: [], followUpFixes: [] }, notes: read.data.notes,
-		});
-	}
+	};
+	await Promise.all(Array.from({ length: lanes }, worker));
+	const repos: RepoResult[] = [];
+	chosen.forEach((repo, i) => {
+		const slot = slots[i];
+		if (slot && "ok" in slot) {
+			hosts.add(norm(repo.origin));
+			repos.push(slot.ok);
+		} else if (slot) unread.push(slot.unread);
+	});
+	progress(`katy:assess: done in ${secs()}s, ${repos.length} read, ${unread.length} unread${partial ? ", partial" : ""}`);
 	let katy: Pull["katy"] = null;
 	try {
 		const text = readFileSync(join(hero.local, "katy", "log.jsonl"), "utf8");
 		katy = { baseline: katyMetrics(text, baseline), windows: windows.map((w) => katyMetrics(text, w)) };
 	} catch { /* no log here */ }
 	const result: Pull = {
-		assessed: day(now), every: EVERY_DAYS, baseline: { from: baseline.from, until }, windows, period: windows[windows.length - 1] ?? { from: until, to: day(now) },
+		assessed: day(now), every: quality?.config.cadenceDays ?? EVERY_DAYS, baseline: { from: baseline.from, until }, windows, period: windows[windows.length - 1] ?? { from: until, to: day(now) },
 		repos, unread, katy, hosts: [...hosts, ...(parseOrigin(ownUrl) && !hosts.has(own) ? [own] : [])],
+		...(partial ? { partial } : {}),
 	};
 	mkdirSync(dir, { recursive: true });
 	const draft = join(dir, `${result.assessed}.json`);
@@ -1015,6 +1300,9 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		"  baseline:", `    from: "${p.baseline.from}"`, `    until: "${p.baseline.until}"`,
 		...(repos.length ? ["  repos:", ...repos.map((r) => `    - ${JSON.stringify(r)}`)] : ["  repos: []"]),
 		...(unread.length ? ["  unread:", ...unread.flatMap((u) => [`    - repo: ${JSON.stringify(u.repo)}`, `      why: ${JSON.stringify(u.why)}`])] : []),
+		// The headline numbers katy reads back on onboard, as its performance and trend: one JSON mapping per line.
+		"  headline:", ...Object.entries(headlineOf(p)).map(([k, v]) => `    ${k}: ${JSON.stringify(v)}`),
+		...(p.partial ? ["  partial: true"] : []),
 		...(ids.heroRoot ? ["links:", `  - ${ids.heroRoot}:`, "      rel: assesses"] : []),
 		"---",
 	];
@@ -1022,6 +1310,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		"", `# Quality assessment ${p.period.from} to ${p.period.to}`, "",
 		"## Findings", "", writeUp.trim() || "- No findings written.", "",
 		"## Numbers", "",
+		...(p.partial ? ["Partial: the pull's time budget ran out, so what it didn't read reads n/a and a repo it didn't start is under Unread.", ""] : []),
 		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}, its counts (and a shorter first window's) shown per 14 days so the columns compare. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
 	];
 	for (const r of p.repos) {
@@ -1042,16 +1331,29 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 
 export type WriteResult = {
 	id: string; path: string; name: string; trunk: string; commit: string | null; pushed: boolean; retried: boolean; text?: string;
+	/** The branch the report landed on (the trunk unless KATY.md's section names another), and the effort it is, if one. */
+	branch: string; effort: string | null;
+	/** Set when this run made the branch, from the trunk's tip. */
+	created?: boolean;
+	/** KATY.md as the commit leaves it on `branch`, when the section is there to link the report from (dry run: as it would). */
+	katyMd?: string;
 	/** Set when this period already has its report (written by an earlier run or another machine): nothing new is written. */
 	existing?: { id: string; path: string; assessed: string };
 };
 
-/** This period's report, if `ref` already holds one: an assessment under EVERY_DAYS from `assessed`, older or newer (another machine's later pull). */
-async function periodReport(heroDir: string, ref: string, assessed: string): Promise<Newest | null> {
+/** This period's report, if `ref` already holds one: an assessment under `every` days from `assessed`, older or newer (another machine's later pull). */
+async function periodReport(heroDir: string, ref: string, assessed: string, every = EVERY_DAYS): Promise<Newest | null> {
 	const last = await newestOn(heroDir, [ref]);
 	if (!last) return null;
 	const age = (atDay(assessed) - atDay(last.assessed)) / DAY;
-	return Math.abs(age) < EVERY_DAYS ? last : null;
+	return Math.abs(age) < every ? last : null;
+}
+
+/** The report's item in KATY.md's Reports list: its day, its link, and its headline in a few words. */
+export function reportItem(p: Pull, doc: { path: string; name: string }): string {
+	const h = headlineOf(p);
+	const n = (x: number | null) => (x === null ? "n/a" : String(x));
+	return `${p.assessed}: [${doc.name}](${doc.path}), ${n(h.merged.period)} merged PRs, reverts ${n(h.revertsPer100.period)} per 100 (baseline ${n(h.revertsPer100.baseline)}), trunk hours red ${n(h.hoursRed.period)} (baseline ${n(h.hoursRed.baseline)})${p.partial ? ", partial" : ""}`;
 }
 
 /** The hero's primary root, as a key its docs link it by. */
@@ -1089,12 +1391,15 @@ export function latestDraft(hero: Hero, now = Date.now()): Pull {
 }
 
 /**
- * Commits the report as one doc, alone, on the hero's trunk: origin's tip fetched (if it already holds this period's report,
- * one under EVERY_DAYS old, that one is returned as `existing` and nothing is written), the doc added with git plumbing (the
- * pilot's checkout, branch and index untouched), pushed, never forced. A rejected push is rebuilt on the fetched new tip
- * and pushed once more; then it fails `rejected`. A refusal (a branch policy, no permission) fails `refused`.
+ * Commits the report on its target branch: the trunk, or the branch KATY.md's section names (`Reports to`, a branch or
+ * an effort's), made from the trunk's tip when origin has none. With the section, the same commit puts the report's dated
+ * link first in the target branch's KATY.md section's Reports list (the trunk's section copied there when that KATY.md
+ * has none): the trunk's section is the config, the links live with the reports. Origin's tips are fetched first; if the
+ * target (or the trunk) already holds this period's report, that one is returned as `existing` and nothing is written.
+ * Built with git plumbing (the pilot's checkout, branch and index untouched), pushed, never forced. A rejected push is
+ * rebuilt on the fetched new tip and pushed once more; then it fails `rejected`. A refusal fails `refused`.
  */
-export async function writeReport(hero: Hero, writeUp: string, opts: { now?: number; dryRun?: boolean; secrets?: readonly string[] } = {}): Promise<WriteResult> {
+export async function writeReport(hero: Hero, writeUp: string, opts: { now?: number; dryRun?: boolean; secrets?: readonly string[]; quality?: Quality | null } = {}): Promise<WriteResult> {
 	const now = opts.now ?? Date.now();
 	const p = latestDraft(hero, now);
 	const bad = unsafeLines(writeUp, { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) });
@@ -1106,36 +1411,64 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	const whole = unsafeLines(doc.text.replace(/^---[\s\S]*?\n---\n/, ""), { hosts: p.hosts, long: false, ...(opts.secrets ? { secrets: opts.secrets } : {}) }).filter((b) => b.line && !/characters/.test(b.why));
 	if (whole.length) throw Object.assign(new KatyError(`The report can't be written: ${whole.map((b) => `line ${b.line}: ${b.why}`).join("; ")}.`, 400, "unsafe"), { details: { lines: whole } });
 	const trunk = await trunkOf(hero.dir);
-	const already = (found: Newest, commit: string | null, retried: boolean): WriteResult => ({ id: found.id, path: found.path, name: `quality-${found.assessed}`, trunk, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });
+	const quality = opts.quality !== undefined ? opts.quality : await qualityOf(hero.dir, trunk).catch(() => null);
+	const { branch, effort } = quality ? await targetOf(hero.dir, quality.config, trunk) : { branch: trunk, effort: null };
+	const every = quality?.config.cadenceDays ?? EVERY_DAYS;
+	const item = reportItem(p, doc);
+	const base = { id, path: doc.path, name: doc.name, trunk, branch, effort };
+	const already = (found: Newest, commit: string | null, retried: boolean): WriteResult => ({ ...base, id: found.id, path: found.path, name: `quality-${found.assessed}`, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });
+	/** KATY.md at `rev` with the report's link, or undefined when there is no section to link from. */
+	const katyAt = async (rev: string) => {
+		const shown = await git(hero.dir, ["show", `${rev}:KATY.md`]);
+		return quality ? addReport(shown.code === 0 ? shown.stdout : null, item, quality.section) ?? undefined : undefined;
+	};
 	if (opts.dryRun) {
-		const found = await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed).catch(() => null);
-		return { id, path: doc.path, name: doc.name, trunk, commit: null, pushed: false, retried: false, text: doc.text, ...(found ? { existing: { id: found.id, path: found.path, assessed: found.assessed } } : {}) };
+		const ref = `refs/remotes/origin/${branch}`;
+		const has = (await git(hero.dir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code === 0;
+		const found = (has ? await periodReport(hero.dir, ref, p.assessed, every).catch(() => null) : null) ?? (await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed, every).catch(() => null));
+		const katyMd = await katyAt(has ? ref : `refs/remotes/origin/${trunk}`).catch(() => undefined);
+		return { ...base, commit: null, pushed: false, retried: false, text: doc.text, ...(katyMd ? { katyMd } : {}), ...(found ? { existing: { id: found.id, path: found.path, assessed: found.assessed } } : {}) };
 	}
 	const shownUnread = p.unread.filter((u) => !NOT_A_REPO.includes(u.code)).length;
-	const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}.\n`;
 	let retried = false;
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const fetched = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
 		if (fetched.code !== 0) throw new KatyError(`couldn't fetch origin's ${trunk}: ${why(fetched)}`, 503, "offline");
-		const tip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${trunk}`]))!;
-		// Idempotent per period: a second run, or another machine's, finds this period's report on the tip and writes none.
-		const found = await periodReport(hero.dir, tip, p.assessed);
+		const trunkTip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${trunk}`]))!;
+		let tip = trunkTip;
+		let create = false;
+		if (branch !== trunk) {
+			// The target on origin, or none yet: then it is made from the trunk's tip by the push below, never forced.
+			const listed = await git(hero.dir, ["ls-remote", "--exit-code", "origin", `refs/heads/${branch}`]);
+			if (listed.code === 2) create = true;
+			else if (listed.code !== 0) throw new KatyError(`couldn't read origin's ${branch}: ${why(listed)}`, 503, "offline");
+			else {
+				const got = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+				if (got.code !== 0) throw new KatyError(`couldn't fetch origin's ${branch}: ${why(got)}`, 503, "offline");
+				tip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${branch}`]))!;
+			}
+		}
+		// Idempotent per period: a second run, or another machine's, finds this period's report on the target (or the
+		// trunk, where reports went before a target was named) and writes none.
+		const found = (await periodReport(hero.dir, tip, p.assessed, every)) ?? (tip !== trunkTip ? await periodReport(hero.dir, trunkTip, p.assessed, every) : null);
 		if (found) return already(found, tip, retried);
-		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }]);
+		const katyMd = await katyAt(tip);
+		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }, ...(katyMd ? [{ path: "KATY.md", text: katyMd }] : [])]);
+		const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}${p.partial ? "; partial (the pull's time budget ran out)" : ""}.${katyMd ? " Linked from KATY.md's Quality assessment section." : ""}\n`;
 		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], message);
 		if (made.code !== 0) throw new KatyError(`couldn't commit the report: ${why(made)}`, 500, "error");
 		const commit = made.stdout.trim();
-		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${trunk}`]);
+		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${branch}`]);
 		if (push.code === 0) {
-			await git(hero.dir, ["update-ref", `refs/remotes/origin/${trunk}`, commit]);
-			return { id, path: doc.path, name: doc.name, trunk, commit, pushed: true, retried };
+			await git(hero.dir, ["update-ref", `refs/remotes/origin/${branch}`, commit]);
+			return { ...base, commit, pushed: true, retried, ...(create ? { created: true } : {}), ...(katyMd ? { katyMd } : {}) };
 		}
 		const failure = pushFailure(push.stderr);
-		if (failure === "refused") throw new KatyError(`origin refused the report's push to ${trunk}: ${why(push)}. Ask the pilot to let katy push to ${trunk} (a branch policy or permission), or to push ${commit} themselves.`, 403, "refused");
+		if (failure === "refused") throw new KatyError(`origin refused the report's push to ${branch}: ${why(push)}. Ask the pilot to let katy push to ${branch} (a branch policy or permission), or to push ${commit} themselves.`, 403, "refused");
 		if (failure === "offline") throw new KatyError(`couldn't reach origin to push the report: ${why(push)}`, 503, "offline");
 		retried = true;
 	}
-	throw new KatyError(`origin's ${trunk} moved on twice while katy pushed the report: run katy:assess --write again.`, 409, "rejected");
+	throw new KatyError(`origin's ${branch} moved on twice while katy pushed the report: run katy:assess --write again.`, 409, "rejected");
 }
 
 // ---- the command
@@ -1144,8 +1477,11 @@ type Params = Record<string, unknown>;
 const param = (params: Params, name: string): unknown => params[name] ?? params[name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())];
 
 /** `katy:assess`: the pull (`--repos`, `--baseline-until`), or `--write <file>`, katy's write-up committed as the report. */
-export async function assessCommand(params: Params, env: { cwd: string; hero: Hero; now?: () => number; run?: Runner }): Promise<Record<string, unknown>> {
+export async function assessCommand(params: Params, env: { cwd: string; hero: Hero; now?: () => number; run?: Runner; progress?: (line: string) => void }): Promise<Record<string, unknown>> {
 	const now = env.now?.() ?? Date.now();
+	// Opt-in (Dan Stace, 2026-12-10): a hero assesses only with a `## Quality assessment` section in its root KATY.md.
+	const quality = await qualityOf(env.hero.dir).catch(() => null);
+	if (!quality) throw Object.assign(new KatyError(`katy's quality assessment is opt-in: add a "## Quality assessment" section to the hero's root KATY.md (commit it to the trunk so every pilot shares it), then run katy:assess again. Each item is optional: ${Object.entries(TEMPLATE_HELP).map(([k, v]) => `${k}, ${v}`).join("; ")}. A template:\n\n${TEMPLATE}`, 409, "opt-in"), { details: { template: TEMPLATE, help: TEMPLATE_HELP } });
 	const write = param(params, "write");
 	if (typeof write === "string" && write) {
 		const file = isAbsolute(write) ? write : resolve(env.cwd, write);
@@ -1156,15 +1492,16 @@ export async function assessCommand(params: Params, env: { cwd: string; hero: He
 			throw new KatyError(`can't read the write-up ${file}: ${(error as Error).message}`, 400, "read");
 		}
 		const dryRun = param(params, "dry-run") === true || param(params, "dry-run") === "true";
-		const written = await writeReport(env.hero, text, { now, dryRun, secrets: secretsOf(env.hero) });
-		if (written.existing) return { written, say: `This period's quality report is already on ${written.trunk}: ${written.existing.path} (${written.existing.assessed}). Nothing new was written; bring its findings to the pilot.` };
-		return { written, ...(written.pushed ? { say: `Quality report ${written.path} is on ${written.trunk} (${written.commit?.slice(0, 7)}): bring its findings to the pilot.` } : {}) };
+		const written = await writeReport(env.hero, text, { now, dryRun, secrets: secretsOf(env.hero), quality });
+		const warnings = quality.config.warnings.length ? { warnings: quality.config.warnings } : {};
+		if (written.existing) return { written, ...warnings, say: `This period's quality report is already on ${written.branch}: ${written.existing.path} (${written.existing.assessed}). Nothing new was written; bring its findings to the pilot.` };
+		return { written, ...warnings, ...(written.pushed ? { say: `Quality report ${written.path} is on ${written.branch}${written.created ? ` (made from ${written.trunk})` : ""} (${written.commit?.slice(0, 7)})${written.katyMd ? ", linked from KATY.md's Reports there" : ""}: bring its findings to the pilot.` } : {}) };
 	}
 	// `--repos a,b` (or a list over rpc): repo docs' names or ids.
 	const raw = param(params, "repos");
 	const repos = (Array.isArray(raw) ? raw.map(String) : typeof raw === "string" ? raw.split(",") : []).map((r) => r.trim()).filter(Boolean);
 	const until = param(params, "baseline-until");
 	if (until !== undefined && (typeof until !== "string" || !isDay(until))) throw new KatyError("--baseline-until takes a day, YYYY-MM-DD.", 400, "invalid");
-	const result = await pull(env.hero, { now, ...(repos.length ? { repos } : {}), ...(typeof until === "string" ? { baselineUntil: until } : {}), ...(env.run ? { run: env.run } : {}) });
-	return { ...result, next: `write the findings (trends, findings, suggestions: prose, counts and links to these repos only) to a file, then nosedive katy:assess --write <file>` };
+	const result = await pull(env.hero, { now, quality, ...(repos.length ? { repos } : {}), ...(typeof until === "string" ? { baselineUntil: until } : {}), ...(env.run ? { run: env.run } : {}), ...(env.progress ? { progress: env.progress } : {}) });
+	return { ...result, ...(quality.config.warnings.length ? { warnings: quality.config.warnings } : {}), next: `write the findings (trends, findings, suggestions: prose, counts and links to these repos only) to a file, then nosedive katy:assess --write <file>` };
 }
