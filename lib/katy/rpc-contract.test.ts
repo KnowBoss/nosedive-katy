@@ -166,3 +166,28 @@ test("an app's rpc runs the idle clock: with no action it warns, then marks the 
 	await done;
 	clearInterval(hold);
 });
+
+test("an app's rpc runs a timed away's clock: a wind-down, then stop by away-ended and the digest", async () => {
+	const { startApp } = await import("./test-hero.ts");
+	const { runCommand } = await import("./commands.ts");
+	const { mkdirSync, writeFileSync } = await import("node:fs");
+	const hero = makeHero();
+	startApp(hero, "brij");
+	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Wind down before**: 1s\n");
+	await runCommand("presence", { presence: "away", until: "3s", pilot: "dan" }, { cwd: hero });
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const { next } = reader(output);
+	const hold = setInterval(() => undefined, 1_000);
+	const done = serveRpc(input, output, { cwd: hero, env: { ...process.env, KATY_TAKEOVER_TICK_MS: "100" } }, { app: "brij" });
+	await next((line) => line.event === "ready");
+	const stop = await next((line) => line.event === "presence" && line.presence === "stop");
+	assert.equal(stop.by, "away-ended");
+	const items = (await runCommand("thread", {}, { cwd: hero })).items as { kind: string; title?: string; type?: string }[];
+	assert.ok(items.some((item) => item.kind === "wind-down"));
+	assert.ok(items.some((item) => item.kind === "message" && /^Back from your 3s: here's what shipped, what's packed, what needs you$/.test(item.title ?? "")));
+	input.end();
+	await done;
+	clearInterval(hold);
+});

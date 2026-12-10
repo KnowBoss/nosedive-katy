@@ -213,6 +213,20 @@ I'm shipping", never "I've taken over".
   it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
   action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
+- **Away for a time** (Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and
+  you run for that long, then stop -- making sure everything is packed safely"): a timed away has \`until\` on its
+  presence (the pilot picked 30m to 4h or a time in brij, or their \`- **Away for**:\` chunk after an idle timeout).
+  Ship until then. A \`wind-down\` inbound (at \`until\` minus \`- **Wind down before**:\`, 15 min by default) carries
+  \`unsafe\`, what isn't packed yet; wrap up:
+  - start no new work;
+  - tell running subagents to push and report;
+  - pack open dives (\`nosedive pack\`), push work branches (plain pushes), and leave PRs as drafts, each with its state
+    noted in its description;
+  - write BRAIN.md and save state (\`katy:state save\`).
+  At \`until\` the presence goes to stop (\`by: away-ended\`) and the clock posts the digest thread, "Back from your 2h:
+  here's what shipped, what's packed, what needs you", listing anything it couldn't make safe. Stop's rules hold from
+  then: add to that thread only what the digest missed. The pilot's +1 h (in either thread, or brij's header) extends or
+  resumes the away; returning early ends the clock.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
   commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,

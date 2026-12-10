@@ -145,7 +145,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat` and `nosedive.dive`. That needs `extensions.worktreeConfig` on
 in the hero, which katy never sets. One agent per worktree; a feat may have several worktrees, so several agents.
 
-## Apps: katy over JSON (katy-rpc 1.11.0)
+## Apps: katy over JSON (katy-rpc 1.12.0)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
@@ -294,7 +294,30 @@ prs for me to approve when i am back".
   never act twice; every step is an event in katy's log, so it travels with the state ref. No app running: no clock.
 - `katy:status` shows it as `takeover`: `on`, `afterMs`, `warnMs`, `lastAction`, `deadline`, `warning`.
 
-katy-rpc 1.11.0 added auto-return and the idle timer (above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
+### Away for a time: wind down, pack safely, stop
+
+Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and you run for that long,
+then stop -- making sure everything is packed safely".
+
+- **A duration on away**: `katy:presence away --until <when>` (over an app's rpc), where `<when>` is a duration from now
+  (`2h`, `30m`), a local time (`17:30`, today or tomorrow), an ISO time, or `open` (the default: open-ended). The
+  presence carries `until`. The idle timeout's away takes the pilot's chunk from their KATY.md, `- **Away for**: 2h`
+  (open-ended when absent).
+- **Wind-down**: at `until` minus the lead (`- **Wind down before**: 15m`, the default; at most half the away), katy's
+  session gets a `wind-down` inbound with `until` and `unsafe` (JSON: each worktree with uncommitted changes, commits on
+  no remote, or no branch), and the pilot a thread "Winding down: your away ends at HH:MM" with +1 h. The playbook says
+  how katy wraps up: no new work, subagents push and report, dives packed, work branches pushed, PRs left as drafts
+  with their state noted, BRAIN.md written and state saved.
+- **At `until`**: presence goes to stop (`by: away-ended`) and katy posts the digest thread, "Back from your 2h: here's
+  what shipped, what's packed, what needs you": the threads katy marked Look, whether every worktree is packed, the
+  Decides waiting, and "Couldn't make safe" with what still isn't, checked again; with +1 h to resume away.
+- **Extend**: +1 h in either thread, or `katy:presence --extend 1h` (brij's header), runs a timed away an hour past its
+  end (or now, if later), keeping its start; after the end it resumes away. Returning early (auto-return, the switch)
+  ends the clock. The clock is the idle timer's: an app's named katy:rpc, one transaction per tick.
+
+katy-rpc 1.12.0 added `until` on presence (`--until`, `--extend`, the `not-timed` code), the `wind-down` inbound, `away` on
+the threads' questions and `by: away-ended`; others may take 1.12.0 in parallel: whichever merges second takes the next
+minor. katy-rpc 1.11.0 added auto-return and the idle timer (above). katy-rpc 1.10.0 added the vendored zerostars (`zerostars` on `onboard`, the Zerostars block in `coreRules`, `rules.zerostars` in a
 sign-off). katy-rpc 1.9.0 added the pilot's presence and message kinds (above). katy-rpc 1.8.0 added `token` to a named rpc's `ready` event, and the `not-katy` code. An app built for 1.5 keeps working
 over its named rpc while it runs (brij runs one, `--app brij`, and writes its `serve.json`); only its other processes that
 run the CLI need `KATY_TOKEN`.

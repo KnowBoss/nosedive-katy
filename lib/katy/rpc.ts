@@ -7,7 +7,8 @@ import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
-import { takeoverConfig, takeoverTick } from "./takeover.ts";
+import { awayConfig, takeoverConfig, takeoverTick } from "./takeover.ts";
+import { awayTick, unsafeWorktrees } from "./away.ts";
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
@@ -18,7 +19,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.11.0";
+export const RPC_VERSION = "1.12.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -121,7 +122,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (ticking) return;
 			ticking = true;
 			void channel.claim()
-				.then((claim) => takeoverTick(channel, takeoverConfig(hero.local), claim?.session ?? "katy-clock"))
+				.then(async (claim) => {
+					const session = claim?.session ?? "katy-clock";
+					const away = awayConfig(hero.local);
+					await takeoverTick(channel, takeoverConfig(hero.local), session, away.awayForMs);
+					await awayTick(channel, away, session, () => unsafeWorktrees(hero));
+				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });
 		}, tickMs);
