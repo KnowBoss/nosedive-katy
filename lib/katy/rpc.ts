@@ -91,12 +91,14 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
 	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow.
-	let lastPresence = (await channel.pilotPresence().catch(() => null))?.presence;
+	// A change of presence, or of a timed away's end (an extension), is an event.
+	const presenceKey = (p: { presence: string; until?: string | null } | null) => (p ? `${p.presence}|${p.until ?? ""}` : "");
+	let lastPresence = presenceKey(await channel.pilotPresence().catch(() => null));
 	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
 		void channel.pilotPresence().then((now) => {
-			if (now.presence === lastPresence) return;
-			lastPresence = now.presence;
+			if (presenceKey(now) === lastPresence) return;
+			lastPresence = presenceKey(now);
 			write({ event: "presence", ...now });
 		}, () => undefined);
 	});
