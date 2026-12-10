@@ -6,6 +6,7 @@ import { git, out1, trunkOf, why } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { editTree } from "./live-state.ts";
 import { cliHint, parseOrigin, runCmd, type Origin, type Runner } from "./pr.ts";
+import { primaryRoot } from "./commands.ts";
 import { parseLog, pushFailure, secretsOf } from "./state.ts";
 
 // Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
@@ -741,7 +742,8 @@ export async function pull(hero: Hero, opts: PullOpts = {}): Promise<Pull & { dr
 
 /** Patterns no report may hold: keys, tokens, private keys, connection strings, password assignments, JWTs. */
 const SECRET: [RegExp, string][] = [
-	[/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key"],
+	[/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/, "a private key"],
+	[/\bglpat-[A-Za-z0-9_-]{20,}/, "a GitLab token"],
 	[/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/, "a GitHub token"],
 	[/\bxox[abposr]-[A-Za-z0-9-]{10,}/, "a Slack token"],
 	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "an AWS key"],
@@ -920,10 +922,20 @@ const KATY_ROWS: [string, (m: KatyMetrics) => string][] = [
 	["Moot catches", () => "not logged"],
 ];
 
+/**
+ * A baseline's counts as per 14 days, so its column compares with the windows' (rates, means and medians are as they are):
+ * a steady repo reads the same in both, never as a 90-day total beside 14-day ones.
+ */
+function per14<T extends Record<string, unknown>>(m: T, days: number): T {
+	const scale = days > 0 ? EVERY_DAYS / days : 1;
+	const counts = new Set(["merged", "reverts", "fixes", "followUpFixes", "trunkRuns", "trunkFailed", "redSpells", "hoursRed", "checkCatches", "planned", "pilotMessages", "questions", "overruled", "denied", "declined", "retracted"]);
+	return Object.fromEntries(Object.entries(m).map(([key, value]) => [key, counts.has(key) && typeof value === "number" ? round1(value * scale) : value])) as T;
+}
+
 const short = (s: Span) => `${s.from.slice(5)}..${s.to.slice(5)}`;
 
 function table<T>(rows: [string, (m: T) => string][], baseline: T, windows: T[], spans: Span[]): string {
-	const head = ["", "Baseline", ...spans.map((s, i) => (i === spans.length - 1 ? `**${short(s)}**` : short(s)))];
+	const head = ["", "Baseline per 14 days", ...spans.map((s, i) => (i === spans.length - 1 ? `**${short(s)}**` : short(s)))];
 	const lines = [`| ${head.join(" | ")} |`, `| ${head.map((_, i) => (i ? "---:" : "---")).join(" | ")} |`];
 	for (const [label, get] of rows) lines.push(`| ${[label, get(baseline), ...windows.map(get)].join(" | ")} |`);
 	return lines.join("\n");
@@ -934,6 +946,7 @@ const prLink = (url: string) => `[#${/(\d+)\/?$/.exec(url)?.[1] ?? "?"}](${url})
 /** The report doc: front matter of katy's `katy:assessment` kind, katy's findings, then the cape's numbers. */
 export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRoot: string | null }): { path: string; name: string; text: string } {
 	const name = `quality-${p.assessed}`;
+	const baseDays = (atDay(p.baseline.until) - atDay(p.baseline.from)) / DAY;
 	const repos = p.repos.map((r) => r.repo);
 	const merged = p.repos.reduce((n, r) => n + (r.windows[r.windows.length - 1]?.merged ?? 0), 0);
 	// Unread repos by their code's fixed text only; a name no repo doc has is no repo of the hero's, so it is left out.
@@ -953,10 +966,10 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		"", `# Quality assessment ${p.period.from} to ${p.period.to}`, "",
 		"## Findings", "", writeUp.trim() || "- No findings written.", "",
 		"## Numbers", "",
-		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
+		`Each column is a 14-day window since katy came (the last, in bold, this period), against the ${BASELINE_DAYS} days before ${p.baseline.until}, its counts shown per 14 days so the columns compare. Counts and rates only; n/a where the host can't say. Pulled by \`katy:assess\`, defined in the \`katy:assessment\` kind's About.`,
 	];
 	for (const r of p.repos) {
-		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, r.baseline, r.windows, p.windows));
+		body.push("", `### ${r.repo} (${r.provider}, ${r.trunk})`, "", table(ROWS, per14(r.baseline, baseDays), r.windows, p.windows));
 		const links = [
 			r.links.reverts.length ? `reverts ${r.links.reverts.map(prLink).join(", ")}` : "",
 			r.links.followUpFixes.length ? `follow-up fixes ${r.links.followUpFixes.map(prLink).join(", ")}` : "",
@@ -964,7 +977,7 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 		if (links.length) body.push("", `This period: ${links.join("; ")}.`);
 		for (const note of r.notes) body.push("", `- ${note}`);
 	}
-	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, p.katy.baseline, p.katy.windows, p.windows));
+	if (p.katy) body.push("", "### Pilot corrections of katy (from the katy log on the machine that pulled: its pilot's, not every pilot's)", "", table(KATY_ROWS, per14(p.katy.baseline, baseDays), p.katy.windows, p.windows));
 	body.push("", "## Unread", "", ...(unread.length ? unread.map((u) => `- ${u.repo}: ${u.why}`) : ["- None: every repo was read."]), "");
 	return { path: `kb/${ids.id}.md`, name, text: [...fm, ...body].join("\n") };
 }
@@ -987,16 +1000,24 @@ async function periodReport(heroDir: string, ref: string, assessed: string): Pro
 
 /** The hero's primary root, as a key its docs link it by. */
 function heroRoot(heroDir: string): string | null {
+	// The root core picks (the one the config's id names, else the first, in any list form), as the path the config gives.
 	try {
-		return /^roots:\s*\r?\n\s*-\s*(\S+)/m.exec(readFileSync(join(heroDir, ".nosedive", "config.yaml"), "utf8"))?.[1] ?? null;
+		const config = readFileSync(join(heroDir, ".nosedive", "config.yaml"), "utf8");
+		const quid = primaryRoot(config);
+		if (!quid) return null;
+		return new RegExp(`([^\\s"'{},:\\[\\]]*${quid}\\.md)`, "i").exec(config)?.[1] ?? null;
 	} catch {
 		return null;
 	}
 }
 
-/** The pilot's git identity, else katy's own, so a checkout with no user.email still commits. */
+/**
+ * The pilot's git identity, else katy's own, so a checkout with no configured user commits as katy, never as git's
+ * implicit identity (the machine's account and host name, on a trunk anyone may see).
+ */
 async function identity(dir: string): Promise<string[]> {
-	if ((await git(dir, ["var", "GIT_COMMITTER_IDENT"])).code === 0 && (await git(dir, ["var", "GIT_AUTHOR_IDENT"])).code === 0) return [];
+	const set = async (key: string) => Boolean((await out1(dir, ["config", "--get", key]))?.trim()) || Boolean(process.env[key === "user.email" ? "GIT_AUTHOR_EMAIL" : "GIT_AUTHOR_NAME"]);
+	if ((await set("user.email")) && (await set("user.name"))) return [];
 	return ["-c", "user.name=katy", "-c", "user.email=katy@katy.invalid"];
 }
 

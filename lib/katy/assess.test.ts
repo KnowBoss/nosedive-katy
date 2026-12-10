@@ -565,7 +565,7 @@ test("gh is queried span by span: one busy window hitting the cap reads n/a, the
 	assert.equal(app.windows[app.windows.length - 1]!.merged, null, "the capped window reads n/a");
 	assert.ok((app.windows[app.windows.length - 2]!.merged ?? -1) >= 0, "the window before it counts");
 	assert.ok(app.notes.some((n) => /1000 merged PRs at most: 2026-11-26\.\.2026-12-10 hit it/.test(n)), app.notes.join("; "));
-	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| \d+ \|.* n\/a \|$/m);
+	assert.match(renderReport(p, "- Fine.", { id: "01a25000-0000-7000-8000-000000000999", heroRoot: null }).text, /^\| Merged PRs \| [\d.]+ \|.* n\/a \|$/m);
 });
 
 test("--write finds this period's report though another machine's pull, a day later, wrote it first", async () => {
@@ -762,4 +762,49 @@ test("a PR CI catch on a commit force-pushed away still counts for its PR", asyn
 	repos(hero, [{ id: "01a25000-0000-7000-8000-0000000000a1", name: "app", origin: "https://github.com/acme/app.git", trunk: "main" }]);
 	const p = await pull(findHero(hero), { now: NOW, baselineUntil: "2026-11-11", run });
 	assert.equal(p.repos[0]!.windows[p.repos[0]!.windows.length - 1]!.checkCatches, 1);
+});
+
+test("the baseline column is per 14 days: a steady repo reads the same there as in its windows", () => {
+	const p = pulled();
+	const steady = { ...p, repos: [{ ...p.repos[0]!, baseline: { ...p.repos[0]!.baseline, merged: 90, reverts: 9, trunkRuns: 103, trunkFailed: 13, redSpells: 13, hoursRed: 130 } }] };
+	const text = renderReport(steady, "- Fine.", { id: "01a25000-0000-7000-8000-000000000124", heroRoot: null }).text;
+	assert.match(text, /^\| {2}\| Baseline per 14 days \|/m);
+	assert.match(text, /^\| Merged PRs \| 14 \| 3 \|$/m);
+	assert.match(text, /^\| Reverts per 100 merged \| 10 \|/m, "rates are as they were");
+	assert.match(text, /^\| Trunk red spells \| 2 \| 1 \|$/m);
+	assert.match(text, /^\| Trunk hours red \| 20\.2 \| 6 \|$/m);
+});
+
+test("the report links the root core picks, in any config form; with no configured user it commits as katy, not git's implicit identity", async () => {
+	const t = team(1);
+	const saved = { global: process.env.GIT_CONFIG_GLOBAL, system: process.env.GIT_CONFIG_NOSYSTEM, email: process.env.GIT_AUTHOR_EMAIL, name: process.env.GIT_AUTHOR_NAME };
+	try {
+		const { main, hero } = withDraft(t);
+		const config = join(main, ".nosedive", "config.yaml");
+		const id = /^id: (\S+)/m.exec(readFileSync(config, "utf8"))![1]!;
+		writeFileSync(config, `id: ${id}\nroots:\n  - root: efforts/alpha/01a25000-0000-7000-8000-000000000009.md\n    capes: []\n  - { root: kb/${id}.md, capes: [] }\n`);
+		const dry = await writeReport(hero, "- Fine.", { now: NOW, dryRun: true });
+		assert.match(dry.text!, new RegExp(`^links:\\n {2}- kb/${id}\\.md:\\n {6}rel: assesses$`, "m"));
+		sh(main, "config", "--unset", "user.email");
+		sh(main, "config", "--unset", "user.name");
+		process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+		process.env.GIT_CONFIG_NOSYSTEM = "1";
+		delete process.env.GIT_AUTHOR_EMAIL;
+		delete process.env.GIT_AUTHOR_NAME;
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.equal(sh(t.remote, "log", "-1", "--format=%an <%ae>", "main"), "katy <katy@katy.invalid>");
+		assert.equal(w.pushed, true);
+	} finally {
+		for (const [key, env] of [["global", "GIT_CONFIG_GLOBAL"], ["system", "GIT_CONFIG_NOSYSTEM"], ["email", "GIT_AUTHOR_EMAIL"], ["name", "GIT_AUTHOR_NAME"]] as const) {
+			if (saved[key] === undefined) delete process.env[env];
+			else process.env[env] = saved[key];
+		}
+		t.done();
+	}
+});
+
+test("GitLab tokens and PGP private key blocks are refused", () => {
+	const why = (text: string) => unsafeLines(text, { hosts: [] }).map((u) => u.why).join(" ");
+	assert.match(why("- token glpat-AbCdEfGhIjKlMnOpQrSt"), /GitLab token/);
+	assert.match(why("-----BEGIN PGP PRIVATE KEY BLOCK-----"), /private key/);
 });
