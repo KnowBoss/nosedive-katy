@@ -162,6 +162,7 @@ export function fold(id: string, list: BuildEvent[]): Build {
 			if (item.eid) pending.delete(item.eid);
 		}
 	};
+	const byId = new Map(list.flatMap((event) => (event.id ? [[event.id, event] as const] : [])));
 	for (const event of list.slice(1)) {
 		// A closed build is done: an event after its close (another machine's, merged in by time) changes nothing.
 		if (build.closed) continue;
@@ -193,7 +194,9 @@ export function fold(id: string, list: BuildEvent[]): Build {
 			case "pr": {
 				// A note on a known PR targets the event that added it: two PRs whose urls the scrub redacted alike stay two.
 				// A new PR with the same url as one already here is that PR (two machines noting it), unless its url was redacted.
-				let pr = event.target ? build.prs.find((one) => one.eid === event.target) : event.fresh && text === "<machine-local>" ? undefined : build.prs.find((one) => one.url === text);
+				// A note targeting a PR event that merged into an earlier one (both machines noted the url) finds it by that url.
+				const via = event.target ? byId.get(event.target)?.text : undefined;
+				let pr = event.target ? build.prs.find((one) => one.eid === event.target) ?? (via && via !== "<machine-local>" ? build.prs.find((one) => one.url === via) : undefined) : event.fresh && text === "<machine-local>" ? undefined : build.prs.find((one) => one.url === text);
 				if (!pr) build.prs.push((pr = { url: text, state: null, proof: null, check: null, eid: event.id ?? null }));
 				if (event.state) pr.state = event.state;
 				if (event.proof) pr.proof = event.proof;

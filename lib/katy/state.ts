@@ -497,12 +497,13 @@ export async function restoreState(hero: Hero, channel: KatyChannel, config: Sta
 	const files = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, await baseFilesOf(hero.dir, sync.base)), trees, options.force, secretsOf(hero), new Map(), sync.builds ? null : new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 	const rest = { files, claim: parseClaim(tipFiles.get(CLAIM)), old: [...tipFiles.keys()].filter((path) => OLD_CONTEXT.test(path)) };
 	// Offline, the tip is the local ref, maybe a commit only this machine has: never a sync base.
-	// A file this machine had at its last sync, removed here and still on the tip (restore leaves it removed), stays in
-	// the list: the next save prunes it from the ref rather than taking it for one this machine never had.
+	// A build record this machine had at its last sync, removed here and still on the tip (restore leaves it removed),
+	// stays in the list: the next save prunes it from the ref rather than taking it for one this machine never had.
 	const done = async () => {
 		if (offline) return undefined;
 		const here = [...gather(hero, trees).keys()];
-		const removed = sync.local.filter((path) => managed(path) && !here.includes(path) && tipFiles.has(path));
+		// Build records only: a markdown context another machine still edits must stay guarded by "tip unchanged since base".
+		const removed = sync.local.filter((path) => /^katy\/builds\/[^/]+\.jsonl$/.test(path) && !here.includes(path) && tipFiles.has(path));
 		return writeSync(channel, config.ref, tip, { local: [...here, ...removed] });
 	};
 	const theirsText = await readConversation(hero.dir, tip);

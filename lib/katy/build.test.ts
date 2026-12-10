@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildFile, fold, notReady, type BuildEvent } from "./build.ts";
@@ -502,6 +502,41 @@ test("two PRs whose urls the scrub redacts stay two PRs on another machine, each
 		{ id: "p2", at: "2026-12-09T00:02:00.000Z", op: "note", what: "pr", text: "https://github.com/o/r/pull/1", fresh: true, check: "pass: x" },
 	]);
 	assert.deepEqual(one.prs.map((pr) => [pr.url, pr.check]), [["https://github.com/o/r/pull/1", "pass: x"]]);
+});
+
+test("one PR noted on two machines before a sync is one PR, and both machines' notes on it land there", () => {
+	const at = (m: number) => `2026-12-09T10:0${m}:00.000Z`;
+	const url = "https://github.com/o/r/pull/7";
+	const build = fold("x", [
+		{ id: "s", at: at(0), op: "start", thing: "t" },
+		{ id: "a1", seq: 1, at: at(1), op: "note", what: "pr", text: url, state: "draft", fresh: true },
+		{ id: "b1", seq: 2, at: at(2), op: "note", what: "pr", text: url, state: "draft", fresh: true },
+		{ id: "b2", seq: 3, at: at(3), op: "note", what: "pr", text: url, proof: "inline", check: "pass: moot", target: "b1" },
+	]);
+	assert.deepEqual(build.prs.map((pr) => [pr.url, pr.proof, pr.check]), [[url, "inline", "pass: moot"]]);
+});
+
+test("a restore then a save never drops another machine's newer worktree context from the ref", async () => {
+	const { remote, a, b, on } = twoMachines();
+	const A = on(a, "a");
+	const B = on(b, "b");
+	const add = (dir: string) => {
+		const wt = join(dir, ".nosedive", "local", "feats", "foo");
+		sh(dir, "worktree", "add", "-q", "-b", `foo-${dir.length}`, wt);
+		mkdirSync(join(wt, ".nosedive", "local"), { recursive: true });
+		return wt;
+	};
+	const wa = add(a);
+	writeFileSync(join(wa, ".nosedive", "local", "CONTEXT.md"), "# foo\n\n- from A\n");
+	await A("state", { step: "save", reason: "test" });
+	const wb = add(b);
+	await B("state", { step: "restore" });
+	writeFileSync(join(wb, ".nosedive", "local", "CONTEXT.md"), "# foo\n\n- B's newer note\n");
+	await B("state", { step: "save", reason: "test" });
+	sh(a, "worktree", "remove", "--force", wa);
+	await A("state", { step: "restore" });
+	await A("state", { step: "save", reason: "test" });
+	assert.match(sh(remote, "show", `${REF}:context/feats/foo.md`), /B's newer note/);
 });
 
 test("fold: keys update items in place, a cut-short line is skipped, and notReady names each gap", () => {
