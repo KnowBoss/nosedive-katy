@@ -32,6 +32,9 @@ export const KATY_DIR = "katy";
 export const LISTEN_RENEW = 10_000;
 /** A connected katy that has not been heard from for this long is shown as gone. */
 export const STALE_AFTER = 30 * 60_000;
+/** How many of a thread's lines a help request hands katy, and how long each may be. */
+const HELP_HISTORY = 12;
+const HELP_TEXT = 600;
 /** A lock older than this was left by a process that died holding it. */
 const LOCK_STALE = 10_000;
 export const MAX_TEXT = 16_384;
@@ -116,7 +119,8 @@ export type KatyEvent =
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string } }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; session: string; attention?: Attention; takeover?: { deadline: string } }
-	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string } & Who)
+	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
+	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
 	/** Katy took these in (heard). */
@@ -145,7 +149,7 @@ export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; replyTo?: string; proposal?: true; attention?: Attention }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
-	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery }
+	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
 	| { kind: SignalType; id: string; at: string; thread?: string; title?: string; data: Record<string, string>; status: Delivery }
@@ -153,8 +157,30 @@ export type KatyItem =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string };
 
-/** A thread as an app lists it: open, resolved (closed) or deleted (a tombstone), whether katy is checking a close request, and New. */
-export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
+/**
+ * A thread as an app lists it: open, resolved (closed) or deleted (a tombstone), whether katy is checking a close request,
+ * what the pilot asked of katy there that katy hasn't answered yet (`asked`: help, status, proceed or drop, katy-rpc
+ * 1.18.0), until when the pilot snoozed it (`snoozed`, an ISO time, or null), and New.
+ */
+export type KatyThread = { id: string; title?: string; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
+
+/**
+ * The pilot's quick actions on a thread (Dan Stace, 2026-12-10: "i think we need a quick action picker where Close currently
+ * sits on a thread ... some way i want you to engage with this thread"): where it's at, explain it, go with katy's
+ * recommendation, snooze it, close it (`close-request`), or drop it (close it and stop its work).
+ */
+export const THREAD_ACTIONS = ["status", "help", "proceed", "snooze", "close", "drop"] as const;
+export type ThreadActionKind = (typeof THREAD_ACTIONS)[number];
+/** The requests that wait for katy's word in the thread. */
+export type ThreadAsk = "help" | "status" | "proceed" | "drop";
+const ASKS = new Set<string>(["help", "status", "proceed", "drop"]);
+/** The longest snooze. */
+const SNOOZE_MAX = 30 * 24 * 3_600_000;
+
+/** What a help request is about: one of katy's messages, its question (buttons), a message of the pilot's, or the thread. */
+export type HelpAbout = "message" | "question" | "thread";
+/** One line of a thread's history, as a help request hands it to katy. */
+export type HelpLine = { from: "pilot" | "katy"; at: string; text: string };
 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
 export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
@@ -164,6 +190,12 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	| { kind: "thread"; id: string; at: string; thread: string; action: "closed" | "reopened" | "deleted" }
 	| ({ kind: "request" | "roster" | "effort" | "approval" | "presence"; id: string; at: string; thread?: string } & Record<string, string | boolean | null | undefined>)
 	| { kind: "mode"; at: string; mode: KatyMode; from: KatyMode; reason: string; hint: string }
+	/**
+	 * The pilot's Help (katy-rpc 1.18.0): explain `message` (or the thread) and recommend a safe way on, in the thread. It
+	 * carries what katy needs with no memory of it: the item's text, a question's options, recommendation and answer, and
+	 * the thread's title and recent history.
+	 */
+	| { kind: "request"; action: "help" | "status" | "proceed" | "drop" | "snooze"; until?: string; option?: string; label?: string; question?: string; id: string; at: string; thread: string; about: HelpAbout; message?: string; title?: string; text?: string; options?: KatyOption[]; recommended?: string; answer?: string; open?: boolean; history: HelpLine[] }
 );
 
 /** katy's connection as an app shows it: connected, and if so listening (in a wait) or busy (working). */
@@ -207,6 +239,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
 	const questions = new Map<string, Extract<KatyItem, { kind: "question" }>>();
+	/** Each question's standing answer. */
+	const answers = new Map<string, Extract<KatyItem, { kind: "answer" }>>();
 	const threads = new Map<string, KatyThread>();
 	const delivery: Folded["delivery"] = new Map();
 
@@ -215,7 +249,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 		let thread = threads.get(id);
 		if (!thread) {
 			const named = id === UNSORTED_THREAD ? UNSORTED_TITLE : title;
-			thread = { id, state: "open", checking: false, new: false, at, updatedAt: at, effort: null, ...(named ? { title: named } : {}) };
+			thread = { id, state: "open", checking: false, asked: null, snoozed: null, new: false, at, updatedAt: at, effort: null, ...(named ? { title: named } : {}) };
 			threads.set(id, thread);
 		}
 		thread.updatedAt = at;
@@ -288,6 +322,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (thread) {
 					if (thread.state === "resolved") thread.state = "open";
 					thread.new = false;
+					// The pilot spoke in it: awake again.
+					thread.snoozed = null;
 				}
 				const item: KatyItem = {
 					kind: "message", id: event.id, at: event.at, from: "pilot", text: event.text, status: "queued",
@@ -299,7 +335,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 				forKaty(item);
 			} else {
 				const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
-				if (thread) thread.checking = false;
+				if (thread) {
+					thread.checking = false;
+					thread.asked = null;
+				}
 				const item: KatyItem = {
 					kind: "message", id: event.id, at: event.at, from: "katy", text: event.text,
 					...(event.thread ? { thread: event.thread } : {}),
@@ -332,6 +371,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 		} else if (event.kind === "question") {
 			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title);
 			if (thread) {
+				thread.asked = null;
 				thread.new = true;
 				if (thread.state === "resolved") thread.state = "open";
 			}
@@ -350,9 +390,15 @@ function fold(events: readonly KatyEvent[]): Folded {
 				thread.new = false;
 				thread.updatedAt = event.at;
 			}
-			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", thread: question.thread ?? question.id };
+			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", thread: question.thread ?? question.id, ...(event.from ? { from: event.from, via: event.via ?? "text" } : {}) };
 			items.push(item);
 			forKaty(item);
+			answers.set(question.id, item);
+			// katy settled it from the pilot's message: katy's own record, nothing to hand it back.
+			if (event.from) {
+				delivery.get(item.id)!.status = "heard";
+				item.status = "heard";
+			}
 		} else if (event.kind === "thread") {
 			const thread = touchThread(event.thread, event.at);
 			if (!thread) continue;
@@ -378,6 +424,19 @@ function fold(events: readonly KatyEvent[]): Folded {
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
 			if (thread && thread.state === "resolved") thread.state = "open";
+			if (thread && event.type === "request" && ASKS.has(event.data.action ?? "")) thread.asked = event.data.action as ThreadAsk;
+			if (thread && event.type === "request") thread.snoozed = event.data.action === "snooze" ? event.data.until ?? null : null;
+			// The pilot undid an answer katy settled from their message: the question's buttons are live again.
+			if (event.type === "request" && event.data.action === "unsettle") {
+				const question = questions.get(event.data.question ?? "");
+				const settled = question ? answers.get(question.id) : undefined;
+				if (question && settled?.kind === "answer" && settled.id === event.data.answer && settled.from) {
+					delete question.answer;
+					delete question.answeredAt;
+					settled.undone = true;
+					answers.delete(question.id);
+				}
+			}
 			const item: KatyItem = { kind: event.type, id: event.id, at: event.at, data: event.data, status: "queued", ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}) };
 			items.push(item);
 			forKaty(item);
@@ -666,6 +725,43 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return out;
 	}
 
+	/**
+	 * A help request as katy is handed it: what it is about, looked up when it is handed over (a question's answer may have
+	 * come since), and the thread's last HELP_HISTORY lines before the request, each cut to HELP_TEXT characters.
+	 */
+	function help(folded: Folded, thread: string, data: Record<string, string>, at: string): Omit<Extract<KatyInbound, { history: HelpLine[] }>, "id"> {
+		const cut = (text: string) => text.length > HELP_TEXT ? `${text.slice(0, HELP_TEXT - 1)}…` : text;
+		const found = folded.threads.get(thread);
+		const target = data.message ? folded.items.find((item) => "id" in item && item.id === data.message) : undefined;
+		const about: HelpAbout = data.about === "question" || data.about === "message" ? data.about : "thread";
+		const what: Partial<Extract<KatyInbound, { history: HelpLine[] }>> = {};
+		if (target?.kind === "question") {
+			const label = (option?: string) => target.options.find((each) => each.id === option)?.label;
+			Object.assign(what, { text: target.text, options: target.options, open: !target.answer && !target.expired });
+			if (label(target.recommended)) what.recommended = label(target.recommended);
+			if (label(target.answer)) what.answer = label(target.answer);
+		} else if (target?.kind === "message") what.text = target.text;
+		else if (target?.kind === "answer") what.text = target.label;
+		const history: HelpLine[] = [];
+		for (const item of folded.items) {
+			if (item.at > at || !("id" in item)) continue;
+			const its = "thread" in item && item.thread ? item.thread : item.id;
+			if (its !== thread) continue;
+			if (item.kind === "message") history.push({ from: item.from, at: item.at, text: cut(item.text) });
+			else if (item.kind === "question") history.push({ from: "katy", at: item.at, text: cut(`${item.text} [${item.options.map((each) => each.label).join(" | ")}]`) });
+			else if (item.kind === "answer") history.push({ from: "pilot", at: item.at, text: `Picked: ${item.label}` });
+		}
+		return {
+			kind: "request", action: data.action as "help", at, thread, about,
+			...(data.until ? { until: data.until } : {}),
+			...(data.question ? { question: data.question, option: data.option, label: data.label } : {}),
+			...(data.message ? { message: data.message } : {}),
+			...(found?.title ? { title: found.title } : {}),
+			...what,
+			history: history.slice(-HELP_HISTORY),
+		};
+	}
+
 	function inbound(folded: Folded, ids: readonly string[], redelivered: ReadonlySet<string>): KatyInbound[] {
 		const wanted = new Set(ids);
 		const questions = new Map(folded.items.flatMap((item) => item.kind === "question" ? [[item.id, item.text] as const] : []));
@@ -689,6 +785,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (item.action === "seen") return [];
 				return [{ kind: "thread", id, at: item.at, thread: item.thread, action: item.action, ...again }];
 			}
+			if (item.kind === "request" && (ASKS.has(item.data.action ?? "") || item.data.action === "snooze") && item.thread) return [{ ...help(folded, item.thread, item.data, item.at), id, ...again }];
 			if (item.kind === "request" || item.kind === "roster" || item.kind === "effort" || item.kind === "approval" || item.kind === "presence") {
 				return [{ ...item.data, kind: item.kind, id, at: item.at, ...thread, ...again } as KatyInbound];
 			}
@@ -1144,6 +1241,85 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
+		 * The pilot's Help (Dan Stace, 2026-12-10: "i think i need a help button on messages. that will have katy explain the
+		 * thing and make a recommendation for how to proceed safely"): katy hears a `help` request in the thread, about one of
+		 * its items (`message`) or the thread itself, and the thread is `asked: help` until katy says something in it. Asking
+		 * again about the same thing before then changes nothing (`already`).
+		 */
+		async helpRequest(thread: unknown, message: unknown, pilot: Pilot) {
+			const name = cleanId(thread, "A thread");
+			const target = given(message) ? cleanId(message, "The message") : undefined;
+			const { folded, thread: found } = await threadOf(name);
+			if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+			let about: HelpAbout = "thread";
+			if (target) {
+				const item = folded.items.find((each) => "id" in each && each.id === target);
+				if (!item || (item.kind !== "message" && item.kind !== "question" && item.kind !== "answer")) throw new KatyError(`There is no message or question ${target} to explain.`, 404, "missing");
+				const its = "thread" in item && item.thread ? item.thread : item.id;
+				if (its !== name) throw new KatyError(`${target} is in thread ${its}, not ${name}.`, 409, "thread-mismatch");
+				about = item.kind === "question" ? "question" : "message";
+			}
+			if (found.asked === "help") {
+				const items = folded.items;
+				const asked = items.findLastIndex((item) => item.kind === "request" && item.thread === name && item.data.action === "help" && (item.data.message ?? "") === (target ?? ""));
+				const answered = asked >= 0 && items.slice(asked + 1).some((item) => (item.kind === "question" || (item.kind === "message" && item.from === "katy")) && (item.thread ?? item.id) === name);
+				const pending = asked >= 0 && !answered ? items[asked]! : undefined;
+				if (pending && "id" in pending) return { id: pending.id, at: pending.at, thread: name, about, ...(target ? { message: target } : {}), already: true };
+			}
+			const made = await signal("request", { action: "help", about, ...(target ? { message: target } : {}) }, pilot, { thread: name });
+			return { ...made, thread: name, about, ...(target ? { message: target } : {}) };
+		},
+
+		/**
+		 * The pilot's quick action on a thread (THREAD_ACTIONS; Dan Stace, 2026-12-10: "i am finding myself clicking it just to
+		 * get you to remind me where the thread's at"): `status` (where it's at), `help` (helpRequest), `proceed` (go with the
+		 * recommendation of katy's open question in the thread: the pilot's answer, `via: action`, recorded at once, then katy
+		 * acts on it), `snooze` (`until` an ISO time, at most 30 days on: katy raises nothing there until then), `close`
+		 * (closeRequest) or `drop` (close it and stop its work). Each but snooze and close waits for katy's word (`asked`);
+		 * asking the same again meanwhile changes nothing (`already`).
+		 */
+		async threadRequest(thread: unknown, kind: unknown, pilot: Pilot, extra: { message?: unknown; until?: unknown } = {}) {
+			const what = String(kind ?? "").trim() as ThreadActionKind;
+			if (!THREAD_ACTIONS.includes(what)) throw new KatyError(`A thread request is one of ${THREAD_ACTIONS.join(", ")}, not ${JSON.stringify(kind)}.`, 400, "invalid");
+			if (what === "help") return { ...(await api.helpRequest(thread, extra.message, pilot)), kind: what };
+			if (what === "close") return { ...(await api.closeRequest(thread, pilot)), kind: what };
+			const name = cleanId(thread, "A thread");
+			const { thread: found } = await threadOf(name);
+			if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+			if (what !== "snooze" && found.asked === what) {
+				const folded = fold(await events());
+				const pending = [...folded.items].reverse().find((item) => item.kind === "request" && item.thread === name && item.data.action === what);
+				if (pending && "id" in pending) return { id: pending.id, at: pending.at, thread: name, kind: what, already: true };
+			}
+			if (what === "snooze") {
+				const until = Date.parse(String(extra.until ?? ""));
+				const at = now();
+				if (!Number.isFinite(until) || until <= at || until - at > SNOOZE_MAX) throw new KatyError("A snooze runs --until an ISO time in the next 30 days.", 400, "invalid");
+				if (found.state !== "open") throw new KatyError("Only an open thread snoozes.", 409, "invalid");
+				const made = await signal("request", { action: "snooze", until: new Date(until).toISOString() }, pilot, { thread: name });
+				return { ...made, thread: name, kind: what, until: new Date(until).toISOString() };
+			}
+			if (what === "proceed") {
+				const who = cleanPilot(pilot);
+				return locked(async () => {
+					const { items } = fold(await events());
+					const open = [...items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && !item.answer && !item.expired);
+					const chosen = open?.kind === "question" && open.recommended ? open.options.find(({ id }) => id === open.recommended) : undefined;
+					if (open?.kind !== "question" || !chosen) throw new KatyError("There is no open question of katy's with a recommendation in this thread to go with.", 409, "nothing-to-proceed");
+					const id = mint();
+					const at = iso();
+					await appendNow({ kind: "signal", id, at, type: "request", data: { action: "proceed", about: "question", message: open.id, question: open.id, option: chosen.id, label: chosen.label }, thread: name, ...who });
+					// The pilot's answer, as if they had clicked the recommended option: katy's own record of it (heard), the request is what katy hears.
+					const answer: KatyEvent = { kind: "answer", id: randomUUID(), at, question: open.id, option: chosen.id, user: who.user, ...(who.device ? { device: who.device } : {}), via: "action", from: id };
+					await appendNow(answer);
+					return { id, at, thread: name, kind: what, question: open.id, option: chosen.id, label: chosen.label, answer: answer.id };
+				});
+			}
+			const made = await signal("request", { action: what }, pilot, { thread: name });
+			return { ...made, thread: name, kind: what };
+		},
+
+		/**
 		 * Deletes a closed thread: the log is rewritten without anything in it, a tombstone (`thread`, action deleted, and
 		 * how many events it held) takes its place, katy hears it, and its images are deleted.
 		 */
@@ -1232,6 +1408,55 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				await appendNow(event);
 				return { id: event.id, question: asked.id, option: chosen.id, label: chosen.label, at: event.at };
 			});
+		},
+
+		/**
+		 * katy settles its open question from the pilot's typed answer (Dan Stace, 2026-12-10: "the original button should
+		 * probably get marked as though it was clicked if you functionally have a decision"): the pilot's answer, `via: text`,
+		 * linked to their message (`from`). Only katy's session, only a message of the pilot's in the question's thread, said
+		 * after the question; the pilot can undo it (`unsettle`).
+		 */
+		async settle(session: string, question: unknown, option: unknown, from: unknown) {
+			await touch(session);
+			const name = cleanId(question, "The question");
+			const said = cleanId(from, "The pilot's message (--from)");
+			return locked(async () => {
+				const all = await events();
+				const { items } = fold(all);
+				const at = items.findIndex((item) => item.kind === "question" && item.id === name);
+				const asked = items[at];
+				if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
+				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
+				if (asked.expired) throw new KatyError("This question's buttons are spent: ask again.", 409, "invalid");
+				const want = String(option ?? "").trim();
+				const chosen = asked.options.find(({ id }) => id === want) ?? asked.options.find(({ label }) => label.toLowerCase() === want.toLowerCase());
+				if (!chosen) throw new KatyError(`Name one of the question's options (${asked.options.map(({ id, label }) => `${label}: ${id}`).join(", ")}), not ${JSON.stringify(want)}.`, 400, "invalid");
+				const where = items.findIndex((item) => item.kind === "message" && item.from === "pilot" && item.id === said);
+				const message = items[where];
+				if (message?.kind !== "message" || message.from !== "pilot") throw new KatyError(`There is no message of the pilot's as ${said}.`, 404, "missing");
+				if (message.status === "withdrawn" || message.status === "retracted") throw new KatyError("The pilot took that message back.", 409, "invalid");
+				const thread = asked.thread ?? asked.id;
+				if ((message.thread ?? message.id) !== thread) throw new KatyError(`${said} is in thread ${message.thread ?? message.id}, not the question's ${thread}.`, 409, "thread-mismatch");
+				if (where < at) throw new KatyError("That message came before the question: only a message after it can answer it.", 409, "invalid");
+				const raw = all.find((event) => event.kind === "message" && event.from === "pilot" && event.id === said);
+				const user = raw?.kind === "message" && raw.from === "pilot" ? raw.user : "pilot";
+				const device = raw?.kind === "message" && raw.from === "pilot" && raw.device ? { device: raw.device } : {};
+				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, user, ...device, via: "text", from: said, session };
+				await appendNow(event);
+				return { id: event.id, question: asked.id, option: chosen.id, label: chosen.label, from: said, via: "text", thread, at: event.at };
+			});
+		},
+
+		/** The pilot undoes an answer katy settled from their message: the question is open again, and katy hears it. */
+		async unsettle(question: unknown, pilot: Pilot) {
+			const name = cleanId(question, "The question");
+			const { items } = fold(await events());
+			const asked = items.find((item) => item.kind === "question" && item.id === name);
+			if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
+			const answer = [...items].reverse().find((item) => item.kind === "answer" && item.question === name && !item.undone);
+			if (!asked.answer || answer?.kind !== "answer") throw new KatyError("This question has no answer to undo.", 409, "invalid");
+			if (!answer.from) throw new KatyError("You picked this one yourself: a pick stands. Tell katy in the thread instead.", 409, "picked");
+			return signal("request", { action: "unsettle", question: name, answer: answer.id, option: answer.option, label: answer.label, from: answer.from }, pilot, { thread: asked.thread ?? asked.id });
 		},
 
 		/** The pilot asks katy to find work for an idle agent: a thread of its own, "Find work for <agent>: <category>". */
@@ -1418,10 +1643,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/** The pilot's word on `option`, if they chose it through an app: what katy asked, what the option meant, who and when. */
 		async word(option: unknown) {
 			const { items } = fold(await events());
-			const answer = items.find((item) => item.kind === "answer" && item.option === option);
+			const answer = items.find((item) => item.kind === "answer" && item.option === option && !item.undone);
 			if (answer?.kind !== "answer") return undefined;
 			const question = items.find((item) => item.kind === "question" && item.id === answer.question);
-			return { question: answer.question, questionText: question?.kind === "question" ? question.text : "", option: answer.option, label: answer.label, at: answer.at };
+			return { question: answer.question, questionText: question?.kind === "question" ? question.text : "", option: answer.option, label: answer.label, at: answer.at, ...(answer.from ? { from: answer.from, via: answer.via } : {}) };
 		},
 	};
 	// An app's writes run once per idempotency key.
@@ -1433,6 +1658,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		reopen: (...args: Parameters<typeof api.reopen>) => keyed(() => api.reopen(...args)),
 		seen: (...args: Parameters<typeof api.seen>) => keyed(() => api.seen(...args)),
 		closeRequest: (...args: Parameters<typeof api.closeRequest>) => keyed(() => api.closeRequest(...args)),
+		helpRequest: (...args: Parameters<typeof api.helpRequest>) => keyed(() => api.helpRequest(...args)),
+		unsettle: (...args: Parameters<typeof api.unsettle>) => keyed(() => api.unsettle(...args)),
+		threadRequest: (...args: Parameters<typeof api.threadRequest>) => keyed(() => api.threadRequest(...args)),
 		deleteThread: (...args: Parameters<typeof api.deleteThread>) => keyed(() => api.deleteThread(...args)),
 		findWork: (...args: Parameters<typeof api.findWork>) => keyed(() => api.findWork(...args)),
 		proposal: (...args: Parameters<typeof api.proposal>) => keyed(() => api.proposal(...args)),

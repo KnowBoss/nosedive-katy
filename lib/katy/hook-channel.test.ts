@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
 import { appToken, makeHero, startApp } from "./test-hero.ts";
 
@@ -361,6 +362,122 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "help on katy's question reaches wait with its text, options, recommendation and the thread's history; explaining until katy says something there; idempotent until then",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "should we land 46dae7?", ...PILOT });
+			await wait();
+			const asked = await ok("ask", { session: "s1", question: "Land 46dae7 now?", options: ["Land", "Wait"], thread: told.thread, recommended: "Wait" });
+			const help = await ok("help-request", { thread: told.thread, message: asked.id, ...PILOT });
+			assert.equal(help.about, "question");
+			assert.equal((await ok("help-request", { thread: told.thread, message: asked.id, ...PILOT })).already, true, "a second click asks nothing more");
+			const explaining = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === told.thread).asked === "help");
+			assert.equal(await explaining(), true);
+			const [got, ...rest] = await wait();
+			assert.equal(rest.length, 0);
+			assert.deepEqual([got!.kind, got!.action, got!.id, got!.thread, got!.message, got!.about, got!.text, got!.open, got!.recommended], ["request", "help", help.id, told.thread, asked.id, "question", "Land 46dae7 now?", true, "Wait"]);
+			assert.deepEqual(got!.options.map((option: { label: string }) => option.label), ["Land", "Wait"]);
+			assert.deepEqual(got!.history.map((line: { from: string; text: string }) => [line.from, line.text]), [["pilot", "should we land 46dae7?"], ["katy", "Land 46dae7 now? [Land | Wait]"]]);
+			await ok("say", { session: "s1", text: "This asks whether to land now. Wait is safe: nothing changes.", "reply-to": help.id });
+			assert.equal(await explaining(), false, "katy's reply settles it");
+			assert.equal(((await ok("thread")).items as Record<string, any>[]).find((item) => item.id === help.id)!.status, "heard");
+			// Asked again after katy's answer: a new request; the thread itself, with no message.
+			const again = await ok("help-request", { thread: told.thread, ...PILOT });
+			assert.notEqual(again.id, help.id);
+			assert.equal(again.about, "thread");
+			const [thread] = await wait();
+			assert.deepEqual([thread!.about, thread!.message, thread!.text], ["thread", undefined, undefined]);
+			// Refusals: a message of another thread, one that isn't there, and a thread that isn't.
+			const other = await ok("tell", { text: "another topic", ...PILOT });
+			assert.equal((await call("help-request", { thread: told.thread, message: other.id, ...PILOT })).code, "thread-mismatch");
+			assert.equal((await call("help-request", { thread: told.thread, message: "01a26084-0000-7000-8000-000000000000", ...PILOT })).code, "missing");
+			assert.equal((await call("help-request", { thread: "01a26084-0000-7000-8000-000000000001", ...PILOT })).code, "missing");
+		},
+	},
+	{
+		row: "the quick actions: status, proceed (the recommendation, answered via action), snooze, close and drop reach wait as requests with the thread's history; asked until katy says something there",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "should we land 46dae7?", ...PILOT });
+			await wait();
+			const thread = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === told.thread));
+			// Where's this at?
+			const status = await ok("thread-request", { thread: told.thread, kind: "status", ...PILOT });
+			assert.equal((await ok("thread-request", { thread: told.thread, kind: "status", ...PILOT })).already, true);
+			assert.equal((await thread()).asked, "status");
+			const [s1] = await wait();
+			assert.deepEqual([s1!.action, s1!.id, s1!.about, s1!.history.map((line: { text: string }) => line.text)], ["status", status.id, "thread", ["should we land 46dae7?"]]);
+			await ok("say", { session: "s1", text: "CI is green; it waits on your word.", "reply-to": status.id });
+			assert.equal((await thread()).asked, null);
+			// Go with your recommendation: refused with no open question; else the pilot's answer, via action, and katy hears the request.
+			assert.equal((await call("thread-request", { thread: told.thread, kind: "proceed", ...PILOT })).code, "nothing-to-proceed");
+			const asked = await ok("ask", { session: "s1", question: "Land 46dae7 now?", options: ["Land", "Wait"], thread: told.thread, recommended: "Wait" });
+			const go = await ok("thread-request", { thread: told.thread, kind: "proceed", ...PILOT });
+			assert.equal(go.label, "Wait");
+			const items = (await ok("thread")).items as Record<string, any>[];
+			assert.equal(items.find((item) => item.id === asked.id)!.answer, go.option, "the button reads picked");
+			assert.deepEqual([items.find((item) => item.id === go.answer)!.via, items.find((item) => item.id === go.answer)!.from], ["action", go.id]);
+			assert.equal((await ok("word", { option: go.option })).word.via, "action");
+			const [p1] = await wait();
+			assert.deepEqual([p1!.action, p1!.question, p1!.option, p1!.label], ["proceed", asked.id, go.option, "Wait"], "the request alone: katy's own record of the answer isn't handed over");
+			await ok("say", { session: "s1", text: "Going with Wait: rebasing first.", "reply-to": go.id });
+			// Snooze: an ISO time ahead, at most 30 days; the pilot's next word there wakes it.
+			assert.equal((await call("thread-request", { thread: told.thread, kind: "snooze", until: "2000-01-01T00:00:00Z", ...PILOT })).code, "invalid");
+			const until = new Date(Date.now() + 3_600_000).toISOString();
+			await ok("thread-request", { thread: told.thread, kind: "snooze", until, ...PILOT });
+			assert.equal((await thread()).snoozed, until);
+			const [z1] = await wait();
+			assert.deepEqual([z1!.action, z1!.until], ["snooze", until]);
+			await ok("tell", { text: "actually, one thing", thread: told.thread, ...PILOT });
+			assert.equal((await thread()).snoozed, null, "the pilot's word wakes it");
+			await wait();
+			// Close is the close request; drop waits for katy's word.
+			await ok("thread-request", { thread: told.thread, kind: "close", ...PILOT });
+			assert.equal((await thread()).checking, true);
+			await ok("say", { session: "s1", text: "Not done: the land is pending.", thread: told.thread });
+			await ok("thread-request", { thread: told.thread, kind: "drop", ...PILOT });
+			assert.equal((await thread()).asked, "drop");
+			assert.deepEqual((await wait()).map((item) => item.action), ["close", "drop"]);
+			assert.equal((await call("thread-request", { thread: told.thread, kind: "nap", ...PILOT })).code, "invalid");
+		},
+	},
+	{
+		row: "settle: katy marks its question answered from the pilot's typed word (via text, linked), only as katy's session, from a later pilot message in that thread; the pilot can undo it and pick again",
+		async run({ hero, ok, wait, call }) {
+			// katy's own session, as its CLI runs with KATY_SESSION: settle is katy's word alone.
+			const katy = (params: Record<string, unknown>, session = "s1") => runCommand("settle", params, { cwd: hero, writer: { session } }).then((result) => ({ ok: true, result, code: undefined as string | undefined }), (error: { code?: string }) => ({ ok: false, result: {} as Record<string, any>, code: error.code }));
+			const told = await ok("tell", { text: "should we land 46dae7?", ...PILOT });
+			const early = await ok("tell", { text: "hmm", thread: told.thread, ...PILOT });
+			const asked = await ok("ask", { session: "s1", question: "Land 46dae7 now?", options: ["Land", "Wait"], thread: told.thread, recommended: "Wait" });
+			const said = await ok("tell", { text: "your rec", thread: told.thread, ...PILOT });
+			const other = await ok("tell", { text: "elsewhere", ...PILOT });
+			await wait();
+			// Refusals, nothing written: another session, a message from before the question, another thread, katy's own, a wrong option.
+			// An app (its rpc, or its token on the CLI) never settles: that is katy's session's word.
+			assert.equal((await call("settle", { session: "s1", question: asked.id, option: "Wait", from: said.id })).code, "not-katy");
+			assert.equal((await katy({ session: "s2", question: asked.id, option: "Wait", from: said.id }, "s2")).code, "taken-over", "a session that isn't katy");
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Wait", from: said.id }, "s2")).code, "not-katy", "a process claiming another session");
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Wait", from: early.id })).code, "invalid");
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Wait", from: other.id })).code, "thread-mismatch");
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Wait", from: asked.id })).code, "missing");
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Maybe", from: said.id })).code, "invalid");
+			const { result: settled } = await katy({ session: "s1", question: asked.id, option: "Wait", from: said.id });
+			assert.deepEqual([settled.label, settled.via, settled.from], ["Wait", "text", said.id]);
+			assert.equal((await katy({ session: "s1", question: asked.id, option: "Land", from: said.id })).code, "answered");
+			const items = (await ok("thread")).items as Record<string, any>[];
+			assert.equal(items.find((item) => item.id === asked.id)!.answer, settled.option, "the buttons read picked");
+			assert.deepEqual([items.find((item) => item.id === settled.id)!.from, items.find((item) => item.id === settled.id)!.via], [said.id, "text"]);
+			assert.deepEqual(await wait(), [], "katy's own settle isn't handed back");
+			assert.equal((await ok("word", { option: settled.option })).word.via, "text");
+			// The pilot undoes it: katy hears it, the buttons are live again, and a click stands (no undo for a click).
+			await ok("unsettle", { question: asked.id, ...PILOT });
+			assert.deepEqual((await wait()).map((item) => [item.action, item.question, item.label]), [["unsettle", asked.id, "Wait"]]);
+			assert.equal(((await ok("thread")).items as Record<string, any>[]).find((item) => item.id === asked.id)!.answer, undefined);
+			assert.equal((await call("unsettle", { question: asked.id, ...PILOT })).code, "invalid", "nothing to undo now");
+			const land = ((await ok("thread")).items as Record<string, any>[]).find((item) => item.id === asked.id)!.options.find((option: { label: string }) => option.label === "Land").id;
+			await ok("answer", { question: asked.id, option: land, ...PILOT });
+			assert.equal((await call("unsettle", { question: asked.id, ...PILOT })).code, "picked");
+		},
+	},
+	{
 		row: "find work, then approve or decline katy's proposal, reach wait as requests",
 		async run({ ok, wait, call }) {
 			const asked = await ok("find-work", { agent: "ada-stone", category: "tidy", hint: "small", effort: "brij", "hero-pr": "https://x/pr/1", ...PILOT });
@@ -483,7 +600,7 @@ for (const transport of [rpc, cli]) {
 			assert.ok(log.includes("keep me"));
 			assert.equal(existsSync(join(images, "secret.png")), false);
 			const thread = (await call("thread")).result;
-			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, new: false, effort: null, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
+			assert.deepEqual(thread.threads.find((one: { id: string }) => one.id === told.thread), { id: told.thread, state: "deleted", checking: false, asked: null, snoozed: null, new: false, effort: null, at: thread.threads.find((one: { id: string }) => one.id === told.thread).at, updatedAt: thread.threads.find((one: { id: string }) => one.id === told.thread).updatedAt });
 			assert.ok(thread.threads.some((one: { id: string }) => one.id === other.thread));
 			assert.equal((await call("delete", { thread: told.thread, ...PILOT })).code, "invalid");
 			assert.equal((await call("word", { option: asked.options[0].id })).code, "no-word", "a deleted thread's word is gone too");

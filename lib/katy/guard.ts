@@ -19,7 +19,7 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
  * must hold (`not-connected`, `taken-over`); connect takes a claim over only as katy:connect says.
  */
 export const GUARDED = new Set([
-	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "find-work",
+	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "help-request", "thread-request", "unsettle", "find-work",
 	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "import", "presence",
 ]);
 
