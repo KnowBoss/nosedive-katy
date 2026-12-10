@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,13 +19,15 @@ async function setup(o: { katyMd?: string } = {}) {
 	let clock = START;
 	const app = { name: "brij", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };
 	const channel: KatyChannel = createKatyChannel(local, { now: () => clock, apps: () => [app] });
+	/** The channel as an app's keyed call opens it (one idempotency key per call). */
+	const keyed = (key: string): KatyChannel => createKatyChannel(local, { now: () => clock, apps: () => [app], key });
 	await channel.connect("s1", "claude-code", false, "hook");
 	const at = (ms: number) => { clock = START + ms; };
 	const wait = (): Promise<KatyInbound[]> => channel.wait("s1", 0);
 	const thread = async (id: string) => (await channel.threads()).find((each) => each.id === id)!;
 	const told = await channel.tell("Tidy the release notes for 0.4", PILOT);
 	await wait();
-	return { local, channel, at, wait, thread, id: told.thread! };
+	return { local, channel, keyed, at, wait, thread, id: told.thread! };
 }
 
 const req = (list: KatyInbound[], action: string) => list.find((each) => each.kind === "request" && (each as { action?: string }).action === action) as Record<string, any> | undefined;
@@ -170,7 +172,7 @@ test("refusals: closed, a pending Drop it, already, a hold on a thread not acked
 	await channel.closeByPilot(other, PILOT);
 	await assert.rejects(channel.threadRequest(other, "carry-on", PILOT), { code: "closed" });
 	await channel.deleteThread(other, PILOT);
-	await assert.rejects(channel.threadRequest(other, "carry-on", PILOT), { code: "invalid" });
+	await assert.rejects(channel.threadRequest(other, "carry-on", PILOT), { code: "closed" }, "a deleted thread is closed for good");
 	await assert.rejects(channel.threadRequest(other, "hold", PILOT), { code: "invalid" });
 	assert.equal((await thread(id)).carried!.state, "holding");
 });
@@ -268,8 +270,71 @@ test("the window comes from the pilot's KATY.md, kept between 30 s and 30 min", 
 	assert.match(kept.plan!.warning!, /between 30s and 30m/);
 });
 
+test("a keyed app call that runs katy's clock never lends its key to the go: a resent late hold is too-late again, not the go", async () => {
+	const { local, channel, keyed, at, wait, id } = await setup();
+	const ack = await channel.threadRequest(id, "carry-on", PILOT);
+	await wait();
+	await channel.say("s1", "plan", { replyTo: ack.id, plan: true });
+	at(HOLD_WINDOW_DEFAULT_MS + 1);
+	await assert.rejects(keyed("page-hold-1").threadRequest(id, "hold", PILOT), { code: "too-late" });
+	await assert.rejects(keyed("page-hold-1").threadRequest(id, "hold", PILOT), { code: "too-late" }, "the resend: still refused, never the go as a duplicate");
+	// A keyed ✓ on another thread that ripens this one's go: the go is katy's, the ✓ keeps its key.
+	const other = (await channel.tell("Another", PILOT)).thread!;
+	const ack2 = await channel.threadRequest(other, "carry-on", PILOT);
+	await wait();
+	await channel.say("s1", "plan", { replyTo: ack2.id, plan: true });
+	at(HOLD_WINDOW_DEFAULT_MS * 3);
+	const third = (await channel.tell("Third", PILOT)).thread!;
+	const made = await keyed("page-ack-3").threadRequest(third, "carry-on", PILOT) as { id: string; duplicate?: boolean };
+	assert.equal(made.duplicate, undefined);
+	const again = await keyed("page-ack-3").threadRequest(third, "carry-on", PILOT) as { id: string; duplicate?: boolean };
+	assert.deepEqual([again.id, again.duplicate], [made.id, true], "the resend finds the ✓, not the go");
+	const log = readFileSync(join(local, "katy", "log.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+	const goes = log.filter((event) => event.kind === "signal" && event.data.action === "go");
+	assert.equal(goes.length, 2);
+	assert.ok(goes.every((event) => event.key === undefined), "no go carries a key");
+	assert.ok(log.filter((event) => event.kind === "thread" && event.by === "katy").every((event) => event.key === undefined));
+	assert.equal(log.find((event) => event.id === made.id).key, "page-ack-3");
+});
+
+test("a pilot message in the thread during the window holds it: no go comes; their next word clears it", async () => {
+	const { channel, at, wait, thread, id } = await setup();
+	const ack = await channel.threadRequest(id, "carry-on", PILOT);
+	await wait();
+	await channel.say("s1", "plan", { replyTo: ack.id, plan: true });
+	await channel.tell("wait, also bump the version", PILOT, { thread: id });
+	assert.equal((await thread(id)).carried!.state, "held");
+	at(HOLD_WINDOW_DEFAULT_MS * 2);
+	const got = await wait();
+	assert.equal(req(got, "go"), undefined);
+	assert.deepEqual(got.map((each) => each.kind), ["message"]);
+	assert.equal((await thread(id)).state, "open");
+	await assert.rejects(channel.say("s1", "plan B", { replyTo: ack.id, plan: true }), { code: "invalid" }, "a new plan waits for a new ✓");
+	// During planning too.
+	const other = (await channel.tell("Another", PILOT)).thread!;
+	await channel.threadRequest(other, "carry-on", PILOT);
+	await channel.tell("actually, hold on", PILOT, { thread: other });
+	assert.deepEqual([(await thread(other)).carried!.state, (await thread(other)).asked], ["held", null]);
+});
+
+test("a plain read that can't get the log's lock while a go is due answers what it read, never busy", async () => {
+	const { local, channel, at, wait, id } = await setup();
+	const ack = await channel.threadRequest(id, "carry-on", PILOT);
+	await wait();
+	await channel.say("s1", "plan", { replyTo: ack.id, plan: true });
+	at(HOLD_WINDOW_DEFAULT_MS);
+	mkdirSync(join(local, "katy", "log.lock"));
+	const threads = await channel.threads();
+	assert.equal(threads.find((each) => each.id === id)!.carried!.state, "holding", "read as it was; the next read gives the go");
+	rmdirSync(join(local, "katy", "log.lock"));
+	assert.equal((await channel.threads()).find((each) => each.id === id)!.carried!.state, "going");
+});
+
 test("hold window: parsing and bounds", () => {
 	assert.equal(parseHoldDuration("90s"), 90_000);
+	assert.equal(parseHoldDuration("1m30s"), 90_000);
+	assert.equal(parseHoldDuration("1m 30s"), 90_000);
+	assert.equal(holdWindowFrom("- **Hold window**: 2m15s").ms, 135_000);
 	assert.equal(parseHoldDuration("2m"), 120_000);
 	assert.equal(parseHoldDuration("1.5 minutes"), 90_000);
 	assert.equal(parseHoldDuration("**3 min**"), 180_000);

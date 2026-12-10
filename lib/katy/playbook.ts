@@ -163,13 +163,18 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
     question\`, its \`options\` and \`recommended\`) stays open; say in the plan how it will be answered (Go with your
     recommendation is the pilot's way to pick yours). Posting the plan starts the hold window (2 minutes unless their
     KATY.md says \`Hold window: <duration>\`); a second \`--plan\` before it ends replaces the plan and restarts it.
-  - \`go\` (the hold window ran out; katy's clock already closed the thread): follow the plan (\`plan\`) within the
-    pilot's rules, nothing irreversible without their click; put your finding in the thread (\`katy:say --reply-to <the
+  - \`go\` (the hold window ran out; katy's clock already closed the thread): first check the thread (\`katy:thread\`):
+    if the pilot said anything there or reopened it before or with the go (in the same wait too), don't start: answer
+    them. A go that reaches you long after its \`holdUntil\` (you weren't waiting) is stale: re-check that the plan still
+    fits what the thread and the work look like now, and say what changed before you start. Then follow the plan
+    (\`plan\`) within the pilot's rules, nothing irreversible without their click; put your finding in the thread (\`katy:say --reply-to <the
     go's id>\`: what you did, what's left, anything they should know); it stays closed. If you need their word on the way
     (a step the plan said you'd ask about, a surprise, a failure), ask there (\`katy:ask\`, or \`katy:say --kind decide\`
     or \`--kind look\`), which reopens it.
   - \`hold\` ("the pilot held it"): do nothing of the plan; say in the thread that it's held and what, if anything,
     already ran; wait for their word there. A hold comes ahead of anything else in the same wait.
+  - A message of the pilot's in the thread while its window runs holds it too (the thread's \`carried.state\` is
+    \`held\`, and no go comes): don't start the plan; answer them, and post a new plan only once they ✓ again.
   - Keep a wait running while a window runs (the background wait whose exit wakes you), so the hold or the go reaches
     you; start nothing of the plan before the go. With the presence \`stop\` (reads only), still post your plan, and on
     the go say in the thread that you'll start when the pilot leaves Stop. With \`away\`, go ahead and queue any question
