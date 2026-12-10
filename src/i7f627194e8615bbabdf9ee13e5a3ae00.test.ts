@@ -51,6 +51,7 @@ test("hook agent-start", async () => {
 	const full = await out(hero, call("t4"));
 	assert.equal(full.permissionDecision, "deny");
 	assert.match(full.permissionDecisionReason, /^katy: roster full: ada-voss \(task t1\), milo-hart \(task t2\)/);
+	assert.match(full.permissionDecisionReason, /`katy:agent <name> --done` frees it/);
 	// A soft limit warns and lets it run unnamed.
 	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart]\n  subagents-limit: soft\n");
 	const soft = await out(hero, call("t4"));

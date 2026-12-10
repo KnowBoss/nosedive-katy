@@ -184,7 +184,10 @@ mechanical?"), so the pilot's pool shows every subagent katy starts, with or wit
   it denies, `roster full: <name> (<what it does>), ...`; with `orchestrator: { subagents-limit: soft }` it warns and
   the subagent runs unnamed. While the pilot's presence is stop it denies. A hold no subagent took in 10 minutes (its
   call was denied or failed) is dropped, and a bound one whose subagent's transcript went quiet for an hour (its stop
-  never came). Claude Code shows katy the hook's note beside the call's result: for a foreground subagent, once done.
+  never came). PreToolUse runs before Claude Code's own permission check: a call refused after it (a deny rule, the
+  classifier, the pilot's no) gets an error result in katy's transcript, and the next agent hook drops its hold, so its
+  name is free and its task never passes to the next subagent. A roster-full deny names `katy:agent <name> --done` for
+  a name held by a subagent no longer running. Claude Code shows katy the hook's note beside the call's result: for a foreground subagent, once done.
 - `katy:hook agent-brief`, `SubagentStart`: in call order, a subagent's own noted call takes its subagent (no name), and
   katy's oldest untaken hold of that agent type is bound to the subagent's `agent_id` and tells the subagent (its `additionalContext`, before its first prompt) "You are <name>, a
   katy subagent ...", with the `katy:agent <name> --worktree <path> [--pr <url>]` line to run once its clone exists. A

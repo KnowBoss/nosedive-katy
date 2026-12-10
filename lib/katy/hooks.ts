@@ -5,7 +5,7 @@ import type { KatyChannel, KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
-import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -375,6 +375,37 @@ function namedIn(prompt: string): string | null {
 	return null;
 }
 
+/**
+ * The Agent calls katy's session transcript has answered: each tool_use_id with a tool_result. PreToolUse runs before
+ * Claude Code's own permission check, so a call a deny rule, the classifier, the pilot or another hook refused leaves a
+ * hold no subagent will take; its error result is in the transcript by the next Agent call or SubagentStart (checked on
+ * 2.1.321), while a call whose subagent is starting has none yet.
+ */
+export function answeredCalls(transcript: string | null): Set<string> {
+	const out = new Set<string>();
+	if (!transcript) return out;
+	let text: string;
+	try {
+		text = readFileSync(transcript, "utf8");
+	} catch {
+		return out;
+	}
+	for (const line of text.split("\n")) {
+		if (!line.includes('"tool_result"')) continue;
+		try {
+			const content = (JSON.parse(line) as Entry).message?.content;
+			if (Array.isArray(content)) for (const block of content) if (block && (block as { type?: string }).type === "tool_result" && typeof (block as { tool_use_id?: unknown }).tool_use_id === "string") out.add((block as { tool_use_id: string }).tool_use_id);
+		} catch { /* not JSON */ }
+	}
+	return out;
+}
+
+/** The started file without the holds and noted calls whose Agent call is answered (denied, failed, or done before it started). */
+function withoutAnswered(value: StartedFile, answered: Set<string>): StartedFile {
+	if (!answered.size) return value;
+	return { ...value, started: value.started.filter((r) => r.agentId || !r.tool || !answered.has(r.tool)), nested: value.nested.filter((n) => !n.tool || !answered.has(n.tool)) };
+}
+
 const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...fields } });
 
 /**
@@ -388,25 +419,29 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
 export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
+	const answered = answeredCalls(input.transcript);
 	if (input.callerAgent) {
-		withStarted(hero, (value, now) => ({ value: { ...value, nested: [...value.nested, { tool: input.tool, type: input.type, since: new Date(now).toISOString() }] }, result: null }));
+		withStarted(hero, (value, now) => ({ value: { ...withoutAnswered(value, answered), nested: [...value.nested.filter((n) => !n.tool || !answered.has(n.tool)), { tool: input.tool, type: input.type, since: new Date(now).toISOString() }] }, result: null }));
 		return { event: "agent-start", agent: null, printed: null, why: "subagent" };
 	}
 	if (await opts.stopped?.()) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
 	const asked = namedIn(input.prompt);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
-	const outcome = withStarted<Outcome>(hero, (value, now) => {
+	const outcome = withStarted<Outcome>(hero, (found, now) => {
+		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
+		const value = withoutAnswered(found, answered);
+		const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
 		// Under the lock: parallel first calls make the roster once.
 		const { names } = ensureRoster(hero);
 		// A call seen already (a replayed hook) keeps its name.
 		const again = input.tool ? value.started.find((r) => r.tool === input.tool) : undefined;
-		if (again) return { result: { agent: again.agent, names, holds: value.started } };
+		if (again) return { ...(changed ? { value } : {}), result: { agent: again.agent, names, holds: value.started } };
 		const held = new Map(value.started.map((r) => [r.agent, r]));
 		const mine = asked && names.includes(asked) ? asked : null;
 		// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
 		const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
-		if (!name) return { result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
+		if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
 		const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
 		return { value: { ...value, started: [...value.started, record] }, result: { agent: name, names, holds: value.started } };
 	});
@@ -417,7 +452,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	if (outcome.running) return { event: "agent-start", agent: null, why: "running", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${outcome.running.agent} is running already (${outcome.running.description}); name another idle one, or leave the name out and katy picks one.` }) };
 	const busy = outcome.names.map((n) => `${n} (${placed.get(n)?.path ?? (outcome.holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
 	if (rosterLimit(read(configFile(hero))) === "soft") return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
-	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire).` }) };
+	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire). A name held by a subagent that isn't running any more: \`katy:agent <name> --done\` frees it.` }) };
 }
 
 const read = (file: string) => {
@@ -430,7 +465,7 @@ const read = (file: string) => {
 
 /** What a subagent is told its name is, and how it registers its worktree. */
 export function agentBriefText(name: string, session: string, description: string): string {
-	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster. When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. Your name is released when you stop.`;
+	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. Your name is released when you stop.`;
 }
 
 /** Where Claude Code keeps a subagent's transcript: `<session transcript without .jsonl>/subagents/agent-<id>.jsonl`. */
@@ -441,7 +476,9 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * held, or resumed after its stop released the name, which it gets back while idle) is told its name again. Else, in
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's oldest hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
- * Claude Code's internal agents (an empty type) take nothing.
+ * Claude Code's internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
+ * transcript has answered (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
+ * so a refused call's name and task never pass to the next subagent.
  */
 export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
@@ -449,14 +486,17 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
 	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
 	const transcript = agentTranscriptOf(input.transcript, input.agentId);
-	const record = withStarted<StartedRecord | null>(hero, (value, now) => {
-		const bound = value.started.find((r) => r.agentId === input.agentId);
+	const answered = answeredCalls(input.transcript);
+	const record = withStarted<StartedRecord | null>(hero, (found, now) => {
+		const bound = found.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
+		// Holds and noted calls whose Agent call was answered before its subagent started (refused) take nobody.
+		const value = withoutAnswered(found, answered);
 		// A resumed subagent whose name was released: the same name, if nobody holds it now. Before any open hold, so a
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
-			if (value.started.some((r) => r.agent === past.agent) || placed.has(past.agent)) return { result: null };
+			if (value.started.some((r) => r.agent === past.agent) || placed.has(past.agent)) return { value, result: null };
 			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
@@ -464,7 +504,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type);
 		const nested = value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
-		if (!hold) return { result: null };
+		if (!hold) return { value, result: null };
 		const taken = { ...hold, agentId: input.agentId, transcript };
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});

@@ -207,7 +207,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
 - Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
   name ("You are <name>", which the agent hook honours; leave it out and the hook picks one and tells it), the line to
-  register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`),
+  register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`,
+  always in the brief itself, with "run this once your clone exists": a subagent may refuse a command that reaches it
+  only from a hook's note),
   the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
   hero's agent rules, commits and pushes, and in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,

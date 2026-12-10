@@ -67,3 +67,27 @@ test("hook agent-brief: a subagent's own subagent, an internal agent and a resum
 	assert.match((await brief(hero, sub("SubagentStart", "a2"))).additionalContext, /^You are milo-hart, a katy subagent \(task t2\)/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]).sort(), [["ada-voss", "a1"], ["milo-hart", "a2"]]);
 });
+
+test("hook agent-brief: a call refused after agent-start (its error result in katy's transcript) takes no subagent, and its name is free", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const transcript = join(hero, "s1.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const use = (id: string) => line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Agent", input: {} }] } });
+	const refused = (id: string) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "Permission to use Agent has been denied." }] } });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: transcript });
+	// leak-1 holds ada-voss, then a deny rule refuses it: Claude Code writes its error result.
+	await runHook(agentStart, hero, withTranscript(pre("leak-1")));
+	writeFileSync(transcript, use("leak-1") + refused("leak-1"));
+	// The next call: ada-voss is free again.
+	await runHook(agentStart, hero, withTranscript(pre("swap-1")));
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool]), [["ada-voss", "swap-1"]]);
+	// And a refusal seen only at SubagentStart: its hold takes nobody, the started one gets its own name and task.
+	await runHook(agentStart, hero, withTranscript(pre("leak-2")));
+	writeFileSync(transcript, use("leak-1") + refused("leak-1") + use("swap-1") + use("leak-2") + refused("leak-2"));
+	const told = await brief(hero, withTranscript(sub("SubagentStart", "a1")));
+	assert.match(told.additionalContext, /^You are ada-voss, a katy subagent \(task swap-1\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "swap-1", "a1"]]);
+});
