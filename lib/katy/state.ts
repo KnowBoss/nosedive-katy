@@ -670,7 +670,8 @@ export function cleanImported(raw: unknown): KatyEvent[] {
 			const recommended = maybeId(event.recommended, at, "recommended option");
 			if (recommended && !clean.some((option: { id: string }) => option.id === recommended)) invalid(at, "recommends none of its options");
 			const session = typeof event.session === "string" && SESSION.test(event.session) ? event.session : invalid(at, "names no session katy asked in");
-			return { kind: "question", id: id(event.id, at, "id"), at: when, text: text(event.text, at, "question"), options: clean, session, ...t, ...(recommended ? { recommended } : {}) };
+			const replyTo = maybeId(event.replyTo, at, "reply-to");
+			return { kind: "question", id: id(event.id, at, "id"), at: when, text: text(event.text, at, "question"), options: clean, session, ...t, ...(recommended ? { recommended } : {}), ...(replyTo ? { replyTo } : {}) };
 		}
 		if (event.kind === "answer") {
 			return { kind: "answer", id: id(event.id, at, "id"), at: when, question: id(event.question, at, "question"), option: id(event.option, at, "option"), user: who(event.user, at, "pilot (user)") };

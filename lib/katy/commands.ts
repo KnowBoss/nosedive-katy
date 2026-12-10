@@ -411,11 +411,11 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread or as a new thread with a title; it marks the thread New",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New",
 		async run(params, env) {
 			const options = list(params, "options");
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
 		},
 	},
 	{
@@ -590,10 +590,10 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "propose", side: "katy", usage: "propose <session> <text> --thread <id>",
+		name: "propose", side: "katy", usage: "propose <session> <text> [--thread <id>] [--reply-to <id>]",
 		gist: "Katy proposes work in a thread, for the pilot to approve or decline",
 		async run(params, env) {
-			return open(env).channel.propose(str(params, "session"), str(params, "text"), param(params, "thread"));
+			return open(env).channel.propose(str(params, "session"), str(params, "text"), param(params, "thread"), param(params, "reply-to"));
 		},
 	},
 	{
