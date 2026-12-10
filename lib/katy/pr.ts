@@ -61,6 +61,17 @@ export async function originUrl(dir: string): Promise<string | null> {
 	return r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
 
+/** Where a file on a branch opens on the origin's host: GitHub's blob view, or Azure DevOps's file view. */
+export function docUrl(origin: Origin, branch: string, path: string): string {
+	const file = path.replace(/^\/+/, "");
+	if (origin.host === "ado") {
+		const at = `https://dev.azure.com/${encodeURIComponent(origin.org)}/${encodeURIComponent(origin.project)}/_git/${encodeURIComponent(origin.repo)}`;
+		return `${at}?path=${encodeURIComponent(`/${file}`)}&version=GB${encodeURIComponent(branch)}`;
+	}
+	const enc = (s: string) => s.split("/").map(encodeURIComponent).join("/");
+	return `https://${origin.hostname ?? "github.com"}/${origin.owner}/${origin.repo}/blob/${enc(branch)}/${enc(file)}`;
+}
+
 export type PrState = "open" | "merged" | "closed";
 export type Pr = { status: "open" | "none" | "unknown"; id?: string; title?: string; body?: string; draft?: boolean; url?: string; branch?: string; target?: string; hint?: string; provider?: string; checkedAt: string };
 /** One PR read by its id. */

@@ -221,6 +221,12 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
 - Test before you open a PR, and give the pilot a way to try what you built.
+- In every PR description you or your agents write (the hero's, or an implementation repo's), prefer a mermaid diagram
+  for a flow, a sequence or a state change, and a screenshot or a short video for a UI change, wherever one replaces a
+  paragraph; never add one that only decorates. A feat's diagram goes in its doc's \`## Diagram\` and its proof in
+  \`## Proof\`: \`katy:pr --ensure\` puts both under the feat's heading. Azure DevOps renders no mermaid in a PR
+  description: there \`--ensure\` uploads each diagram as an image (mermaid-cli, \`mmdc\`), and \`katy:pr --upload\`
+  takes any other image; a video goes in as a link, never inline.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { ADO_RESOURCE, attachmentMarkdown, attachmentName, azProvider, cliHint, ghProvider, parseOrigin, providerFor } from "./pr.ts";
+import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
+import { ADO_RESOURCE, attachmentMarkdown, attachmentName, azProvider, cliHint, docUrl, ghProvider, parseOrigin, providerFor } from "./pr.ts";
 import { commit, fakeGhOnPath, fakeHost, type FakePr, sh, team } from "./test-team.ts";
 
 // The PR provider (goal katy-pr-provider): gh for GitHub, az for Azure DevOps, chosen by origin. Every CLI here is a
@@ -181,4 +182,27 @@ test("katy:pr through the real CLI path: a fake gh on PATH answers, and katy rea
 		process.env.PATH = saved;
 		t.done();
 	}
+});
+
+test("docUrl opens a file on a branch: GitHub's blob view (Enterprise too), Azure DevOps's file view", () => {
+	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero" }, "nosedive/pilot/dan-stace", "kb/a b.md"), "https://github.com/o/hero/blob/nosedive/pilot/dan-stace/kb/a%20b.md");
+	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero", hostname: "git.example.test" }, "main", "/kb/x.md"), "https://git.example.test/o/hero/blob/main/kb/x.md");
+	assert.equal(docUrl({ host: "ado", org: "ablcode", project: "Lucid Team", repo: "nosedive" }, "nosedive/effort/x", "kb/x.md"), "https://dev.azure.com/ablcode/Lucid%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Feffort%2Fx");
+});
+
+test("mmdcRenderer runs mermaid-cli on the source to a PNG, and says why when it can't", async () => {
+	const calls: string[][] = [];
+	const ok = mmdcRenderer(async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		writeFileSync(args[args.indexOf("-o") + 1]!, "PNG");
+		return { code: 0, stdout: "", stderr: "" };
+	}, "mmdc");
+	const r = await ok("graph TD\n  a --> b");
+	assert.ok(r.ok && r.bytes.toString() === "PNG");
+	assert.equal(calls[0]![0], "mmdc");
+	assert.deepEqual(calls[0]!.filter((a) => a.startsWith("-")), ["-q", "-i", "-o", "-b", "-s", "-p"]);
+	const failed = await mmdcRenderer(async () => ({ code: 1, stdout: "", stderr: "Error: Parse error on line 2\n" }))("graph TD\n  a -->");
+	assert.deepEqual(failed, { ok: false, hint: "mermaid-cli couldn't draw a diagram: Error: Parse error on line 2" });
+	assert.deepEqual(await mmdcRenderer(async () => ({ code: "ENOENT", stdout: "", stderr: "" }))("x"), { ok: false, hint: MMDC_MISSING });
+	assert.deepEqual(await mmdcRenderer(async () => ({ code: 0, stdout: "", stderr: "" }))("x"), { ok: false, hint: "mermaid-cli drew no image" });
 });
