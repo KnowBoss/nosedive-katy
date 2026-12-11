@@ -489,7 +489,7 @@ const read = (file: string) => {
  * What a subagent is told its name is, how it registers its worktree, and a pointer to the playbook's Public tool PRs
  * rule; while an effort is current, the `--at` it mints new docs with (nothing in main mode).
  */
-export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path"> | null = null): string {
+export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
 	return `${agentBriefBase(name, session, description)}${effort ? ` ${effortAtText(effort)}` : ""}`;
 }
 
@@ -509,7 +509,7 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
  * so a refused call's name and task never pass to the next subagent.
  */
-export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
