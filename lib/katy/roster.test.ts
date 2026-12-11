@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
@@ -105,7 +105,7 @@ test("roster: a roster that wouldn't read back the same is never written", () =>
 	}
 });
 
-const badConfig = (why: RegExp) => (e: { code?: string; message?: string }) => e.code === "bad-config" && why.test(e.message ?? "") && /by hand/.test(e.message ?? "") && /changed nothing/.test(e.message ?? "");
+const badConfig = (why: RegExp) => (e: { code?: string; message?: string }) => e.code === "bad-config" && why.test(e.message ?? "") && /by hand/.test(e.message ?? "") && /changed nothing/.test(e.message ?? "") && /the roster is katy:/.test(e.message ?? "");
 
 test("roster: a CRLF config reads its roster, and a hire or an orchestrator block list's migration writes it back with CRLF, nothing duplicated", () => {
 	const h = rosterHero();
@@ -144,7 +144,7 @@ test("roster: a symlinked config is written through to its target, the link kept
 		assert.equal(readFileSync(real, "utf8"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 		assert.deepEqual(readdirSync(dirname(real)), ["config.yaml"], "no temp file or lock left beside it");
 		rmSync(real);
-		assert.throws(() => ensureRoster(hero), badConfig(/symlink to a file that isn't there/));
+		assert.throws(() => ensureRoster(hero), (e: { code?: string; message?: string }) => e.code === "bad-config" && /symlink to a file that isn't there.*by hand; katy changed nothing/.test(e.message ?? "") && !/the roster is katy:/.test(e.message ?? ""), "refused, with no roster-format hint (not a parse refusal)");
 		assert.ok(lstatSync(configFile(hero)).isSymbolicLink(), "the link is left as it was");
 		assert.equal(existsSync(real), false);
 	} finally {
@@ -199,6 +199,14 @@ test("roster: a config katy can't be sure it reads or edits right is refused, ba
 			["katy:\n  subagents: [ada-voss]\n  subagents: [milo-hart]\n", /subagents is in katy: twice/],
 			["katy:\n  subagents: [ada-voss]\nkaty:\n  other: x\n", /katy: is in it 2 times/],
 			["katy: { subagents: [] }\n  # a note\n", /would also change/],
+			// A line that looks like a roster key but isn't one katy reads: taken for missing, it would migrate again or add a second katy:.
+			["katy :\n  subagents: [ada-voss]\n", /line 1 \(katy :\) looks like the katy: key/],
+			["\"katy\":\n  subagents: [ada-voss]\n", /line 1 \("katy":\) looks like the katy: key/],
+			["'katy' :\n  subagents: [ada-voss]\n", /looks like the katy: key/],
+			["\uFEFFkaty :\n  subagents: [ada-voss]\n", /line 1 \(katy :\) looks like the katy: key/],
+			["orchestrator :\n  subagents: [ada-voss]\n", /line 1 \(orchestrator :\) looks like the orchestrator: key/],
+			["'orchestrator':\n  subagents: [ada-voss]\n", /looks like the orchestrator: key/],
+			["katy:\n  subagents: [ada-voss]\norchestrator\t:\n  subagents: [milo-hart]\n", /line 3 .* looks like the orchestrator: key/],
 		];
 		for (const [text, why] of cases) {
 			writeFileSync(configFile(hero), text);
@@ -218,6 +226,75 @@ test("roster: a migration keeps each name once, the first", () => {
 		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, ada-voss, iris-quill, milo-hart]\n");
 		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss", "milo-hart", "iris-quill"]);
 		assert.deepEqual(parseRoster(readFileSync(configFile(hero), "utf8")), ["ada-voss", "milo-hart", "iris-quill"]);
+		// An empty katy.subagents counts as missing: the old list moves again.
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss]\nkaty:\n  subagents: []\n");
+		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss"]);
+		assert.equal(readFileSync(configFile(hero), "utf8"), "orchestrator:\n  subagents: [ada-voss]\nkaty:\n  subagents: [ada-voss]\n");
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a config starting with a byte order mark reads its roster, and a hire or a migration writes the mark back, one katy: only", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		const bom = "\uFEFF";
+		writeFileSync(configFile(hero), `${bom}katy:\n  subagents: [ada-voss]\n`);
+		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss"], generated: [], migrated: [] });
+		hire(hero, "milo-hart");
+		assert.equal(readFileSync(configFile(hero), "utf8"), `${bom}katy:\n  subagents: [ada-voss, milo-hart]\n`);
+		writeFileSync(configFile(hero), `${bom}orchestrator:\n  subagents: [ada-voss, milo-hart]\n`);
+		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss", "milo-hart"]);
+		assert.equal(readFileSync(configFile(hero), "utf8"), `${bom}orchestrator:\n  subagents: [ada-voss, milo-hart]\nkaty:\n  subagents: [ada-voss, milo-hart]\n`);
+		assert.deepEqual(ensureRoster(hero).migrated, [], "not migrated again");
+		writeFileSync(configFile(hero), bom);
+		assert.equal(ensureRoster(hero).generated.length, DEFAULT_ROSTER, "a mark alone is an empty config");
+		assert.match(readFileSync(configFile(hero), "utf8"), /^\uFEFFkaty:\n {2}subagents: \[/);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a read-only .nosedive/local still reads the roster (no lock is taken to read); a write is refused bad-config, the file untouched", { skip: process.getuid?.() === 0 && "root ignores the mode" }, () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
+		chmodSync(hero.local, 0o555);
+		try {
+			assert.deepEqual(ensureRoster(hero), { names: ["ada-voss"], generated: [], migrated: [] });
+			assert.deepEqual(rosterView(hero).roster.map((r) => r.name), ["ada-voss"]);
+			const refused = (e: { code?: string; message?: string }) => e.code === "bad-config" && /can't make its lock .*EACCES.*make .* writable/.test(e.message ?? "") && /changed nothing/.test(e.message ?? "") && !/the roster is katy:/.test(e.message ?? "");
+			assert.throws(() => hire(hero, "milo-hart"), refused);
+			chmodSync(hero.local, 0o755);
+			writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss]\n");
+			chmodSync(hero.local, 0o555);
+			assert.throws(() => ensureRoster(hero), refused, "a migration needs a write");
+			assert.equal(readFileSync(configFile(hero), "utf8"), "orchestrator:\n  subagents: [ada-voss]\n");
+		} finally {
+			chmodSync(hero.local, 0o755);
+		}
+		assert.deepEqual(readdirSync(hero.local).filter((f) => f.includes("lock") || f.endsWith(".tmp")), [], "no lock or temp file");
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a hire waits for a slow live holder of the config's lock rather than taking it over", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
+		const lock = `${realpathSync(configFile(hero))}.lock`;
+		mkdirSync(lock);
+		// A live holder for 4 s, past the 3 s other locks go stale after: it lets go itself.
+		const holder = spawn("sh", ["-c", `sleep 4; rm -rf "${lock}"`], { stdio: "ignore" });
+		writeFileSync(join(lock, "owner"), `${holder.pid} slow`);
+		const t = Date.now();
+		hire(hero, "milo-hart");
+		assert.ok(Date.now() - t >= 3_800, `waited for the holder (${Date.now() - t} ms)`);
+		assert.deepEqual(ensureRoster(hero).names, ["ada-voss", "milo-hart"]);
 	} finally {
 		h.done();
 	}

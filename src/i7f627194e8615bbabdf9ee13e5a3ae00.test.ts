@@ -78,6 +78,18 @@ test("hook agent-start denies while the pilot is stopped", async () => {
 	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0);
 });
 
+test("hook agent-start denies with what to fix when katy can't be sure it reads the local config, never a hook error", async () => {
+	const hero = makeHero();
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const bad = "katy :\n  subagents: [ada-voss]\n";
+	roster(hero, bad);
+	const denied = await out(hero, call("t1"));
+	assert.equal(denied.permissionDecision, "deny");
+	assert.match(denied.permissionDecisionReason, /^katy: no roster name for this subagent: Katy can't be sure how to read .*line 1 \(katy :\) looks like the katy: key/);
+	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0, "no name held");
+	assert.equal(readFileSync(join(hero, ".nosedive", "local", "config.yaml"), "utf8"), bad, "the config is untouched");
+});
+
 test("hook agent-start denies on an untested setup until the pilot's yes", async () => {
 	const hero = makeHero();
 	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, { cwd: hero });

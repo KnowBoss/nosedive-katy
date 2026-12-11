@@ -109,13 +109,40 @@ export const OLD_ROSTER_KEY = "orchestrator";
 
 /** A config katy can't be sure it reads or edits right: refused, the file untouched. */
 const badConfig = (where: string, why: string) => new KatyError(`Katy can't be sure how to read ${where}: ${why}. Fix it by hand (the roster is katy: then an indented subagents: [first-last, ...]); katy changed nothing.`, 409, "bad-config");
+/** A config katy can't get at (a dangling symlink, a read or lock it isn't allowed): refused, the file untouched, no format hint. */
+const unusableConfig = (where: string, why: string) => new KatyError(`Katy can't use ${where}: ${why}. Fix it by hand; katy changed nothing.`, 409, "bad-config");
 
-/** A config text's lines and their line ending (CRLF when its lines end so, else LF); one mixing both is refused. */
-function linesOf(text: string, where: string): { lines: string[]; eol: string } {
-	const crlf = text.split("\r\n").length - 1;
-	const lf = text.split("\n").length - 1;
+/** A UTF-8 byte order mark: read past at a config's start, and written back when it was there. */
+const BOM = "\uFEFF";
+
+/**
+ * A config text's lines (past a leading byte order mark, `bom`), and their line ending (CRLF when its lines end so,
+ * else LF); one mixing both is refused.
+ */
+function linesOf(text: string, where: string): { lines: string[]; eol: string; bom: string } {
+	const bom = text.startsWith(BOM) ? BOM : "";
+	const body = text.slice(bom.length);
+	const crlf = body.split("\r\n").length - 1;
+	const lf = body.split("\n").length - 1;
 	if (crlf && crlf !== lf) throw badConfig(where, "its lines end in both CRLF and LF");
-	return { lines: text.split(/\r?\n/), eol: crlf ? "\r\n" : "\n" };
+	return { lines: body.split(/\r?\n/), eol: crlf ? "\r\n" : "\n", bom };
+}
+
+/** The roster's keys, current and deprecated. */
+const KEYS = () => [ROSTER_KEY, OLD_ROSTER_KEY];
+
+/**
+ * Refuses a line that looks like a roster key but isn't one katy reads as it: quoted (`"katy":`), a space before its
+ * colon (`katy :`), or more after the colon (`katy:x`). Katy would take such a key for missing, and migrate again or
+ * write a second `katy:`.
+ */
+function noLookalikeKeys(lines: string[], where: string): void {
+	for (const key of KEYS()) {
+		const near = new RegExp(`^${BOM}?['"]?${key}['"]?\\s*:`);
+		const exact = new RegExp(`^${key}:(?=\\s|$)`);
+		const at = lines.findIndex((l) => near.test(l) && !exact.test(l));
+		if (at >= 0) throw badConfig(where, `line ${at + 1} (${lines[at]!.trim()}) looks like the ${key}: key, which katy can't read as one; write it as ${key}: at column 0, unquoted, nothing between ${key} and its colon`);
+	}
 }
 
 /** An entry of a top-level mapping: its key, its value as written (an inline comment kept), the lines under it, its own line. */
@@ -139,7 +166,6 @@ const entriesOf = (m: Mapping | null) => (m?.tokens ?? []).flatMap((t) => ("entr
  * line that isn't a plain `key: value` entry (a quoted or complex key), and an entry twice.
  */
 function mappingOf(lines: string[], key: string, where: string): Mapping | null {
-	if (lines.some((l) => new RegExp(`^(['"])${key}\\1\\s*:`).test(l))) throw badConfig(where, `its ${key}: key is quoted`);
 	const head = new RegExp(`^${key}:(?=\\s|$)`);
 	const ats = lines.flatMap((l, i) => (head.test(l) ? [i] : []));
 	if (!ats.length) return null;
@@ -207,10 +233,14 @@ function mappingOf(lines: string[], key: string, where: string): Mapping | null 
 	return { at, end, flow: false, indent, comment, tokens };
 }
 
-/** The top-level `key` mapping in a config text (null when the text or the mapping is missing), with its lines and line ending. */
-function parsed(text: string | null, key: string, where: string): { lines: string[]; eol: string; mapping: Mapping | null } {
-	const { lines, eol } = linesOf(text ?? "", where);
-	return { lines, eol, mapping: text === null ? null : mappingOf(lines, key, where) };
+/**
+ * The top-level `key` mapping in a config text (null when the text or the mapping is missing), with its lines, line
+ * ending and byte order mark. A line that looks like a roster key but isn't one katy reads is refused.
+ */
+function parsed(text: string | null, key: string, where: string): { lines: string[]; eol: string; bom: string; mapping: Mapping | null } {
+	const { lines, eol, bom } = linesOf(text ?? "", where);
+	if (text !== null) noLookalikeKeys(lines, where);
+	return { lines, eol, bom, mapping: text === null ? null : mappingOf(lines, key, where) };
 }
 
 const entryIn = (text: string | null, key: string, entry: string, where: string) => entriesOf(parsed(text, key, where).mapping).find((e) => e.key === entry);
@@ -274,9 +304,9 @@ export function rosterLimit(text: string | null, key: string = ROSTER_KEY, where
  */
 function withEntry(text: string | null, key: string, entry: string, value: string, where = "the local config"): string {
 	const src = text ?? "";
-	const { lines, eol, mapping: m } = parsed(text, key, where);
+	const { lines, eol, bom, mapping: m } = parsed(text, key, where);
 	const own = (indent: string) => `${indent}${entry}: ${value}`;
-	if (!m) return `${src}${src && !src.endsWith("\n") ? eol : ""}${key}:${eol}${own("  ")}${eol}`;
+	if (!m) return `${src}${src && src !== bom && !src.endsWith("\n") ? eol : ""}${key}:${eol}${own("  ")}${eol}`;
 	const body: string[] = [];
 	let first: number | null = null;
 	let placed = false;
@@ -294,7 +324,7 @@ function withEntry(text: string | null, key: string, entry: string, value: strin
 	}
 	if (!placed) body.splice(m.flow ? body.length : first ?? body.length, 0, own(m.indent));
 	const head = m.flow ? `${key}:${m.comment ? ` ${m.comment}` : ""}` : lines[m.at]!;
-	return [...lines.slice(0, m.at), head, ...body, ...lines.slice(m.end)].join(eol);
+	return bom + [...lines.slice(0, m.at), head, ...body, ...lines.slice(m.end)].join(eol);
 }
 
 /**
@@ -320,6 +350,7 @@ function checked(before: string | null, after: string, names: string[], edited: 
 	if (!back || !same(namesOf(back, ROSTER_KEY, where), names)) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${where} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
 	const refuse = (why: string) => badConfig(where, `katy's edit of its roster would also change ${why}`);
 	if (before?.includes("\n") && was.eol !== now.eol) throw refuse("its line endings");
+	if (was.bom !== now.bom) throw refuse("its byte order mark");
 	const outside = (p: typeof was) => {
 		const l = p.mapping ? [...p.lines.slice(0, p.mapping.at), ...p.lines.slice(p.mapping.end)] : [...p.lines];
 		if (l[l.length - 1] === "") l.pop();
@@ -340,12 +371,12 @@ function configTarget(file: string): string {
 		return realpathSync(file);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code !== "ENOENT") throw badConfig(file, `katy can't resolve it (${code})`);
+		if (code !== "ENOENT") throw unusableConfig(file, `katy can't resolve it (${code})`);
 		let link = false;
 		try {
 			link = lstatSync(file).isSymbolicLink();
 		} catch { /* no file there */ }
-		if (link) throw badConfig(file, "it is a symlink to a file that isn't there; point it at one, or remove it");
+		if (link) throw unusableConfig(file, "it is a symlink to a file that isn't there; point it at one, or remove it");
 		return file;
 	}
 }
@@ -357,7 +388,7 @@ function readConfig(target: string, where: string): string | null {
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === "ENOENT") return null;
-		throw badConfig(where, `katy can't read it (${code})`);
+		throw unusableConfig(where, `katy can't read it (${code})`);
 	}
 }
 
@@ -382,75 +413,92 @@ export function writeConfigFile(target: string, text: string): void {
 	}
 }
 
+/** What a step on the local config's text decides: its answer, and the text to write in its place (none: nothing to write). */
+type ConfigStep<T> = { result: T; write?: string };
+
 /**
- * Runs `work` on the local config (its path, and the file it is) under the config's lock, so parallel hires, fires and
- * migrations, each maybe its own process, never lose one another's names.
+ * Runs `step` on the local config's text (null when missing). Read first, with no lock, so a read-only
+ * `.nosedive/local` still reads the roster: a step with nothing to write is answered at once. A step that writes runs
+ * again under the config's lock, on the text read again there, and its text is written; so parallel hires, fires and
+ * migrations, each maybe its own process, never lose one another's names. A lock katy can't make is refused
+ * (bad-config), the file untouched.
  */
-function withConfig<T>(hero: Pick<Hero, "local">, work: (file: string, target: string) => T): T {
+function withConfig<T>(hero: Pick<Hero, "local">, step: (text: string | null, file: string) => ConfigStep<T>): T {
 	const file = configFile(hero);
 	const target = configTarget(file);
-	return withLock(`${target}.lock`, "local config", () => work(file, target));
+	const first = step(readConfig(target, file), file);
+	if (first.write === undefined) return first.result;
+	const lock = `${target}.lock`;
+	return withLock(lock, "local config", () => {
+		const again = step(readConfig(target, file), file);
+		if (again.write !== undefined) writeConfigFile(target, again.write);
+		return again.result;
+	}, { staleMs: CONFIG_LOCK_STALE_MS, cantLock: (code) => unusableConfig(file, `katy can't make its lock (${lock}: ${code}) to write it; make ${dirname(lock)} writable`) });
 }
 
-/** Writes a roster into the config text `text` read from `target`, the rest kept. */
-function putRoster(file: string, target: string, text: string | null, names: string[]): void {
-	writeConfigFile(target, checked(text, withRoster(text, names, file), names, ["subagents"], file));
+/** The roster in a config text, made when missing (see ensureRoster), and the text to write when it was made. */
+function rosterIn(text: string | null, file: string): { names: string[]; generated: string[]; migrated: string[]; write?: string } {
+	const names = parseRoster(text, ROSTER_KEY, file);
+	if (names && names.length) return { names, generated: [], migrated: [] };
+	const old = [...new Set(parseRoster(text, OLD_ROSTER_KEY, file) ?? [])];
+	if (old.length) {
+		// The limit first, so the roster (written at the top of katy:) comes before it.
+		const soft = rosterLimit(text, OLD_ROSTER_KEY, file) === "soft" && !entryIn(text, ROSTER_KEY, "subagents-limit", file);
+		const next = withRoster(soft ? withEntry(text, ROSTER_KEY, "subagents-limit", "soft", file) : text, old, file);
+		return { names: old, generated: [], migrated: old, write: checked(text, next, old, soft ? ["subagents", "subagents-limit"] : ["subagents"], file) };
+	}
+	const made = randomNames(DEFAULT_ROSTER);
+	return { names: made, generated: made, migrated: [], write: rosterText(text, made, file) };
 }
+
+/** A config text with its roster set to `names`, the rest kept, checked. */
+const rosterText = (text: string | null, names: string[], file: string) => checked(text, withRoster(text, names, file), names, ["subagents"], file);
 
 /** Writes a roster into the hero's local config, the rest kept. */
 export function writeRoster(hero: Pick<Hero, "local">, names: string[]): void {
-	withConfig(hero, (file, target) => putRoster(file, target, readConfig(target, file), names));
+	withConfig(hero, (text, file) => ({ result: undefined, write: rosterText(text, names, file) }));
 }
 
 /**
  * The roster, made when missing. `katy.subagents` when it has names; else a deprecated `orchestrator.subagents` list is
- * moved under `katy:` with the same names (each once, first come first kept; and `subagents-limit: soft` with it), the
- * old key left as it is and never read again (`migrated` lists the names); else DEFAULT_ROSTER random unique names are
- * written in (`generated` lists them). `concurrent-subagents` is ignored.
+ * moved under `katy:` with the same names (on that migration, a name listed twice is kept once, the first; and
+ * `subagents-limit: soft` comes with it), the old key left as it is (`migrated` lists the names); else DEFAULT_ROSTER
+ * random unique names are written in (`generated` lists them). Once `katy.subagents` has names the old key isn't read;
+ * an empty `katy.subagents` (`[]`) counts as missing, so the old list migrates again, else new names are made.
+ * `concurrent-subagents` is ignored.
  */
 export function ensureRoster(hero: Pick<Hero, "local">): { names: string[]; generated: string[]; migrated: string[] } {
-	return withConfig(hero, (file, target) => {
-		const text = readConfig(target, file);
-		const names = parseRoster(text, ROSTER_KEY, file);
-		if (names && names.length) return { names, generated: [], migrated: [] };
-		const listed = parseRoster(text, OLD_ROSTER_KEY, file);
-		const old = [...new Set(listed ?? [])];
-		if (old.length) {
-			// The limit first, so the roster (written at the top of katy:) comes before it.
-			const soft = rosterLimit(text, OLD_ROSTER_KEY, file) === "soft" && !entryIn(text, ROSTER_KEY, "subagents-limit", file);
-			const next = withRoster(soft ? withEntry(text, ROSTER_KEY, "subagents-limit", "soft", file) : text, old, file);
-			writeConfigFile(target, checked(text, next, old, soft ? ["subagents", "subagents-limit"] : ["subagents"], file));
-			return { names: old, generated: [], migrated: old };
-		}
-		const made = randomNames(DEFAULT_ROSTER);
-		putRoster(file, target, text, made);
-		return { names: made, generated: made, migrated: [] };
+	return withConfig(hero, (text, file) => {
+		const { write, ...result } = rosterIn(text, file);
+		return { result, write };
 	});
 }
 
 /** Adds a name to the roster (`name`, else a new random one); returns it. A name already on it is refused. */
 export function hire(hero: Pick<Hero, "local">, name?: string): string {
-	return withConfig(hero, () => {
-		const { names } = ensureRoster(hero);
-		if (name && !AGENT_NAME.test(name)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+	if (name && !AGENT_NAME.test(name)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+	return withConfig(hero, (text, file) => {
+		const { names, write } = rosterIn(text, file);
 		if (name && names.includes(name)) throw new KatyError(`${name} is already on the roster.`, 409, "conflict");
 		const hired = name || randomName(names);
-		writeRoster(hero, [...names, hired]);
-		return hired;
+		return { result: hired, write: rosterText(write ?? text, [...names, hired], file) };
 	});
 }
 
-/** Takes a name off the roster: refused while it is busy, or if it is the last one. */
+/**
+ * Takes a name off the roster: refused while it is busy, or if it is the last one. Who is busy is read before the
+ * config's lock is taken, so the lock is held only for the write.
+ */
 export function fire(hero: Hero, name: string): void {
-	withConfig(hero, () => {
-		const { names } = ensureRoster(hero);
+	const busy = assignments(hero).find((a) => a.agent === name);
+	const held = started(hero).find((r) => r.agent === name);
+	withConfig(hero, (text, file) => {
+		const { names, write } = rosterIn(text, file);
 		if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
-		const busy = assignments(hero).find((a) => a.agent === name);
 		if (busy) throw new KatyError(`${name} is busy in ${busy.path} until its work ends (katy:agent ${name} --done).`, 409, "busy");
-		const held = started(hero).find((r) => r.agent === name);
 		if (held) throw new KatyError(`${name} is busy (${held.description}) until its subagent stops (katy:agent ${name} --done).`, 409, "busy");
 		if (names.length === 1) throw new KatyError("The roster keeps at least one subagent.", 409, "last");
-		writeRoster(hero, names.filter((n) => n !== name));
+		return { result: undefined, write: rosterText(write ?? text, names.filter((n) => n !== name), file) };
 	});
 }
 
@@ -766,19 +814,31 @@ const alive = (pid: number) => {
 
 /** A lock older than this is stale whoever holds it: the work under it takes milliseconds. */
 const LOCK_STALE_MS = 3_000;
+/**
+ * The local config's lock is stale only after this long while its owner lives (a dead owner's is taken at once): a
+ * slow write must never be taken over mid-way, and losing a name is worse than a waiter's "try again".
+ */
+const CONFIG_LOCK_STALE_MS = 30_000;
 
 /** The locks this process holds: taken again inside, one runs at once. */
 const holding = new Set<string>();
 
 /**
  * Runs `work` under the lock `lock` (katy's `what`, for the message when it stays taken). The lock is a directory made
- * atomically, holding its owner (`pid token`). One whose owner died, or older than LOCK_STALE_MS, is stale: a waiter
- * renames it aside (only one rename wins) and tries again. Released only by its owner.
+ * atomically, holding its owner (`pid token`). One whose owner died, or older than `staleMs` (LOCK_STALE_MS), is
+ * stale: a waiter renames it aside (only one rename wins) and tries again. Released only by its owner. A lock that
+ * can't be made (not just taken) is `cantLock`'s error when given, else the error itself.
  */
-function withLock<T>(lock: string, what: string, work: () => T): T {
+function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?: number; cantLock?: (code: string) => Error } = {}): T {
 	if (holding.has(lock)) return work();
 	const token = `${process.pid} ${randomInt(2 ** 40)}`;
-	mkdirSync(dirname(lock), { recursive: true });
+	const staleMs = opts.staleMs ?? LOCK_STALE_MS;
+	const refuse = (error: unknown) => (opts.cantLock ? opts.cantLock((error as NodeJS.ErrnoException).code ?? String(error)) : error);
+	try {
+		mkdirSync(dirname(lock), { recursive: true });
+	} catch (error) {
+		throw refuse(error);
+	}
 	const deadline = Date.now() + 8_000;
 	for (let attempt = 0; ; attempt++) {
 		try {
@@ -786,12 +846,12 @@ function withLock<T>(lock: string, what: string, work: () => T): T {
 			writeFileSync(join(lock, "owner"), token);
 			break;
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw refuse(error);
 			const owner = read(join(lock, "owner"));
 			const pid = Number(owner?.split(" ")[0]);
 			const age = Date.now() - (mtime(lock) ?? Date.now());
 			// No owner yet is a lock being made: stale only by age.
-			if ((owner && Number.isInteger(pid) && pid > 0 && !alive(pid)) || age > LOCK_STALE_MS) {
+			if ((owner && Number.isInteger(pid) && pid > 0 && !alive(pid)) || age > staleMs) {
 				const aside = `${lock}.stale.${process.pid}.${attempt}`;
 				try {
 					renameSync(lock, aside);

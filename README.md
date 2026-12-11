@@ -303,7 +303,7 @@ Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thre
 Katy orchestrates and stays responsive; subagents do the work. The pilot's roster is `katy: { subagents: [...] }`
 in the hero's `.nosedive/local/config.yaml` (a missing one gets 4 random `first-last` names; `concurrent-subagents` is no
 longer read). A roster under the deprecated `orchestrator:` key is moved under `katy:` on first read with the same names
-(and `subagents-limit`), and the old key is left as it is, unused. Who works where is each worktree's own git config, set by `katy:agent` with `git config --worktree`:
+(and `subagents-limit`), and the old key is left as it is, unused while `katy.subagents` has names (an empty `katy: { subagents: [] }` counts as missing, so the old list moves again). Who works where is each worktree's own git config, set by `katy:agent` with `git config --worktree`:
 `nosedive.agent`, `nosedive.agentSince`, `nosedive.feat`, `nosedive.dive` and `nosedive.pr`. That needs
 `extensions.worktreeConfig` on in the hero, which katy never sets. Work outside the hero (any git work tree: a cape clone,
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
