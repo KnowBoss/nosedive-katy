@@ -1529,7 +1529,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/**
 		 * Katy closes a thread it is done with; a close request it was checking is settled. Asked to close (the pilot's Close),
 		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (the timer starts only
-		 * after katy renders katy's finding, so the pilot has time to read it): a close after the pilot's
+		 * after katy renders the finding, so the pilot has time to read it): a close after the pilot's
 		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
 		 */
 		async closeByKaty(session: string, thread: unknown) {
