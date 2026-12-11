@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -52,8 +52,11 @@ const read = (file: string) => {
 	}
 };
 
-/** Splits a YAML flow collection's inside on its top-level commas (not those in quotes). */
-function flowItems(inner: string): string[] {
+/**
+ * Splits a YAML flow collection's inside on its top-level commas (not those in quotes); null when a bracket or quote in
+ * it doesn't close.
+ */
+function flowItems(inner: string): string[] | null {
 	const out: string[] = [];
 	let depth = 0;
 	let quote: string | null = null;
@@ -67,11 +70,13 @@ function flowItems(inner: string): string[] {
 		if (c === "'" || c === '"') quote = c;
 		if (c === "[" || c === "{") depth++;
 		if (c === "]" || c === "}") depth--;
+		if (depth < 0) return null;
 		if (c === "," && depth === 0) {
 			out.push(cur.trim());
 			cur = "";
 		} else cur += c;
 	}
+	if (quote || depth) return null;
 	if (cur.trim()) out.push(cur.trim());
 	return out;
 }
@@ -91,211 +96,362 @@ export function uncomment(s: string): string {
 	}
 	return s.trimEnd();
 }
-const listOf = (flow: string) => {
-	const m = uncomment(flow).trim().match(/^\[(.*)\]$/);
-	return m ? flowItems(m[1]!).map(unquote).filter(Boolean) : null;
-};
-/** A blank or whole-line comment line, which a block list may hold between its items. */
+/** A blank or whole-line comment line, which a block mapping or list may hold between its entries or items. */
 const filler = (line: string) => !line.trim() || /^\s*#/.test(line);
-/** A mapping entry's line: its indent, key and value (the value's inline comment dropped). */
-const entryLine = (line: string) => {
-	const m = line.match(/^(\s+)([\w-]+):\s*(.*)$/);
-	return m ? { indent: m[1]!, key: m[2]!, value: uncomment(m[3]!).trim() } : null;
-};
 
 /** The key katy's roster lives under in the pilot's local config: `katy: { subagents: [...] }`. */
 export const ROSTER_KEY = "katy";
 /** Where a roster used to live (`orchestrator: { subagents: [...] }`), deprecated: read once to move it under `katy:`, never written. */
 export const OLD_ROSTER_KEY = "orchestrator";
 
-/** Where a top-level mapping sits in a config's lines: a flow line, or a block of indented lines after its key. */
-function mappingBlock(lines: string[], key: string): { at: number; end: number; flow: Map<string, string> | null } | null {
-	const head = new RegExp(`^${key}:`);
-	const at = lines.findIndex((l) => head.test(l));
-	if (at < 0) return null;
-	const rest = uncomment(lines[at]!.replace(head, "")).trim();
-	if (rest.startsWith("{")) {
-		const inner = rest.replace(/^\{/, "").replace(/\}$/, "");
-		const flow = new Map<string, string>();
-		for (const item of flowItems(inner)) {
-			const i = item.indexOf(":");
-			if (i > 0) flow.set(item.slice(0, i).trim(), item.slice(i + 1).trim());
-		}
-		return { at, end: at + 1, flow };
-	}
-	let end = at + 1;
-	while (end < lines.length && (/^\s+\S/.test(lines[end]!) || !lines[end]!.trim())) end++;
-	while (end > at + 1 && !lines[end - 1]!.trim()) end--;
-	return { at, end, flow: null };
+// Katy reads and edits the local config line by line, not with a YAML library, so it fails closed: whatever it can't be
+// sure it reads (and rewrites) exactly is refused, `bad-config`, the file left as it is for the pilot to fix by hand.
+
+/** A config katy can't be sure it reads or edits right: refused, the file untouched. */
+const badConfig = (where: string, why: string) => new KatyError(`Katy can't be sure how to read ${where}: ${why}. Fix it by hand (the roster is katy: then an indented subagents: [first-last, ...]); katy changed nothing.`, 409, "bad-config");
+
+/** A config text's lines and their line ending (CRLF when its lines end so, else LF); one mixing both is refused. */
+function linesOf(text: string, where: string): { lines: string[]; eol: string } {
+	const crlf = text.split("\r\n").length - 1;
+	const lf = text.split("\n").length - 1;
+	if (crlf && crlf !== lf) throw badConfig(where, "its lines end in both CRLF and LF");
+	return { lines: text.split(/\r?\n/), eol: crlf ? "\r\n" : "\n" };
 }
 
-/** A block list's items from line `from` on: `- item` lines, blank and comment lines between them skipped. */
-function blockItems(lines: string[], from: number, end: number): { items: string[]; last: number } {
-	const items: string[] = [];
-	let last = from - 1;
-	for (let j = from; j < end; j++) {
-		if (filler(lines[j]!)) continue;
-		const item = lines[j]!.match(/^\s+-(?:\s+(.*))?$/);
-		if (!item) break;
-		items.push(unquote(uncomment(item[1] ?? "")));
-		last = j;
-	}
-	return { items, last };
-}
+/** An entry of a top-level mapping: its key, its value as written (an inline comment kept), the lines under it, its own line. */
+type Entry = { key: string; value: string; more: string[]; line: string };
+/** A top-level mapping's body in order: its entries, and the blank and comment lines between them. */
+type Token = { entry: Entry } | { filler: string };
+/**
+ * A top-level mapping in a config's lines: its key's line (`at`), past its last line (`end`), its body, its entries'
+ * indent, and whether it is a one-line flow mapping (`comment`: an inline comment on its key's line).
+ */
+type Mapping = { at: number; end: number; flow: boolean; indent: string; comment: string; tokens: Token[] };
+
+/** A plain mapping key katy reads: no quotes, no colon. */
+const PLAIN_KEY = /^[A-Za-z_][\w.-]*$/;
+const entriesOf = (m: Mapping | null) => (m?.tokens ?? []).flatMap((t) => ("entry" in t ? [t.entry] : []));
 
 /**
- * The value of `entry` in the `key` mapping, its inline comment dropped: a scalar or flow list as written, a block
- * list as its items (unquoted); else undefined.
+ * The top-level `key` mapping in a config's lines, else null. Refused rather than guessed at: the key twice or quoted, a
+ * value on its line that isn't a one-line flow mapping (`katy: null`, a scalar, a list, a flow mapping over several
+ * lines), a column-0 comment with more of the block after it, a line indented less than its first entry or with a tab, a
+ * line that isn't a plain `key: value` entry (a quoted or complex key), and an entry twice.
  */
-function entryOf(text: string | null, key: string, entry: string): string | string[] | undefined {
-	const lines = (text ?? "").split("\n");
-	const b = mappingBlock(lines, key);
-	if (!b) return undefined;
-	if (b.flow) {
-		const v = b.flow.get(entry);
-		return v === undefined ? undefined : uncomment(v);
+function mappingOf(lines: string[], key: string, where: string): Mapping | null {
+	if (lines.some((l) => new RegExp(`^(['"])${key}\\1\\s*:`).test(l))) throw badConfig(where, `its ${key}: key is quoted`);
+	const head = new RegExp(`^${key}:(?=\\s|$)`);
+	const ats = lines.flatMap((l, i) => (head.test(l) ? [i] : []));
+	if (!ats.length) return null;
+	if (ats.length > 1) throw badConfig(where, `${key}: is in it ${ats.length} times`);
+	const at = ats[0]!;
+	const raw = lines[at]!.slice(key.length + 1);
+	const rest = uncomment(raw).trim();
+	const comment = raw.slice(uncomment(raw).length).trim();
+	let end = at + 1;
+	while (end < lines.length && (/^[ \t]+\S/.test(lines[end]!) || !lines[end]!.trim())) end++;
+	// A comment at column 0 doesn't end a YAML block: indented lines after one are still the block's.
+	let next = end;
+	while (next < lines.length && filler(lines[next]!)) next++;
+	if (next < lines.length && /^[ \t]/.test(lines[next]!)) throw badConfig(where, `a comment at column 0 (line ${end + 1}) sits inside ${key}:; indent it like ${key}:'s entries, or move it out of the block`);
+	while (end > at + 1 && !lines[end - 1]!.trim()) end--;
+	const body = lines.slice(at + 1, end);
+	const seen = new Set<string>();
+	const add = (name: string) => {
+		if (seen.has(name)) throw badConfig(where, `${name} is in ${key}: twice`);
+		seen.add(name);
+	};
+	if (rest.startsWith("{")) {
+		if (!rest.endsWith("}")) throw badConfig(where, `${key}:'s flow mapping runs over several lines; write ${key}: as a block (${key}:, then one indented entry per line)`);
+		if (body.some((l) => !filler(l))) throw badConfig(where, `indented lines follow ${key}:'s flow mapping`);
+		const items = flowItems(rest.slice(1, -1));
+		if (!items) throw badConfig(where, `${key}:'s flow mapping has a bracket or quote that doesn't close`);
+		const tokens: Token[] = [];
+		for (const item of items.filter(Boolean)) {
+			if (/^['"]/.test(item)) throw badConfig(where, `${key}:'s flow mapping has a quoted key (${item}); write ${key}: as a block with plain keys`);
+			const m = item.match(/^([^:\s]+):(?:\s+([\s\S]*))?$/);
+			if (!m || !PLAIN_KEY.test(m[1]!)) throw badConfig(where, `${key}:'s flow mapping has an entry katy can't read (${item})`);
+			add(m[1]!);
+			const value = (m[2] ?? "").trim();
+			tokens.push({ entry: { key: m[1]!, value, more: [], line: `  ${m[1]}:${value ? ` ${value}` : ""}` } });
+		}
+		return { at, end: at + 1, flow: true, indent: "  ", comment, tokens };
 	}
-	for (let i = b.at + 1; i < b.end; i++) {
-		const m = entryLine(lines[i]!);
-		if (!m || m.key !== entry) continue;
-		return m.value || blockItems(lines, i + 1, b.end).items;
+	if (rest) throw badConfig(where, `${key}: has a value on its own line (${rest}) where katy expects a mapping: ${key}:, then one indented entry per line`);
+	const firstAt = body.findIndex((l) => !filler(l));
+	const indent = firstAt < 0 ? "  " : body[firstAt]!.match(/^[ \t]*/)![0];
+	const tokens: Token[] = [];
+	let cur: Entry | null = null;
+	for (const [i, line] of body.entries()) {
+		if (filler(line)) {
+			tokens.push({ filler: line });
+			continue;
+		}
+		const n = `line ${at + 2 + i}`;
+		const ind = line.match(/^[ \t]*/)![0];
+		if (ind.includes("\t")) throw badConfig(where, `${n} is indented with a tab`);
+		if (ind.length < indent.length) throw badConfig(where, `${n} is indented less than ${key}:'s first entry (line ${at + 2 + firstAt}); indent all of ${key}:'s entries alike`);
+		// Deeper lines, and a block list's `- item` lines at the entry's own indent, are the entry's.
+		if (cur && (ind.length > indent.length || (/^[ \t]*-(\s|$)/.test(line) && !uncomment(cur.value).trim()))) {
+			const between: string[] = [];
+			while (tokens.length && "filler" in tokens[tokens.length - 1]!) between.unshift((tokens.pop() as { filler: string }).filler);
+			cur.more.push(...between, line);
+			continue;
+		}
+		const m = line.match(/^[ \t]+([^:\s]+):(?:[ \t]+(.*))?$/);
+		if (!m || !PLAIN_KEY.test(m[1]!)) throw badConfig(where, `katy can't read ${n} (${line.trim()}) as a plain key: value entry of ${key}:`);
+		add(m[1]!);
+		cur = { key: m[1]!, value: (m[2] ?? "").trim(), more: [], line };
+		tokens.push({ entry: cur });
 	}
-	return undefined;
+	return { at, end, flow: false, indent, comment, tokens };
+}
+
+/** The top-level `key` mapping in a config text (null when the text or the mapping is missing), with its lines and line ending. */
+function parsed(text: string | null, key: string, where: string): { lines: string[]; eol: string; mapping: Mapping | null } {
+	const { lines, eol } = linesOf(text ?? "", where);
+	return { lines, eol, mapping: text === null ? null : mappingOf(lines, key, where) };
+}
+
+const entryIn = (text: string | null, key: string, entry: string, where: string) => entriesOf(parsed(text, key, where).mapping).find((e) => e.key === entry);
+
+/**
+ * A `subagents` entry's names: a one-line flow list, or a block list of `- name` lines, each name plain or quoted with
+ * no escapes in it. Anything else (a list over several lines, a continued item, a nested one, a scalar) is refused.
+ */
+function namesOf(e: Entry, key: string, where: string): string[] {
+	const what = `${key}.subagents`;
+	const name = (raw: string) => {
+		const s = raw.trim();
+		const q = s.match(/^(['"])(.*)\1$/);
+		if (q && (q[2]!.includes(q[1]!) || (q[1] === '"' && q[2]!.includes("\\")))) throw badConfig(where, `${what} has a quoted name with an escape in it (${s})`);
+		if (!q && (/^[[{&*!|>'"?%@`]/.test(s) || /^-(\s|$)/.test(s) || /:(\s|$)/.test(s))) throw badConfig(where, `${what} has an item katy can't read as a name (${s})`);
+		return q ? q[2]! : s;
+	};
+	const value = uncomment(e.value).trim();
+	if (value) {
+		if (e.more.some((l) => !filler(l))) throw badConfig(where, `${what} runs over several lines; write it on one line ([first-last, ...]) or as a block list, one "- first-last" per line`);
+		if (!value.startsWith("[") || !value.endsWith("]")) throw badConfig(where, `${what} isn't a list (${value})`);
+		const items = flowItems(value.slice(1, -1));
+		if (!items) throw badConfig(where, `${what}'s list has a bracket or quote that doesn't close`);
+		return items.filter(Boolean).map(name).filter(Boolean);
+	}
+	const out: string[] = [];
+	let itemIndent: string | null = null;
+	for (const l of e.more) {
+		if (filler(l)) continue;
+		const m = l.match(/^([ \t]*)-(?:[ \t]+(.*))?$/);
+		if (!m || (itemIndent !== null && m[1] !== itemIndent)) throw badConfig(where, `${what} has a line that isn't a "- first-last" item (${l.trim()})`);
+		itemIndent = m[1]!;
+		const n = name(uncomment(m[2] ?? ""));
+		if (n) out.push(n);
+	}
+	return out;
 }
 
 /**
  * The roster a config text names: the `subagents` list under `key` (`katy`, or `orchestrator` for the deprecated
- * place), else null. `concurrent-subagents` is no longer read.
+ * place), else null. `concurrent-subagents` is no longer read. A config katy can't be sure it reads is refused
+ * (`bad-config`), never read as no roster.
  */
-export function parseRoster(text: string | null, key: string = ROSTER_KEY): string[] | null {
-	const s = entryOf(text, key, "subagents");
-	if (s === undefined) return null;
-	return Array.isArray(s) ? s.filter(Boolean) : (listOf(s) ?? []);
+export function parseRoster(text: string | null, key: string = ROSTER_KEY, where = "the local config"): string[] | null {
+	const e = entryIn(text, key, "subagents", where);
+	return e ? namesOf(e, key, where) : null;
 }
 
 /**
  * Whether the roster's length is a hard limit (the default: katy's agent-start hook refuses a subagent when every name is
  * busy) or a soft one (`katy: { subagents-limit: soft }`: the subagent runs unnamed, with a warning).
  */
-export function rosterLimit(text: string | null, key: string = ROSTER_KEY): "hard" | "soft" {
-	const v = entryOf(text, key, "subagents-limit");
-	return typeof v === "string" && unquote(v) === "soft" ? "soft" : "hard";
+export function rosterLimit(text: string | null, key: string = ROSTER_KEY, where = "the local config"): "hard" | "soft" {
+	const e = entryIn(text, key, "subagents-limit", where);
+	return e && unquote(uncomment(e.value)) === "soft" ? "soft" : "hard";
 }
 
-/** A config text with `entry: value` set under the top-level `key` mapping (made when missing), the rest of the file kept. */
-function withEntry(text: string | null, key: string, entry: string, value: string): string {
-	const line = `${entry}: ${value}`;
+/**
+ * A config text with `entry: value` set under the top-level `key` mapping (made when missing), the rest of the file kept,
+ * its line ending too. A new entry goes first in a block mapping, last in a flow one (rewritten as a block).
+ */
+function withEntry(text: string | null, key: string, entry: string, value: string, where = "the local config"): string {
 	const src = text ?? "";
-	const lines = src.split("\n");
-	const b = mappingBlock(lines, key);
-	if (!b) return `${src}${src && !src.endsWith("\n") ? "\n" : ""}${key}:\n  ${line}\n`;
-	if (b.flow) {
-		b.flow.delete(entry);
-		const keep = [...b.flow].map(([k, v]) => `  ${k}: ${v}`);
-		lines.splice(b.at, 1, `${key}:`, ...keep, `  ${line}`);
-		return lines.join("\n");
-	}
-	const body = lines.slice(b.at + 1, b.end);
-	const indent = body.find((l) => l.trim())?.match(/^(\s+)/)?.[1] ?? "  ";
-	const kept: string[] = [];
+	const { lines, eol, mapping: m } = parsed(text, key, where);
+	const own = (indent: string) => `${indent}${entry}: ${value}`;
+	if (!m) return `${src}${src && !src.endsWith("\n") ? eol : ""}${key}:${eol}${own("  ")}${eol}`;
+	const body: string[] = [];
+	let first: number | null = null;
 	let placed = false;
-	for (let i = 0; i < body.length; i++) {
-		const m = entryLine(body[i]!);
-		if (m && m.indent === indent && m.key === entry) {
-			if (!placed) kept.push(`${indent}${line}`);
-			placed = true;
-			// A block list's items go with it, comment lines among them too.
-			if (!m.value) i = blockItems(body, i + 1, body.length).last;
+	for (const t of m.tokens) {
+		if ("filler" in t) {
+			body.push(t.filler);
 			continue;
 		}
-		kept.push(body[i]!);
+		first ??= body.length;
+		// A block list's items, and the comment lines among them, go with the entry they are replaced with.
+		if (t.entry.key === entry) {
+			body.push(own(m.indent));
+			placed = true;
+		} else body.push(t.entry.line, ...t.entry.more);
 	}
-	if (!placed) kept.unshift(`${indent}${line}`);
-	lines.splice(b.at + 1, body.length, ...kept);
-	return lines.join("\n");
+	if (!placed) body.splice(m.flow ? body.length : first ?? body.length, 0, own(m.indent));
+	const head = m.flow ? `${key}:${m.comment ? ` ${m.comment}` : ""}` : lines[m.at]!;
+	return [...lines.slice(0, m.at), head, ...body, ...lines.slice(m.end)].join(eol);
 }
 
 /**
  * A config text with the roster set to `names`, the rest of the file kept: the `subagents` entry is written (or replaced)
  * as one flow list under `katy`. Anything under `orchestrator` is left as it is.
  */
-export function withRoster(text: string | null, names: string[]): string {
+export function withRoster(text: string | null, names: string[], where = "the local config"): string {
 	const item = (n: string) => (/^[\w.-]+$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
-	return withEntry(text, ROSTER_KEY, "subagents", `[${names.map(item).join(", ")}]`);
+	return withEntry(text, ROSTER_KEY, "subagents", `[${names.map(item).join(", ")}]`, where);
+}
+
+const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * A config text to write in place of `before`, checked: refused (bad-config, katy changed nothing) unless it reads back
+ * as `names`, keeps `before`'s line ending, every line outside `katy:` and every entry under it but the `edited` ones as
+ * they were, and has no entry twice; so a write never loses the roster or anything else, or has it migrated again.
+ */
+function checked(before: string | null, after: string, names: string[], edited: string[], where: string): string {
+	const was = parsed(before, ROSTER_KEY, where);
+	const now = parsed(after, ROSTER_KEY, where);
+	const back = entriesOf(now.mapping).find((e) => e.key === "subagents");
+	if (!back || !same(namesOf(back, ROSTER_KEY, where), names)) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${where} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
+	const refuse = (why: string) => badConfig(where, `katy's edit of its roster would also change ${why}`);
+	if (before?.includes("\n") && was.eol !== now.eol) throw refuse("its line endings");
+	const outside = (p: typeof was) => {
+		const l = p.mapping ? [...p.lines.slice(0, p.mapping.at), ...p.lines.slice(p.mapping.end)] : [...p.lines];
+		if (l[l.length - 1] === "") l.pop();
+		return l;
+	};
+	if (!same(outside(was), outside(now))) throw refuse("lines outside katy:");
+	const kept = (m: Mapping | null) => (m?.tokens ?? []).flatMap((t) => ("filler" in t ? [`#${t.filler}`] : edited.includes(t.entry.key) ? [] : [JSON.stringify([t.entry.key, t.entry.value, t.entry.more])]));
+	if (!same(kept(was.mapping), kept(now.mapping))) throw refuse("other entries under katy:");
+	return after;
 }
 
 /**
- * A config text to write with the roster in it, checked: one that wouldn't read back as `names` is refused (katy
- * changed nothing), so a write never loses the roster or has it migrated again on the next read.
+ * The file a config path is: a symlink's target (so a write replaces the target, never the link), else the path. A
+ * symlink to a missing file is refused.
  */
-function checked(text: string, names: string[], file: string): string {
-	const back = parseRoster(text);
-	if (!back || back.length !== names.length || back.some((n, i) => n !== names[i])) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${file} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
-	return text;
+function configTarget(file: string): string {
+	try {
+		return realpathSync(file);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code !== "ENOENT") throw badConfig(file, `katy can't resolve it (${code})`);
+		let link = false;
+		try {
+			link = lstatSync(file).isSymbolicLink();
+		} catch { /* no file there */ }
+		if (link) throw badConfig(file, "it is a symlink to a file that isn't there; point it at one, or remove it");
+		return file;
+	}
 }
 
-/** Writes the local config whole, through a temp file renamed into place, so a reader never sees half of it. */
-function writeConfig(file: string, text: string): void {
-	mkdirSync(dirname(file), { recursive: true });
-	const temp = `${file}.${process.pid}.tmp`;
+/** A config file's text, null when it is missing; one that can't be read is refused, never taken for missing. */
+function readConfig(target: string, where: string): string | null {
+	try {
+		return readFileSync(target, "utf8");
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return null;
+		throw badConfig(where, `katy can't read it (${code})`);
+	}
+}
+
+/**
+ * Writes a config file whole, through a temp file beside it renamed into place, so a reader never sees half of it: its
+ * mode kept (set on the temp file, past the umask), the temp file removed when the write or rename fails.
+ */
+export function writeConfigFile(target: string, text: string): void {
+	mkdirSync(dirname(target), { recursive: true });
+	const temp = `${target}.${process.pid}.${randomInt(2 ** 40)}.tmp`;
 	let mode: number | undefined;
 	try {
-		mode = statSync(file).mode & 0o777;
+		mode = statSync(target).mode & 0o777;
 	} catch { /* a new file */ }
-	writeFileSync(temp, text, mode === undefined ? undefined : { mode });
-	renameSync(temp, file);
+	try {
+		writeFileSync(temp, text, mode === undefined ? undefined : { mode });
+		if (mode !== undefined) chmodSync(temp, mode);
+		renameSync(temp, target);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * Runs `work` on the local config (its path, and the file it is) under the config's lock, so parallel hires, fires and
+ * migrations, each maybe its own process, never lose one another's names.
+ */
+function withConfig<T>(hero: Pick<Hero, "local">, work: (file: string, target: string) => T): T {
+	const file = configFile(hero);
+	const target = configTarget(file);
+	return withLock(`${target}.lock`, "local config", () => work(file, target));
+}
+
+/** Writes a roster into the config text `text` read from `target`, the rest kept. */
+function putRoster(file: string, target: string, text: string | null, names: string[]): void {
+	writeConfigFile(target, checked(text, withRoster(text, names, file), names, ["subagents"], file));
 }
 
 /** Writes a roster into the hero's local config, the rest kept. */
 export function writeRoster(hero: Pick<Hero, "local">, names: string[]): void {
-	const file = configFile(hero);
-	writeConfig(file, checked(withRoster(read(file), names), names, file));
+	withConfig(hero, (file, target) => putRoster(file, target, readConfig(target, file), names));
 }
 
 /**
  * The roster, made when missing. `katy.subagents` when it has names; else a deprecated `orchestrator.subagents` list is
- * moved under `katy:` with the same names (and `subagents-limit: soft` with it), the old key left as it is and never
- * read again (`migrated` lists the names); else DEFAULT_ROSTER random unique names are written in (`generated` lists
- * them). `concurrent-subagents` is ignored.
+ * moved under `katy:` with the same names (each once, first come first kept; and `subagents-limit: soft` with it), the
+ * old key left as it is and never read again (`migrated` lists the names); else DEFAULT_ROSTER random unique names are
+ * written in (`generated` lists them). `concurrent-subagents` is ignored.
  */
 export function ensureRoster(hero: Pick<Hero, "local">): { names: string[]; generated: string[]; migrated: string[] } {
-	const file = configFile(hero);
-	const text = read(file);
-	const names = parseRoster(text);
-	if (names && names.length) return { names, generated: [], migrated: [] };
-	const old = parseRoster(text, OLD_ROSTER_KEY);
-	if (old && old.length) {
-		// The limit first, so the roster (written at the top of katy:) comes before it.
-		const soft = rosterLimit(text, OLD_ROSTER_KEY) === "soft" && entryOf(text, ROSTER_KEY, "subagents-limit") === undefined;
-		const next = withRoster(soft ? withEntry(text, ROSTER_KEY, "subagents-limit", "soft") : text, old);
-		writeConfig(file, checked(next, old, file));
-		return { names: old, generated: [], migrated: old };
-	}
-	const made = randomNames(DEFAULT_ROSTER);
-	writeRoster(hero, made);
-	return { names: made, generated: made, migrated: [] };
+	return withConfig(hero, (file, target) => {
+		const text = readConfig(target, file);
+		const names = parseRoster(text, ROSTER_KEY, file);
+		if (names && names.length) return { names, generated: [], migrated: [] };
+		const listed = parseRoster(text, OLD_ROSTER_KEY, file);
+		const old = [...new Set(listed ?? [])];
+		if (old.length) {
+			// The limit first, so the roster (written at the top of katy:) comes before it.
+			const soft = rosterLimit(text, OLD_ROSTER_KEY, file) === "soft" && !entryIn(text, ROSTER_KEY, "subagents-limit", file);
+			const next = withRoster(soft ? withEntry(text, ROSTER_KEY, "subagents-limit", "soft", file) : text, old, file);
+			writeConfigFile(target, checked(text, next, old, soft ? ["subagents", "subagents-limit"] : ["subagents"], file));
+			return { names: old, generated: [], migrated: old };
+		}
+		const made = randomNames(DEFAULT_ROSTER);
+		putRoster(file, target, text, made);
+		return { names: made, generated: made, migrated: [] };
+	});
 }
 
 /** Adds a name to the roster (`name`, else a new random one); returns it. A name already on it is refused. */
 export function hire(hero: Pick<Hero, "local">, name?: string): string {
-	const { names } = ensureRoster(hero);
-	if (name && !AGENT_NAME.test(name)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
-	if (name && names.includes(name)) throw new KatyError(`${name} is already on the roster.`, 409, "conflict");
-	const hired = name || randomName(names);
-	writeRoster(hero, [...names, hired]);
-	return hired;
+	return withConfig(hero, () => {
+		const { names } = ensureRoster(hero);
+		if (name && !AGENT_NAME.test(name)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
+		if (name && names.includes(name)) throw new KatyError(`${name} is already on the roster.`, 409, "conflict");
+		const hired = name || randomName(names);
+		writeRoster(hero, [...names, hired]);
+		return hired;
+	});
 }
 
 /** Takes a name off the roster: refused while it is busy, or if it is the last one. */
 export function fire(hero: Hero, name: string): void {
-	const { names } = ensureRoster(hero);
-	if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
-	const busy = assignments(hero).find((a) => a.agent === name);
-	if (busy) throw new KatyError(`${name} is busy in ${busy.path} until its work ends (katy:agent ${name} --done).`, 409, "busy");
-	const held = started(hero).find((r) => r.agent === name);
-	if (held) throw new KatyError(`${name} is busy (${held.description}) until its subagent stops (katy:agent ${name} --done).`, 409, "busy");
-	if (names.length === 1) throw new KatyError("The roster keeps at least one subagent.", 409, "last");
-	writeRoster(hero, names.filter((n) => n !== name));
+	withConfig(hero, () => {
+		const { names } = ensureRoster(hero);
+		if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
+		const busy = assignments(hero).find((a) => a.agent === name);
+		if (busy) throw new KatyError(`${name} is busy in ${busy.path} until its work ends (katy:agent ${name} --done).`, 409, "busy");
+		const held = started(hero).find((r) => r.agent === name);
+		if (held) throw new KatyError(`${name} is busy (${held.description}) until its subagent stops (katy:agent ${name} --done).`, 409, "busy");
+		if (names.length === 1) throw new KatyError("The roster keeps at least one subagent.", 409, "last");
+		writeRoster(hero, names.filter((n) => n !== name));
+	});
 }
 
 /** Whether the repo reads per-worktree config (`extensions.worktreeConfig`); katy never sets it. */
@@ -611,13 +767,16 @@ const alive = (pid: number) => {
 /** A lock older than this is stale whoever holds it: the work under it takes milliseconds. */
 const LOCK_STALE_MS = 3_000;
 
+/** The locks this process holds: taken again inside, one runs at once. */
+const holding = new Set<string>();
+
 /**
- * Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same
- * name. The lock is a directory made atomically, holding its owner (`pid token`). One whose owner died, or older than
- * LOCK_STALE_MS, is stale: a waiter renames it aside (only one rename wins) and tries again. Released only by its owner.
+ * Runs `work` under the lock `lock` (katy's `what`, for the message when it stays taken). The lock is a directory made
+ * atomically, holding its owner (`pid token`). One whose owner died, or older than LOCK_STALE_MS, is stale: a waiter
+ * renames it aside (only one rename wins) and tries again. Released only by its owner.
  */
-export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedFile, now: number) => { value?: StartedFile; result: T }): T {
-	const lock = `${startedFile(hero)}.lock`;
+function withLock<T>(lock: string, what: string, work: () => T): T {
+	if (holding.has(lock)) return work();
 	const token = `${process.pid} ${randomInt(2 ** 40)}`;
 	mkdirSync(dirname(lock), { recursive: true });
 	const deadline = Date.now() + 8_000;
@@ -638,20 +797,29 @@ export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedF
 					renameSync(lock, aside);
 					rmSync(aside, { recursive: true, force: true });
 				} catch { /* another waiter took it aside first */ }
-			} else if (Date.now() > deadline) throw new KatyError("Katy's roster is locked by another process; try again.", 503, "busy");
+			} else if (Date.now() > deadline) throw new KatyError(`Katy's ${what} is locked by another process; try again.`, 503, "busy");
 			else sleep(Math.min(50, 5 + attempt * 5));
 		}
 	}
+	holding.add(lock);
 	try {
+		return work();
+	} finally {
+		holding.delete(lock);
+		// Only our own lock: one taken aside as stale and made again is another's.
+		if (read(join(lock, "owner")) === token) rmSync(lock, { recursive: true, force: true });
+	}
+}
+
+/** Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same name. */
+export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedFile, now: number) => { value?: StartedFile; result: T }): T {
+	return withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
 		const current = readStartedFile(hero);
 		const { value, result } = work({ started: live(current.started, now), past: current.past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) }, now);
 		if (value) writeStartedFile(hero, value);
 		return result;
-	} finally {
-		// Only our own lock: one taken aside as stale and made again is another's.
-		if (read(join(lock, "owner")) === token) rmSync(lock, { recursive: true, force: true });
-	}
+	});
 }
 
 /** Every name busy now: in a worktree (`katy:agent`) or held by katy's hooks. */
