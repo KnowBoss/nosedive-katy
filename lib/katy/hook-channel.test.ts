@@ -571,6 +571,17 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "find work for the idle slots: one request lists every agent, titled for all of them",
+		async run({ ok, wait, call }) {
+			await ok("hire", { name: "ben-ash", ...PILOT });
+			const asked = await ok("find-work", { agents: ["ada-stone", "ben-ash"], category: "tidy", ...PILOT });
+			const [request] = (await wait()).filter((item) => item.action === "find-work");
+			assert.deepEqual([request!.agents, request!.agent, request!.category, request!.thread], ["ada-stone,ben-ash", undefined, "tidy", asked.thread]);
+			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === asked.thread).title, "Find work for 2 idle agents (main)");
+			assert.equal((await call("find-work", { agents: ["ada-stone", "zed-moss"], category: "tidy", ...PILOT })).code, "missing", "off the roster");
+		},
+	},
+	{
 		row: "a push request reaches wait",
 		async run({ ok, wait }) {
 			const asked = await ok("push-request", { effort: "brij", branch: "nosedive/pilot/test-pilot", ...PILOT });

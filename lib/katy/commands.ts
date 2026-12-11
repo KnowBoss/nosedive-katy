@@ -826,26 +826,44 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => open(env).channel.helpRequest(str(params, "thread"), param(params, "message"), pilot(params)),
 	},
 	{
-		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
-		gist: "The pilot asks katy to find work of a category for an idle agent, in a thread of its own",
+		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>] | find-work --idle <category> <agents>... --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const effort = str(params, "effort", false);
 			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: main mode there).
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
-			// The roster's word: the agent is on it and idle; the category is one of the effort's (main mode: tidy only).
-			const check = (agent: string, category: string) => {
+			// The roster's word: each agent is on it and idle; the category is one of the effort's (main mode: tidy only).
+			const idle = (agent: string) => {
 				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
 				const busy = assignments(hero).find((each) => each.agent === agent);
 				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
 				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
+			};
+			const categoryOf = (category: string) => {
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
 				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
 				const chosen = work.categories.find((each) => each.key === category);
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "main" ? " (main mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
-				return { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined };
+				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined } };
 			};
-			return tagThread(env, params, await channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") }, check), "pilot");
+			const extra = { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") };
+			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.
+			const agents = param(params, "agents");
+			if (agents !== undefined && agents !== null && agents !== false) {
+				if (str(params, "agent", false)) throw new KatyError("Give <agent> or <agents>, not both.", 400, "invalid");
+				const check = (names: string[], category: string) => {
+					for (const name of names) idle(name);
+					const { work, defaults } = categoryOf(category);
+					return { ...defaults, scope: work.mode === "main" ? "main" : "no effort" };
+				};
+				return tagThread(env, params, await channel.findWorkIdle(agents, str(params, "category"), pilot(params), extra, check), "pilot");
+			}
+			const check = (agent: string, category: string) => {
+				idle(agent);
+				return categoryOf(category).defaults;
+			};
+			return tagThread(env, params, await channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), extra, check), "pilot");
 		},
 	},
 	{
