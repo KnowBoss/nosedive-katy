@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
@@ -76,14 +76,14 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	assert.deepEqual(status(before.items), { node: "missing", nosedive: "ok", skill: "missing", hooks: "missing", "user-settings": "ok" });
 	const fix = (id: string) => before.items.find((each) => each.id === id)!.fix;
 	assert.equal(fix("node"), "nvm install 24 && nvm use 24");
-	assert.equal(fix("skill"), "npx skills add KnowBoss/nosedive-katy");
+	assert.equal(fix("skill"), "npx skills add -g KnowBoss/nosedive-katy");
 	assert.equal(fix("hooks"), `NOSEDIVE_HERO=${hero.dir} npx -y nosedive@dev katy:hook install`);
 	assert.equal(before.items.find((each) => each.id === "nosedive")!.fix, undefined, "an ok item has no fix");
 
 	mkdirSync(join(home, ".claude", "skills", "become-katy"), { recursive: true });
 	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness>\n");
 	const stale = (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "skill")!;
-	assert.deepEqual([stale.status, stale.fix], ["missing", "npx skills add KnowBoss/nosedive-katy"], "a copy that doesn't pass --model is out of date");
+	assert.deepEqual([stale.status, stale.fix], ["missing", "npx skills add -g KnowBoss/nosedive-katy"], "a copy that doesn't pass --model is out of date");
 	assert.match(stale.detail, /out of date/);
 	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness> --model <model id>\n");
 	installClaudeHooks(hero);
@@ -94,6 +94,29 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	const legacy = await doctor(hero, { run: machine({ "npx -y nosedive@dev --help": { code: 1, stdout: "Usage: nosedive <command>\n" } }).run, home, node: "24.1.0", env: { PATH: "" } });
 	assert.equal(status(legacy.items).nosedive, "missing");
 	assert.equal(status((await doctor(hero, { harness: "codex", run, home, node: "24.1.0", env: { PATH: "" } })).items).hooks, undefined, "katy's hooks are Claude Code's");
+});
+
+test("the skill: a project-scope copy in the hero is flagged, with the fix that removes it and installs per user", async () => {
+	const hero = heroWith([]);
+	const home = tempDir("katy-home-");
+	const { run } = machine();
+	const current = "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness> --model <model id>\n";
+	for (const base of [home, hero.dir]) {
+		mkdirSync(join(base, ".agents", "skills", "become-katy"), { recursive: true });
+		writeFileSync(join(base, ".agents", "skills", "become-katy", "SKILL.md"), current);
+	}
+	const skill = async () => (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "skill")!;
+	const inHero = await skill();
+	assert.equal(inHero.status, "missing", "a copy in the hero fails even beside a current one at home");
+	assert.match(inHero.detail, /installed in the hero, where it leaves untracked files/);
+	assert.ok(inHero.detail.includes(join(hero.dir, ".agents", "skills", "become-katy", "SKILL.md")), "names the hero's copy");
+	assert.equal(inHero.fix, `cd ${hero.dir} && npx skills remove -y become-katy braindump && npx skills add -g KnowBoss/nosedive-katy`);
+
+	rmSync(join(hero.dir, ".agents"), { recursive: true });
+	assert.deepEqual([(await skill()).status, (await skill()).fix], ["ok", undefined], "the home copy alone is ok");
+	mkdirSync(join(hero.dir, ".claude", "skills", "become-katy"), { recursive: true });
+	writeFileSync(join(hero.dir, ".claude", "skills", "become-katy", "SKILL.md"), current);
+	assert.equal((await doctor(hero, { harness: "claude-code", run, home: hero.dir, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "skill")!.status, "ok", "a hero that is the pilot's home is home, not flagged");
 });
 
 test("user settings: the hero declares them in a katy-user-settings block, and katy checks the pilot's file holds them", async () => {

@@ -48,7 +48,7 @@ Then onboard's \`doctor\`, a read-only preflight of the pilot's machine (\`katy:
 each item in \`doctor.failing\` in one short message, what it is and its exact \`fix\`, right after the setup ask (or
 first, when the setup is tested). Run no fix yourself: each one changes the pilot's machine, so it is theirs to run, or
 yours only on their word. A \`skill\` item out of date is an offer, once per session: ask the pilot "Reinstall
-become-katy (npx skills add KnowBoss/nosedive-katy)?" and run it only on their yes (the pilot's rule: ask to reinstall
+become-katy (npx skills add -g KnowBoss/nosedive-katy)?" and run it only on their yes (the pilot's rule: ask to reinstall
 the skill whenever you believe it would benefit them). Nothing failing: say
 nothing about it.
 

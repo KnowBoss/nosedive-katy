@@ -47,8 +47,13 @@ test("become-katy asks before attaching katy, refuses outside a hero, and names 
 	for (const [, name] of skill("braindump").matchAll(/katy:([a-z-]+)/g)) assert.ok(BY_NAME.has(name!), `katy:${name} exists`);
 });
 
-test("the README installs the skills with npx skills", () => {
-	assert.match(readFileSync(join(repo, "README.md"), "utf8"), /npx skills add KnowBoss\/nosedive-katy/);
+test("the README and the playbook install the skills with npx skills, per user", async () => {
+	const readme = readFileSync(join(repo, "README.md"), "utf8");
+	assert.match(readme, /npx skills add -g KnowBoss\/nosedive-katy/);
+	assert.doesNotMatch(readme, /npx skills add KnowBoss\//, "every install is per user (-g), so the hero stays clean");
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.match(PLAYBOOK, /Reinstall\nbecome-katy \(npx skills add -g KnowBoss\/nosedive-katy\)\?/);
+	assert.doesNotMatch(PLAYBOOK, /npx skills add KnowBoss\//);
 });
 
 test("onboard gives harness notes, generic for a harness it does not know", () => {
