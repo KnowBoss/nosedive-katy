@@ -1895,6 +1895,25 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return signal("request", { action: "find-work", agent: who, category: kind, ...extras({ ...defaults, ...Object.fromEntries(Object.entries(extra).filter(([, value]) => given(value))) }) }, pilot, { title: `Find work for ${who}: ${kind}` });
 		},
 
+		/**
+		 * The pilot asks katy to find work for the idle slots: every agent listed (an array, or names split by commas or
+		 * spaces), each on the roster and idle, in one thread "Find work for <n> idle agents (<effort>)". The request carries
+		 * `agents`, the names comma-joined, instead of `agent`. `check` vets each agent and the category under the key's lock
+		 * and answers the defaults and `scope`, what the title names when no effort is given (`main`, `no effort`).
+		 */
+		async findWorkIdle(agents: unknown, category: unknown, pilot: Pilot, extra: { hint?: unknown; effort?: unknown; heroPr?: unknown } = {}, check?: (agents: string[], category: string) => Record<string, unknown>) {
+			const raw = (Array.isArray(agents) ? agents : [agents]).flatMap((each) => (typeof each === "string" ? each.split(/[\s,]+/) : [])).filter(Boolean);
+			if (!raw.length) throw new KatyError("Give the idle agents to find work for (first-last roster names).", 400, "invalid");
+			for (const name of raw) if (!AGENT.test(name)) throw new KatyError(`An agent is a first-last roster name, not ${JSON.stringify(name)}.`, 400, "invalid");
+			const names = [...new Set(raw)];
+			if (names.length !== raw.length) throw new KatyError("List each agent once.", 400, "invalid");
+			const kind = cleanShort(category, "a category", 64);
+			const { scope, ...defaults } = check ? check(names, kind) : {};
+			const data: Record<string, string> = { action: "find-work", agents: names.join(","), category: kind, ...extras({ ...defaults, ...Object.fromEntries(Object.entries(extra).filter(([, value]) => given(value))) }) };
+			const where = data.effort || (typeof scope === "string" && scope) || "no effort";
+			return signal("request", data, pilot, { title: `Find work for ${names.length} idle agent${names.length === 1 ? "" : "s"} (${where})` });
+		},
+
 		/** The pilot approves or declines katy's proposal in a find-work thread. */
 		async proposal(thread: unknown, verdict: "approve" | "decline", pilot: Pilot) {
 			const name = cleanId(thread, "A thread");
@@ -1902,8 +1921,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const start = folded.items.find((item) => item.kind === "request" && item.id === name && item.data.action === "find-work");
 			const proposed = folded.items.some((item) => item.kind === "message" && item.from === "katy" && item.thread === name && item.proposal);
 			if (start?.kind !== "request" || !proposed) throw new KatyError("There is no proposal of katy's in this thread to approve or decline.", 404, "missing");
-			const { agent = "", category = "", effort, heroPr } = start.data;
-			return signal("request", { action: `find-work-${verdict}`, agent, category, ...(effort ? { effort } : {}), ...(heroPr ? { heroPr } : {}) }, pilot, { thread: name });
+			const { agent = "", agents, category = "", effort, heroPr } = start.data;
+			return signal("request", { action: `find-work-${verdict}`, ...(agents ? { agents } : { agent }), category, ...(effort ? { effort } : {}), ...(heroPr ? { heroPr } : {}) }, pilot, { thread: name });
 		},
 
 		/** The pilot asks katy to push the effort's branch: a thread of its own. */
@@ -2092,6 +2111,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		threadRequest: (...args: Parameters<typeof api.threadRequest>) => keyed(() => api.threadRequest(...args)),
 		deleteThread: (...args: Parameters<typeof api.deleteThread>) => keyed(() => api.deleteThread(...args)),
 		findWork: (...args: Parameters<typeof api.findWork>) => keyed(() => api.findWork(...args)),
+		findWorkIdle: (...args: Parameters<typeof api.findWorkIdle>) => keyed(() => api.findWorkIdle(...args)),
 		proposal: (...args: Parameters<typeof api.proposal>) => keyed(() => api.proposal(...args)),
 		pushRequest: (...args: Parameters<typeof api.pushRequest>) => keyed(() => api.pushRequest(...args)),
 		effortSwitch: (...args: Parameters<typeof api.effortSwitch>) => keyed(() => api.effortSwitch(...args)),

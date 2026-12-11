@@ -350,7 +350,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.
 - Find work: \`katy:find-work-categories\` gives the current effort's categories (main mode: tidy only). On a
   \`find-work\` request, or the pilot asking for work for an idle agent, look in that category and propose one concrete
-  task in its thread (\`katy:propose\`; in chat mode, in your reply). Start nothing before \`find-work-approve\` or the
+  task in its thread (\`katy:propose\`; in chat mode, in your reply). A request with \`agents\` (the idle slots, names
+  comma-joined) instead of \`agent\` asks work for each agent listed: propose one task per agent, all of them in one
+  proposal if you like, naming which agent does which. Start nothing before \`find-work-approve\` or the
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
