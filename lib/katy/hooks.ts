@@ -480,7 +480,7 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
  * call's input (auto mode denies a call a hook changed). Tells katy who it is; with every name busy it denies ("roster
  * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies.
  */
-export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null>; unapproved?: (target: { worktree?: string; text?: string }) => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
 	const refused = refusedCalls(input.transcript);
@@ -489,11 +489,16 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 		return { event: "agent-start", agent: null, printed: null, why: "subagent" };
 	}
 	if (await opts.stopped?.()) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
+	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
+	const asked = namedIn(input.prompt);
+	// Work for a KnowBoss repo on a model that isn't approved (approved-models.ts): denied, whatever the pilot said yes to.
+	// The subagent's work reaches the work tree katy gave its name (katy:agent), else the hero's, and any KnowBoss repo its brief names.
+	const placedAt = asked ? placed.get(asked)?.path : undefined;
+	const unapproved = await opts.unapproved?.({ ...(placedAt ? { worktree: placedAt } : {}), text: `${input.description}\n${input.prompt}` });
+	if (unapproved) return { event: "agent-start", agent: null, why: "unapproved-model", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${unapproved}` }) };
 	// An untested setup the pilot hasn't said yes to (tested-setups.ts): no subagents until they do.
 	const untested = await opts.untested?.();
 	if (untested) return { event: "agent-start", agent: null, why: "untested-setup", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${untested}` }) };
-	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
-	const asked = namedIn(input.prompt);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	const outcome = withStarted<Outcome>(hero, (found, now) => {
 		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.

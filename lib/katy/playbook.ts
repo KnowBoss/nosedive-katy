@@ -54,6 +54,16 @@ publishing command earlier in that turn is judged by the model seen before: afte
 nothing that publishes until that turn ends. Don't argue with it: when the observed model is right, reconnect with
 \`--model <that id>\`; switching back to your claimed model clears the warning.
 
+Stricter, for every pilot: only an approved model may do work in KnowBoss repos (github.com/KnowBoss/*). The list is
+katy's own (onboard's \`setup.approvedModels\`, \`lib/katy/approved-models.ts\`; today Opus 5.5), and \`setup.approved\`
+says whether your working model is on it. While it isn't, katy refuses each command whose work reaches a KnowBoss repo
+with code \`unapproved-model\`, naming your model and the list: a publishing command in a hero whose origin is a KnowBoss
+repo, \`katy:agent --worktree\` on a KnowBoss clone (a mirror is followed to the repo doc or remote it stands for), and
+an Agent call for such a work tree or whose brief names a KnowBoss repo. The pilot's yes to an untested setup doesn't
+lift it, and there is no ask: don't put it to the pilot as a choice. Do no KnowBoss work by hand either, no clones for
+work, branches, commits, pushes, PRs, issues or merges there: tell the pilot katy needs an approved model for it and
+carry on with other work, which goes on as before.
+
 Then onboard's \`doctor\`, a read-only preflight of the pilot's machine (\`katy:doctor\` runs it again): tell the pilot
 each item in \`doctor.failing\` in one short message, what it is and its exact \`fix\`, right after the setup ask (or
 first, when the setup is tested). Run no fix yourself: each one changes the pilot's machine, so it is theirs to run, or
