@@ -432,7 +432,8 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
  * name. Katy's own call holds a roster name for the subagent: the one its brief gives ("You are <name>") when that one
  * isn't running already, else the first idle one, busy with the call's description and type. It never changes the
  * call's input (auto mode denies a call a hook changed). Tells katy who it is; with every name busy it denies ("roster
- * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies.
+ * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies. A local config katy can't
+ * be sure it reads (`bad-config`): denies, with what to fix.
  */
 export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
@@ -449,30 +450,39 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
 	const asked = namedIn(input.prompt);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
-	const outcome = withStarted<Outcome>(hero, (found, now) => {
-		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
-		const value = withoutRefused(found, refused);
-		const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
-		// Under the lock: parallel first calls make the roster once.
-		const { names } = ensureRoster(hero);
-		// A call seen already (a replayed hook) keeps its name.
-		const again = input.tool ? value.started.find((r) => r.tool === input.tool) : undefined;
-		if (again) return { ...(changed ? { value } : {}), result: { agent: again.agent, names, holds: value.started } };
-		const held = new Map(value.started.map((r) => [r.agent, r]));
-		const mine = asked && names.includes(asked) ? asked : null;
-		// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
-		const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
-		if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
-		const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
-		return { value: { ...value, started: [...value.started, record] }, result: { agent: name, names, holds: value.started } };
-	});
+	let outcome: Outcome;
+	let soft: boolean;
+	try {
+		outcome = withStarted<Outcome>(hero, (found, now) => {
+			// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
+			const value = withoutRefused(found, refused);
+			const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
+			// Under the lock: parallel first calls make the roster once.
+			const { names } = ensureRoster(hero);
+			// A call seen already (a replayed hook) keeps its name.
+			const again = input.tool ? value.started.find((r) => r.tool === input.tool) : undefined;
+			if (again) return { ...(changed ? { value } : {}), result: { agent: again.agent, names, holds: value.started } };
+			const held = new Map(value.started.map((r) => [r.agent, r]));
+			const mine = asked && names.includes(asked) ? asked : null;
+			// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
+			const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
+			if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
+			const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
+			return { value: { ...value, started: [...value.started, record] }, result: { agent: name, names, holds: value.started } };
+		});
+		soft = rosterLimit(read(configFile(hero))) === "soft";
+	} catch (error) {
+		// A local config katy can't be sure it reads: the call is denied with what to fix, never a hook error.
+		if ((error as { code?: string }).code !== "bad-config") throw error;
+		return { event: "agent-start", agent: null, why: "bad-config", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: no roster name for this subagent: ${(error as Error).message}` }) };
+	}
 	if (outcome.agent) {
 		const unknown = asked && asked !== outcome.agent ? ` Its brief names ${asked}, who isn't on the roster (${outcome.names.join(", ")}).` : "";
 		return { event: "agent-start", agent: outcome.agent, printed: preToolUse({ additionalContext: `katy: this subagent is ${outcome.agent} on the pilot's roster (katy:agents); its name is released when it stops.${unknown}` }) };
 	}
 	if (outcome.running) return { event: "agent-start", agent: null, why: "running", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${outcome.running.agent} is running already (${outcome.running.description}); name another idle one, or leave the name out and katy picks one.` }) };
 	const busy = outcome.names.map((n) => `${n} (${placed.get(n)?.path ?? (outcome.holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
-	if (rosterLimit(read(configFile(hero))) === "soft") return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
+	if (soft) return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
 	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire). A name held by a subagent that isn't running any more: \`katy:agent <name> --done\` frees it.` }) };
 }
 

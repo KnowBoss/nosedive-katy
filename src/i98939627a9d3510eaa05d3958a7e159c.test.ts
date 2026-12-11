@@ -19,7 +19,7 @@ const brief = async (hero: string, input: string) => {
 
 test("hook agent-brief", async () => {
 	const hero = makeHero();
-	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	await runHook(agentStart, hero, pre("t1"));
@@ -47,7 +47,7 @@ test("hook agent-brief", async () => {
 
 test("hook agent-brief: a subagent's own subagent, an internal agent and a resume never take katy's new hold", async () => {
 	const hero = makeHero();
-	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	// a1 runs as ada-voss and stops.
@@ -70,7 +70,7 @@ test("hook agent-brief: a subagent's own subagent, an internal agent and a resum
 
 test("hook agent-brief: a call refused after agent-start (its error result in katy's transcript) takes no subagent, and its name is free", async () => {
 	const hero = makeHero();
-	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	const transcript = join(hero, "s1.jsonl");
@@ -94,7 +94,7 @@ test("hook agent-brief: a call refused after agent-start (its error result in ka
 
 test("hook agent-brief: a background launch's own result (no is_error) comes before SubagentStart and keeps its hold, sequential or parallel", async () => {
 	const hero = makeHero();
-	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	const transcript = join(hero, "s1.jsonl");

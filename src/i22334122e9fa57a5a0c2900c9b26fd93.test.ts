@@ -10,7 +10,7 @@ const FEAT = "01a24214-0000-7000-8000-0000000000f5";
 test("agents", async () => {
 	const h = rosterHero();
 	try {
-		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 		h.git(h.b, "config", "--worktree", "nosedive.agent", "milo-hart");
 		h.git(h.b, "config", "--worktree", "nosedive.feat", FEAT);
 		// From a worktree too: the roster is the main checkout's.

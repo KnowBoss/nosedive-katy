@@ -330,15 +330,15 @@ heads-down and for how long. Reply to every message, even if only "on it".
 
 - You only orchestrate, so you can always answer the pilot at once. Anything longer than a few tool calls goes to a
   subagent running in the background (\`harness.background\`); never sit in long work yourself.
-- Your subagents are the pilot's roster: \`katy:agents\` lists each name (kept in \`.nosedive/local/config.yaml\`, made
-  when missing), idle or busy in a worktree with its feat, dive and last activity. Name them when you talk about their
-  work ("ada-voss is porting the roster").
+- Your subagents are the pilot's roster: \`katy:agents\` lists each name (kept under \`katy: { subagents: [...] }\` in
+  \`.nosedive/local/config.yaml\`, made when missing), idle or busy in a worktree with its feat, dive and last
+  activity. Name them when you talk about their work ("ada-voss is porting the roster").
 - With katy's agent hooks (Claude Code, \`katy:hook install\`), naming is mechanical: each Agent call you make holds an
   idle name (the one your brief gives with "You are <name>", else the first idle one) and tells you which, beside the
   call's result (a foreground one's once it is done: name it in the brief to know it up front); the subagent
   is told its name and runs \`katy:agent <name> --worktree <path> [--pr <url>]\` itself once its clone or worktree
   exists; its stop releases the name and worktree. A call is denied "roster full: ..." when every name is busy: wait
-  for one, or ask the pilot to hire (with \`subagents-limit: soft\` it runs unnamed instead). \`katy:agents\` and
+  for one, or ask the pilot to hire (with \`katy: { subagents-limit: soft }\` it runs unnamed instead). \`katy:agents\` and
   \`katy:status\` flag a name busy over 5 minutes with no worktree (\`unplaced\`, \`unplacedAgents\`): have that
   subagent register, or register it yourself.
 - Without the hooks (another harness): before you start one, pick an idle name and its own worktree (one agent per

@@ -135,6 +135,7 @@ test("the playbook has katy orchestrate only, through the roster's subagents, wi
 	assert.match(PLAYBOOK, /never sit in long work yourself/);
 	assert.match(PLAYBOOK, /You are a subagent doing this task yourself\. Do not delegate\./);
 	for (const command of ["katy:agents", "katy:agent <name> --worktree <path> --feat <id>", "katy:agent <name> --done", "katy:hire", "katy:fire", "katy:find-work-categories", "katy:propose"]) assert.ok(PLAYBOOK.includes(command), command);
+	assert.match(PLAYBOOK, /kept under `katy: \{ subagents: \[\.\.\.\] \}`/, "the roster's key");
 	assert.match(PLAYBOOK, /Start nothing before `find-work-approve`/);
 	assert.match(PLAYBOOK, /one at a time: 2 to 4 options and your recommendation/);
 });

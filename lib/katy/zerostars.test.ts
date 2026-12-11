@@ -202,7 +202,7 @@ test("the sign-off covers the vendored list byte for byte, on the signatures ref
 	const dir = makeHero();
 	spawnSync("git", ["-C", dir, "remote", "add", "origin", remote]);
 	spawnSync("git", ["-C", dir, "push", "-q", "origin", "main"]);
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "  state-pilot: test-pilot\n");
 	await run(dir, "connect", { session: "s1", harness: "codex" });
 	const { signoff, signature } = await run(dir, "rules", { session: "s1" });
 	const text = vendoredZerostars();
