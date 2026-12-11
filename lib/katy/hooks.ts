@@ -390,7 +390,7 @@ const keyLike = (run: string) => /^[0-9a-fA-F]+$/.test(run) || (!/[/-]/.test(run
 
 /**
  * The one line of a subagent's brief (the Agent call's `prompt`) the pilot's agent pool shows under its description
- * (goal brij-pool-task: show what katy thinks the subagent is doing, or what katy told it): the first
+ * (goal brij-pool-task: show what katy thinks the subagent is doing, or what katy told them): the first
  * line with words in it, its markdown markers dropped, a line that only names the subagent ("You are ada-voss.")
  * skipped; credentials redacted as chat text is (and any long hex or base64 run), a home path shortened to `~/`, clipped
  * to BRIEF_MAX on a word. Nothing else of the prompt is kept.
@@ -522,7 +522,7 @@ const TITLE_MAX = 80;
 
 /**
  * Claude Code's PreToolUse on SendMessage, in katy's session (the same `agent-start` hook, matcher
- * `Agent|Task|SendMessage`): katy's message to a subagent it started is its new task (so the pool
+ * `Agent|Task|SendMessage`): katy's message to a subagent they started is its new task (so the pool
  * never shows a task a message has replaced). The hold whose name or `agentId` the
  * message's `to` names (a ` [ref]` dropped), else its past entry (a send resumes a stopped subagent, which takes its past
  * name back), takes the message's `summary` as its description (else its first line, clipped to TITLE_MAX), its first

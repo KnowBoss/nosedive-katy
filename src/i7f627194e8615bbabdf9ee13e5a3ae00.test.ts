@@ -117,7 +117,7 @@ test("briefLine: one clipped, redacted line of a brief, for the pilot's agent po
 	assert.match(long, /^word( word)*…$/, "clipped on a word");
 });
 
-test("hook agent-start on SendMessage: katy's message to a subagent it started is its new task", async () => {
+test("hook agent-start on SendMessage: katy's message to a subagent they started is its new task", async () => {
 	const { i98939627a9d3510eaa05d3958a7e159c: agentBrief } = await import("./i98939627a9d3510eaa05d3958a7e159c.ts");
 	const { i4a58b1c47088512db0c025dde9c75953: agentStop } = await import("./i4a58b1c47088512db0c025dde9c75953.ts");
 	const hero = makeHero();
