@@ -35,6 +35,32 @@ export function frontMatter(text: string, key: string): string | null {
 	return line.replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
 }
 
+/** Where a hero keeps its docs by id: its kb, and the kinds and repos under .nosedive. */
+export const DOC_DIRS = ["kb", ".nosedive/kinds", ".nosedive/repos"] as const;
+
+/** A doc's id and name (`name:`, else its id) from its text, when it is one: front matter naming that id. */
+export function docOfText(text: string | null, id: string): { id: string; name: string } | null {
+	if (text === null || frontMatter(text, "id")?.toLowerCase() !== id) return null;
+	return { id, name: frontMatter(text, "name") || id };
+}
+
+/** A doc the hero's checkout holds by its id (a quid), in any of DOC_DIRS, with its current name; null when none does. */
+export function heroDoc(dir: string, id: string): { id: string; name: string } | null {
+	const quid = id.trim().toLowerCase();
+	if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(quid)) return null;
+	for (const sub of DOC_DIRS) {
+		let text: string | null = null;
+		try {
+			text = readFileSync(join(dir, sub, `${quid}.md`), "utf8");
+		} catch {
+			continue;
+		}
+		const doc = docOfText(text, quid);
+		if (doc) return doc;
+	}
+	return null;
+}
+
 /** Where katy starts looking for the hero: NOSEDIVE_HERO when it names a directory that exists, else `cwd`. */
 export function heroStart(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
 	return env.NOSEDIVE_HERO && existsSync(env.NOSEDIVE_HERO) ? env.NOSEDIVE_HERO : cwd;

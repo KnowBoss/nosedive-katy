@@ -5,7 +5,7 @@ import { checkDive } from "./design-gate.ts";
 import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
-import { findHero, type Hero } from "./hero.ts";
+import { docOfText, findHero, heroDoc, type Hero } from "./hero.ts";
 import { ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
 import { verdict } from "./ready.ts";
 import { clearPending, pendingState, planPush, readPending, realign, writePending } from "./push.ts";
@@ -431,6 +431,25 @@ export async function effortOfFeatId(heroDir: string, feat: string): Promise<str
 	const { effortOfFeat } = await import("./efforts.ts");
 	const efforts = await readEfforts({ main: heroDir, pilot: "" }).catch(() => []);
 	return (await effortOfFeat(heroDir, efforts, feat))?.name ?? null;
+}
+
+/**
+ * The doc a thread's feat names, with its name: one the main checkout holds (kb, .nosedive/kinds or .nosedive/repos),
+ * else a kb doc on an effort's branch (a feat rides its effort until it lands). An id the hero holds no doc by is refused.
+ */
+export async function featDoc(heroDir: string, id: unknown): Promise<{ id: string; name: string }> {
+	const quid = typeof id === "string" ? id.trim().toLowerCase() : "";
+	const here = heroDoc(heroDir, quid);
+	if (here) return here;
+	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(quid)) {
+		const efforts = await readEfforts({ main: heroDir, pilot: "" }).catch(() => []);
+		const revs = [...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(heroDir, e)))).filter((b): b is string => !!b)];
+		for (const rev of revs) {
+			const doc = docOfText(await out1(heroDir, ["show", `${rev}:kb/${quid}.md`]), quid);
+			if (doc) return doc;
+		}
+	}
+	throw new KatyError(`${JSON.stringify(typeof id === "string" ? id : String(id))} isn't a doc in this hero (a feat is a kb doc's id).`, 404, "no-feat");
 }
 
 /** New open threads per effort (`main` for untagged), for an app's effort badges: a closed (resolved) or deleted thread

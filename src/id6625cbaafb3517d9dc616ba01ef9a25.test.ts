@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
-import { if8903061828c5672a9b6539c591523ec as ask } from "./if8903061828c5672a9b6539c591523ec.ts";
+import { id6625cbaafb3517d9dc616ba01ef9a25 as ask } from "./id6625cbaafb3517d9dc616ba01ef9a25.ts";
 
 test("ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]", async () => {
 	const hero = makeHero();
@@ -11,6 +11,7 @@ test("ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>].
 	assert.equal(asked.json.options.length, 2);
 	assert.notEqual(asked.json.options[0].id, asked.json.options[1].id);
 	assert.equal((await runImpl(ask, hero, { session: "s1", question: "?", options: ["a", "a"] })).json.code, "invalid");
+	assert.equal((await runImpl(ask, hero, { session: "s1", question: "?", options: ["a"], feat: "01a25000-0000-7000-8000-00000000dead" })).json.code, "no-feat", "a feat names a doc the hero holds");
 });
 
 test("ask binds hints as nosedive does: --hint:<n> <hint>, under hint:", async () => {
