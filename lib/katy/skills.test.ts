@@ -192,6 +192,16 @@ test("the playbook keeps the pilot's hero out of public tool PRs, and every brie
 	assert.match(flat, /Before you publish or push, check the outgoing diff, body and messages for these/);
 	assert.match(flat, /write the squash message yourself/);
 	assert.match(flat, /The repo's required sign-off line stays/);
-	assert.match(flat, /the rules that bind it \([^)]*\*\*Public tool PRs\*\* whenever it works in a public tool repo/);
-	assert.match(flat, /Each brief requires a draft PR[^.]*kept to \*\*Public tool PRs\*\*/);
+	assert.match(flat, /A public tool repo is a KnowBoss nosedive-\* repo that is public on GitHub \(katy's own cape among them; a private one is not covered\)/);
+	assert.match(flat, /the hero's own git host org or project \(not KnowBoss\)/);
+	assert.match(flat, /whenever it works in a public tool repo, \*\*Public tool PRs\*\* with its full text copied in \(subagents never read this playbook\)/);
+	assert.match(flat, /Each brief requires a draft PR[^.]*in a public tool repo, \*\*Public tool PRs\*\*, its full text copied in/);
+	const { agentBriefText } = await import("./hooks.ts");
+	assert.match(agentBriefText("test-agent", "s1", "t1"), /In a public tool repo \(a KnowBoss nosedive-\* repo public on GitHub\), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule\./);
+});
+
+test("the playbook follows its own Public tool PRs rule: no pilot named, no dated quote", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.doesNotMatch(PLAYBOOK, /Dan Stace/);
+	assert.doesNotMatch(PLAYBOOK, /\b20\d\d-\d\d-\d\d\b/);
 });
