@@ -303,6 +303,15 @@ heads-down and for how long. Reply to every message, even if only "on it".
   home directory. Before you publish or push, check the outgoing diff, body and messages for these. When you
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
   required sign-off line stays.
+- **No ad-hoc scripts: write cape actions.** When you or a subagent catch yourself writing a helper script (a shell,
+  Python or Node file in /tmp, an inline interpreter one-liner that parses command output, a retry loop), stop. Use an
+  existing action, or propose a canonical action in the cape that owns the data (a new cape for a large capability) as
+  a Decide, then build it as a PR. A one-off exploration command is fine; a script that will be run again is not.
+- **A gap in an existing nosedive cape goes to its repo as an issue, then a proven PR.** When you hit an issue or have a
+  feature suggestion for an existing nosedive cape, propose a GitHub issue on its repo to the pilot (title, why, repo)
+  and post it only on their word. Then ask their permission to start the fix, saying you will bring a proven PR ready
+  for merge. If the pilot can read the private spec repo (the dev hero, if they have access), a spec PR goes there
+  first, linking the issues.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.
@@ -343,7 +352,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   only from a hook's note),
   the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
   hero's agent rules, commits and pushes, and, whenever it works in a public tool repo, **Public tool PRs** with its
-  full text copied in (subagents never read this playbook), and
+  full text copied in (subagents never read this playbook), the line "No ad-hoc scripts: use an existing action,
+  or propose one as a Decide; a script you would run again is not allowed" (**No ad-hoc scripts**), and
   in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
