@@ -204,6 +204,28 @@ for (const named of [true, false]) {
 	});
 }
 
+test("a follow-up a Wrap up opens in main mode stays in main when katy's first reply there comes in an effort", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		startApp(o.main);
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, env);
+		const closing = (await runCommand("tell", { text: "tidy the kb", pilot: "test-pilot", via: "brij" }, env)).thread as string;
+		await runCommand("close-request", { thread: closing, pilot: "test-pilot", via: "brij" }, env);
+		const closed = await runCommand("close", { session: "s1", thread: closing, finding: "Tidied.", followUps: [{ text: "Which old docs should go?", title: "Old docs to drop" }] }, env);
+		const id = (closed.opened as { thread: string }[])[0]!.thread;
+		assert.deepEqual(tagsOf(o.main, id).map((e) => e.effort), [null], "its first tag, main");
+		await switchEffort(o, "alpha");
+		await runCommand("say", { session: "s1", text: "on it", thread: id }, env);
+		assert.equal(((await runCommand("thread", {}, env)).threads as Thread[]).find((x) => x.id === id)!.effort, null);
+		assert.deepEqual(tagsOf(o.main, id).map((e) => e.effort), [null], "only its first tag, main");
+	} finally {
+		t.done();
+	}
+});
+
 test("effort --retire --into moves the retired effort's threads to the target, as katy; a dry run only lists them", async () => {
 	const t = team(1);
 	try {
