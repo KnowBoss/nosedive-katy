@@ -47,8 +47,8 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 };
 
-/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, branch, stage and own list. */
-export type Effort = { name: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[] };
+/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, pilot, branch, stage and own list. */
+export type Effort = { name: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[] };
 
 const unq = (value: string) => value.replace(/^["']|["']$/g, "");
 
@@ -64,7 +64,7 @@ export function parseEffort(text: string): Effort | null {
 	const pr = Number(meta("hero-pr"));
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\r?\n {6}label: (.+)\r?\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
-	return { name, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork };
+	return { name, pilot: meta("pilot"), branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork };
 }
 
 /** The trunk: origin/HEAD's branch, else main. */
@@ -98,15 +98,19 @@ export function readEfforts(hero: Pick<Hero, "dir">): Effort[] {
  */
 export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
 
-export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(hero)): Mode {
+export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(hero), pilot = ""): Mode {
 	const branch = git(hero.dir, "symbolic-ref", "--short", "-q", "HEAD").out || null;
 	if (!branch) return { mode: "none", branch };
 	// The branch it pushes to (its record target), as a branch name: `refs/remotes/<remote>/<b>` or `refs/heads/<b>` to `<b>`.
 	const upstream = git(hero.dir, "rev-parse", "--symbolic-full-name", `${branch}@{push}`).out.replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
-	const effort = efforts.find((e) => e.branch === upstream) ?? efforts.find((e) => e.branch === branch);
-	if (effort) return { mode: "effort", effort, branch };
 	const trunk = trunkOf(hero.dir);
-	if (branch === trunk || upstream === trunk) return { mode: "main", branch };
+	const onTrunk = branch === trunk || upstream === trunk;
+	// On the trunk, only `pilot`'s own effort that records to it is current, as efforts.ts's modeOf has it: another
+	// pilot's would hand out their effort's categories to everyone on the trunk.
+	const here = (e: Effort) => !onTrunk || e.pilot === pilot;
+	const effort = efforts.find((e) => e.branch === upstream && here(e)) ?? efforts.find((e) => e.branch === branch && here(e));
+	if (effort) return { mode: "effort", effort, branch };
+	if (onTrunk) return { mode: "main", branch };
 	return { mode: "none", branch };
 }
 
@@ -125,9 +129,12 @@ export function findWorkFor(mode: Mode): FindWork {
 	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
 }
 
-/** The categories for a named effort (`main` is main mode), else for where the main checkout is; null for an unknown name. */
-export function findWorkIn(hero: Pick<Hero, "dir">, effort?: string): FindWork | null {
-	if (!effort) return findWorkFor(modeOf(hero));
+/**
+ * The categories for a named effort (`main` is main mode), else for where the main checkout is, as `pilot` sees it; null
+ * for an unknown name.
+ */
+export function findWorkIn(hero: Pick<Hero, "dir">, effort?: string, pilot = ""): FindWork | null {
+	if (!effort) return findWorkFor(modeOf(hero, readEfforts(hero), pilot));
 	if (effort === "main") return findWorkFor({ mode: "main", branch: trunkOf(hero.dir) });
 	const found = readEfforts(hero).find((e) => e.name === effort);
 	return found ? findWorkFor({ mode: "effort", effort: found, branch: found.branch }) : null;

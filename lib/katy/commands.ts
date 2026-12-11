@@ -97,7 +97,7 @@ async function tagThread(env: Env, params: Params, result: Record<string, unknow
 	if (!thread || result.duplicate) return result;
 	const { hero, channel } = open(env);
 	const given = effortParam(params);
-	const effort = given !== undefined ? given : await currentEffortName(hero.dir);
+	const effort = given !== undefined ? given : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
 	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
 	return { ...result, ...(tag ? { effort: tag.effort } : {}) };
 }
@@ -771,6 +771,8 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const effort = str(params, "effort", false);
+			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: main mode there).
+			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			// The roster's word: the agent is on it and idle; the category is one of the effort's (main mode: tidy only).
 			const check = (agent: string, category: string) => {
 				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
@@ -778,7 +780,7 @@ export const COMMANDS: Command[] = [
 				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
 				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
-				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero)!;
+				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
 				const chosen = work.categories.find((each) => each.key === category);
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "main" ? " (main mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
 				return { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined };
@@ -792,7 +794,8 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero } = open(env);
 			const effort = str(params, "effort", false);
-			const work = findWorkIn(hero, effort || undefined);
+			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
+			const work = findWorkIn(hero, effort || undefined, me);
 			if (!work) throw new KatyError(`There is no effort ${JSON.stringify(effort)} on this checkout's branch or the trunk.`, 404, "missing");
 			return { ...work };
 		},
@@ -1009,7 +1012,7 @@ export const COMMANDS: Command[] = [
 				const result = await channel.assign(session, message, { title: str(params, "title") });
 				// A new thread's effort: its feat's, else the current one; none is main.
 				const feat = str(params, "feat", false);
-				const effort = feat ? await effortOfFeatId(hero.dir, feat) : await currentEffortName(hero.dir);
+				const effort = feat ? await effortOfFeatId(hero.dir, feat) : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
 				const tag = await channel.tag(result.thread, effort, { by: "katy", session, ...(feat ? { feat } : {}), ...(feat ? {} : { ifUntagged: true }) });
 				return { ...result, effort: tag.effort, ...(feat ? { feat } : {}) };
 			}

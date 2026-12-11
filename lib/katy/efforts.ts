@@ -211,10 +211,14 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	if (!branch) return { mode: "none", branch };
 	const target = branchOfRef((await recordTargets(o.main)).get(branch));
 	const list = efforts ?? (await readEfforts(o));
-	const e = list.find((x) => x.branch === target) ?? list.find((x) => x.branch === branch);
-	if (e) return { mode: "effort", effort: e, branch };
 	const trunk = await trunkOf(o.main);
-	if (branch === trunk || target === trunk) return { mode: "main", branch };
+	const onTrunk = branch === trunk || target === trunk;
+	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
+	// would put everyone on the trunk in their effort, a switch to main included.
+	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
+	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
+	if (e) return { mode: "effort", effort: e, branch };
+	if (onTrunk) return { mode: "main", branch };
 	return { mode: "none", branch };
 }
 

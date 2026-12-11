@@ -9,7 +9,7 @@ import { makeHero } from "./test-hero.ts";
 // Ported from an earlier bridge cape (findWorkFor), plus katy's own effort reading.
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode, the default six with no effort", () => {
-	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", branch: "b", heroPr: 5, stage, findWork });
+	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", pilot: "p", branch: "b", heroPr: 5, stage, findWork });
 	const own = [{ key: "a", label: "A", hint: "h" }];
 	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: Stage) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
@@ -25,7 +25,7 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 const EFFORT = (name: string, stage: string | null, own = "") => `---\nkind: bridge:effort\nid: 01a25720-0000-7000-8000-0000000000ef\nname: ${name}\ngist: "a"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/${name}\n  hero-pr: 12\n${stage ? `  stage: ${stage}\n` : ""}${own}---\n\n# ${name}\n`;
 
 test("parseEffort reads an effort root's name, branch, stage (design by default) and own find-work list", () => {
-	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", branch: "nosedive/effort/alpha", heroPr: 12, stage: "design", findWork: [] });
+	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", heroPr: 12, stage: "design", findWork: [] });
 	assert.equal(parseEffort(EFFORT("alpha", "verify"))!.stage, "verify");
 	assert.equal(parseEffort(EFFORT("alpha", "nonsense"))!.stage, "design");
 	const own = "  find-work:\n    - key: docs\n      label: Docs\n      hint: \"Write the docs\"\n";
