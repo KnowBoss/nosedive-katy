@@ -213,6 +213,24 @@ function hints(params: Params, options: readonly string[]): string[] {
 	return out;
 }
 
+/**
+ * A close's follow-ups (katy-rpc 1.26.19): from the CLI's `--follow-up:<n> <json>` (bound under `followUp:`, in order of
+ * n), or from rpc as `followUps`, a list of objects or their JSON.
+ */
+function followUps(params: Params): unknown[] {
+	const out: unknown[] = [];
+	for (const source of [params["followUp:"] ?? params["follow-up:"], param(params, "follow-ups"), param(params, "follow-up")]) {
+		if (Array.isArray(source)) out.push(...source);
+		else if (typeof source === "string" && source) out.push(source);
+		else if (source && typeof source === "object") {
+			const entries = Object.entries(source as Record<string, unknown>);
+			if (entries.every(([key]) => /^[0-9]+$/.test(key))) out.push(...entries.sort(([a], [b]) => Number(a) - Number(b)).map(([, each]) => each));
+			else out.push(source);
+		}
+	}
+	return out;
+}
+
 /** An app-side thread command: `<name> <thread> --pilot <user> [--device <id>] [--via <app>]`. */
 function app(name: string, head: string, gist: string, run: (channel: KatyChannel, params: Params) => Promise<Record<string, unknown>>): Command {
 	return { name, side: "app", usage: `${head} --pilot <user> [--device <id>] [--via <app>]`, gist, run: (params, env) => run(open(env).channel, params) };
@@ -802,12 +820,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] | close <thread> --pilot <user> [--device <id>] [--via <app>]",
-		gist: "Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears",
+		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] [--follow-up:<n> <json>]... | close <thread> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "Closes a thread: katy when it is done (opening a thread for each item still needing the pilot), or the pilot's Close anyway, which katy hears",
 		async run(params, env) {
 			const { channel } = open(env);
 			if (given(param(params, "pilot"))) return channel.closeByPilot(str(params, "thread"), pilot(params));
-			return channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding") });
+			return channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding"), followUps: followUps(params) });
 		},
 	},
 	app("reopen", "reopen <thread>", "The pilot reopens a closed thread; katy hears it", (channel, params) => channel.reopen(str(params, "thread"), pilot(params))),
