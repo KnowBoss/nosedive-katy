@@ -428,7 +428,10 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
 - **A handoff** (`katy:handoff`) is the one write any session may make: it queues notes for katy as kind `handoff`, in
   no thread and as no one's word, so it can't pass for the pilot's message, answer or approval. Its secrets are
   redacted, and it is capped: one unheard per session and label, at most 5 unheard (`too-many`). Only katy's own
-  session sees the unheard ones on `status` and `onboard` and acks them; any other caller sees just their count.
+  session sees the unheard ones on `status` and `onboard`, and only it can `ack` them; any other caller sees just their
+  count there. That is no secrecy: katy's session id is a bearer string, as for the guarded writes below (whoever sets
+  `KATY_SESSION` to it counts as katy), and in hook mode `wait` and `inbox` hand every inbound item, handoffs included,
+  to whoever names katy's session, as they always have. A `KATY_SESSION` that isn't a session id counts as none.
 - **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot test-pilot`. Such a
   write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
   write can't make a stale claim look live.

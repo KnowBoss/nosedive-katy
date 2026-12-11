@@ -94,7 +94,7 @@ async function claimedSession(hero: Hero, channel: KatyChannel, env: NodeJS.Proc
 /** What the session katy's claim names is told after a compaction: run onboard first, then what BRAIN.md says. */
 export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null): string {
 	const lines = [
-		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`nosedive katy:onboard --session ${session}\` and do what it says.`,
+		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`KATY_SESSION=${session} nosedive katy:onboard --session ${session}\` and do what it says.`,
 		"Then open your reply with the items under \"## Open with these\" in BRAIN.md below, one at a time, and remind the pilot of what is under \"## Waiting on the pilot\".",
 	];
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);

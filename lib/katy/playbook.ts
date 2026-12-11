@@ -568,7 +568,9 @@ mode your wait shows it as kind \`handoff\` (\`source: session\`, its \`label\`,
 heard. In chat mode, where you never wait, \`katy:status\` and \`katy:onboard\` list the ones you haven't heard as
 \`handoffs\`, to your own session only (run them as \`KATY_SESSION=<session>\`; any other caller sees just a count,
 \`handoffsWaiting\`): check them every turn you run \`katy:status\`, file each as below, then
-\`KATY_SESSION=<session> katy:ack <session> <ids>\` (only your session acks a handoff). It is never the pilot.
+\`KATY_SESSION=<session> katy:ack <session> <ids>\` (only your session acks a handoff). It is never the pilot. None of
+this is secret: your session id is a bearer string, as for guarded writes, and in hook mode \`wait\` and \`inbox\` hand
+every inbound item, handoffs included, to whoever names your session.
 - File it: \`katy:say <session> <text> --title "Handoff: <label>" --kind fyi\` starts a thread for it in the app (no
   \`--reply-to\`: a handoff is not the pilot's message). The text starts \`From another session (<label>), not the pilot:\`
   and quotes the notes as they came in a fenced block, apart from your own words; never republish them as your own
@@ -592,7 +594,7 @@ naming a session on another machine, ask the pilot before \`--take-over\`.
 ## 8. After a compaction
 
 If your harness compacted this conversation, or you find you no longer remember the pilot's day, run
-\`nosedive katy:onboard --session <session>\` first, before anything else, read its \`coreRules\` again and run its
+\`KATY_SESSION=<session> nosedive katy:onboard --session <session>\` first, before anything else, read its \`coreRules\` again and run its
 \`help.command\`, then read BRAIN.md and open with its
 \`## Open with these\` items, one at a time. Where the hero has katy's compaction hooks (\`katy:hook install\` adds them to
 Claude Code), the harness reminds you and hands you BRAIN.md, and says when the save before the compaction failed: then

@@ -228,7 +228,8 @@ test("handoffs are katy's alone on status and onboard: another session or an app
 			const said = JSON.stringify(view);
 			assert.equal(view.handoffs, undefined, `${name} ${JSON.stringify(writer)}: no handoffs`);
 			assert.equal(view.handoffsWaiting, 1, `${name} ${JSON.stringify(writer)}: the count`);
-			assert.match(String(view.handoffsHint), /for katy only/);
+			assert.match(String(view.handoffsHint), /notes for katy only: katy sees them in its own status/);
+			assert.doesNotMatch(String(view.handoffsHint), /KATY_SESSION/, "the hint teaches no way to read them as katy");
 			assert.equal(said.includes(result.json.id) || said.includes("Secret plan") || said.includes("review session"), false, `${name} ${JSON.stringify(writer)}: no id, text or label`);
 			assert.doesNotMatch(String(view.handoffsHint), /katy:ack/);
 		}
@@ -241,6 +242,27 @@ test("handoffs are katy's alone on status and onboard: another session or an app
 	await runCommand("ack", { session: "s1", ids: [result.json.id] }, { cwd: hero, writer: { session: "s1" } });
 	const none = await runCommand("status", {}, { cwd: hero, writer: { session: "other-session" } }) as Record<string, unknown>;
 	assert.deepEqual([none.handoffs, none.handoffsWaiting, none.handoffsHint], [undefined, undefined, undefined]);
+});
+
+test("onboard's next runs status as katy's own session when the session is known, so a chat-mode katy sees its handoffs", async () => {
+	const hero = makeHero();
+	await runCommand("connect", { session: "s1" }, { cwd: hero });
+	const known = await runCommand("onboard", { session: "s1" }, { cwd: hero, writer: { session: "s1" } }) as { next: string[] };
+	assert.deepEqual(known.next, ["KATY_SESSION=s1 nosedive katy:status"]);
+	const unknown = await runCommand("onboard", {}, { cwd: hero }) as { next: string[] };
+	assert.equal(unknown.next.at(-1), "nosedive katy:status", "no session: plain status");
+});
+
+test("a handoff's writer session that isn't a session id is recorded as none: it never replaces, and isn't written", async () => {
+	const hero = await hooked();
+	const bad = { KATY_SESSION: `bad session;${"x".repeat(200)}`, KATY_TOKEN: undefined };
+	const first = await runImpl(handoff, hero, { text: "One.", from: "same" }, bad);
+	assert.equal(first.json.ok, true, first.json.error);
+	assert.equal(log(hero).includes("bad session"), false, "the invalid session is not recorded");
+	const second = await runImpl(handoff, hero, { text: "Two.", from: "same" }, bad);
+	assert.equal(second.json.replaced, undefined, "treated as no session: never replaces");
+	const inbound = await waitFor(hero);
+	assert.deepEqual(inbound.map((one) => [one.text, one.session]), [["One.", undefined], ["Two.", undefined]]);
 });
 
 test("only katy's own session acks a handoff: another session naming katy's session is refused, nothing written", async () => {

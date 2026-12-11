@@ -363,13 +363,14 @@ async function isKaty(channel: KatyChannel, writer: Writer | undefined): Promise
 /**
  * Other sessions' handoffs katy hasn't heard yet (`handoffs`, oldest first, as a wait hands them over), for `status` and
  * `onboard`: a chat-mode katy never waits, so this is where it sees them. With any, `handoffsHint` says how to take them.
- * They are katy's alone: any other caller (another session, an app) gets only their count (`handoffsWaiting`), so no
- * session reads another's notes or acks them before katy has.
+ * Listed to katy's own session only: any other caller (another session, an app) gets only their count
+ * (`handoffsWaiting`). No secrecy: katy's session id is a bearer string, as for guardWrite, and a hook-mode wait hands
+ * every inbound item to whoever names katy's session.
  */
 async function handoffsView(channel: KatyChannel, session: string | null, writer: Writer | undefined) {
 	const handoffs = await channel.handoffs();
 	if (!(await isKaty(channel, writer))) {
-		return handoffs.length ? { handoffsWaiting: handoffs.length, handoffsHint: `${handoffs.length} handoff${handoffs.length === 1 ? "" : "s"} from other sessions wait${handoffs.length === 1 ? "s" : ""}: for katy only. katy:status shows them in katy's own session (KATY_SESSION=<its session>).` } : {};
+		return handoffs.length ? { handoffsWaiting: handoffs.length, handoffsHint: `${handoffs.length} handoff${handoffs.length === 1 ? "" : "s"} from other sessions wait${handoffs.length === 1 ? "s" : ""}: notes for katy only: katy sees them in its own status.` } : {};
 	}
 	if (!handoffs.length) return { handoffs };
 	const who = session ? shellQuote(session) : "<session>";
@@ -430,6 +431,7 @@ export const COMMANDS: Command[] = [
 			const model = str(params, "model", false);
 			// Copy-pasteable: only what the session said goes on the line (no `<model>` a shell reads as a redirect).
 			const withModel = `${harness !== "<harness>" ? ` --harness ${shellQuote(harness)}` : ""}${model ? ` --model ${shellQuote(model)}` : ""}`;
+			const statusLine = session ? `KATY_SESSION=${shellQuote(session)} nosedive katy:status` : "nosedive katy:status";
 			const presence = await channel.presence();
 			const katyMd = join(hero.dir, "KATY.md");
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
@@ -469,9 +471,10 @@ export const COMMANDS: Command[] = [
 				brain: await brainReport(hero, env),
 				commands: COMMANDS.filter((command) => command.side !== "app" && command.side !== "session").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
+				// With a known session, status runs as katy's own (KATY_SESSION), so it lists the handoffs waiting for katy.
 				next: you === "connected"
-					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, `nosedive katy:status`],
+					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [statusLine]
+					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, statusLine],
 				hook: {
 					connect: `nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),

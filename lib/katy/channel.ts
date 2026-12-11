@@ -1877,7 +1877,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				// does), and at most MAX_HANDOFFS unheard in all. The refusal names no other session's labels.
 				const folded = fold(await events());
 				const pending = pendingHandoffs(folded);
-				const session = writer?.trim() ?? "";
+				// The writer's session as every recorded session is checked (SESSION); anything else counts as no session.
+				const stated = writer?.trim() ?? "";
+				const session = SESSION.test(stated) ? stated : "";
 				const replaced = session ? folded.items.flatMap((one) => one.kind === "handoff" && one.data.session === session && one.data.label === name && folded.delivery.get(one.id)?.status !== "heard" ? [one] : [])[0] : undefined;
 				if (!replaced && pending.length >= MAX_HANDOFFS) throw new KatyError(`katy has ${pending.length} handoffs it hasn't heard yet, the most it keeps: wait until katy has heard them, and tell the pilot your notes are waiting.`, 429, "too-many");
 				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "handoff", data: { label: name, text: body, ...(session ? { session } : {}) } };
