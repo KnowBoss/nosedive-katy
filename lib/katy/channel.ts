@@ -1180,7 +1180,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 * The threads a close opens for each outstanding item it leaves that needs the pilot (katy-rpc 1.26.19), as events for
 	 * the caller to append with its finding and close in one write: a Decide (a question with buttons, `attention: decide`)
 	 * when the item has clear choices or is a question, else a conversation (a titled katy message), each marked
-	 * `followUp` with the closing thread and its item, and tagged with the closing thread's effort. An item is not opened
+	 * `followUp` with the closing thread and its item, and tagged with the closing thread's effort (main too). An item is not opened
 	 * again when an open thread a close opened already tracks it: one opened for the same `from`, or, in the same effort,
 	 * one with the same title (its full text when the title was derived, so two clipped titles never collide); nor is one
 	 * this close already opened. Threads the pilot or katy started otherwise never count. Everything is checked first;
@@ -1237,7 +1237,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			} else {
 				events.push({ kind: "message", id, at, from: "katy", text: plan.text, session, ...plan.named, followUp });
 			}
-			if (effort !== null || closing.feat) events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat } : {}) });
+			// Always tagged, main included: a thread's first effort is always recorded, so katy's first reply there can't move it.
+			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat } : {}) });
 			opened.push({ thread: id, title: plan.named.title, kind: plan.options ? "decide" : "conversation", ...(plan.from ? { from: plan.from } : {}) });
 			byTitle.set(plan.key, id);
 			if (plan.from) byFrom.set(plan.from, id);

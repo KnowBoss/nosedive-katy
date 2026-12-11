@@ -115,11 +115,17 @@ test("an item an open thread a close opened already tracks is not opened again: 
 	assert.deepEqual(again.opened, []);
 	assert.deepEqual(again.tracked.map((each: { thread: string }) => each.thread), [first.opened[0].thread, first.opened[1].thread]);
 	const threads = (await channel.threads()).filter((each) => each.state === "open");
-	assert.equal(threads.filter((each) => /cache size/i.test(each.title ?? "")).length, 1, "one thread for the cache size, ever");
+	assert.equal(threads.filter((each) => /cache size/i.test(each.title ?? "")).length, 1, "one open thread for the cache size");
 
 	// Once that thread closes, the item is no longer tracked: a later close may open it again.
 	await channel.closeByKaty("s1", first.opened[0].thread, { finding: "Answered." });
 	assert.equal((await thread(first.opened[0].thread)).state, "resolved");
+	await channel.reopen(id, PILOT);
+	await channel.closeRequest(id, PILOT);
+	const later = await channel.closeByKaty("s1", id, { finding: "Done at last.", followUps: [{ from: sized.id, title: "Pick the 0.4 cache size" }] }) as Record<string, any>;
+	assert.equal(later.opened.length, 1, "the closed tracking thread no longer tracks the item");
+	assert.notEqual(later.opened[0].thread, first.opened[0].thread);
+	assert.deepEqual(later.tracked, []);
 });
 
 test("a thread the pilot or katy started on its own, or one in another effort, never swallows a follow-up with the same title", async () => {
