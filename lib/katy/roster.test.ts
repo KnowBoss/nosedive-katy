@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
+import { AGENT_NAME, assign, DEFAULT_ROSTER, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
 import { runCommand } from "./commands.ts";
 import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
@@ -20,33 +20,61 @@ test("roster names are random, unique, lowercase first-last", () => {
 	for (const n of names) assert.match(n, AGENT_NAME);
 });
 
-test("roster: parsed from a block or flow orchestrator entry, with concurrent-subagents as the fallback count", () => {
-	assert.deepEqual(parseRoster("orchestrator:\n  subagents: [ada-voss, milo-hart]\n"), { names: ["ada-voss", "milo-hart"], concurrent: null });
-	assert.deepEqual(parseRoster("orchestrator:\n  subagents:\n    - ada-voss\n    - 'milo-hart'\nbridge:\n  port: 1\n"), { names: ["ada-voss", "milo-hart"], concurrent: null });
-	assert.deepEqual(parseRoster("orchestrator: { subagents: [ada-voss], concurrent-subagents: 3 }\n"), { names: ["ada-voss"], concurrent: 3 });
-	assert.deepEqual(parseRoster("orchestrator:\n  concurrent-subagents: 4\n"), { names: null, concurrent: 4 });
-	assert.deepEqual(parseRoster(null), { names: null, concurrent: null });
+test("roster: parsed from a block or flow entry under katy (or a given key); concurrent-subagents is not read", () => {
+	assert.deepEqual(parseRoster("katy:\n  subagents: [ada-voss, milo-hart]\n"), ["ada-voss", "milo-hart"]);
+	assert.deepEqual(parseRoster("katy:\n  subagents:\n    - ada-voss\n    - 'milo-hart'\nbridge:\n  port: 1\n"), ["ada-voss", "milo-hart"]);
+	assert.deepEqual(parseRoster("katy: { subagents: [ada-voss], state-pilot: p }\n"), ["ada-voss"]);
+	assert.equal(parseRoster("orchestrator:\n  subagents: [ada-voss]\n"), null, "the old key is not the roster");
+	assert.deepEqual(parseRoster("orchestrator:\n  subagents: [ada-voss]\n", "orchestrator"), ["ada-voss"]);
+	assert.equal(parseRoster("katy:\n  concurrent-subagents: 4\n"), null);
+	assert.equal(parseRoster(null), null);
 });
 
-test("roster: written under orchestrator, replacing concurrent-subagents, the rest of the file kept", () => {
-	assert.equal(withRoster("orchestrator:\n  concurrent-subagents: 4\n", ["a-b", "c-d"]), "orchestrator:\n  subagents: [a-b, c-d]\n");
-	assert.equal(withRoster("bridge:\n  port: 5\norchestrator:\n  other: x\n  subagents:\n    - a-b\n# end\n", ["c-d"]), "bridge:\n  port: 5\norchestrator:\n  other: x\n  subagents: [c-d]\n# end\n");
-	assert.equal(withRoster("orchestrator: { concurrent-subagents: 2, other: x }\n", ["a-b"]), "orchestrator:\n  other: x\n  subagents: [a-b]\n");
-	assert.equal(withRoster("bridge:\n  port: 5", ["a-b"]), "bridge:\n  port: 5\norchestrator:\n  subagents: [a-b]\n");
-	assert.equal(withRoster(null, ["a-b"]), "orchestrator:\n  subagents: [a-b]\n");
-	assert.deepEqual(parseRoster(withRoster("orchestrator:\n  concurrent-subagents: 4\n", ["a-b", "c-d"])).names, ["a-b", "c-d"], "round trip");
+test("roster: written under katy, the rest of the file (the old orchestrator key included) kept", () => {
+	assert.equal(withRoster("katy:\n  state-pilot: p\n", ["a-b", "c-d"]), "katy:\n  subagents: [a-b, c-d]\n  state-pilot: p\n");
+	assert.equal(withRoster("bridge:\n  port: 5\nkaty:\n  other: x\n  subagents:\n    - a-b\n# end\n", ["c-d"]), "bridge:\n  port: 5\nkaty:\n  other: x\n  subagents: [c-d]\n# end\n");
+	assert.equal(withRoster("katy: { other: x }\n", ["a-b"]), "katy:\n  other: x\n  subagents: [a-b]\n");
+	assert.equal(withRoster("orchestrator:\n  subagents: [x-y]\n", ["a-b"]), "orchestrator:\n  subagents: [x-y]\nkaty:\n  subagents: [a-b]\n");
+	assert.equal(withRoster("bridge:\n  port: 5", ["a-b"]), "bridge:\n  port: 5\nkaty:\n  subagents: [a-b]\n");
+	assert.equal(withRoster(null, ["a-b"]), "katy:\n  subagents: [a-b]\n");
+	assert.deepEqual(parseRoster(withRoster("katy:\n  state-pilot: p\n", ["a-b", "c-d"])), ["a-b", "c-d"], "round trip");
 });
 
-test("roster: made when missing (concurrent-subagents names, else 4), kept once there; hire adds, fire removes an idle one, never the last", () => {
+test("roster: an orchestrator.subagents list moves under katy on first read with the same names, its soft limit too; the old key is left and never read again", () => {
 	const h = rosterHero();
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "bridge:\n  port: 47001\norchestrator:\n  concurrent-subagents: 2\n");
+		const old = "bridge:\n  port: 47001\norchestrator:\n  subagents:\n    - ada-voss\n    - milo-hart\n  subagents-limit: soft\n  concurrent-subagents: 9\nkaty:\n  state-pilot: p\n";
+		writeFileSync(configFile(hero), old);
+		const moved = ensureRoster(hero);
+		assert.deepEqual(moved, { names: ["ada-voss", "milo-hart"], generated: [], migrated: ["ada-voss", "milo-hart"] });
+		const text = readFileSync(configFile(hero), "utf8");
+		assert.equal(text, `${old.replace("katy:\n  state-pilot: p\n", "")}katy:\n  subagents-limit: soft\n  subagents: [ada-voss, milo-hart]\n  state-pilot: p\n`);
+		assert.equal(rosterLimit(text), "soft");
+		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss", "milo-hart"], generated: [], migrated: [] }, "read once");
+		fire(hero, "milo-hart");
+		hire(hero, "nell-wynn");
+		const after = readFileSync(configFile(hero), "utf8");
+		assert.deepEqual(parseRoster(after), ["ada-voss", "nell-wynn"], "hire and fire write katy");
+		assert.deepEqual(parseRoster(after, "orchestrator"), ["ada-voss", "milo-hart"], "the old key is left as it was");
+		assert.equal(ensureRoster(hero).migrated.length, 0);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: made when missing (4 names, concurrent-subagents ignored), kept once there; hire adds, fire removes an idle one, never the last", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "bridge:\n  port: 47001\norchestrator:\n  concurrent-subagents: 2\nkaty:\n  concurrent-subagents: 2\n");
 		const made = ensureRoster(hero);
-		assert.equal(made.names.length, 2);
+		assert.equal(made.names.length, DEFAULT_ROSTER, "concurrent-subagents is ignored");
+		assert.equal(DEFAULT_ROSTER, 4);
 		assert.deepEqual(made.generated, made.names);
-		assert.match(readFileSync(configFile(hero), "utf8"), /^bridge:\n {2}port: 47001\norchestrator:\n {2}subagents: \[/);
-		assert.deepEqual(ensureRoster(hero), { names: made.names, generated: [] }, "kept");
+		assert.deepEqual(made.migrated, []);
+		assert.match(readFileSync(configFile(hero), "utf8"), /^bridge:\n {2}port: 47001\norchestrator:\n {2}concurrent-subagents: 2\nkaty:\n {2}subagents: \[/);
+		assert.deepEqual(ensureRoster(hero), { names: made.names, generated: [], migrated: [] }, "kept");
 		const n = hire(hero);
 		assert.ok(!made.names.includes(n));
 		assert.deepEqual(ensureRoster(hero).names, [...made.names, n]);
@@ -54,15 +82,18 @@ test("roster: made when missing (concurrent-subagents names, else 4), kept once 
 		assert.equal(hire(hero, "zed-zed"), "zed-zed", "a named hire");
 		fire(hero, "zed-zed");
 		fire(hero, made.names[0]!);
-		assert.deepEqual(ensureRoster(hero).names, [made.names[1], n]);
+		fire(hero, made.names[1]!);
+		fire(hero, made.names[2]!);
+		assert.deepEqual(ensureRoster(hero).names, [made.names[3], n]);
 		assign(hero, n, h.a);
 		assert.throws(() => fire(hero, n), (e: { code?: string }) => e.code === "busy");
 		assert.throws(() => fire(hero, "no-one"), /isn't on the roster/);
 		release(hero, n);
 		fire(hero, n);
-		assert.throws(() => fire(hero, made.names[1]!), /at least one/);
+		assert.throws(() => fire(hero, made.names[3]!), /at least one/);
 		rmSync(configFile(hero));
 		assert.equal(ensureRoster(hero).names.length, 4, "no config: 4");
+		assert.match(readFileSync(configFile(hero), "utf8"), /^katy:\n {2}subagents: \[/);
 	} finally {
 		h.done();
 	}
@@ -72,7 +103,7 @@ test("assign and release set and unset the worktree's own git config, validating
 	const h = rosterHero();
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 		const before = h.git(h.dir, "config", "--local", "--list").stdout;
 		const w = assign(hero, "ada-voss", h.a, { feat: FEAT, dive: DIVE });
 		assert.deepEqual([w.agent, w.feat, w.dive, w.branch], ["ada-voss", FEAT, DIVE, "a"]);
@@ -108,7 +139,7 @@ test("assign refuses without extensions.worktreeConfig, and never sets it", () =
 	const h = rosterHero(false);
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
 		assert.throws(() => assign(hero, "ada-voss", h.a), (e: { code?: string }) => e.code === "no-worktree-config");
 		assert.equal(h.git(h.dir, "config", "--get", "extensions.worktreeConfig").stdout, "");
 		assert.equal(h.git(h.dir, "config", "--get", "nosedive.agent").stdout, "");
@@ -123,7 +154,7 @@ test("busy names come first, the most recently active on top, then idle ones by 
 	const h = rosterHero();
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [zed-moss, ada-voss, milo-hart]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [zed-moss, ada-voss, milo-hart]\n");
 		assign(hero, "milo-hart", h.a);
 		assign(hero, "zed-moss", h.b);
 		// zed-moss's worktree changed a moment ago: it was active last.
@@ -165,7 +196,7 @@ test("an agent works outside the hero: recorded in agents.json with its repo, br
 	const h = rosterHero();
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, nell-wynn]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss, milo-hart, nell-wynn]\n");
 		const cape = outsideClone("work/brij-pool-repo", "git@github.com:KnowBoss/nosedive-brij.git");
 		const dock = outsideClone("main");
 		const pr = "https://github.com/KnowBoss/nosedive-brij/pull/16";
@@ -217,7 +248,7 @@ test("outside the hero, an agent needs no extensions.worktreeConfig", () => {
 	const h = rosterHero(false);
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
 		const cape = outsideClone("main", "https://example.com/cape.git");
 		assert.equal(assign(hero, "ada-voss", cape).repo, "https://example.com/cape.git");
 		assert.equal(rosterView(hero).roster[0]!.busy, true);
@@ -228,16 +259,18 @@ test("outside the hero, an agent needs no extensions.worktreeConfig", () => {
 
 test("roster limit: hard unless the local config says soft", () => {
 	assert.equal(rosterLimit(null), "hard");
-	assert.equal(rosterLimit("orchestrator:\n  subagents: [a-b]\n"), "hard");
-	assert.equal(rosterLimit("orchestrator:\n  subagents: [a-b]\n  subagents-limit: soft\n"), "soft");
-	assert.equal(rosterLimit("orchestrator: { subagents: [a-b], subagents-limit: 'soft' }\n"), "soft");
+	assert.equal(rosterLimit("katy:\n  subagents: [a-b]\n"), "hard");
+	assert.equal(rosterLimit("katy:\n  subagents: [a-b]\n  subagents-limit: soft\n"), "soft");
+	assert.equal(rosterLimit("katy: { subagents: [a-b], subagents-limit: 'soft' }\n"), "soft");
+	assert.equal(rosterLimit("orchestrator: { subagents: [a-b], subagents-limit: soft }\n"), "hard", "the old key's limit is read only to migrate it");
+	assert.equal(rosterLimit("orchestrator: { subagents: [a-b], subagents-limit: soft }\n", "orchestrator"), "soft");
 });
 
 test("a name katy's agent hooks hold is busy: katy:agents shows its subagent, flags it unplaced after 5 minutes with no worktree, status lists it; fire refuses it; release drops it", async () => {
 	const h = rosterHero();
 	try {
 		const hero = findHero(h.dir, {});
-		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
 		const t0 = Date.now();
 		const hold = (agent: string, agentId: string | null, at: number) => withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent, session: "s1", tool: `t-${agent}`, agentId, description: `${agent}'s task`, type: "general-purpose", since: new Date(at).toISOString() }] }, result: null }));
 		hold("ada-voss", "a1", t0);

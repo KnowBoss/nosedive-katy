@@ -8,14 +8,14 @@ import { parseWorktrees } from "./status.ts";
 
 // Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
 // a max concurrent number, each with a random unique "first-last" name so katy and the pilot both know who is being
-// talked about, kept in local context only: `orchestrator: { subagents: [...] }` in the main checkout's
+// talked about, kept in local context only: `katy: { subagents: [...] }` in the main checkout's
 // `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git config
 // (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
 // katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has
 // no hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json`
 // instead.
 
-/** How many names a missing roster gets when no `concurrent-subagents` says otherwise. */
+/** How many names a missing roster gets. */
 export const DEFAULT_ROSTER = 4;
 /** A roster name: lowercase `first-last`. */
 export const AGENT_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)+$/;
@@ -74,11 +74,17 @@ const listOf = (flow: string) => {
 	return m ? flowItems(m[1]!).map(unquote).filter(Boolean) : null;
 };
 
-/** Where the `orchestrator` mapping sits in a config's lines: a flow line, or a block of indented lines after its key. */
-function orchestratorBlock(lines: string[]): { at: number; end: number; flow: Map<string, string> | null } | null {
-	const at = lines.findIndex((l) => /^orchestrator:/.test(l));
+/** The key katy's roster lives under in the pilot's local config: `katy: { subagents: [...] }`. */
+export const ROSTER_KEY = "katy";
+/** Where a roster used to live (`orchestrator: { subagents: [...] }`), deprecated: read once to move it under `katy:`, never written. */
+export const OLD_ROSTER_KEY = "orchestrator";
+
+/** Where a top-level mapping sits in a config's lines: a flow line, or a block of indented lines after its key. */
+function mappingBlock(lines: string[], key: string): { at: number; end: number; flow: Map<string, string> | null } | null {
+	const head = new RegExp(`^${key}:`);
+	const at = lines.findIndex((l) => head.test(l));
 	if (at < 0) return null;
-	const rest = lines[at]!.replace(/^orchestrator:/, "").replace(/\s+#.*$/, "").trim();
+	const rest = lines[at]!.replace(head, "").replace(/\s+#.*$/, "").trim();
 	if (rest.startsWith("{")) {
 		const inner = rest.replace(/^\{/, "").replace(/\}$/, "");
 		const flow = new Map<string, string>();
@@ -94,70 +100,55 @@ function orchestratorBlock(lines: string[]): { at: number; end: number; flow: Ma
 	return { at, end, flow: null };
 }
 
-/** The roster a config text names: its `subagents` list, else null (with `concurrent-subagents` when it has one). */
-export function parseRoster(text: string | null): { names: string[] | null; concurrent: number | null } {
+/** The raw value of `entry` in the `key` mapping (a flow list, or a block list as `[a, b]`), else undefined. */
+function entryOf(text: string | null, key: string, entry: string): string | undefined {
 	const lines = (text ?? "").split("\n");
-	const b = orchestratorBlock(lines);
-	if (!b) return { names: null, concurrent: null };
-	if (b.flow) {
-		const c = Number(b.flow.get("concurrent-subagents"));
-		const s = b.flow.get("subagents");
-		return { names: s === undefined ? null : (listOf(s) ?? []), concurrent: Number.isInteger(c) && c > 0 ? c : null };
-	}
-	let names: string[] | null = null;
-	let concurrent: number | null = null;
+	const b = mappingBlock(lines, key);
+	if (!b) return undefined;
+	if (b.flow) return b.flow.get(entry);
 	for (let i = b.at + 1; i < b.end; i++) {
 		const m = lines[i]!.match(/^(\s+)([\w-]+):\s*(.*?)\s*(#.*)?$/);
-		if (!m) continue;
-		if (m[2] === "concurrent-subagents") {
-			const c = Number(m[3]);
-			if (Number.isInteger(c) && c > 0) concurrent = c;
+		if (!m || m[2] !== entry) continue;
+		if (m[3]) return m[3];
+		const items: string[] = [];
+		for (let j = i + 1; j < b.end; j++) {
+			const item = lines[j]!.match(/^\s+-\s*(.+?)\s*$/);
+			if (!item) break;
+			items.push(item[1]!);
 		}
-		if (m[2] !== "subagents") continue;
-		if (m[3]) names = listOf(m[3]) ?? [];
-		else {
-			names = [];
-			for (let j = i + 1; j < b.end; j++) {
-				const item = lines[j]!.match(/^\s+-\s*(.+?)\s*$/);
-				if (!item) break;
-				names.push(unquote(item[1]!));
-			}
-		}
+		return `[${items.join(", ")}]`;
 	}
-	return { names, concurrent };
+	return undefined;
+}
+
+/**
+ * The roster a config text names: the `subagents` list under `key` (`katy`, or `orchestrator` for the deprecated
+ * place), else null. `concurrent-subagents` is no longer read.
+ */
+export function parseRoster(text: string | null, key: string = ROSTER_KEY): string[] | null {
+	const s = entryOf(text, key, "subagents");
+	return s === undefined ? null : (listOf(s) ?? []);
 }
 
 /**
  * Whether the roster's length is a hard limit (the default: katy's agent-start hook refuses a subagent when every name is
- * busy) or a soft one (`orchestrator: { subagents-limit: soft }`: the subagent runs unnamed, with a warning).
+ * busy) or a soft one (`katy: { subagents-limit: soft }`: the subagent runs unnamed, with a warning).
  */
-export function rosterLimit(text: string | null): "hard" | "soft" {
-	const lines = (text ?? "").split("\n");
-	const b = orchestratorBlock(lines);
-	if (!b) return "hard";
-	if (b.flow) return unquote(b.flow.get("subagents-limit") ?? "") === "soft" ? "soft" : "hard";
-	for (let i = b.at + 1; i < b.end; i++) {
-		const m = lines[i]!.match(/^\s+subagents-limit:\s*(.*?)\s*(#.*)?$/);
-		if (m) return unquote(m[1]!) === "soft" ? "soft" : "hard";
-	}
-	return "hard";
+export function rosterLimit(text: string | null, key: string = ROSTER_KEY): "hard" | "soft" {
+	return unquote(entryOf(text, key, "subagents-limit") ?? "") === "soft" ? "soft" : "hard";
 }
 
-/**
- * A config text with the roster set to `names`, the rest of the file kept: the `subagents` entry is written (or replaced)
- * as one flow list under `orchestrator`, and `concurrent-subagents`, which it replaces, goes.
- */
-export function withRoster(text: string | null, names: string[]): string {
-	const entry = `subagents: [${names.join(", ")}]`;
+/** A config text with `entry: value` set under the top-level `key` mapping (made when missing), the rest of the file kept. */
+function withEntry(text: string | null, key: string, entry: string, value: string): string {
+	const line = `${entry}: ${value}`;
 	const src = text ?? "";
 	const lines = src.split("\n");
-	const b = orchestratorBlock(lines);
-	if (!b) return `${src}${src && !src.endsWith("\n") ? "\n" : ""}orchestrator:\n  ${entry}\n`;
+	const b = mappingBlock(lines, key);
+	if (!b) return `${src}${src && !src.endsWith("\n") ? "\n" : ""}${key}:\n  ${line}\n`;
 	if (b.flow) {
-		b.flow.delete("concurrent-subagents");
-		b.flow.delete("subagents");
+		b.flow.delete(entry);
 		const keep = [...b.flow].map(([k, v]) => `  ${k}: ${v}`);
-		lines.splice(b.at, 1, "orchestrator:", ...keep, `  ${entry}`);
+		lines.splice(b.at, 1, `${key}:`, ...keep, `  ${line}`);
 		return lines.join("\n");
 	}
 	const body = lines.slice(b.at + 1, b.end);
@@ -166,17 +157,25 @@ export function withRoster(text: string | null, names: string[]): string {
 	let placed = false;
 	for (let i = 0; i < body.length; i++) {
 		const m = body[i]!.match(/^(\s+)([\w-]+):\s*(.*?)\s*(#.*)?$/);
-		if (m && m[1] === indent && (m[2] === "subagents" || m[2] === "concurrent-subagents")) {
-			if (!placed) kept.push(`${indent}${entry}`);
+		if (m && m[1] === indent && m[2] === entry) {
+			if (!placed) kept.push(`${indent}${line}`);
 			placed = true;
-			if (m[2] === "subagents" && !m[3]) while (i + 1 < body.length && /^\s+-/.test(body[i + 1]!) && body[i + 1]!.match(/^(\s*)/)![1]!.length >= indent.length) i++;
+			if (!m[3]) while (i + 1 < body.length && /^\s+-/.test(body[i + 1]!) && body[i + 1]!.match(/^(\s*)/)![1]!.length >= indent.length) i++;
 			continue;
 		}
 		kept.push(body[i]!);
 	}
-	if (!placed) kept.unshift(`${indent}${entry}`);
+	if (!placed) kept.unshift(`${indent}${line}`);
 	lines.splice(b.at + 1, body.length, ...kept);
 	return lines.join("\n");
+}
+
+/**
+ * A config text with the roster set to `names`, the rest of the file kept: the `subagents` entry is written (or replaced)
+ * as one flow list under `katy`. Anything under `orchestrator` is left as it is.
+ */
+export function withRoster(text: string | null, names: string[]): string {
+	return withEntry(text, ROSTER_KEY, "subagents", `[${names.join(", ")}]`);
 }
 
 /** Writes a roster into the hero's local config, the rest kept. */
@@ -187,15 +186,27 @@ export function writeRoster(hero: Pick<Hero, "local">, names: string[]): void {
 }
 
 /**
- * The roster, made when missing: a config with no `subagents` list gets `concurrent-subagents` names (else 4), random and
- * unique, written in. `generated` lists the names it wrote.
+ * The roster, made when missing. `katy.subagents` when it has names; else a deprecated `orchestrator.subagents` list is
+ * moved under `katy:` with the same names (and `subagents-limit: soft` with it), the old key left as it is and never
+ * read again (`migrated` lists the names); else DEFAULT_ROSTER random unique names are written in (`generated` lists
+ * them). `concurrent-subagents` is ignored.
  */
-export function ensureRoster(hero: Pick<Hero, "local">): { names: string[]; generated: string[] } {
-	const r = parseRoster(read(configFile(hero)));
-	if (r.names && r.names.length) return { names: r.names, generated: [] };
-	const names = randomNames(r.concurrent ?? DEFAULT_ROSTER);
-	writeRoster(hero, names);
-	return { names, generated: names };
+export function ensureRoster(hero: Pick<Hero, "local">): { names: string[]; generated: string[]; migrated: string[] } {
+	const file = configFile(hero);
+	const text = read(file);
+	const names = parseRoster(text);
+	if (names && names.length) return { names, generated: [], migrated: [] };
+	const old = parseRoster(text, OLD_ROSTER_KEY);
+	if (old && old.length) {
+		let next = withRoster(text, old);
+		if (rosterLimit(text, OLD_ROSTER_KEY) === "soft" && entryOf(text, ROSTER_KEY, "subagents-limit") === undefined) next = withEntry(next, ROSTER_KEY, "subagents-limit", "soft");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, next);
+		return { names: old, generated: [], migrated: old };
+	}
+	const made = randomNames(DEFAULT_ROSTER);
+	writeRoster(hero, made);
+	return { names: made, generated: made, migrated: [] };
 }
 
 /** Adds a name to the roster (`name`, else a new random one); returns it. A name already on it is refused. */
@@ -353,8 +364,8 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
  */
-export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; generated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
-	const { names, generated } = ensureRoster(hero);
+export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
+	const { names, generated, migrated } = ensureRoster(hero);
 	const list = assignments(hero);
 	const held = started(hero, now);
 	const roster = names.map((name) => {
@@ -366,7 +377,7 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
-	return { roster, generated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
+	return { roster, generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
 }
 
 /** A pull request's URL, as `--pr` takes it. */
