@@ -170,15 +170,20 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   thread, check every item listed in it and answer each. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
 - A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
   to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
-  Post the proposal in the Sweep thread as one message: the legend first, then a blank line, a rule line, a blank line,
-  then one numbered row per thread, \`<icon> N. <title>: <one-line reason>\` (for a close, the finding you'd close it with):
+  This layout applies to every sweep, from an app's button or asked for in chat. Post the proposal in the Sweep thread
+  as one message, the rows grouped by action in this order, each group under a header that says what its icon means,
+  with its count: \`✅ Close (n)\`, \`🔁 Keep: work running (n)\`, \`⏳ Keep: waiting on you (n)\`, \`💡 Keep: parked idea
+  or spec (n)\`; leave out an empty group, and no separate legend. One thread per line, in every group (never several
+  packed into one line): \`N. <title>: <one-line reason>\`, N its number in the list you were given (for a close, the
+  finding you'd close it with). End with the line \`Close N, keep M.\`:
   \`\`\`
-  ✅ close · ⏳ waiting on your answer · 👀 waiting on your look · 🔧 in progress
+  ✅ Close (1)
+  1. Retry the flaky upload test: fixed by the retry PR, CI green since
 
-  ---
+  ⏳ Keep: waiting on you (1)
+  2. Pick the cache size: your answer on the open question decides it
 
-  ✅ 1. Retry the flaky upload test: fixed by the retry PR, CI green since
-  ⏳ 2. Pick the cache size: your answer on the open question decides it
+  Close 1, keep 1.
   \`\`\`
   Note the id \`katy:say\` answers for that message: it is the proposal. Then \`katy:ask\` "Apply these closes?" there,
   with "Apply as proposed" (recommended) and "Hold off". If the pilot flips a row or pushes back, take it, post the list
