@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { findHero, type Hero } from "./hero.ts";
@@ -80,6 +80,8 @@ export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 	return {
 		mode: l.mode.mode,
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
+		// The `--at` new docs are minted with while that effort is current (its root's quid); null in main mode.
+		at: l.mode.mode === "effort" ? effortAt(l.mode.effort).at : null,
 		branch: l.mode.branch,
 		trunk: l.trunk,
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
@@ -414,6 +416,16 @@ export async function currentEffortName(heroDir: string, pilot = ""): Promise<st
 	try {
 		const mode = await modeOf({ main: heroDir, pilot });
 		return mode.mode === "effort" ? mode.effort.name : null;
+	} catch {
+		return null;
+	}
+}
+
+/** The effort `currentEffortName` names, whole (HEAD's root first): null in main mode, with none, or when its root can't be read. */
+export async function currentEffort(heroDir: string, pilot = ""): Promise<Effort | null> {
+	try {
+		const name = await currentEffortName(heroDir, pilot);
+		return name ? (await readEfforts({ main: heroDir, pilot })).find((e) => e.name === name) ?? null : null;
 	} catch {
 		return null;
 	}

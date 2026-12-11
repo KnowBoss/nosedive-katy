@@ -12,16 +12,16 @@ import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookI
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
-import { PLAYBOOK } from "./playbook.ts";
+import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
+import { currentEffort, currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker, heroWorktreeOf } from "./asker.ts";
-import { type EffortOpts, takeSwitching } from "./efforts.ts";
+import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
@@ -87,6 +87,11 @@ function pilot(params: Params) {
 function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> } {
 	const hero = findHero(env.cwd, env.env);
 	return { hero, channel: heroChannel(hero, env.now, env.key, env.gate) };
+}
+
+/** The effort current now, whole (null in main mode or with none): its root is the `--at` new docs are minted with. */
+async function effortNow(hero: Hero, env: Env) {
+	return currentEffort(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
 }
 
 /**
@@ -425,7 +430,8 @@ export const COMMANDS: Command[] = [
 				zerostars: { file: ZEROSTARS_FILE, digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
-				playbook: PLAYBOOK,
+				// The playbook, ending with the --at new docs are minted with while an effort is current.
+				playbook: playbookFor(await effortNow(hero, env)),
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				// The pilot's rules: those signed as they are now carry from their last sign-off; the rest wait for their word.
@@ -664,7 +670,9 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			// The current effort's root, the `--at` new docs are minted with (null in main mode or with no effort).
+			const effort = await effortNow(hero, env);
+			return { ...await status(hero, channel), effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -1017,7 +1025,7 @@ export const COMMANDS: Command[] = [
 			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
-			if (step === "agent-brief") return agentBrief(hero, channel, agent);
+			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env) });
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
