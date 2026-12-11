@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type PilotPresence } from "./channel.ts";
+import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
@@ -19,8 +19,8 @@ import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName, effortCommand, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
-import { asker, heroWorktreeOf } from "./asker.ts";
+import { currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
+import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
@@ -91,16 +91,35 @@ function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> }
 
 /**
  * Tags the thread a call started (or wrote in) with its effort, only when nothing tagged it yet: the call's `effort`
- * param (an app's current effort; `main` for none), else the effort current now.
+ * param (an app's current effort; `main` for none), else its `feat`'s effort (none, main, for a trunk feat), else the
+ * effort current now; a thread tagged already keeps its effort, unlooked-up. With a `feat` (katy's say or ask, resolved by
+ * featParam before it wrote), the thread carries that feat from now on. A `duplicate` (an app's keyed resend) is left as
+ * it is: say and ask aren't keyed, so one never carries a feat.
  */
-async function tagThread(env: Env, params: Params, result: Record<string, unknown>, by: "pilot" | "katy") {
+async function tagThread(env: Env, params: Params, result: Record<string, unknown>, by: "pilot" | "katy", feat?: { id: string; name: string }) {
 	const thread = typeof result.thread === "string" ? result.thread : typeof result.id === "string" && !params.thread ? result.id : null;
 	if (!thread || result.duplicate) return result;
 	const { hero, channel } = open(env);
-	const given = effortParam(params);
-	const effort = given !== undefined ? given : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
-	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
-	return { ...result, ...(tag ? { effort: tag.effort } : {}) };
+	let tag = await channel.tagOf(thread);
+	if (!tag) {
+		const given = effortParam(params);
+		const effort = given !== undefined ? given : feat ? await effortOfFeatId(hero.dir, feat.id) : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
+		tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
+	}
+	if (feat) await channel.setFeat(thread, feat, str(params, "session"));
+	return { ...result, ...(tag ? { effort: tag.effort } : {}), ...(feat ? { feat } : {}) };
+}
+
+/** A say's or ask's `--feat <id>`: the hero's doc it names (refused, `no-feat`, when there is none), else undefined. */
+async function featParam(env: Env, params: Params): Promise<{ id: string; name: string } | undefined> {
+	if (!given(params.feat)) return undefined;
+	return featDoc(open(env).hero.dir, params.feat);
+}
+
+/** A thread as `katy:thread` lists it: its feat as `{ id, name }` (the doc's name now, else when it was set) or null. */
+function threadView(heroDir: string, thread: KatyThread) {
+	const feat = thread.feat ? { id: thread.feat.id, name: docRef(thread.feat.id, [heroDir]).name || thread.feat.name || null } : null;
+	return { ...thread, feat };
 }
 
 /** The hero's own rules for agents, and what its pilot taught katy before, that exist. */
@@ -590,18 +609,20 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan]",
-		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]",
+		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title; --feat sets the thread's feat",
 		async run(params, env) {
-			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind"), plan: flag(params, "plan") }), "katy");
+			const feat = await featParam(env, params);
+			return tagThread(env, params, await open(env).channel.say(str(params, "session"), str(params, "text"), { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), attention: param(params, "kind"), plan: flag(params, "plan") }), "katy", feat);
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat",
 		async run(params, env) {
 			const options = list(params, "options");
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy");
+			const feat = await featParam(env, params);
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy", feat);
 		},
 	},
 	{
@@ -671,11 +692,11 @@ export const COMMANDS: Command[] = [
 		name: "thread", side: "app", usage: "thread [--limit <n>]",
 		gist: "The conversation as an app shows it, oldest first, with katy's connection",
 		async run(params, env) {
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
 			const limit = params.limit === undefined || params.limit === "" ? 200 : Number(params.limit);
 			if (!Number.isInteger(limit) || limit < 1 || limit > 5000) throw new KatyError("--limit takes 1 to 5000.", 400, "invalid");
 			const threads = await channel.threads();
-			return { katy: await channel.presence(), presence: await channel.pilotPresence(), threads, newByEffort: newByEffort(threads), items: await channel.items(limit) };
+			return { katy: await channel.presence(), presence: await channel.pilotPresence(), threads: threads.map((thread) => threadView(hero.dir, thread)), newByEffort: newByEffort(threads), items: await channel.items(limit) };
 		},
 	},
 	{
@@ -1077,6 +1098,19 @@ export const COMMANDS: Command[] = [
 				return name === "main" ? null : name;
 			})();
 			return channel.tag(str(params, "thread"), effort, { by: "katy", session: str(params, "session"), ...(feat ? { feat } : {}) });
+		},
+	},
+	{
+		name: "thread-feat", side: "katy", usage: "thread-feat <session> <thread> <feat>",
+		gist: "Katy sets a thread's feat (a kb doc id), or clears it with none; idempotent",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
+			const thread = str(params, "thread");
+			const given = str(params, "feat");
+			const feat = given.toLowerCase() === "none" ? null : await featDoc(hero.dir, given);
+			const set = await channel.setFeat(thread, feat, session);
+			return { thread: set.thread, feat, changed: set.changed };
 		},
 	},
 	{

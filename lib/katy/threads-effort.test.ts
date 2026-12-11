@@ -101,6 +101,42 @@ test("retag --feat moves a thread to the effort whose root links the feat, or an
 	}
 });
 
+test("say --feat starts a thread in its feat's effort, and a trunk feat's in main though an effort is current; --effort wins; a tagged thread keeps its effort", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		await createEffort(o, "beta");
+		await switchEffort(o, "alpha");
+		const goal = "01a25000-0000-7000-8000-00000000a0b1";
+		const trunk = "01a25000-0000-7000-8000-00000000a0b2";
+		const root = sh(o.main, "show", "--name-only", "--format=", c.commit).split("\n").find((p) => p.startsWith("efforts/"))!;
+		const text = sh(o.main, "show", `HEAD:${root}`);
+		commit(o.main, "feats", {
+			[root]: `${text.replace("\n---", `\nlinks:\n  - kb/${goal}.md:\n      rel: goals.feat\n---`)}\n`,
+			[`kb/${goal}.md`]: `---\nkind: feat\nid: ${goal}\nname: g\n---\n`,
+			[`kb/${trunk}.md`]: `---\nkind: feat\nid: ${trunk}\nname: t\n---\n`,
+		});
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex" }, env);
+		const effortOf = async (id: string) => ((await runCommand("thread", {}, env)).threads as Thread[]).find((x) => x.id === id)!.effort;
+		const start = async (title: string, extra: Record<string, unknown>) => String((await runCommand("say", { session: "s1", text: title, title, ...extra }, env)).thread);
+
+		const ofGoal = await start("Goal work", { feat: goal });
+		const ofTrunk = await start("Trunk work", { feat: trunk });
+		const given = await start("Beta work", { feat: goal, effort: "beta" });
+		assert.deepEqual([await effortOf(ofGoal), await effortOf(ofTrunk), await effortOf(given)], ["alpha", null, "beta"], "alpha is current: only a feat-less thread takes it");
+		assert.equal(await effortOf(await start("Plain work", {})), "alpha");
+
+		// A tagged thread keeps its effort when a later say changes its feat.
+		const later = await runCommand("say", { session: "s1", text: "now under the goal", thread: ofTrunk, feat: goal }, env);
+		assert.deepEqual([later.effort, (later.feat as { id: string }).id], [null, goal]);
+		assert.equal(await effortOf(ofTrunk), null);
+	} finally {
+		t.done();
+	}
+});
+
 test("katy:rpc writes an effort event when the main checkout's effort changes", async () => {
 	const t = team(1);
 	try {

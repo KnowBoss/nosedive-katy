@@ -11,17 +11,11 @@ import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
-import { readFileSync as readDoc, statSync as statLog } from "node:fs";
+import { statSync as statLog } from "node:fs";
+import { docRef } from "./asker.ts";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
-function docName(dir: string, id: string): string | null {
-	if (!/^[0-9a-f-]{36}$/.test(id)) return null;
-	try {
-		return /^name:[ \t]*["']?([^"'\n]+?)["']?[ \t]*$/m.exec(readDoc(`${dir}/kb/${id}.md`, "utf8"))?.[1] ?? null;
-	} catch {
-		return null;
-	}
-}
+const docName = (dir: string, id: string): string | null => (/^[0-9a-f-]{36}$/.test(id) ? docRef(id, [dir]).name || null : null);
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
@@ -32,7 +26,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.11";
+export const RPC_VERSION = "1.26.15";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {

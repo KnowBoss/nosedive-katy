@@ -317,6 +317,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   issues.
 - **One feat per ask.** One merge ask may hold several PRs only when they all serve the same feat; PRs that serve
   different feats get separate asks. Every PR's thread links the feat it serves.
+- **Each thread carries its feat.** Give a thread the deepest feat that covers it, in the most applicable root: the
+  thread's effort root if it has one, otherwise the trunk's. If two feats could fit, use their nearest common ancestor;
+  if they share none below the root, leave it unset. Set it when you open or answer the thread (\`katy:say … --feat
+  <id>\`, \`katy:ask … --feat <id>\`) and change or clear it when that changes (\`katy:thread-feat <session> <thread>
+  <id|none>\`); apps show it under the thread's title. A PR's thread always gets its PR's feat this way.
 - **Checklists gate merges.** A PR whose description has a Checklist section never merges until every item in it is
   checked. Adding or removing a Checklist item needs the pilot's approval; tick an item only when it is true.
 - **One Decide per thread.** An app such as brij shows only a thread's newest open question, so an earlier one in the

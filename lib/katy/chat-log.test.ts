@@ -165,7 +165,7 @@ test("thread-assign files a turn into a thread or starts one with its feat and e
 		let listed = await threads();
 		assert.ok(!listed.some((thread) => thread.id === UNSORTED_THREAD), "nothing left unsorted: the thread is gone");
 		const release = listed.find((thread) => thread.id === one.id)!;
-		assert.deepEqual([release.title, release.effort, release.feat], ["Release", "alpha", goal]);
+		assert.deepEqual([release.title, release.effort, release.feat], ["Release", "alpha", { id: goal, name: null }]);
 		assert.ok(messages(o.main).every((event) => (event.thread ?? event.id) !== "x"));
 
 		// The next prompt lands in the current thread by default.
@@ -201,7 +201,7 @@ test("thread-assign files a turn into a thread or starts one with its feat and e
 		assert.equal(log(o.main).filter((event) => event.kind === "message").length, messages(o.main).length);
 		assert.equal(log(o.main).length, count + 1, "only the mode event");
 		listed = shown.threads as Line[];
-		assert.equal(listed.find((thread) => thread.id === one.id)!.feat, goal);
+		assert.deepEqual(listed.find((thread) => thread.id === one.id)!.feat, { id: goal, name: null }, "the feat, its doc on the effort's branch, not checked out");
 	} finally {
 		t.done();
 	}
