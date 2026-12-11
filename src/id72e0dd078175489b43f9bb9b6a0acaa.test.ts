@@ -216,7 +216,7 @@ test("a handoff's text has its secrets redacted before it is written", async () 
 	assert.equal(one!.text, "Pushed with <redacted>; brij at ?t=<redacted>; password=<redacted>");
 });
 
-test("handoffs are katy's alone on status and onboard: another session or an app sees only a count, for katy only", async () => {
+test("handoffs show in full only to katy's session on status and onboard: another session or an app sees only a count", async () => {
 	const hero = makeHero();
 	startApp(hero);
 	await runCommand("connect", { session: "s1" }, { cwd: hero });

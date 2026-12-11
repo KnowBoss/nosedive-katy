@@ -1303,7 +1303,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		claim,
 		presence,
 		apps,
-		/** The conversation as an app shows it: another session's handoffs are katy's alone (`handoffs`), never items. */
+		/** The conversation as an app shows it: another session's handoffs show in full only to katy's session (`handoffs`), never as items. */
 		async items(limit = 200): Promise<KatyItem[]> {
 			return (await readFolded()).items.filter((item) => item.kind !== "handoff").slice(-limit);
 		},
