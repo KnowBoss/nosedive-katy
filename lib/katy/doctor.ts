@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
-import { DEFAULT_NOSEDIVE } from "./hooks.ts";
+import { DEFAULT_NOSEDIVE, HOOK_STEPS } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { harnessKey } from "./tested-setups.ts";
 
@@ -198,7 +198,8 @@ function skillCheck(hero: Hero, home: string): DoctorItem {
 		: item("skill", what, "ok", `installed at ${found[0]}`);
 }
 
-const HOOK_KINDS = ["pre-compact", "session-start", "user-prompt", "stop"];
+/** Every `katy:hook` step `katy:hook install` adds, the agent hooks (agent-start, agent-brief, agent-stop) included. */
+const HOOK_KINDS = Object.values(HOOK_STEPS);
 
 function readJson(path: string): { value: unknown; error?: string } | null {
 	if (!existsSync(path)) return null;

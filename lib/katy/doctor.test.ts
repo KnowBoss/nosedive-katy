@@ -86,8 +86,16 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	assert.deepEqual([stale.status, stale.fix], ["missing", "npx skills add KnowBoss/nosedive-katy"], "a copy that doesn't pass --model is out of date");
 	assert.match(stale.detail, /out of date/);
 	writeFileSync(join(home, ".claude", "skills", "become-katy", "SKILL.md"), "---\nname: become-katy\n---\nnosedive katy:onboard --session <id> --harness <harness> --model <model id>\n");
+	// Hooks installed before #54 lack the agent hooks: the doctor names them.
+	const settings = join(hero.dir, ".claude", "settings.json");
+	mkdirSync(join(hero.dir, ".claude"), { recursive: true });
+	writeFileSync(settings, JSON.stringify({ hooks: { PreCompact: [{ hooks: [{ type: "command", command: "x katy:hook pre-compact" }] }], SessionStart: [{ hooks: [{ type: "command", command: "x katy:hook session-start" }] }], UserPromptSubmit: [{ hooks: [{ type: "command", command: "x katy:hook user-prompt" }] }], Stop: [{ hooks: [{ type: "command", command: "x katy:hook stop" }] }] } }));
+	const old = (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "hooks")!;
+	assert.equal(old.status, "missing");
+	assert.match(old.detail, /no `katy:hook` entry for agent-start, agent-brief, agent-stop$/);
 	installClaudeHooks(hero);
 	const after = await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } });
+	assert.match(after.items.find((each) => each.id === "hooks")!.detail, /pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop/);
 	assert.deepEqual(after, { ok: true, failing: [], items: after.items });
 	assert.ok(after.items.every((each) => each.status === "ok"));
 

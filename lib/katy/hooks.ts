@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
-import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assignments, configFile, ensureRoster, IDLE_TTL, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -92,9 +92,12 @@ async function claimedSession(hero: Hero, channel: KatyChannel, env: NodeJS.Proc
 }
 
 /** What the session katy's claim names is told after a compaction: run onboard first, then what BRAIN.md says. */
-export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null): string {
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, setup: { harness?: string | null; model?: string | null } = {}): string {
+	// The harness and model katy's claim recorded, so the re-onboard checks the same setup (and keeps onboard's doctor cache).
+	const quote = (v: string) => (/^[\w./:@-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`);
+	const said = `${setup.harness ? ` --harness ${quote(setup.harness)}` : ""}${setup.model ? ` --model ${quote(setup.model)}` : ""}`;
 	const lines = [
-		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`nosedive katy:onboard --session ${session}\` and do what it says.`,
+		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`nosedive katy:onboard --session ${session}${said}\` and do what it says.`,
 		"Then open your reply with the items under \"## Open with these\" in BRAIN.md below, one at a time, and remind the pilot of what is under \"## Waiting on the pilot\".",
 	];
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
@@ -120,7 +123,9 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const report = last && last.session === input.session && !last.reported ? last : null;
 	// Reported once: a later start of this session, with no pre-compact run since, isn't told again.
 	if (report && (!report.ok || report.offline)) writeRecord(channel, { ...report, reported: new Date().toISOString() });
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report) };
+	const claim = await channel.claim().catch(() => null);
+	const setup = claim?.session === input.session ? { harness: claim.harness, model: claim.model } : {};
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, setup) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
@@ -451,7 +456,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	const outcome = withStarted<Outcome>(hero, (found, now) => {
 		// A hold whose call was refused after this hook ran is dropped first, so its name is free again.
-		const value = withoutRefused(found, refused);
+		const value = revived(withoutRefused(found, refused), input.session!, input.transcript, now, new Set(placed.keys()));
 		const changed = value.started.length !== found.started.length || value.nested.length !== found.nested.length;
 		// Under the lock: parallel first calls make the roster once.
 		const { names } = ensureRoster(hero);
@@ -483,6 +488,38 @@ const read = (file: string) => {
 		return null;
 	}
 };
+
+/** How long after its release a subagent's transcript must be written to count as resumed, not as its stop's own last write. */
+export const RESUMED_AFTER = 5_000;
+
+/**
+ * Holds again the names of subagents running again after their release: a background subagent resumed by katy's
+ * SendMessage (its own SubagentStart may never come) writes its transcript after its SubagentStop released the name.
+ * Each released subagent whose transcript was written over RESUMED_AFTER past its release, and within IDLE_TTL, whose name
+ * nobody holds now, takes its name back as a bound hold, so a new spawn never gets the same name (Katy's report,
+ * 2026-12-10: a new spawn was given "remy-calder" while the resumed remy-calder still worked).
+ */
+function revived(value: StartedFile, session: string, transcript: string | null, now: number, placed: ReadonlySet<string> = new Set()): StartedFile {
+	const held = new Set(value.started.map((r) => r.agent));
+	const bound = new Set(value.started.flatMap((r) => (r.agentId ? [r.agentId] : [])));
+	// A name given a worktree is that worktree's agent's: never taken back for a released one.
+	const live = new Map<string, StartedRecord & { written: number }>();
+	for (const past of value.past) {
+		if (held.has(past.agent) || placed.has(past.agent) || bound.has(past.agentId)) continue;
+		const file = agentTranscriptOf(transcript, past.agentId);
+		let at: number | null = null;
+		try {
+			at = file ? statSync(file).mtimeMs : null;
+		} catch { /* no transcript */ }
+		if (at === null || at <= (Date.parse(past.at) || now) + RESUMED_AFTER || now - at > IDLE_TTL) continue;
+		// A name released by several subagents: the one written last is the one running.
+		const seen = live.get(past.agent);
+		if (seen && seen.written >= at) continue;
+		live.set(past.agent, { agent: past.agent, session, tool: null, agentId: past.agentId, description: past.description, type: past.type, since: new Date(at).toISOString(), transcript: file, written: at });
+	}
+	const back = [...live.values()].map(({ written: _written, ...record }) => record);
+	return back.length ? { ...value, started: [...value.started, ...back] } : value;
+}
 
 /** What a subagent is told its name is, and how it registers its worktree. */
 export function agentBriefText(name: string, session: string, description: string): string {
@@ -555,11 +592,17 @@ export async function agentStop(hero: Hero, _channel: KatyChannel, input: AgentH
 	const tool = toolOfAgent(input.agentTranscript);
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
 	// remembers it for a resume.
-	const held = withStarted<StartedRecord | null>(hero, (value) => {
+	const held = withStarted<StartedRecord | null>(hero, (value, now) => {
 		const bound = value.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
 		const hold = tool ? value.started.find((r) => r.tool === tool && !r.agentId) : undefined;
-		if (!hold) return { result: null };
+		if (!hold) {
+			// Released already (its `katy:agent <name> --done`): this stop is still its last write, so `revived` never takes
+			// what it wrote after the --done for a resume.
+			const past = value.past.findIndex((p) => p.agentId === input.agentId);
+			if (past < 0) return { result: null };
+			return { value: { ...value, past: value.past.map((p, i) => (i === past ? { ...p, at: new Date(now).toISOString() } : p)) }, result: null };
+		}
 		const taken = { ...hold, agentId: input.agentId };
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});

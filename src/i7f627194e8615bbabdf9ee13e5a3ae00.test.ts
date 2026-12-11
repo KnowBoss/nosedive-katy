@@ -89,6 +89,23 @@ test("hook agent-start denies on an untested setup until the pilot's yes", async
 	assert.notEqual((await out(hero, call("t2"))).permissionDecision, "deny");
 });
 
+// The re-check of #64: an alias must keep main's hard ask and subagent deny, not slip through as unknown.
+test("a model alias (opus) is untested: onboard's ask is pending and agent-start denies, until the exact id or the pilot's yes", async () => {
+	const hero = makeHero();
+	const onboard = await runCommand("onboard", { session: "s1", harness: "claude-code", model: "opus" }, { cwd: hero });
+	const setup = onboard.setup as { status: string; pending: boolean; ask: string; hint: string };
+	assert.deepEqual([setup.status, setup.pending], ["untested", true]);
+	assert.equal(setup.ask, "katy hasn't been tested on claude-code with opus; things may break. Continue?");
+	assert.match(setup.hint, /opus is an alias, not a model id/);
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "opus" }, { cwd: hero });
+	const denied = await out(hero, call("t1"));
+	assert.equal(denied.permissionDecision, "deny");
+	assert.match(denied.permissionDecisionReason, /katy hasn't been tested on this session's setup \(claude-code with opus\)/);
+	// Its exact id clears it.
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	assert.notEqual((await out(hero, call("t2"))).permissionDecision, "deny");
+});
+
 test("hook agent-start: parallel hook processes never take the same name", () => {
 	const hero = makeHero();
 	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill, otto-marsh, nell-keane, felix-lund]\n");

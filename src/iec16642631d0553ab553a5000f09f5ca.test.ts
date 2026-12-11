@@ -179,7 +179,9 @@ test("onboard --model: a tested setup goes on; an untested one, or no model, is 
 	for (const line of [...none.next, none.hook.connect]) assert.ok(!/[<>]/.test(line), line);
 	const plain = (await runImpl(onboard, hero, {})).json;
 	assert.deepEqual([plain.setup.status, plain.setup.pending], ["unknown", false], "a plain onboard shows nothing pending");
-	assert.equal(plain.next[0], 'nosedive katy:connect "$KATY_SESSION"', "no session: a shell variable, not a <placeholder>");
+	assert.equal(plain.next[0], 'nosedive katy:connect "${KATY_SESSION:?put your session id here}"', "no session: a placeholder saying what goes there, not a <placeholder>");
+	const unset = spawnSync("sh", ["-c", `echo ${plain.next[0].replace("nosedive katy:connect ", "")}`], { encoding: "utf8", env: { PATH: process.env.PATH } });
+	assert.ok(unset.status !== 0 && /put your session id here/.test(unset.stderr), "pasted with no session id set, the shell stops and says what to put there");
 	for (const line of [...plain.next, plain.hook.connect]) assert.ok(!/[<>]/.test(line), line);
 	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings"]);
 	assert.match(PLAYBOOK, /katy hasn't been tested on <setup>; things may break\. Continue\?/);
@@ -193,4 +195,9 @@ test("onboard runs the doctor once per session: a compaction's re-onboard reuses
 	assert.equal(typeof again.cached, "string");
 	assert.deepEqual(again.items, first.items);
 	assert.equal((await runImpl(onboard, hero, { session: "s2", harness: "claude-code" })).json.doctor.cached, undefined, "a new session runs it afresh");
+	// The post-compaction reminder used to name no harness: that re-onboard reran the doctor and cached an empty harness.
+	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2" })).json.doctor.cached, "string", "a re-onboard naming no harness reuses the session's run");
+	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2", harness: "claude-code" })).json.doctor.cached, "string", "and leaves its harness in the cache");
+	assert.equal(typeof (await runImpl(onboard, hero, { session: "s2", harness: "Claude Code" })).json.doctor.cached, "string", "the same harness, spelled another way, reuses it");
+	assert.equal((await runImpl(onboard, hero, { session: "s2", harness: "codex" })).json.doctor.cached, undefined, "another harness runs it afresh");
 });
