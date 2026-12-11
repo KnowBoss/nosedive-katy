@@ -7,8 +7,8 @@ import { worktrees } from "./status.ts";
 import { BY_AWAY_ENDED, type AwayConfig } from "./takeover.ts";
 
 /**
- * The pilot's timed away (Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and
- * you run for that long, then stop -- making sure everything is packed safely"). An away with `until` runs that long:
+ * The pilot's timed away (the pilot picks how long they are away; katy runs for that long, then stops, making sure
+ * everything is packed safely). An away with `until` runs that long:
  * - at `until` minus the wind-down lead (`- **Wind down before**:`, 15 min by default, at most half the away), katy's
  *   session gets a `wind-down` inbound (what is unpushed, as checked then) and the pilot a thread "Winding down: your
  *   away ends at HH:MM" with +1 h;

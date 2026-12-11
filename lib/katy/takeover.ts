@@ -79,8 +79,8 @@ export function parseTakeover(text: string): TakeoverConfig | null {
 }
 
 /**
- * How long a timed away lasts and its wind-down lead (Dan Stace, 2026-12-10: "i think the pilot should pick an amount of
- * time they are away for and you run for that long, then stop -- making sure everything is packed safely"), from the
+ * How long a timed away lasts and its wind-down lead (the pilot picks how long they are away; katy runs for that
+ * long, then stops, making sure everything is packed safely), from the
  * pilot's KATY.md: `- **Away for**: 2h` (the idle timeout's away; open-ended when absent or off) and
  * `- **Wind down before**: 15m` (the default).
  */

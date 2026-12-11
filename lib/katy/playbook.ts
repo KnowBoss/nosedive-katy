@@ -230,8 +230,8 @@ I'm shipping", never "I've taken over".
   it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
   action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
-- **Away for a time** (Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and
-  you run for that long, then stop -- making sure everything is packed safely"): a timed away has \`until\` on its
+- **Away for a time** (the pilot picks how long they are away; you run for that long, then stop, making sure
+  everything is packed safely): a timed away has \`until\` on its
   presence (the pilot picked 30m to 4h or a time in brij, or their \`- **Away for**:\` chunk after an idle timeout).
   Ship until then. A \`wind-down\` inbound (at \`until\` minus \`- **Wind down before**:\`, 15 min by default) carries
   \`unsafe\`, what isn't packed yet; wrap up:

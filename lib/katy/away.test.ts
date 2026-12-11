@@ -47,7 +47,7 @@ async function awayHero(katyMd = "") {
 test("a timed away: wind-down inbound before the end (with what is unpushed), then stop by away-ended and the digest", async () => {
 	const c = await awayHero();
 	const start = c.now();
-	const set = await runCommand("presence", { presence: "away", until: "2h", pilot: "dan" }, c.env) as { presence: { presence: string; until: string } };
+	const set = await runCommand("presence", { presence: "away", until: "2h", pilot: "test-pilot" }, c.env) as { presence: { presence: string; until: string } };
 	assert.equal(set.presence.until, new Date(start + 2 * HOUR).toISOString());
 	await runCommand("connect", { session: "s1", harness: "codex" }, c.env);
 	await c.channel.say("s1", "PR #51 (tidy the README) is ready for you to approve.", { title: "PR #51 ready", attention: "look" });
@@ -85,12 +85,12 @@ test("a timed away: wind-down inbound before the end (with what is unpushed), th
 test("+1 h: from the wind-down thread extends; from the digest resumes; --extend and the header do the same; returning early ends the clock", async () => {
 	const c = await awayHero("- **Wind down before**: 10m\n");
 	const start = c.now();
-	await runCommand("presence", { presence: "away", until: "1h", pilot: "dan" }, c.env);
+	await runCommand("presence", { presence: "away", until: "1h", pilot: "test-pilot" }, c.env);
 	c.at(start + 50 * MIN);
 	await c.tick();
 	const windQ = (await c.channel.items(100)).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string; label: string }[]; away?: string };
 	assert.equal(windQ.away, "wind-down");
-	await c.channel.answer(windQ.id, windQ.options[0]!.id, { user: "dan" });
+	await c.channel.answer(windQ.id, windQ.options[0]!.id, { user: "test-pilot" });
 	const extended = await c.tick();
 	assert.deepEqual([extended.step, extended.until], ["extended", new Date(start + 2 * HOUR).toISOString()]);
 	const p = await c.channel.pilotPresence();
@@ -100,23 +100,23 @@ test("+1 h: from the wind-down thread extends; from the digest resumes; --extend
 	assert.equal((await c.tick()).step, "ended", "a tick past the end stops, wound down or not");
 	const endQ = (await c.channel.items(100)).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string }[]; away?: string };
 	assert.equal(endQ.away, "ended");
-	await c.channel.answer(endQ.id, endQ.options[0]!.id, { user: "dan" });
+	await c.channel.answer(endQ.id, endQ.options[0]!.id, { user: "test-pilot" });
 	const resumed = await c.tick();
 	assert.equal(resumed.step, "extended");
 	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).until], ["away", new Date(start + 3 * HOUR).toISOString()]);
 	// The header's +1 h: --extend.
-	const more = await runCommand("presence", { extend: "1h", pilot: "dan" }, c.env) as { presence: { until: string } };
+	const more = await runCommand("presence", { extend: "1h", pilot: "test-pilot" }, c.env) as { presence: { until: string } };
 	assert.equal(more.presence.until, new Date(start + 4 * HOUR).toISOString());
 	// Returning early ends the clock: here has no until.
 	await runCommand("presence", { presence: "here", auto: true }, c.env);
 	assert.equal((await c.tick()).step, "off");
-	await assert.rejects(runCommand("presence", { extend: "1h", pilot: "dan" }, c.env), (error: { code?: string }) => error.code === "not-timed");
+	await assert.rejects(runCommand("presence", { extend: "1h", pilot: "test-pilot" }, c.env), (error: { code?: string }) => error.code === "not-timed");
 });
 
 test("the idle timeout's away takes the pilot's Away for chunk; without it, open-ended", async () => {
 	for (const [md, until] of [["- **Take over after**: 5m\n- **Warn before**: 1m\n- **Away for**: 2h\n", true], ["- **Take over after**: 5m\n- **Warn before**: 1m\n", false]] as const) {
 		const c = await awayHero(md);
-		await c.channel.tell("hi", { user: "dan" });
+		await c.channel.tell("hi", { user: "test-pilot" });
 		const start = c.now();
 		const local = findHero(c.hero, { ...process.env, NOSEDIVE_HERO: "" }).local;
 		const run = () => takeoverTick(c.channel, takeoverConfig(local), "s1", awayConfig(local).awayForMs);
@@ -149,16 +149,16 @@ test("what isn't packed safely: a worktree with uncommitted changes or commits n
 test("an old +1 h never extends a later away: it is spent (expired), and the chosen end still stops", async () => {
 	const c = await awayHero("- **Wind down before**: 10m\n");
 	const start = c.now();
-	await runCommand("presence", { presence: "away", until: "1h", pilot: "dan" }, c.env);
+	await runCommand("presence", { presence: "away", until: "1h", pilot: "test-pilot" }, c.env);
 	c.at(start + HOUR);
 	assert.equal((await c.tick()).step, "ended");
 	const old = (await c.channel.items(100)).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string }[]; expired?: boolean };
 	assert.equal(old.expired, undefined, "the end's +1 h is live while the pilot is stopped by it");
 	// The pilot picks a new away of 30 min with the switch; the old digest's +1 h is spent now.
-	await runCommand("presence", { presence: "away", until: "30m", pilot: "dan" }, c.env);
+	await runCommand("presence", { presence: "away", until: "30m", pilot: "test-pilot" }, c.env);
 	const spent = (await c.channel.items(100)).find((item) => item.kind === "question" && item.id === old.id) as { expired?: boolean };
 	assert.equal(spent.expired, true);
-	await c.channel.answer(old.id, old.options[0]!.id, { user: "dan" });
+	await c.channel.answer(old.id, old.options[0]!.id, { user: "test-pilot" });
 	assert.notEqual((await c.tick()).step, "extended");
 	assert.equal((await c.channel.pilotPresence()).until, new Date(start + HOUR + 30 * MIN).toISOString());
 	c.at(start + HOUR + 30 * MIN);
@@ -168,7 +168,7 @@ test("an old +1 h never extends a later away: it is spent (expired), and the cho
 test("a timed away past its end counts as stop for the gate, even with no app running its clock", async () => {
 	const c = await awayHero();
 	const start = c.now();
-	await runCommand("presence", { presence: "away", until: "30m", pilot: "dan" }, c.env);
+	await runCommand("presence", { presence: "away", until: "30m", pilot: "test-pilot" }, c.env);
 	c.at(start + 31 * MIN);
 	await assert.rejects(runCommand("push", {}, c.env), (error: { code?: string }) => error.code === "stopped");
 	const read = await runCommand("presence", {}, c.env) as { presence: { presence: string; by: string } };

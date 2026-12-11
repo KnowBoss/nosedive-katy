@@ -302,8 +302,8 @@ prs for me to approve when i am back".
 
 ### Away for a time: wind down, pack safely, stop
 
-Dan Stace, 2026-12-10: "i think the pilot should pick an amount of time they are away for and you run for that long,
-then stop -- making sure everything is packed safely".
+The pilot picks how long they are away, and katy runs for that long, then stops, making sure everything is packed
+safely.
 
 - **A duration on away**: `katy:presence away --until <when>` (over an app's rpc), where `<when>` is a duration from now
   (`2h`, `30m`), a local time (`17:30`, today or tomorrow), an ISO time, or `open` (the default: open-ended). The

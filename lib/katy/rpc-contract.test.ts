@@ -175,7 +175,7 @@ test("an app's rpc runs a timed away's clock: a wind-down, then stop by away-end
 	startApp(hero, "brij");
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Wind down before**: 1s\n");
-	await runCommand("presence", { presence: "away", until: "3s", pilot: "dan" }, { cwd: hero });
+	await runCommand("presence", { presence: "away", until: "3s", pilot: "test-pilot" }, { cwd: hero });
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const { next } = reader(output);
