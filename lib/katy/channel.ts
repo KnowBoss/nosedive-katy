@@ -1550,9 +1550,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
 		 *
 		 * `finding`: katy's finding, said in the thread (as the reply to a close request it was checking) together with the
-		 * close, under one lock. `since`: the id of the proposal the close follows, such as a Sweep's list (the pilot,
-		 * 2026-12-11: "if i click apply, will you mechanically check that the threads being closed are in the state they
-		 * were in when you recommended that action?"): a thread with any activity after it (a message, a question, an
+		 * close, under one lock. `since`: the id of the proposal the close follows, such as a Sweep's list, so that applying
+		 * a proposal closes only threads still in the state they were in when it was made: a thread with any activity
+		 * after it (a message, a question, an
 		 * answer, a close, a reopen or a request; the pilot's Seen aside) is refused (`changed`, 409), nothing written.
 		 */
 		async closeByKaty(session: string, thread: unknown, opts: { since?: unknown; finding?: unknown } = {}) {
