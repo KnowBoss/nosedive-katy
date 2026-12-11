@@ -117,7 +117,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   refused as missing, with the pilot's item whose id starts the same when there is one.
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
-- \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Before acting on
+- \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Label each
+  option with what will happen, in the imperative ("Apply as proposed", "Hold off"), never "I'll …". Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A
   word with \`via: text\` is your own reading of their message (\`katy:settle\`): never approval for a push, land, merge,
   bail, delete or anything else irreversible; ask again with buttons for those.
@@ -158,6 +159,26 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
   item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a
   request as it answers it), or a reconnect hands it over again, \`redelivered\`.
+- A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
+  to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
+  Post the proposal in the Sweep thread as one message: the legend first, then a blank line, a rule line, a blank line,
+  then one numbered row per thread, \`<icon> N. <title>: <one-line reason>\` (for a close, the finding you'd close it with):
+  \`\`\`
+  ✅ close · ⏳ waiting on your answer · 👀 waiting on your look · 🔧 in progress
+
+  ---
+
+  ✅ 1. Retry the flaky upload test: fixed by the retry PR, CI green since
+  ⏳ 2. Pick the cache size: your answer on the open question decides it
+  \`\`\`
+  Note the id \`katy:say\` answers for that message: it is the proposal. Then \`katy:ask\` "Apply these closes?" there,
+  with "Apply as proposed" (recommended) and "Hold off". If the pilot flips a row or pushes back, take it, post the list
+  again (its id is the proposal now) and ask again. On Apply (their click, or Go with your recommendation), close each
+  agreed thread with \`katy:close <session> <thread> --since <proposal id> --finding <its finding>\`: it says the finding
+  in that thread and closes it in one step, and refuses a thread with any activity after the proposal (\`changed\`, nothing
+  written). Never close a refused one another way: list it as "skipped: changed since the proposal". Then post the
+  summary in the Sweep thread (closed, kept and skipped, each by its title) and \`katy:close\` the Sweep thread itself. On
+  Hold off, close nothing, say so, and leave the Sweep thread open. The pilot can reopen any closed thread.
 - The pilot's ✓ ("Leave this to katy") comes as three \`request\`s, each with the thread's \`title\` and \`history\`:
   - \`carry-on\` (the pilot's ✓): read what you need (reads only), then post your plan with
     \`katy:say <session> <plan> --plan --reply-to <its id>\`: a one-line summary first (the app shows it on the folded

@@ -253,6 +253,23 @@ const HEARD_ACTIONS = new Set<ThreadAction>(["closed", "reopened", "deleted", "c
  */
 const isRequest = (item: KatyItem | undefined): boolean => item?.kind === "request" || (item?.kind === "thread" && item.action === "close-request");
 
+/** The thread an item belongs to: a message or question that starts one is its own. */
+function itemThread(item: KatyItem): string | undefined {
+	if (item.kind === "message" || item.kind === "question") return item.thread ?? item.id;
+	return "thread" in item ? item.thread : undefined;
+}
+
+/** What changed a thread, in a few words, for a refusal: `a message from the pilot (<id>)`. */
+function changeOf(item: KatyItem): string {
+	const id = "id" in item ? ` (${item.id})` : "";
+	if (item.kind === "message") return `a message from ${item.from === "pilot" ? "the pilot" : "katy"}${id}`;
+	if (item.kind === "question") return `a question${id}`;
+	if (item.kind === "answer") return `an answer${id}`;
+	if (item.kind === "retract") return `a message taken back${id}`;
+	if (item.kind === "thread") return `${item.action === "close-request" ? "a close request" : `a ${item.action === "closed" ? "close" : item.action === "reopened" ? "reopen" : item.action}`}${id}`;
+	return `a ${item.kind}${"data" in item && item.data.action ? ` (${item.data.action})` : ""}${id}`;
+}
+
 type Folded = {
 	items: KatyItem[];
 	threads: Map<string, KatyThread>;
@@ -1531,23 +1548,44 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (the timer starts only
 		 * after katy renders the finding, so the pilot has time to read it): a close after the pilot's
 		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
+		 *
+		 * `finding`: katy's finding, said in the thread (as the reply to a close request it was checking) together with the
+		 * close, under one lock. `since`: the id of the proposal the close follows, such as a Sweep's list (the pilot,
+		 * 2026-12-11: "if i click apply, will you mechanically check that the threads being closed are in the state they
+		 * were in when you recommended that action?"): a thread with any activity after it (a message, a question, an
+		 * answer, a close, a reopen or a request; the pilot's Seen aside) is refused (`changed`, 409), nothing written.
 		 */
-		async closeByKaty(session: string, thread: unknown) {
+		async closeByKaty(session: string, thread: unknown, opts: { since?: unknown; finding?: unknown } = {}) {
 			await touch(session);
 			const name = cleanId(thread, "A thread");
+			const since = given(opts.since) ? cleanId(opts.since, "The proposal") : undefined;
+			const finding = given(opts.finding) ? cleanText(opts.finding, "a finding") : undefined;
 			return locked(async () => {
 				const { folded, thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
 				const items = folded.items;
+				if (since) {
+					const mark = items.findIndex((item) => "id" in item && item.id === since);
+					if (mark < 0) throw new KatyError(`There is no item ${since} to check the thread against: give the id katy:say answered for the proposal.`, 404, "missing");
+					const moved = items.slice(mark + 1).find((item) => itemThread(item) === name && !(item.kind === "thread" && item.action === "seen"));
+					if (moved) throw new KatyError(`Skipped: changed since the proposal (${changeOf(moved)} at ${moved.at}). Nothing was closed; leave it open, or propose again.`, 409, "changed");
+				}
 				const asked = items.findLastIndex((item) => item.kind === "thread" && item.thread === name && item.action === "close-request");
 				const saidSince = items.slice(asked + 1).some((item) => item.kind === "message" && item.from === "katy" && (item.thread ?? item.id) === name);
-				if (asked >= 0 && !saidSince) {
-					const request = items[asked]!;
+				const request = asked >= 0 && !saidSince ? items[asked]! : undefined;
+				if (request && !finding) {
 					throw new KatyError(`The pilot asked to close this thread: say your finding in it first (katy:say --reply-to ${"id" in request ? request.id : "<the request's id>"}), then close it, so they can read it before it closes.`, 409, "no-finding");
+				}
+				let said: { id: string; at: string } | undefined;
+				if (finding) {
+					const replyTo = request && "id" in request ? request.id : undefined;
+					const message: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: finding, session, thread: name, ...(replyTo ? { replyTo } : {}) };
+					await appendNow(message);
+					said = { id: message.id, at: message.at };
 				}
 				const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "closed", by: "katy", session };
 				await appendNow(event);
-				return { id: event.id, thread: name, action: "closed", at: event.at };
+				return { id: event.id, thread: name, action: "closed", at: event.at, ...(said ? { finding: said.id } : {}), ...(since ? { since } : {}) };
 			});
 		},
 
