@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
@@ -49,7 +49,7 @@ test("roster: an orchestrator.subagents list moves under katy on first read with
 		const moved = ensureRoster(hero);
 		assert.deepEqual(moved, { names: ["ada-voss", "milo-hart"], generated: [], migrated: ["ada-voss", "milo-hart"] });
 		const text = readFileSync(configFile(hero), "utf8");
-		assert.equal(text, `${old.replace("katy:\n  state-pilot: p\n", "")}katy:\n  subagents-limit: soft\n  subagents: [ada-voss, milo-hart]\n  state-pilot: p\n`);
+		assert.equal(text, `${old.replace("katy:\n  state-pilot: p\n", "")}katy:\n  subagents: [ada-voss, milo-hart]\n  subagents-limit: soft\n  state-pilot: p\n`);
 		assert.equal(rosterLimit(text), "soft");
 		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss", "milo-hart"], generated: [], migrated: [] }, "read once");
 		fire(hero, "milo-hart");
@@ -58,6 +58,48 @@ test("roster: an orchestrator.subagents list moves under katy on first read with
 		assert.deepEqual(parseRoster(after), ["ada-voss", "nell-wynn"], "hire and fire write katy");
 		assert.deepEqual(parseRoster(after, "orchestrator"), ["ada-voss", "milo-hart"], "the old key is left as it was");
 		assert.equal(ensureRoster(hero).migrated.length, 0);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: inline and whole-line comments are not part of a name, a '#' in quotes or inside a word is", () => {
+	assert.deepEqual(parseRoster("katy:\n  subagents:\n    - ada-voss   # lead\n    # between\n    - 'milo-hart' # second\n\n    - nell-wynn#x\n  state-pilot: p\n"), ["ada-voss", "milo-hart", "nell-wynn#x"]);
+	assert.deepEqual(parseRoster("katy:\n  subagents: [ada-voss, milo-hart]   # two of them\n"), ["ada-voss", "milo-hart"]);
+	assert.deepEqual(parseRoster("katy: { subagents: [ada-voss] } # flow\n"), ["ada-voss"]);
+	assert.deepEqual(parseRoster("katy:\n  subagents:\n    - \"ada #1\"  # quoted\n    - 'b, c'\n"), ["ada #1", "b, c"]);
+	assert.deepEqual(parseRoster("katy:\n  subagents: ['ada #1', \"b, c\"] # flow\n"), ["ada #1", "b, c"]);
+	assert.equal(rosterLimit("katy:\n  subagents-limit: soft # for now\n"), "soft");
+	assert.deepEqual(parseRoster(withRoster(null, ["ada #1", "b, c", "d-e"])), ["ada #1", "b, c", "d-e"], "names that need quotes round trip");
+	assert.equal(withRoster("katy:\n  subagents:\n    - a-b  # one\n    # gone with it\n    - c-d\n  other: x\n", ["e-f"]), "katy:\n  subagents: [e-f]\n  other: x\n", "a block list's items and comments are replaced");
+});
+
+test("roster: a commented orchestrator list migrates once, reads back the same, and a hire after it stays", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents:\n    - ada-voss   # lead\n    # spare:\n    - milo-hart  # second\n    - \"iris-quill\" # third\n  subagents-limit: soft  # unnamed when all are busy\n");
+		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss", "milo-hart", "iris-quill"]);
+		const text = readFileSync(configFile(hero), "utf8");
+		assert.match(text, /\nkaty:\n {2}subagents: \[ada-voss, milo-hart, iris-quill\]\n {2}subagents-limit: soft\n$/);
+		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss", "milo-hart", "iris-quill"], generated: [], migrated: [] }, "not migrated again");
+		assert.equal(readFileSync(configFile(hero), "utf8"), text, "a second read writes nothing");
+		hire(hero, "nell-wynn");
+		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss", "milo-hart", "iris-quill", "nell-wynn"], generated: [], migrated: [] }, "the hire stays");
+		assert.deepEqual(readdirSync(join(hero.local)).filter((f) => f.endsWith(".tmp")), [], "no temp file is left");
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a roster that wouldn't read back the same is never written", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		const odd = "orchestrator:\n  subagents: ['it''s-me']\n";
+		writeFileSync(configFile(hero), odd);
+		assert.throws(() => ensureRoster(hero), (e: { code?: string }) => e.code === "bad-config");
+		assert.equal(readFileSync(configFile(hero), "utf8"), odd, "katy changed nothing");
 	} finally {
 		h.done();
 	}
