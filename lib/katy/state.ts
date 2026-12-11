@@ -6,7 +6,8 @@ import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, presenceOf, type KatyChannel, type KatyEvent, type PilotPresence } from "./channel.ts";
 import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
-import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, managed, mergeFiles, missing, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
+import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
+import { readEfforts } from "./efforts.ts";
 
 /**
  * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts
@@ -413,6 +414,7 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 	// compares against these, so a copy pulled from a tip that has moved on since is never laid over the newer one.
 	const took = new Map<string, string>();
 	let error: string | undefined;
+	let efforts: EffortKey[] | undefined;
 	for (let attempt = 0; attempt < 4; attempt++) {
 		const { tip, offline } = await fetchTip(hero.dir, config);
 		const theirsText = await readConversation(hero.dir, tip);
@@ -428,10 +430,19 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took, sync.builds ? null : new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		for (const path of restored.written) if (!pulled.includes(path)) pulled.push(path);
 		backedUp.push(...restored.backedUp);
+		// Brains an older katy parked by an effort's name move to the effort's id, here and on the state, once (the
+		// efforts are read only when a name-keyed one may be there).
+		let tipBrains = tipFiles;
+		const legacy = (path: string) => { const key = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1]; return key !== undefined && legacyBrainKey(key); };
+		if ([...tipFiles.keys()].some(legacy) || parkedKeys(hero).some(legacyBrainKey)) {
+			efforts ??= await readEfforts({ main: hero.dir, pilot: config.pilot }).catch(() => []);
+			migrateBrains(hero, efforts);
+			tipBrains = migrateBrainPaths(tipFiles, efforts);
+		}
 		const localFiles = gather(hero, trees, secrets);
 		for (const [path, text] of tipFiles) if (managed(path) && localFiles.get(path) === text) took.set(path, text);
 		const conflicts = restored.kept.filter((path) => !took.has(path));
-		const next = mergeFiles(tipFiles, new Map([...(baseFiles ?? new Map()), ...took]), localFiles, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
+		const next = mergeFiles(tipBrains, new Map([...(baseFiles ?? new Map()), ...took]), localFiles, new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		const changes = changesFrom(tipFiles, next);
 		// The team bridge's main-checkout contexts a BRAIN.md records folded, by the tip's content: dropped; and an app's old
 		// store on the ref (its import named them), dropped by this save, once.

@@ -559,6 +559,13 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
   and gotchas in the hero's KB. Save work in progress on its branch where authorized and record its location.
 - Tell the pilot where the brain is (the path onboard and braindump give as \`brain.path\`). For a queued request in hook mode, reply with
   \`katy:say --thread\` using the request's ID, and keep the loop running after you reply.
+- Each effort has its own brain. An effort switch parks the outgoing BRAIN.md under its effort's id,
+  \`.nosedive/local/katy/efforts/<effort id>/BRAIN.md\` (main mode's under \`main\`; on the state ref,
+  \`katy/efforts/<key>/BRAIN.md\`), so renaming an effort keeps its brain. An effort with no brain yet starts a fresh one
+  whose first lines link the brain it replaced and carry that brain's \`## Waiting on the pilot\`, marked as carried:
+  settle those items in either brain, then drop them from the other. Asked "where did my brain go?", answer from
+  \`katy:status\`'s \`brains\` (each brain's \`key\`, \`effort\`, \`path\` and \`changedAt\`; \`orphaned\` ones match no
+  effort and are kept), and read one with \`katy:brain <key>\`.
 
 ## 7. Your state travels
 

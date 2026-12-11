@@ -119,6 +119,8 @@ links:
       rel: actions.feat
   - kb/01a26576-c5a1-7576-be0b-c74d05b5dde7.md:
       rel: actions.feat
+  - kb/01a26691-4d9e-7404-9d93-68371b2f92a9.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -130,6 +132,7 @@ links:
 - [Approval](01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md): An app records the outcome of an approval card, so katy can follow up a deny
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
 - [Assess](01a25c92-eaf5-75e4-bca5-f4161757e43a.md): Assesses the hero's implementation repos on the cadence its KATY.md section opts into, against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the section's target branch
+- [Brain](01a26691-4d9e-7404-9d93-68371b2f92a9.md): Reads one of the pilot's brains, live or parked, by its key (an effort's id, main, or an orphaned folder's name), scrubbed as the state keeps it
 - [Build](01a25ca0-4345-7651-9fa3-7afd5065ea23.md): Katy's build record: the thing the pilot asked katy to build, its feat, dives, PRs with Proof and check, decisions and friction log, kept so a compaction loses nothing, and the ready report
 - [Close](01a25ba1-e796-73aa-b881-38f06f38204f.md): Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears
 - [Close request](01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md): The pilot asks katy to close a thread if it is done; katy hears the request

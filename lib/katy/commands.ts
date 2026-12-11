@@ -4,7 +4,8 @@ import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySi
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
-import { describeClaim, nextClaim } from "./live-state.ts";
+import { type BrainRef, brainPath, describeClaim, nextClaim } from "./live-state.ts";
+import { brainsOf, readBrain } from "./brains.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
@@ -664,7 +665,17 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named.
+			const brains = await brainsOf(hero, env.env ?? process.env);
+			return { ...await status(hero, channel), brains, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+		},
+	},
+	{
+		name: "brain", side: "both", usage: "brain <key>",
+		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, main, or an orphaned folder's name), scrubbed as the state keeps it",
+		async run(params, env) {
+			const { hero } = open(env);
+			return readBrain(hero, env.env ?? process.env, str(params, "key"));
 		},
 	},
 	{
@@ -1202,7 +1213,14 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		const job = prepareSwitch(hero, plan, {
 			gitTimeoutMs: switchGitTimeout({}, vars),
 			lock: held,
-			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (effort: string) => (await readStateFile(hero, state, `katy/efforts/${effort}/BRAIN.md`).catch(() => null))?.text ?? null } : {}),
+			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (brain: BrainRef) => {
+				// By the effort's id; an older katy's, saved by its name, is read there (the next save moves it to the id).
+				for (const key of brain.key === brain.name ? [brain.key] : [brain.key, brain.name]) {
+					const text = (await readStateFile(hero, state, brainPath(key)).catch(() => null))?.text ?? null;
+					if (text !== null) return text;
+				}
+				return null;
+			} } : {}),
 		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));

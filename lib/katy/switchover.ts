@@ -5,7 +5,7 @@ import { type KatyChannel, KatyError } from "./channel.ts";
 import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
-import { currentBrainEffort, switchBrain } from "./live-state.ts";
+import { type BrainRef, brainRef, currentBrainEffort, migrateBrains, switchBrain } from "./live-state.ts";
 import { pilotByGitEmail } from "./state.ts";
 
 // The effort switchover (goal katy-effort-switchover): the effort switcher sends a request to katy, which starts the
@@ -112,8 +112,8 @@ async function worktreesOf(main: string, branch: string): Promise<Worktree[]> {
 export type PrepareOptions = {
 	/** Saves the pilot's state (claim, brains, contexts); its failure is reported, never fatal. */
 	save?: (reason: string) => Promise<{ pushed?: boolean; error?: string } | unknown>;
-	/** The incoming effort's BRAIN.md from the pilot's state, when this machine has no copy. */
-	incoming?: (effort: string) => Promise<string | null>;
+	/** The incoming brain (its key, an effort's id or `main`, and its effort's name) from the pilot's state, when this machine has no copy. */
+	incoming?: (brain: BrainRef) => Promise<string | null>;
 	/** The remote (origin unless a test names one). */
 	remote?: string;
 	/**
@@ -163,7 +163,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 	const startSha = await out1(main, ["rev-parse", "HEAD"]);
 	let branch: string | null = start;
 	let moved = false;
-	let brainSwap: { from: string; to: string } | null = null;
+	let brainSwap: { from: BrainRef; to: BrainRef } | null = null;
 	// The branch this switch moved the checkout to: the only move it ever undoes (any other is the pilot's own).
 	let switchedTo: string | null = null;
 	try {
@@ -234,12 +234,17 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		if (!hooks || !wantHooks || resolve(isAbsolute(hooks) ? hooks : join(main, hooks)) !== resolve(wantHooks) || !existsSync(join(wantHooks, "pre-push"))) fix.push("nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.");
 		if ((await out1(main, ["config", "--bool", "--get", "extensions.worktreeConfig"])) !== "true") fix.push("`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo.");
 		// 6. The brain and the state.
-		const brainFrom = currentBrainEffort(hero) ?? from ?? "main";
+		// Brains are keyed by effort id (main mode by `main`): an older katy's, by name, move to the id first.
 		try {
-			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? net(() => opts.incoming!(to)) : Promise.resolve(null)) });
+			const efforts = await readEfforts(o).catch(() => [] as Effort[]);
+			migrateBrains(hero, efforts);
+			const brainFrom = brainRef(currentBrainEffort(hero) ?? from ?? "main", efforts);
+			const brainTo = effort ? brainRef(effort.id || effort.name, [effort, ...efforts]) : brainRef("main", efforts);
+			const b = await switchBrain(hero, brainFrom, brainTo, { incoming: (ref) => (opts.incoming ? net(() => opts.incoming!(ref)) : Promise.resolve(null)) });
 			if (b.swapped) {
-				brainSwap = { from: brainFrom, to };
-				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
+				brainSwap = { from: brainFrom, to: brainTo };
+				const mine = (ref: BrainRef) => (ref.key === "main" ? "main mode's" : `${ref.name}'s`);
+				did.push(`BRAIN.md is ${mine(brainTo)} now (${b.source === "new" ? b.replaced ? `a fresh one, linking ${mine(brainFrom)}` : "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${mine(brainFrom)} is kept.`);
 			}
 		} catch (error) {
 			fix.push(`Couldn't swap BRAIN.md: ${(error as Error).message}.`);
@@ -284,7 +289,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		}
 		if (brainSwap && f.code !== "taken-over" && (back || !moved)) {
 			try {
-				await switchBrain(hero, brainSwap.to, brainSwap.from);
+				await switchBrain(hero, brainSwap.to, brainSwap.from, { link: false });
 			} catch (e) {
 				fix.push(`Couldn't put BRAIN.md back: ${(e as Error).message}.`);
 			}
@@ -445,7 +450,10 @@ async function reap(hero: Hero, channel: KatyChannel, rec: Switching): Promise<{
 		const blocked = !target || head !== target ? `HEAD is on ${await whereHead(main)}, not the switch's \`${target ?? rec.to}\`: moved since, so I leave it` : !recent ? `the switch began at ${rec.since}, too long ago to undo` : await canMove(main);
 		const r = blocked ? null : rec.fromBranch ? await git(main, ["switch", "-q", rec.fromBranch]) : await git(main, ["switch", "-q", "--detach", rec.fromHead!]);
 		back = r?.code === 0;
-		if (back && currentBrainEffort(hero) === rec.to && rec.to !== (rec.fromEffort ?? "main")) await switchBrain(hero, rec.to, rec.fromEffort ?? "main").catch(() => undefined);
+		const toRef = brainRef(rec.to, efforts);
+		const fromRef = brainRef(rec.fromEffort ?? "main", efforts);
+		const marked = currentBrainEffort(hero);
+		if (back && marked !== null && brainRef(marked, efforts).key === toRef.key && toRef.key !== fromRef.key) await switchBrain(hero, toRef, fromRef, { link: false }).catch(() => undefined);
 		line = back
 			? `The checkout had moved; I switched it back to ${rec.fromBranch ? `\`${rec.fromBranch}\`` : `the detached ${rec.fromHead!.slice(0, 7)}`}, where it started.`
 			: `I didn't switch the checkout back (${blocked ?? (r ? why(r) : "?")}): HEAD is on ${await whereHead(main)}.`;
