@@ -1,5 +1,5 @@
 import type { KatyInbound } from "./channel.ts";
-import { HIDDEN, KatyError } from "./channel.ts";
+import { KatyError, UNSAFE } from "./channel.ts";
 import { BY_AUTO, BY_TIMEOUT } from "./takeover.ts";
 
 /** What an inbox item can carry; `--fields` picks among them. `history` is a request's thread history, left out unless asked for. */
@@ -97,9 +97,9 @@ export function pick(item: Item, fields: readonly InboxField[]): Item {
 /**
  * A value on one line, so pilot text is data in a log and never a command or a forged line: a backslash, line breaks, C0
  * and C1 controls, DEL, the Unicode line and paragraph separators, the bidi controls and marks and the zero-width
- * characters (channel.ts's HIDDEN) are escaped.
+ * characters (channel.ts's UNSAFE) are escaped. The joiners (U+200C, U+200D) stay: emoji sequences and some scripts need them.
  */
-const ESCAPED = new RegExp(`\\\\|${HIDDEN.source}`, "g");
+const ESCAPED = new RegExp(`\\\\|${UNSAFE.source}`, "g");
 export function oneLine(value: string): string {
 	return value.replace(ESCAPED, (c) => (c === "\\" ? "\\\\" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
 }

@@ -215,3 +215,76 @@ test("a handoff's text has its secrets redacted before it is written", async () 
 	const [one] = await waitFor(hero);
 	assert.equal(one!.text, "Pushed with <redacted>; brij at ?t=<redacted>; password=<redacted>");
 });
+
+test("handoffs are katy's alone on status and onboard: another session or an app sees only a count, for katy only", async () => {
+	const hero = makeHero();
+	startApp(hero);
+	await runCommand("connect", { session: "s1" }, { cwd: hero });
+	const result = await runImpl(handoff, hero, { text: "Secret plan: PR #9 waits on review.", from: "review session" }, other);
+	assert.equal(result.json.ok, true, result.json.error);
+	for (const writer of [{ session: "other-session" }, {}, { rpc: { app: "brij" } }, { session: "s1", token: "t" }]) {
+		for (const name of ["status", "onboard"]) {
+			const view = await runCommand(name, name === "onboard" ? { session: "s1" } : {}, { cwd: hero, writer }) as Record<string, unknown>;
+			const said = JSON.stringify(view);
+			assert.equal(view.handoffs, undefined, `${name} ${JSON.stringify(writer)}: no handoffs`);
+			assert.equal(view.handoffsWaiting, 1, `${name} ${JSON.stringify(writer)}: the count`);
+			assert.match(String(view.handoffsHint), /for katy only/);
+			assert.equal(said.includes(result.json.id) || said.includes("Secret plan") || said.includes("review session"), false, `${name} ${JSON.stringify(writer)}: no id, text or label`);
+			assert.doesNotMatch(String(view.handoffsHint), /katy:ack/);
+		}
+	}
+	const katy = await runCommand("status", {}, { cwd: hero, writer: { session: "s1" } }) as { handoffs: { id: string }[]; handoffsHint: string; handoffsWaiting?: number };
+	assert.deepEqual(katy.handoffs.map((one) => one.id), [result.json.id], "katy's own session sees them");
+	assert.equal(katy.handoffsWaiting, undefined);
+	assert.match(katy.handoffsHint, new RegExp(`KATY_SESSION=s1 nosedive katy:ack s1 ${result.json.id}`));
+	// None waiting: another session sees nothing at all.
+	await runCommand("ack", { session: "s1", ids: [result.json.id] }, { cwd: hero, writer: { session: "s1" } });
+	const none = await runCommand("status", {}, { cwd: hero, writer: { session: "other-session" } }) as Record<string, unknown>;
+	assert.deepEqual([none.handoffs, none.handoffsWaiting, none.handoffsHint], [undefined, undefined, undefined]);
+});
+
+test("only katy's own session acks a handoff: another session naming katy's session is refused, nothing written", async () => {
+	const hero = makeHero();
+	await runCommand("connect", { session: "s1" }, { cwd: hero });
+	const result = await runImpl(handoff, hero, { text: "Notes.", from: "side" }, other);
+	const before = log(hero);
+	for (const writer of [{ session: "other-session" }, {}, { rpc: { app: "brij" } }]) {
+		await assert.rejects(runCommand("ack", { session: "s1", ids: [result.json.id] }, { cwd: hero, writer }), { code: "not-katy" }, JSON.stringify(writer));
+	}
+	assert.equal(log(hero), before, "nothing was written");
+	const acked = await runCommand("ack", { session: "s1", ids: [result.json.id] }, { cwd: hero, writer: { session: "s1" } }) as { heard: string[] };
+	assert.deepEqual(acked.heard, [result.json.id]);
+});
+
+test("a handoff replaces only its own session's under the same label: another session's stays, and too-many names no label", async () => {
+	const hero = await hooked();
+	const mine = await runImpl(handoff, hero, { text: "My notes.", from: "shared" }, other);
+	const theirs = await runImpl(handoff, hero, { text: "Their notes.", from: "shared" }, { KATY_SESSION: "third-session", KATY_TOKEN: undefined });
+	assert.equal(theirs.json.ok, true, theirs.json.error);
+	assert.equal(theirs.json.replaced, undefined, "another session's handoff is never replaced");
+	// No session stated: never replaces, not even another unstated one.
+	const anon = { KATY_SESSION: undefined, KATY_TOKEN: undefined };
+	await runImpl(handoff, hero, { text: "Anon one.", from: "anon" }, anon);
+	assert.equal((await runImpl(handoff, hero, { text: "Anon two.", from: "anon" }, anon)).json.replaced, undefined);
+	const again = await runImpl(handoff, hero, { text: "My newer notes.", from: "shared" }, other);
+	assert.equal(again.json.replaced, mine.json.id, "the same session's own is replaced");
+	const fourth = { KATY_SESSION: "fourth-session", KATY_TOKEN: undefined };
+	assert.equal((await runImpl(handoff, hero, { text: "Fifth.", from: "fifth" }, fourth)).json.ok, true);
+	const sixth = await runImpl(handoff, hero, { text: "One too many.", from: "shared" }, fourth);
+	assert.deepEqual([sixth.json.ok, sixth.json.code], [false, "too-many"], "another session's label doesn't make room");
+	assert.doesNotMatch(sixth.json.error, /shared|anon|fifth|label/, "no other session's labels, no suggestion to use one");
+	const inbound = await waitFor(hero);
+	assert.deepEqual(inbound.map((one) => one.text), ["Their notes.", "Anon one.", "Anon two.", "My newer notes.", "Fifth."]);
+});
+
+test("a handoff's label that would be redacted is refused, nothing written", async () => {
+	const hero = await hooked();
+	writeFileSync(join(hero, ".nosedive", "local", "brij", "token"), "brijtokenvalue1234\n");
+	const before = log(hero);
+	for (const from of [`ghp_${"a".repeat(36)}`, "brijtokenvalue1234", "password=hunter22"]) {
+		const result = await runImpl(handoff, hero, { text: "Notes.", from }, other);
+		assert.deepEqual([result.json.ok, result.json.code], [false, "invalid"], from);
+		assert.match(result.json.error, /would be redacted/);
+	}
+	assert.equal(log(hero), before, "nothing written");
+});

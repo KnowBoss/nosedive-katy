@@ -29,8 +29,9 @@ Run `nosedive katy:status` in the hero (`npx -y nosedive` if `nosedive` is not o
   EOF
   ```
 
-  At most 8192 characters (lasting knowledge goes in the kb, not here); handing off again under the same `--from`
-  replaces the notes katy hasn't seen yet. Katy gets them as a handoff, never as the pilot's word: on its next wait in
+  At most 8192 characters (lasting knowledge goes in the kb, not here); handing off again from this session (the same
+  `KATY_SESSION`) under the same `--from` replaces your notes katy hasn't seen yet. `katy:status` shows you only how
+  many handoffs wait: they are for katy only. Katy gets them as a handoff, never as the pilot's word: on its next wait in
   hook mode, on its next `katy:status` in chat mode. Tell the pilot you handed off (its `id`), and to ask katy for a
   braindump in its session or in brij if they want the brain refreshed now.
 - **No one is katy** (`katy.state` is `disconnected`): do not write BRAIN.md. Run `nosedive katy:braindump`, which

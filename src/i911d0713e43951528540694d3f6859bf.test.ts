@@ -63,6 +63,16 @@ test("inbox --format text is one line per item: pilot words escaped, the title q
 	assert.deepEqual(got.acked, [a, b]);
 });
 
+test("inbox --format text keeps the joiners: an emoji sequence and a ZWNJ word read as written; U+2060 is still escaped", async () => {
+	const { hero, ...setup } = await hookedHero();
+	const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+	const word = "می\u200cخواهم";
+	await setup.tell(`${family} ${word} a\u2060b`);
+	const got = await inbox(hero, { format: "text" });
+	const line = got.text!.split("\n")[0]!;
+	assert.ok(line.endsWith(` pilot: ${family} ${word} a\\u2060b`), line);
+});
+
 test("inbox --format text refuses --fields without id", async () => {
 	const { hero, ...setup } = await hookedHero();
 	await setup.tell("hello");

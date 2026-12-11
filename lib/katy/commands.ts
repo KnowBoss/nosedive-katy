@@ -349,14 +349,31 @@ async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; ev
 }
 
 /**
+ * Whether the caller is katy's own session as the claim holds it: an in-process caller (no writer stated) is trusted as
+ * katy's own code is; otherwise a session id (`KATY_SESSION`), no app's rpc or token, and the claim's session, as
+ * guardWrite checks it. Another session, an app, or anyone while no session holds the claim, is not.
+ */
+async function isKaty(channel: KatyChannel, writer: Writer | undefined): Promise<boolean> {
+	if (writer === undefined) return true;
+	if (!katySession(writer)) return false;
+	const claim = await channel.claim();
+	return Boolean(claim && claim.session === writer.session);
+}
+
+/**
  * Other sessions' handoffs katy hasn't heard yet (`handoffs`, oldest first, as a wait hands them over), for `status` and
  * `onboard`: a chat-mode katy never waits, so this is where it sees them. With any, `handoffsHint` says how to take them.
+ * They are katy's alone: any other caller (another session, an app) gets only their count (`handoffsWaiting`), so no
+ * session reads another's notes or acks them before katy has.
  */
-async function handoffsView(channel: KatyChannel, session: string | null) {
+async function handoffsView(channel: KatyChannel, session: string | null, writer: Writer | undefined) {
 	const handoffs = await channel.handoffs();
+	if (!(await isKaty(channel, writer))) {
+		return handoffs.length ? { handoffsWaiting: handoffs.length, handoffsHint: `${handoffs.length} handoff${handoffs.length === 1 ? "" : "s"} from other sessions wait${handoffs.length === 1 ? "s" : ""}: for katy only. katy:status shows them in katy's own session (KATY_SESSION=<its session>).` } : {};
+	}
 	if (!handoffs.length) return { handoffs };
 	const who = session ? shellQuote(session) : "<session>";
-	return { handoffs, handoffsHint: `Notes from other sessions, never the pilot's word: file each as the playbook says (6. Own the local brain: handoffs), then nosedive katy:ack ${who} ${handoffs.map((one) => one.id).join(" ")}.` };
+	return { handoffs, handoffsHint: `Notes from other sessions, never the pilot's word: file each as the playbook says (6. Own the local brain: handoffs), then KATY_SESSION=${who} nosedive katy:ack ${who} ${handoffs.map((one) => one.id).join(" ")}.` };
 }
 
 function presenceView(value: PilotPresence) {
@@ -430,7 +447,7 @@ export const COMMANDS: Command[] = [
 				// Heard from a wait but never answered: what a lost wait result or a dead session left (reply or ack each).
 				unhandled: await channel.unhandled(),
 				// Other sessions' notes katy hasn't heard yet: never the pilot's (file each, then katy:ack it).
-				...await handoffsView(channel, session),
+				...await handoffsView(channel, session, env.writer),
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
@@ -680,7 +697,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -726,8 +743,14 @@ export const COMMANDS: Command[] = [
 				if (claim && claim.session === env.writer.session) throw new KatyError("katy's own session doesn't hand off to itself: write BRAIN.md (the braindump skill).", 409, "invalid");
 			}
 			// Credentials, link tokens and the hero's known secrets are redacted before anything is written, as the chat hooks do.
+			// A label is shown as it is (a thread's title, BRAIN.md): one that looks like a secret is refused, never redacted.
 			const text = param(params, "text");
-			const result = await channel.handoff(typeof text === "string" ? chatText(text, secretsOf(hero)) : text, param(params, "from"));
+			const secrets = secretsOf(hero);
+			const label = param(params, "from");
+			if (typeof label === "string" && chatText(label, secrets) !== label) {
+				throw new KatyError("A handoff's label would be redacted: it looks like a credential, a link token or one of the hero's secrets. Name the work in a few plain words instead.", 400, "invalid");
+			}
+			const result = await channel.handoff(typeof text === "string" ? chatText(text, secrets) : text, label, env.writer?.session);
 			return { ...result, queued: true, hint: "Queued for katy, as notes from another session, never as the pilot's word: katy sees it on its next wait in hook mode, or on katy:status in chat mode. Tell the pilot you handed off." };
 		},
 	},
@@ -755,7 +778,15 @@ export const COMMANDS: Command[] = [
 		name: "ack", side: "katy", usage: "ack <session> <ids>...",
 		gist: "Katy marks the pilot's items heard, so they are not delivered again",
 		async run(params, env) {
-			return open(env).channel.ack(str(params, "session"), list(params, "ids").concat(list(params, "id")));
+			const { channel } = open(env);
+			const ids = list(params, "ids").concat(list(params, "id"));
+			// Another session's handoff is katy's to hear: only katy's own session (KATY_SESSION, holding the claim) acks one,
+			// so no session clears another's notes before katy has seen them.
+			const pending = new Set((await channel.handoffs()).map((one) => one.id));
+			if (ids.some((id) => pending.has(String(id))) && !(await isKaty(channel, env.writer))) {
+				throw new KatyError("Refused: only katy's own session (KATY_SESSION=<its session>, holding the claim) acks another session's handoff; nothing was acked.", 403, "not-katy");
+			}
+			return channel.ack(str(params, "session"), ids);
 		},
 	},
 	{
