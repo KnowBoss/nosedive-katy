@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runImpl } from "../lib/katy/test-hero.ts";
 import { team } from "../lib/katy/test-team.ts";
-import { i01a26578a2ec750cb89a119de747ee1c as impl } from "./i01a26578a2ec750cb89a119de747ee1c.ts";
+import { ia791757d8fd05dbb8c37b850749e0fbf as impl } from "./ia791757d8fd05dbb8c37b850749e0fbf.ts";
 
 test("pr --ready-check <ref>...: a ref that isn't a PR is refused as invalid", async () => {
 	const t = team(1);
