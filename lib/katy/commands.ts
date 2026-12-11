@@ -25,6 +25,7 @@ import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, modelView, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
+import { APPROVED_MODELS, APPROVED_MODELS_FILE, approvedModel, knowBossReached, unapprovedModel, type WorkTarget } from "./approved-models.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
@@ -279,7 +280,9 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 	// A connected session's own claim wins, by its working model (observed, else said): it is what the gate checks.
 	const check = checkSetup(held ? held.harness : harness, held ? workingModel(held) : model);
 	const confirmed = check.status === "untested" && held && confirms(held.setup, held.harness, workingModel(held)) ? held.setup! : null;
-	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: check.status === "untested" && !confirmed };
+	// Whether the working model may do work in KnowBoss repos (approved-models.ts): shown beside the setup, never asked.
+	const approval = { approved: approvedModel(held ? workingModel(held) : model), approvedModels: [...APPROVED_MODELS], approvedFile: APPROVED_MODELS_FILE };
+	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: check.status === "untested" && !confirmed, ...approval };
 }
 
 /**
@@ -295,6 +298,19 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 	// Only a setup the session named and katy hasn't been tested on: an unknown one (no harness or model said) refuses nothing.
 	if (check.status !== "untested" || confirms(claim.setup, claim.harness, model)) return null;
 	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. ${claim.observed?.model ? `${claim.observed.model} is the model katy's hooks saw this session run on${claim.model && claim.model !== claim.observed.model ? ` (it said ${claim.model})` : ""}; switching back to a tested model clears this.` : `On a tested setup? reconnect with \`katy:connect ${claim.session} --harness <harness> --model <id>\`.`}`;
+}
+
+/**
+ * Why katy may not run `what`: it reaches a KnowBoss repo (approved-models.ts) while the session holding katy works on a
+ * model that isn't approved; null otherwise (no claim, an approved model, or no KnowBoss repo reached). Unlike the
+ * untested-setup gate, no yes lifts it.
+ */
+async function unapprovedWork(channel: KatyChannel, what: string, target: WorkTarget): Promise<string | null> {
+	const claim = await channel.claim();
+	if (!claim) return null;
+	const model = workingModel(claim);
+	if (approvedModel(model)) return null;
+	return unapprovedModel(what, model, claim.observed?.model ? "observed" : "self-reported", knowBossReached(target));
 }
 
 /**
@@ -1021,7 +1037,7 @@ export const COMMANDS: Command[] = [
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			// The Agent call's own turn is in the transcript by now: a model switched this turn is judged before the subagent starts.
 			if (step === "agent-start") await observeModel(channel, { session: agent.session, transcript: agent.transcript, prompt: null, lastReply: null });
-			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
+			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel), unapproved: (target) => unapprovedWork(channel, "this subagent", { hero, ...target }) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent);
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
@@ -1261,7 +1277,12 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 	// token is no proof it isn't katy's own session asking), so the commands are judged as if katy's own session ran them:
 	// an app's hire, fire or effort-switch waits for the yes too, though Stop lets those through.
 	if (publishes(name, params, KATY_ITSELF)) {
-		const { channel } = open({ ...env, gate: undefined });
+		const { hero, channel } = open({ ...env, gate: undefined });
+		// Stricter, and first: work that reaches a KnowBoss repo needs an approved model, whatever the pilot said yes to.
+		// `agent --worktree` reaches the work tree's repo; every other publishing command, the hero's own origin.
+		const worktree = name === "agent" ? str(params, "worktree", false) || str(params, "path", false) : "";
+		const unapproved = await unapprovedWork(channel, `katy:${name}`, { hero, ...(worktree ? { worktree: resolve(env.cwd, worktree) } : {}) });
+		if (unapproved) throw new KatyError(`Refused: ${unapproved}`, 423, "unapproved-model");
 		const untested = await untestedSetup(channel, `katy:${name}`);
 		if (untested) throw new KatyError(`Refused: ${untested}`, 423, "untested-setup");
 	}
