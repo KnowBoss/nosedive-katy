@@ -237,7 +237,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// Brains are keyed by effort id (main mode by `main`): an older katy's, by name, move to the id first.
 		try {
 			const efforts = await readEfforts(o).catch(() => [] as Effort[]);
-			migrateBrains(hero, efforts);
+			// The outgoing brain's key (the marker's, else the mode's) is taken: no name folder moves onto it.
+			migrateBrains(hero, efforts, from ?? "main");
 			const brainFrom = brainRef(currentBrainEffort(hero) ?? from ?? "main", efforts);
 			const brainTo = effort ? brainRef(effort.id || effort.name, [effort, ...efforts]) : brainRef("main", efforts);
 			const b = await switchBrain(hero, brainFrom, brainTo, { incoming: (ref) => (opts.incoming ? net(() => opts.incoming!(ref)) : Promise.resolve(null)) });

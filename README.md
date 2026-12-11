@@ -577,7 +577,7 @@ session needed:
    effort's name and path) and carries its `## Waiting on the pilot`, marked as carried; a failed switch that puts the
    brain back drops that fresh brain rather than parking it. `katy:status` lists every brain (`brains`; a name-keyed
    folder not yet moved is listed under its effort's id, `legacy`; one left under an effort's old name because the id
-   has its own is a `leftover`; a folder matching no effort is kept, `orphaned`), and `katy:brain <brain>` reads one.
+   has its own, parked or live, is a `leftover`; a folder matching no effort is kept, `orphaned`), and `katy:brain <brain>` reads one.
 7. Last, it writes the effort marker (`.nosedive/local/katy/effort.json`): the `effort` event and the app move now.
 
 Katy then says in the thread that it's ready (the branch, PR and git config) or what failed and what to do; on a
