@@ -8,11 +8,11 @@ import { runCommand } from "./commands.ts";
 import { createHash } from "node:crypto";
 import { makeHero, startApp } from "./test-hero.ts";
 
-// Goal katy-session-secret (Dan Stace, 2026-12-09, "Merge, fix both next"): katy's session id is a public name (onboard,
+// Goal katy-session-secret: katy's session id is a public name (onboard,
 // status and the taken errors print it); its credential is a secret minted or adopted on katy:connect, kept as a hash.
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PILOT = { pilot: "dan", via: "brij" };
+const PILOT = { pilot: "test-pilot", via: "brij" };
 const claimFile = (hero: string) => join(hero, ".nosedive", "local", "katy", "claim.json");
 /** The claim's hash of a secret (guard.ts hashSecret), written out so the test stands on its own. */
 const hashSecret = (secret: string) => createHash("sha256").update(`katy-session-secret\0${secret}`).digest("hex");

@@ -31,14 +31,14 @@ function testKey(name: string): { path: string; pub: string } {
 	return { path, pub: readFileSync(`${path}.pub`, "utf8").trim().split(" ").slice(0, 2).join(" ") };
 }
 
-/** A hero pushed to a bare origin, pilot dan, one pilot rule to resolve; its git config set up for signing with `key`. */
+/** A hero pushed to a bare origin, pilot test-pilot, one pilot rule to resolve; its git config set up for signing with `key`. */
 function hero(key?: { path: string }) {
 	const remote = tempDir("katy-sigs-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const dir = makeHero();
 	sh(dir, "remote", "add", "origin", remote);
 	sh(dir, "push", "-q", "origin", "main");
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: dan\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
 	writeFileSync(join(dir, "KATY.md"), "- **Tone**: be friendly.\n");
 	writeFileSync(join(dir, ".nosedive", "local", "KATY.md"), "- **Tone**: dry.\n");
 	// The pilot's own setup, as they'd have it: katy reads it, never writes it.
@@ -59,7 +59,7 @@ const allow = (dir: string, line: string) => {
 };
 
 test("with the pilot's SSH key set up, the sign-off commit is signed, and --verify checks it against the hero's allowed signers", async () => {
-	const key = testKey("dan");
+	const key = testKey("test-pilot");
 	const { dir, remote } = hero(key);
 	const config = readFileSync(join(dir, ".git", "config"), "utf8");
 	const signed = await signOff(dir);
@@ -70,11 +70,11 @@ test("with the pilot's SSH key set up, the sign-off commit is signed, and --veri
 	// No allowed signers yet: signed, not verified, and the line the pilot adds (their own public key) is printed.
 	const before = await run(dir, "signoff", { digest, verify: true });
 	assert.deepEqual([before.signature.verified, before.signature.ssh.signed, before.signature.ssh.verified], [true, true, false]);
-	assert.equal(before.signature.ssh.add, `dan namespaces="git" ${key.pub}`);
-	// The pilot adds that line to the hero's file: verified, signer dan.
+	assert.equal(before.signature.ssh.add, `test-pilot namespaces="git" ${key.pub}`);
+	// The pilot adds that line to the hero's file: verified, signer test-pilot.
 	allow(dir, before.signature.ssh.add);
 	const after = await run(dir, "signoff", { digest, verify: true });
-	assert.deepEqual([after.signature.ssh.signed, after.signature.ssh.verified, after.signature.ssh.signer], [true, true, "dan"]);
+	assert.deepEqual([after.signature.ssh.signed, after.signature.ssh.verified, after.signature.ssh.signer], [true, true, "test-pilot"]);
 	// Without --verify, the answer is as before: no ssh check.
 	assert.equal((await run(dir, "signoff", { digest })).signature.ssh, undefined);
 });
@@ -87,7 +87,7 @@ test("a key the hero lists for another pilot, or doesn't list, doesn't verify a 
 	allow(dir, `mallory namespaces="git" ${key.pub}`);
 	const check = await run(dir, "signoff", { digest: signed.signoff.digest, verify: true });
 	assert.deepEqual([check.signature.ssh.signed, check.signature.ssh.verified], [true, false]);
-	assert.match(check.signature.ssh.why, /signed by mallory, not the pilot the sign-off names \(dan\)/);
+	assert.match(check.signature.ssh.why, /signed by mallory, not the pilot the sign-off names \(test-pilot\)/);
 });
 
 test("with no SSH key set up, the sign-off still works, unsigned, and says so; katy makes no key and changes no config", async () => {

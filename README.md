@@ -224,7 +224,7 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   `propose`, `close <session>`, `retag`) already name their session, which must hold the claim (`not-connected`,
   `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
 - **Katy's session** names itself and proves it with its secret ([Session secret](#session-secret)):
-  `KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:hire --pilot dan`. Such a write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
+  `KATY_SESSION=<session> KATY_SECRET=<secret> nosedive katy:hire --pilot test-pilot`. Such a write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
   write can't make a stale claim look live.
 - **An app** proves itself by its named rpc (`katy:rpc --app <name>`): a request over it writes while that app runs (its
   `.nosedive/local/<name>/serve.json`, pid alive) and the rpc holds the app's slot (`.nosedive/local/katy/rpc/<name>.json`,
@@ -255,7 +255,7 @@ run the CLI need `KATY_TOKEN`.
 ## Session secret
 
 Katy's session id is a public name: `onboard`, `status` and the `taken` errors print it, so it proves nothing. Its
-credential is a secret (Dan Stace, 2026-12-09, "Merge, fix both next", on #30's two design limits).
+credential is a secret (the fix for #30's two design limits).
 
 - **Minted or adopted on `katy:connect`.** A strong secret already in the session's environment (`KATY_SECRET`, at least
   32 characters) is adopted and not printed (`secretFrom: "env"`); otherwise katy mints 32 random bytes and answers them
