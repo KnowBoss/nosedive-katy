@@ -246,7 +246,7 @@ mechanical?"), so the pilot's pool shows every subagent katy starts, with or wit
 - `katy:hook agent-stop`, `SubagentStop`: whatever session holds katy's claim now, releases the name bound to the subagent's `agent_id` (else its Agent call, from
   Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. Prints
   nothing: SubagentStop output would keep the subagent running.
-- On `SendMessage` (the same hook): katy's message to a subagent she started, by its roster name or `agentId`, is its new
+- On `SendMessage` (the same hook): katy's message to a subagent it started, by its roster name or `agentId`, is its new
   task: its `summary`, else its first line (clipped to 80), becomes the description, its first line the `brief`, and
   `taskAt` its time; a stopped subagent's past entry takes it, so the resume the message makes carries it. A
   subagent's own message, one to `main` or to anyone else: nothing. It never prints. A settings file installed before
