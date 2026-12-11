@@ -218,16 +218,48 @@ test("rules moved or repeated: never an empty diff; a screen shows the new order
 	}
 });
 
-test("a pilot rule that bore on a hero rule since removed is changed, not carried", () => {
+// katy-rules-sign-changes, "One-line labels": an unchanged rule a hero or core change touches carries, named under that
+// change ("touches your rules: …"), never a full entry; it is out of force until the change is signed.
+
+test("a pilot rule that bore on a hero rule since removed carries, named under the removal, out of force until it is signed", () => {
 	const heroText = "## Pushes\n\n- **Pushes**: push only on the pilot's word.\n";
 	const pilot = "## Pushes\n\n- **Pushes**: push my pilot branch freely.\n";
 	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old", rules: { core: [], hero: ["**Pushes**: push only on the pilot's word."], pilot: ["Pushes\n**Pushes**: push my pilot branch freely."] } };
 	const folded = foldRules("## Other\n\n- **Tone**: dry.\n", pilot, undefined, [], null, previous);
 	const mine = folded.conflicts.find((c) => c.topic === "pushes")!;
-	assert.deepEqual([mine.change, mine.carried, mine.unresolved], ["changed", undefined, true]);
-	assert.match(folded.review!.screens[0]!.question, /- hero: \*\*Pushes\*\*: push only on the pilot's word\./);
+	assert.deepEqual([mine.change, mine.carried, mine.unresolved, mine.wins], ["unchanged", true, true, "hero"]);
+	const changes = folded.conflicts.find((c) => c.topic === CHANGES_TOPIC)!;
+	assert.equal(folded.review!.screens.length, 1);
+	assert.deepEqual(folded.review!.screens[0]!.ids, [changes.id], "one screen, just the changes block");
+	assert.match(folded.review!.screens[0]!.question, /- hero: \*\*Pushes\*\*: push only on the pilot's word\.\n {2}touches your rules: Pushes\n/);
+	assert.ok(!folded.review!.screens[0]!.question.includes("│ **Pushes**"), "named, not a full entry");
+	// Signing the changes puts it back in force.
+	const signed = foldRules("## Other\n\n- **Tone**: dry.\n", pilot, undefined, [changes.id], null, previous).conflicts.find((c) => c.topic === "pushes")!;
+	assert.deepEqual([signed.carried, signed.unresolved], [true, false]);
 	// Unchanged hero: it carries.
 	assert.equal(foldRules(heroText, pilot, undefined, [], null, previous).conflicts[0]!.carried, true);
+});
+
+test("one act per guarded subject: a force-push rule cites the pilot's push rules, not their merge or land rules", () => {
+	const heroText = "## Git\n\n- **Force pushes**: a hook asks the pilot about every force push; never route around it.\n";
+	const pilot = "## Git\n\n- **Pilot branch**: push my pilot branch without asking.\n- **Katy merges**: merge katy PRs once CI is green.\n- **Lands**: land a dive whenever its gates pass.\n";
+	const cites = Object.fromEntries(foldRules(heroText, pilot).conflicts.map((c) => [c.topic, c.hero.length]));
+	assert.deepEqual(cites, { "pilot branch": 1, "katy merges": 0, lands: 0 });
+	// So a new force-push rule names just the push rule under it.
+	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old", rules: { core: [], hero: [], pilot: ["Git\n**Pilot branch**: push my pilot branch without asking.", "Git\n**Katy merges**: merge katy PRs once CI is green.", "Git\n**Lands**: land a dive whenever its gates pass."] } };
+	const [screen, ...more] = foldRules(heroText, pilot, undefined, [], null, previous).review!.screens;
+	assert.equal(more.length, 0);
+	assert.match(screen!.question, /\+ hero: \*\*Force pushes\*\*.*\n {2}touches your rules: Pilot branch\n/);
+});
+
+test("a word that commonly means a push (ship, deploy, publish, release) counts as a push too: such a rule cites a force-push guard and is named under it", () => {
+	const heroText = "## Git\n\n- **Force pushes**: a hook asks the pilot about every force push; never route around it.\n";
+	const pilot = "## Git\n\n- **Shipping**: ship my branch to origin whenever tests pass.\n- **Katy merges**: merge katy PRs once CI is green.\n";
+	const cites = Object.fromEntries(foldRules(heroText, pilot).conflicts.map((c) => [c.topic, c.hero.length]));
+	assert.deepEqual(cites, { shipping: 1, "katy merges": 0 });
+	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old", rules: { core: [], hero: [], pilot: ["Git\n**Shipping**: ship my branch to origin whenever tests pass.", "Git\n**Katy merges**: merge katy PRs once CI is green."] } };
+	const folded = foldRules(heroText, pilot, undefined, [], null, previous);
+	assert.match(folded.conflicts.find((c) => c.topic === CHANGES_TOPIC)!.pilot, /\n {2}touches your rules: Shipping$/);
 });
 
 test("a sign-off dated in the future is neither diffed against nor carried", async () => {
@@ -236,7 +268,7 @@ test("a sign-off dated in the future is neither diffed against nor carried", asy
 	assert.ok(wellFormed({ digest: "f".repeat(16), at: "2026-01-01T00:00:00Z" }));
 });
 
-test("a hero or core rule changed since: shown as a diff to every pilot; a pilot rule bearing on it is shown, the rest carried; signed with the screen", async () => {
+test("a hero or core rule changed since: shown as a diff to every pilot, the unchanged rules it touches named under it, every rule carried; one screen, signed with it", async () => {
 	const dir = hero({ hero: HERO, pilot: PILOT });
 	await confirmScreen(dir, "s1");
 	writeFileSync(join(dir, "KATY.md"), HERO.replace("need the pilot's word", "need the pilot's word, in writing"));
@@ -245,9 +277,17 @@ test("a hero or core rule changed since: shown as a diff to every pilot; a pilot
 	const { review, conflicts } = json.katyRules;
 	assert.deepEqual(review.diff.map((d: any) => [d.source, d.change]), [["hero", "changed"]]);
 	const shown = conflicts.filter((c: any) => c.unresolved && !c.carried).map((c: any) => c.topic);
-	assert.ok(shown.includes("merges") && shown.includes(CHANGES_TOPIC) && !shown.includes("emoji") && !shown.includes("feats"), JSON.stringify(shown));
-	assert.match(review.screens[0].question, /Changed in the hero's rules, katy's core rules or the zerostars \(they hold for every pilot; signing says you've seen them\):\n~ hero: \*\*Trunk bookkeeping\*\*.*need the pilot's word\.\n {2}→ \*\*Trunk bookkeeping\*\*.*need the pilot's word, in writing\./);
-	assert.match(review.screens[0].question, /unchanged, but a rule it bears on changed:\n {3}│ \*\*Merges\*\*/);
+	assert.deepEqual(shown, [CHANGES_TOPIC], "every pilot rule is unchanged: only the changes entry is asked");
+	assert.ok(conflicts.filter((c: any) => c.topic !== CHANGES_TOPIC).every((c: any) => c.carried && c.change === "unchanged"));
+	assert.equal(review.screens.length, 1);
+	const { question } = review.screens[0];
+	assert.match(question, /Changed in the hero's rules, katy's core rules or the zerostars \(they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign\):\n~ hero: \*\*Trunk bookkeeping\*\*.*need the pilot's word\.\n {2}→ \*\*Trunk bookkeeping\*\*.*need the pilot's word, in writing\.\n {2}touches your rules: Merges, Any other repo\n/);
+	// Review one by one asks the changes entry on its own: its text names the same rules, so that path shows them too.
+	const entry = conflicts.find((c: any) => c.topic === CHANGES_TOPIC);
+	assert.equal(entry.ask, "own");
+	assert.match(entry.pilot, /^~ hero: \*\*Trunk bookkeeping\*\*.*\n {2}→ \*\*Trunk bookkeeping\*\*.*in writing\.\n {2}touches your rules: Merges, Any other repo$/);
+	// Names only: no unchanged rule as a full entry, and no section of them.
+	assert.ok(!/unchanged, but|│ \*\*Merges\*\*|## Merges/.test(question), question);
 	// Until they sign the change, no carried rule is in force either: a hero change could give one new effect.
 	assert.ok(conflicts.filter((c: any) => c.carried).every((c: any) => c.unresolved && c.wins === "hero"));
 	// A hero change alone isn't signed in the pilot's name: no sign-off until they confirm the screen.
@@ -281,11 +321,13 @@ test("the last sign-off comes from the pilot's signatures ref, verified: a recor
 		assert.ok(!folded.review!.screens[0]!.question.includes("Confirm all shown is safe"));
 	}
 	// What carries is exactly what that sign-off signed, as it is now: so katy reads it only from the verified ref.
-	// Here it signed the emoji rule (which bears on nothing) and the push rule, but none of the hero's: only emoji carries.
+	// Here it signed the emoji rule (which bears on nothing) and the push rule, but none of the hero's: both carry, out of
+	// force until the hero's rules (all new to that sign-off) are signed, the push rule named under those it bears on.
 	const previous: PreviousSignoff = { digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "other", rules: { core: [], hero: [], pilot: [pushes, "Style\n**Emoji**: never more than one per message."] } };
 	const folded = foldRules(HERO, sneaky, undefined, [], CORE_RULES, previous);
-	assert.deepEqual(folded.conflicts.filter((c) => c.carried).map((c) => c.topic), ["emoji"]);
+	assert.deepEqual(folded.conflicts.filter((c) => c.carried).map((c) => c.topic), ["pushes", "emoji"]);
 	assert.ok(folded.conflicts.find((c) => c.topic === "pushes")!.unresolved, "it bears on hero rules that sign-off never signed");
+	assert.match(folded.review!.screens[0]!.question, /\+ hero: \*\*Trunk bookkeeping\*\*.*\n {2}touches your rules: Pushes\n/);
 });
 
 // The fresh attack on 4dd2264 (2026-12-10).
