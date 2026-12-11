@@ -384,9 +384,10 @@ export async function effortOfFeatId(heroDir: string, feat: string): Promise<str
 	return (await effortOfFeat(heroDir, efforts, feat))?.name ?? null;
 }
 
-/** New threads per effort (`main` for untagged), for brij's picker badges. */
+/** New open threads per effort (`main` for untagged), for an app's effort badges: a closed (resolved) or deleted thread
+ * isn't counted, even with unread items, so the counts match the open threads an app shows. */
 export function newByEffort(threads: readonly { new: boolean; state: string; effort: string | null }[]): Record<string, number> {
 	const out: Record<string, number> = {};
-	for (const t of threads) if (t.new && t.state !== "deleted") out[t.effort ?? "main"] = (out[t.effort ?? "main"] ?? 0) + 1;
+	for (const t of threads) if (t.new && t.state === "open") out[t.effort ?? "main"] = (out[t.effort ?? "main"] ?? 0) + 1;
 	return out;
 }

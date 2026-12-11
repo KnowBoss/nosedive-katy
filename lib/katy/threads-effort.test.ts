@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
+import { newByEffort } from "./team.ts";
 import { serveRpc } from "./rpc.ts";
 import { startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -55,6 +56,16 @@ test("a thread takes the app's effort when it starts, else the current one; late
 	} finally {
 		t.done();
 	}
+});
+
+test("newByEffort counts New open threads only: a closed or deleted thread with unread items isn't counted", () => {
+	const at = (state: string, effort: string | null, isNew = true) => ({ new: isNew, state, effort });
+	assert.deepEqual(newByEffort([
+		at("open", "alpha"), at("open", "alpha"), at("open", null),
+		at("resolved", "alpha"), at("resolved", null), at("resolved", "beta"),
+		at("deleted", "alpha"), at("open", "alpha", false),
+	]), { alpha: 2, main: 1 });
+	assert.deepEqual(newByEffort([at("resolved", "beta"), at("deleted", "beta")]), {}, "an effort with no New open thread has no entry");
 });
 
 test("retag --feat moves a thread to the effort whose root links the feat, or an ancestor; newByEffort counts New threads per effort", async () => {
