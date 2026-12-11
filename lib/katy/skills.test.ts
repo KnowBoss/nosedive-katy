@@ -216,14 +216,15 @@ test("the playbook bans ad-hoc scripts, routes cape gaps to an issue then a prov
 	assert.match(flat, /a helper script \(a shell, Python or Node file in \/tmp, an inline interpreter one-liner that parses command output, a retry loop\), stop/);
 	assert.match(flat, /propose a canonical action in the cape that owns the data \(a new cape for a large capability\) as a Decide, then build it as a PR/);
 	assert.match(flat, /A one-off exploration command is fine; a script that will be run again is not\./);
+	assert.match(flat, /Proposing it never blocks the work: until the action exists, do the step by hand \(a one-off command, not a saved script\), say so in your report, and carry on; if the pilot declines or can't merge it, drop the proposal and stop raising it\./);
 	assert.match(flat, /\*\*A gap in an existing nosedive cape goes to its repo as an issue, then a proven PR\.\*\*/);
 	assert.match(flat, /propose a GitHub issue on its repo to the pilot \(title, why, repo\) and post it only on their word/);
 	assert.match(flat, /ask their permission to start the fix, saying you will bring a proven PR ready for merge/);
 	assert.match(flat, /A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the issues\./);
 	assert.doesNotMatch(flat, /the dev hero|private spec repo/);
-	assert.match(flat, /the line "No ad-hoc scripts: use an existing action, or propose one as a Decide; a script you would run again is not allowed" \(\*\*No ad-hoc scripts\*\*\)/);
+	assert.match(flat, /the line "No ad-hoc scripts: use an existing action, or propose one as a Decide; a script you would run again is not allowed\. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command, say so in your report, and carry on" \(\*\*No ad-hoc scripts\*\*\)/);
 	const { agentBriefText } = await import("./hooks.ts");
-	assert.match(agentBriefText("test-agent", "s1", "t1"), /Write no ad-hoc scripts \(a helper file in \/tmp, an inline parser, a retry loop\): use an existing action, or propose a canonical action in the cape that owns the data and ask\./);
+	assert.match(agentBriefText("test-agent", "s1", "t1"), /Write no ad-hoc scripts \(a helper file in \/tmp, an inline parser, a retry loop\): use an existing action, or propose a canonical action in the cape that owns the data and ask\. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command \(not a saved script\), say so in your report, and carry on\./);
 });
 
 test("the playbook keeps one feat per merge ask, gates merges on a full Checklist, puts each Decide in its own thread, and delegates to an idle agent", async () => {
