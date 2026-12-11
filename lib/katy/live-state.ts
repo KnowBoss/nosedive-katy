@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { KatyError } from "./channel.ts";
+import { KatyError, SESSION } from "./channel.ts";
 import { git, gitBytes } from "./state.ts";
 import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
 
@@ -459,7 +459,8 @@ export function parseClaim(text: string | undefined | null): StateClaim | null {
 	if (!text) return null;
 	try {
 		const value = JSON.parse(text) as StateClaim;
-		return value && typeof value.session === "string" && value.session && typeof value.harness === "string" ? value : null;
+		// The session goes onto shell lines (the compaction hook's onboard command), so it must be one as connect takes it (SESSION).
+		return value && typeof value.session === "string" && SESSION.test(value.session) && typeof value.harness === "string" ? value : null;
 	} catch {
 		return null;
 	}

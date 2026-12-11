@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
-import { BRAIN, currentBrainEffort, editTree, machineLocal, mergeFiles, scrubText, switchBrain } from "./live-state.ts";
+import { reminder } from "./hooks.ts";
+import { BRAIN, currentBrainEffort, editTree, machineLocal, mergeFiles, parseClaim, scrubText, switchBrain } from "./live-state.ts";
 import { compactState, saveState, stateConfig } from "./state.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -291,6 +292,15 @@ test("the three-way merge and the tree edit, as functions", async () => {
 	const one = await editTree(hero, null, [{ path: "a/b/c.md", text: "c" }, { path: "top", text: "t" }]);
 	const gone = await editTree(hero, one, [{ path: "a/b/c.md", text: null }]);
 	assert.equal(sh(hero, "ls-tree", "-r", "--name-only", gone), "top");
+});
+
+test("a claim's session is one connect takes, and the compaction reminder quotes it on its shell line", () => {
+	const claim = (session: unknown) => JSON.stringify({ harness: "claude-code", session, host: "h", since: "2026-01-01T00:00:00.000Z" });
+	assert.equal(parseClaim(claim("s1"))?.session, "s1");
+	for (const bad of ["", "x; rm -rf ~", "$(id)", "a b", "-x", 7]) assert.equal(parseClaim(claim(bad)), null, JSON.stringify(bad));
+	const line = (text: string) => text.split("\n")[0];
+	assert.match(line(reminder("s1", null, "BRAIN.md")), /run `KATY_SESSION=s1 nosedive katy:onboard --session s1`/);
+	assert.match(line(reminder("it's; x", null, "BRAIN.md")), /run `KATY_SESSION='it'\\''s; x' nosedive katy:onboard --session 'it'\\''s; x'`/);
 });
 
 // ---- the moot's data-loss blockers (katy #27): each reproduced first

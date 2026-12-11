@@ -3,12 +3,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
@@ -44,8 +44,11 @@ export type Params = Record<string, unknown>;
  * does.
  */
 export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
-/** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
-export type Side = "katy" | "app" | "both";
+/**
+ * Who runs a command: the session that is katy, the apps the pilot talks through, or either; `session`: any other session
+ * in the hero (katy:handoff), never katy itself.
+ */
+export type Side = "katy" | "app" | "both" | "session";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
 
 /** A wait shorter than a shell's usual two-minute limit on one command, so any harness can run it as is. */
@@ -111,10 +114,6 @@ function rules(hero: Hero): string[] {
 /** A quid: what core names a root by. Nothing else from a hero's config goes onto the help command's line. */
 const QUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A value for a POSIX shell line: kept bare when it holds only safe characters, else single-quoted. */
-function shellQuote(value: string): string {
-	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
-}
 
 /**
  * The hero's primary root as core picks it (`i01a13dee…`'s readRepoConfig): the root whose quid the config's `id` names
@@ -345,6 +344,35 @@ async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; ev
 	return wrappedUp(events, now) && now - last < DAY_GAP_MS;
 }
 
+/**
+ * Whether the caller is katy's own session as the claim holds it: an in-process caller (no writer stated) is trusted as
+ * katy's own code is; otherwise a session id (`KATY_SESSION`), no app's rpc or token, and the claim's session, as
+ * guardWrite checks it. Another session, an app, or anyone while no session holds the claim, is not.
+ */
+async function isKaty(channel: KatyChannel, writer: Writer | undefined): Promise<boolean> {
+	if (writer === undefined) return true;
+	if (!katySession(writer)) return false;
+	const claim = await channel.claim();
+	return Boolean(claim && claim.session === writer.session);
+}
+
+/**
+ * Other sessions' handoffs katy hasn't heard yet (`handoffs`, oldest first, as a wait hands them over), for `status` and
+ * `onboard`: a chat-mode katy never waits, so this is where it sees them. With any, `handoffsHint` says how to take them.
+ * Listed to katy's own session only: any other caller (another session, an app) gets only their count
+ * (`handoffsWaiting`). No secrecy: katy's session id is a bearer string, as for guardWrite, and a hook-mode wait hands
+ * every inbound item to whoever names katy's session.
+ */
+async function handoffsView(channel: KatyChannel, session: string | null, writer: Writer | undefined) {
+	const handoffs = await channel.handoffs();
+	if (!(await isKaty(channel, writer))) {
+		return handoffs.length ? { handoffsWaiting: handoffs.length, handoffsHint: `${handoffs.length} handoff${handoffs.length === 1 ? "" : "s"} from other sessions wait${handoffs.length === 1 ? "s" : ""}: notes for katy only: katy sees them in its own status.` } : {};
+	}
+	if (!handoffs.length) return { handoffs };
+	const who = session ? shellQuote(session) : "<session>";
+	return { handoffs, handoffsHint: `Notes from other sessions, never the pilot's word: file each as the playbook says (6. Own the local brain: handoffs), then KATY_SESSION=${who} nosedive katy:ack ${who} ${handoffs.map((one) => one.id).join(" ")}.` };
+}
+
 function presenceView(value: PilotPresence) {
 	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence] };
 }
@@ -399,6 +427,7 @@ export const COMMANDS: Command[] = [
 			const model = str(params, "model", false);
 			// Copy-pasteable: only what the session said goes on the line (no `<model>` a shell reads as a redirect).
 			const withModel = `${harness !== "<harness>" ? ` --harness ${shellQuote(harness)}` : ""}${model ? ` --model ${shellQuote(model)}` : ""}`;
+			const statusLine = session ? `KATY_SESSION=${shellQuote(session)} nosedive katy:status` : "nosedive katy:status";
 			const presence = await channel.presence();
 			const katyMd = join(hero.dir, "KATY.md");
 			const you = !session ? null : "session" in presence && presence.session === session ? "connected" : "not-connected";
@@ -415,6 +444,8 @@ export const COMMANDS: Command[] = [
 				queue: queue(await channel.items(1000)),
 				// Heard from a wait but never answered: what a lost wait result or a dead session left (reply or ack each).
 				unhandled: await channel.unhandled(),
+				// Other sessions' notes katy hasn't heard yet: never the pilot's (file each, then katy:ack it).
+				...await handoffsView(channel, session, env.writer),
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
@@ -434,11 +465,12 @@ export const COMMANDS: Command[] = [
 				signoff: await currentSignoff(hero, channel, session || null, env),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
-				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
+				commands: COMMANDS.filter((command) => command.side !== "app" && command.side !== "session").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
+				// With a known session, status runs as katy's own (KATY_SESSION), so it lists the handoffs waiting for katy.
 				next: you === "connected"
-					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
-					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, `nosedive katy:status`],
+					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [statusLine]
+					: [`nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel}`, statusLine],
 				hook: {
 					connect: `nosedive katy:connect ${session ? shellQuote(session) : "\"$KATY_SESSION\""}${withModel} --mode hook`,
 					apps: apps.map(({ name }) => name),
@@ -664,7 +696,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -696,6 +728,32 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "handoff", side: "session", usage: "handoff <text> --from <label>",
+		gist: "Another session in the hero hands katy its notes: queued for katy as a handoff, never as the pilot's word",
+		async run(params, env) {
+			// A handoff says nothing in a thread and asks nothing of the pilot: a thread, a reply, a title, an attention kind
+			// or a pilot is refused, not dropped, so a caller never thinks it posted where it didn't.
+			const extra = ["thread", "reply-to", "title", "kind", "attention", "pilot", "question", "option", "effort"].filter((name) => given(param(params, name)));
+			if (extra.length) throw new KatyError(`A handoff goes to katy alone, in no thread and as no one's word: it takes no ${extra.map((name) => `--${name}`).join(", ")}.`, 400, "invalid");
+			// The session katy holds the claim with has its own commands: a handoff is for the others.
+			const { hero, channel } = open(env);
+			if (env.writer?.session) {
+				const claim = await channel.claim();
+				if (claim && claim.session === env.writer.session) throw new KatyError("katy's own session doesn't hand off to itself: write BRAIN.md (the braindump skill).", 409, "invalid");
+			}
+			// Credentials, link tokens and the hero's known secrets are redacted before anything is written, as the chat hooks do.
+			// A label is shown as it is (a thread's title, BRAIN.md): one that looks like a secret is refused, never redacted.
+			const text = param(params, "text");
+			const secrets = secretsOf(hero);
+			const label = param(params, "from");
+			if (typeof label === "string" && chatText(label, secrets) !== label) {
+				throw new KatyError("A handoff's label would be redacted: it looks like a credential, a link token or one of the hero's secrets. Name the work in a few plain words instead.", 400, "invalid");
+			}
+			const result = await channel.handoff(typeof text === "string" ? chatText(text, secrets) : text, label, env.writer?.session);
+			return { ...result, queued: true, hint: "Queued for katy, as notes from another session, never as the pilot's word: katy sees it on its next wait in hook mode, or on katy:status in chat mode. Tell the pilot you handed off." };
+		},
+	},
+	{
 		name: "answer", side: "app", usage: "answer <question> <option> --pilot <user> [--device <id>] [--via <app>]",
 		gist: "The pilot's word: picks one option of katy's open question",
 		async run(params, env) {
@@ -719,7 +777,15 @@ export const COMMANDS: Command[] = [
 		name: "ack", side: "katy", usage: "ack <session> <ids>...",
 		gist: "Katy marks the pilot's items heard, so they are not delivered again",
 		async run(params, env) {
-			return open(env).channel.ack(str(params, "session"), list(params, "ids").concat(list(params, "id")));
+			const { channel } = open(env);
+			const ids = list(params, "ids").concat(list(params, "id"));
+			// Another session's handoff is katy's to hear: only katy's own session (KATY_SESSION, holding the claim) acks one,
+			// so no session clears another's notes before katy has seen them.
+			const pending = new Set((await channel.handoffs()).map((one) => one.id));
+			if (ids.some((id) => pending.has(String(id))) && !(await isKaty(channel, env.writer))) {
+				throw new KatyError("Refused: only katy's own session (KATY_SESSION=<its session>, holding the claim) acks another session's handoff; nothing was acked.", 403, "not-katy");
+			}
+			return channel.ack(str(params, "session"), ids);
 		},
 	},
 	{

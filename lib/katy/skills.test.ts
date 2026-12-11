@@ -126,7 +126,7 @@ test("onboard in a hero with brij up offers the hook-mode connect; with none, th
 	const none = katy(hero, "onboard", { session: "s1", harness: "codex" }).json;
 	assert.equal(none.hook.connect, "nosedive katy:connect s1 --harness codex --mode hook");
 	assert.match(none.hook.hint, /brij:serve/);
-	assert.deepEqual(none.next, ["nosedive katy:connect s1 --harness codex", "nosedive katy:status"]);
+	assert.deepEqual(none.next, ["nosedive katy:connect s1 --harness codex", "KATY_SESSION=s1 nosedive katy:status"]);
 });
 
 test("the playbook has katy orchestrate only, through the roster's subagents, with the pilot's veto on found work", async () => {
