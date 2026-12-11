@@ -6,7 +6,7 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's wait command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `wait <session> [--timeout <seconds>]` matched.
+ * @param args What `wait <session> [--timeout <seconds>] [--no-ack]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */

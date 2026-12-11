@@ -5,7 +5,7 @@ import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561
 import { i44d8057f990f562eb156a2a4abc74341 as tell } from "./i44d8057f990f562eb156a2a4abc74341.ts";
 import { id23890af49fc5bb3af71a979f80a99b0 as wait } from "./id23890af49fc5bb3af71a979f80a99b0.ts";
 
-test("wait <session> [--timeout <seconds>]", async () => {
+test("wait <session> [--timeout <seconds>] [--no-ack]", async () => {
 	const hero = makeHero();
 	startApp(hero);
 	await runImpl(connect, hero, { session: "s1", mode: "hook" });

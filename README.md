@@ -127,10 +127,10 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:doctor [--harness <name>]` | either | A read-only preflight of the pilot's machine: each item ok, missing or unknown, with its fix |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
-| `katy:wait <session> [--timeout <seconds>]` | agent | Hook mode: waits (110 s by default) and returns the pilot's messages and answers |
+| `katy:wait <session> [--timeout <seconds>] [--no-ack]` | agent | Hook mode: waits (110 s by default), returns the pilot's messages and answers, and marks what it returns heard in the same locked step (katy-rpc 1.26.x, number to settle); `--no-ack` only looks, leaving them delivered |
 | `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan]` | agent | Katy tells the pilot something: in a thread, as a reply to a message, an answer or a request (acking it, in its thread), or as a new titled thread (with no `--title`, titled by its first sentence, clipped to 60 code points; the answer, the thread and the item carry `title` and `titleDerived`, so an app can show the text instead); `--plan` posts its plan for the pilot's ✓ (`--reply-to` the carry-on), which starts the hold window |
 | `katy:ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]` | agent | A question with buttons, each option a minted id, in a thread or as a new titled thread (titled by its first sentence when `--title` is left off, as `say`); marks the thread New |
-| `katy:ack <session> <ids>...` | agent | Marks what a wait handed over heard, so it is not delivered again |
+| `katy:ack <session> <ids>...` | agent | Marks items heard, so they are not delivered again (what a `--no-ack` wait or a look handed over; a plain wait already did) |
 | `katy:propose <session> <text> --thread <id> \| --reply-to <id>` | agent | A proposal in a thread, for the pilot to approve or decline |
 | `katy:close <session> <thread> [--since <id>] [--finding <text>]` | agent | Katy closes a thread it is done with; asked to close it, only after saying its finding there (`no-finding`). `--finding` says it and closes in one step; `--since <proposal id>` refuses a thread with any activity after that proposal (`changed`): a Sweep's Apply closes only what is as it was proposed |
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option (`via: text` and `from` when katy settled it from their message) |
@@ -287,9 +287,11 @@ Each app-side command above queues an item for katy's next hook-mode `wait`, eve
 `wait` hands them over in order: `message` (with `thread`, `images` as absolute paths, `command`), `answer`, `retract`,
 `thread` (closed, reopened, deleted by the pilot), `request` (close, find-work, find-work-approve, find-work-decline,
 push), `roster` (hired, fired), `effort` and `approval`. An item is `queued`, then `delivered` (a wait handed it over),
-then `heard` once katy acks it (`katy:ack`, or `say --reply-to` for a message, which also marks it `answered`, or a
+then `heard` once katy acks it (a plain `katy:wait` does, in the step that hands the item over, katy-rpc 1.26.x, number to settle; else `katy:ack`, or `say --reply-to` for a message, which also marks it `answered`, or a
 request, answered in its thread, katy-rpc 1.5.0, or the pilot's answer to katy's options, katy-rpc 1.8.1). One
-delivered and never acked is handed over again, `redelivered: true`, after katy reconnects. `withdraw` works until a
+delivered and never acked (a `--no-ack` wait) is handed over again, `redelivered: true`, after katy reconnects. An item
+a plain wait returned is not: if katy's session dies after it, `katy:thread` still holds it, `heard` with no reply from
+katy (`answered`). `withdraw` works until a
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
 

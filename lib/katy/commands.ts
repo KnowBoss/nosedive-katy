@@ -516,17 +516,19 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>]",
-		gist: "In hook mode, waits for the pilot (110 s by default) and returns their messages and answers",
+		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>] [--no-ack]",
+		gist: "In hook mode, waits for the pilot (110 s by default), returns their messages and answers, and marks what it returns heard (katy-rpc 1.26.x, number to settle); --no-ack only looks, leaving them delivered",
 		async run(params, env) {
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
 			const { channel } = open(env);
-			const inbound = await channel.wait(str(params, "session"), seconds * 1000);
+			// What a wait returns is marked heard in the same step (a reader that only looks passes --no-ack).
+			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
+			const inbound = await channel.wait(str(params, "session"), seconds * 1000, undefined, { ack });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, presence: presenceView(await channel.pilotPresence()), hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{

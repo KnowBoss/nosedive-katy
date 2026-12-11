@@ -86,8 +86,9 @@ async function hooked(transport: Transport) {
 	// Codex is a setup katy hasn't been tested on: the pilot said yes, as at the start, so the app's hire, fire and switch go.
 	const yes = await call("setup", { session: "s1", confirm: true });
 	assert.equal(yes.ok, true, yes.error);
-	const wait = async () => {
-		const reply = await call("wait", { session: "s1", timeout: 1 });
+	/** A wait; `peek` is `--no-ack`: it hands items over and leaves them delivered, not heard. */
+	const wait = async (peek = false) => {
+		const reply = await call("wait", { session: "s1", timeout: 1, ...(peek ? { "no-ack": true } : {}) });
 		assert.equal(reply.ok, true, reply.error);
 		return reply.result.inbound as Record<string, any>[];
 	};
@@ -138,10 +139,10 @@ const ROWS: Row[] = [
 		row: "an item delivered and never acked comes again, redelivered, after a reconnect",
 		async run({ ok, wait }) {
 			const told = await ok("tell", { text: "did you see this?", ...PILOT });
-			assert.equal((await wait())[0]!.redelivered, undefined);
-			assert.deepEqual(await wait(), [], "not again on the same connection");
+			assert.equal((await wait(true))[0]!.redelivered, undefined);
+			assert.deepEqual(await wait(true), [], "not again on the same connection");
 			await ok("connect", { session: "s1", harness: "codex", mode: "hook" });
-			const again = await wait();
+			const again = await wait(true);
 			assert.deepEqual(again.map((item) => [item.id, item.redelivered]), [[told.id, true]]);
 			await ok("ack", { session: "s1", ids: [told.id] });
 			await ok("connect", { session: "s1", harness: "codex", mode: "hook" });
@@ -283,13 +284,12 @@ const ROWS: Row[] = [
 			assert.equal((await ok("withdraw", { id: a.id })).retracted, false);
 			assert.deepEqual(await wait(), []);
 			const b = await ok("tell", { text: "hmm", ...PILOT });
-			await wait();
+			await wait(true);
 			assert.equal((await ok("withdraw", { id: b.id })).retracted, true);
 			const [retract] = await wait();
 			assert.deepEqual([retract!.kind, retract!.message], ["retract", b.id]);
 			const c = await ok("tell", { text: "keep", ...PILOT });
 			await wait();
-			await ok("ack", { session: "s1", ids: [c.id] });
 			assert.equal((await call("withdraw", { id: c.id })).code, "read");
 			const statuses = (await ok("thread")).items.filter((item: { from?: string }) => item.from === "pilot").map((item: { status: string }) => item.status);
 			assert.deepEqual(statuses, ["withdrawn", "retracted", "heard"]);

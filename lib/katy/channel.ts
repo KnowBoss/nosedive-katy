@@ -135,7 +135,7 @@ export type KatyEvent =
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
 	/** Katy took these in (heard). */
-	| { kind: "ack"; at: string; ids: string[]; session: string }
+	| { kind: "ack"; at: string; ids: string[]; session: string; via?: "wait" }
 	/** The pilot took a message back; if katy had it already, `retract` is the id of the item that tells katy so. */
 	| { kind: "withdraw"; at: string; id: string; retract?: string }
 	| ({ kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; session?: string; count?: number } & Who)
@@ -1034,7 +1034,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return fold(await events());
 	}
 
-	async function take(session: string, listeningUntil?: number): Promise<KatyInbound[]> {
+	/**
+	 * What a wait hands over, as one step under the log's lock. With `ack` the items are marked heard in the same append as
+	 * their delivery (a `read` then an `ack` with `via: "wait"`), so an item a wait returned is never left unheard, and a
+	 * second wait racing this one finds nothing due. Without it they stay `delivered`: handed over again on the next link.
+	 */
+	async function take(session: string, listeningUntil?: number, ack = false): Promise<KatyInbound[]> {
 		await touch(session, listeningUntil);
 		return locked(async () => {
 			const current = await holder(session);
@@ -1044,7 +1049,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const ids = due(before, link);
 			if (ids.length === 0) return [];
 			const again = new Set(ids.filter((id) => before.delivery.get(id)?.delivered));
-			await appendNow({ kind: "read", at: iso(), ids, link });
+			await appendNow({ kind: "read", at: iso(), ids, link }, ...(ack ? [{ kind: "ack" as const, at: iso(), ids, session, via: "wait" as const }] : []));
 			return inbound(fold(await events()), ids, again);
 		});
 	}
@@ -1973,7 +1978,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		take,
 
 		/** In hook mode, waits up to `timeoutMs` for the pilot, saying it is listening meanwhile. Resolves [] when nothing came. */
-		async wait(session: string, timeoutMs: number, abort?: AbortSignal): Promise<KatyInbound[]> {
+		async wait(session: string, timeoutMs: number, abort?: AbortSignal, opts: { ack?: boolean } = {}): Promise<KatyInbound[]> {
+			const ack = opts.ack ?? false;
 			const current = await holder(session);
 			if ((current.mode ?? "chat") !== "hook") {
 				throw new KatyError("Katy is in chat mode: the session's own turns are the loop, so there is nothing to wait on. Talk with the pilot in the session, or join an app first (katy:mode <session> hook).", 409, "invalid");
@@ -1998,7 +2004,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					await wakeSnoozed();
 					await goRipe();
 					if (due(fold(await events()), link).length > 0) {
-						const got = await take(session, Math.min(deadline, now() + LISTEN_RENEW * 2));
+						const got = await take(session, Math.min(deadline, now() + LISTEN_RENEW * 2), ack);
 						if (got.length > 0) return got;
 					}
 					if (now() >= deadline || abort?.aborted) return [];
