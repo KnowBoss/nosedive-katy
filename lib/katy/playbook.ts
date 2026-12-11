@@ -339,9 +339,9 @@ it), and a hooked wait hands you each switch as a \`presence\` inbound. Read it 
 
 - Label what you send with \`--kind\` on \`katy:say\` and \`katy:ask\`: \`decide\` (the pilot must choose), \`look\` (worth
   their eyes, no choice) or \`fyi\`. Apps list the open Decides together.
-Presence is the pilot's, never yours: Away means the pilot is away from the keyboard, and katy is shipping (the pilot's
-rule). Say it from their side: "You're away;
-I'm shipping", never "I've taken over".
+Presence is the pilot's, never yours: Away means the pilot is away from the keyboard, and katy carries on with the
+work: nothing reaches production while they're away, so never say shipping. Say it from their side: "You're away; I'm
+carrying on with the work", never "I've taken over".
 
 - **Here**: the pilot is at the keyboard. Keep working, and serve Decides one at a time as they come.
 - **Away** (AFK, set by the pilot or by their idle timer): your cue to work proactively, stopping only when fully
@@ -357,8 +357,8 @@ I'm shipping", never "I've taken over".
 - **Idle timer**: the pilot's own \`.nosedive/local/KATY.md\` may hold \`- **Take over after**: 30m\` (and
   \`- **Warn before**: 5m\`, the default). While they're here, an app's katy:rpc runs the clock from their last action:
   (their messages, answers, buttons, chat-mode turns, and typing in brij count),
-  it opens "You look away: in 5 min I'll start shipping" with +15 min, +1 h and Not today, and with no answer and no
-  action marks them away (\`by: timeout\`), saying "You're away; I'm shipping." in that thread. A \`presence\` inbound with
+  it opens "You look away: in 5 min I'll carry on with the work" with +15 min, +1 h and Not today, and with no answer
+  and no action marks them away (\`by: timeout\`), saying "You're away; I'm carrying on with the work." in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
 - **End of day** (the pilot's rule, for any pilot: active for more than 8 hours, remind them once every half hour in
   an end of day thread, and help them wrap up): an app's katy:rpc counts
@@ -371,7 +371,7 @@ I'm shipping", never "I've taken over".
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
   push only what needs no ask (the pilot branch, or what \`katy:push\` prints), nothing in main mode or with no
   pilot-branch convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
-  your cue to ship, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
+  your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every

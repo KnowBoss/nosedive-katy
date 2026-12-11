@@ -160,8 +160,8 @@ test("an app's rpc runs the idle clock: with no action it warns, then marks the 
 	const away = await next((line) => line.event === "presence" && line.presence === "away");
 	assert.equal(away.by, "timeout");
 	const items = (await runCommand("thread", {}, { cwd: hero })).items as { kind: string; from?: string; title?: string; text?: string }[];
-	assert.ok(items.some((item) => item.kind === "message" && /^You look away: in \d+ min I'll start shipping$/.test(item.title ?? "")));
-	assert.ok(items.some((item) => item.kind === "message" && item.from === "katy" && /^You're away; I'm shipping\./.test(item.text ?? "")));
+	assert.ok(items.some((item) => item.kind === "message" && /^You look away: in \d+ min I'll carry on with the work$/.test(item.title ?? "")));
+	assert.ok(items.some((item) => item.kind === "message" && item.from === "katy" && /^You're away; I'm carrying on with the work\./.test(item.text ?? "")));
 	input.end();
 	await done;
 	clearInterval(hold);

@@ -17,12 +17,13 @@ import { wrappedUp } from "./breaktime.ts";
  *
  * While the pilot is here, katy's clock (lib/katy/rpc.ts runs it in an app's katy:rpc) takes the pilot's last action (a
  * message, chat-mode turns included, an answer, a thread action but seen, any request or switch they made) and:
- * - at the deadline minus the lead, opens one thread "You look away: in <n> min I'll start shipping" with a Decide:
- *   +15 min, +1 h, Not today;
+ * - at the deadline minus the lead, opens one thread "You look away: in <n> min I'll carry on with the work" with a
+ *   Decide: +15 min, +1 h, Not today;
  * - a pick defers the deadline by that chunk (Not today: to the next local midnight); any other action cancels it;
  * - at the deadline, with neither, marks the pilot away from the keyboard (`by: timeout`) and says so in that thread:
- *   "You're away; I'm shipping". Away is the pilot's, never katy's: it is katy's cue to find work and ship PRs for the
- *   pilot to approve on their return (Dan Stace, 2026-12-10).
+ *   "You're away; I'm carrying on with the work". Away is the pilot's, never katy's: it is katy's cue to find work and
+ *   line up draft PRs for the pilot to approve on their return (Dan Stace, 2026-12-10). Nothing reaches production
+ *   while the pilot is away, so the wording never says shipping (after a moot, the pilot chose "carry on").
  * Away or stop: no clock. Every step is an event in katy's log, under its lock, so two clocks never act twice.
  */
 export type TakeoverConfig = { afterMs: number; warnMs: number };
@@ -179,7 +180,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 			if (at < deadline) return { append: [], result: { step: "warned", deadline: open.takeover!.deadline, thread } };
 			const away: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: state.presence.presence }, user: BY_TIMEOUT };
 			return {
-				append: [away, say("You're away; I'm shipping. I'll find work your rules allow, build it, and line up draft PRs for you to approve, queuing anything only you can settle. Any action in brij brings you back, and the digest leads with the PRs awaiting you.", thread, { question: open.id, outcome: "taken" })],
+				append: [away, say("You're away; I'm carrying on with the work. I'll find work your rules allow, build it, and line up draft PRs for you to approve, queuing anything only you can settle. Any action in brij brings you back, and the digest leads with the PRs awaiting you.", thread, { question: open.id, outcome: "taken" })],
 				result: { step: "taken", thread },
 			};
 		}
@@ -188,11 +189,11 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		// Fair warning: never less than the lead, even when the clock comes late (brij was down).
 		const deadline = Math.max(state.deadline, at + config.warnMs);
 		const minutes = Math.max(1, Math.round((deadline - at) / 60_000));
-		const title = `You look away: in ${minutes} min I'll start shipping`;
+		const title = `You look away: in ${minutes} min I'll carry on with the work`;
 		const head: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: `Nothing from you since ${clock(state.last ?? at)}.`, title, session, attention: "fyi" };
 		const question: KatyEvent = {
 			kind: "question", id: mint(), at: iso(), session, thread: head.id, attention: "decide", takeover: { deadline: new Date(deadline).toISOString() },
-			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and start shipping: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or stay here with any of these in brij: send a message, answer a question, click any button, or type.`,
+			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and carry on with the work: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or stay here with any of these in brij: send a message, answer a question, click any button, or type.`,
 			options: DEFER_OPTIONS.map((label) => ({ id: mint(), label })),
 		};
 		return { append: [head, question], result: { step: "warned", deadline: new Date(deadline).toISOString(), thread: head.id } };

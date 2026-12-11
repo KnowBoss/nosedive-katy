@@ -709,7 +709,7 @@ test("presence: a hooked katy hears the pilot's switch on its wait, which carrie
 	const heard = waited.inbound.find((item) => item.kind === "presence");
 	assert.deepEqual([heard?.presence, heard?.from], ["away", "here"]);
 	assert.equal(waited.presence.presence, "away");
-	assert.match(waited.presence.rules, /away from the keyboard.*your cue to ship/);
+	assert.match(waited.presence.rules, /away from the keyboard.*your cue to carry on with the work/);
 	const asked = await runCommand("ask", { session: "s1", question: "Merge #12?", options: ["Merge", "Wait"], kind: "decide" }, cwd) as { id: string };
 	const said = await runCommand("say", { session: "s1", text: "CI is green on #12", title: "CI", kind: "FYI" }, cwd) as { id: string };
 	const items = (await runCommand("thread", { limit: 50 }, cwd)).items as { id: string; attention?: string }[];

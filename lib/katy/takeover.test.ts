@@ -60,7 +60,7 @@ test("idle timer: warns at the deadline minus the lead, then marks the pilot awa
 	assert.equal((await c.tick()).step, "warned", "one warning, not one per tick");
 	const items = await c.channel.items();
 	const head = items.find((item) => item.kind === "message" && item.from === "katy" && item.title);
-	assert.match(String((head as { title?: string }).title), /^You look away: in 5 min I'll start shipping$/);
+	assert.match(String((head as { title?: string }).title), /^You look away: in 5 min I'll carry on with the work$/);
 	const question = items.find((item) => item.kind === "question");
 	assert.deepEqual((question as { options: { label: string }[] }).options.map((o) => o.label), ["+15 min", "+1 h", "Not today"]);
 	assert.equal((question as { attention?: string }).attention, "decide");
@@ -69,7 +69,7 @@ test("idle timer: warns at the deadline minus the lead, then marks the pilot awa
 	const presence = await c.channel.pilotPresence();
 	assert.deepEqual([presence.presence, presence.by], ["away", "timeout"]);
 	const said = (await c.channel.items()).filter((item) => item.kind === "message" && item.from === "katy").pop() as { text: string; thread?: string };
-	assert.match(said.text, /^You're away; I'm shipping\./);
+	assert.match(said.text, /^You're away; I'm carrying on with the work\./);
 	assert.equal(said.thread, warned.thread);
 	assert.equal((await c.tick()).step, "idle", "away: no clock");
 });
@@ -144,7 +144,7 @@ test("Dan's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () =>
 	const warned = await c.tick();
 	assert.equal(warned.step, "warned");
 	const head = (await c.channel.items()).find((item) => item.kind === "message" && item.from === "katy" && item.title) as { title: string };
-	assert.equal(head.title, "You look away: in 1 min I'll start shipping");
+	assert.equal(head.title, "You look away: in 1 min I'll carry on with the work");
 	c.at(start + 5 * MIN);
 	assert.equal((await c.tick()).step, "taken");
 	assert.deepEqual([(await c.channel.pilotPresence()).presence, (await c.channel.pilotPresence()).by], ["away", "timeout"]);

@@ -319,13 +319,13 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
 /** What katy does in each presence, as status, onboard and wait carry it to the session. */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
-	away: "The pilot is away from the keyboard (they said so, or their idle timer ran out): your cue to ship. Run find-work, pick work their rules allow and send subagents to build it; open draft PRs with Proof, run moots and checks, merge only where their rules allow; mark each finished PR as Look (ready for them to approve) and queue a Decide (katy:ask --kind decide) for anything only they can settle. Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). When they come back to here, post one digest thread, \"While you were away\", that leads with the PRs awaiting their approval, then done, merged, blocked and the Decides waiting.",
+	away: "The pilot is away from the keyboard (they said so, or their idle timer ran out): your cue to carry on with the work. Run find-work, pick work their rules allow and send subagents to build it; open draft PRs with Proof, run moots and checks, merge only where their rules allow; mark each finished PR as Look (ready for them to approve) and queue a Decide (katy:ask --kind decide) for anything only they can settle. Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). When they come back to here, post one digest thread, \"While you were away\", that leads with the PRs awaiting their approval, then done, merged, blocked and the Decides waiting.",
 	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
 };
 
-/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down, never ship. */
+/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down, never carry on with the work. */
 export const WRAP_UP_RULES = [
-	"The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down, never ship. Start nothing new, run no find-work, open no PR.",
+	"The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down, never carry on with the work. Start nothing new, run no find-work, open no PR.",
 	"1. First, say in the End of day thread what's left (dives in flight, unpushed work, open Decides): the pilot is gone, so anything that prompts later would stall you, and they still know.",
 	"2. Tell each running subagent to stop at a safe point (commit, no push) and report; wait for them.",
 	"3. For each dive in flight: write its closing turn (npx -y nosedive@dev pass --turn <dive> - --label handoff), then pack it (npx -y nosedive@dev pack, in its worktree).",
