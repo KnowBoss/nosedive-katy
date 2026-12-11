@@ -8,6 +8,9 @@ import type { Runner } from "./pr.ts";
 // The team commands' tests share this: a throwaway team of machines around a temp bare remote (never origin), and fake
 // gh and az. No test reaches GitHub or Azure DevOps, and no PR is ever made.
 
+// An effort switch quotes nosedive's `next` in the brain: never run in these tests (theirs pass a fake).
+process.env.KATY_NEXT_RUN ??= "off";
+
 export const PILOT = "test-pilot";
 export const EMAIL = "test.pilot@example.com";
 export const PILOT_ID = "01a25000-0000-7000-8000-000000000001";

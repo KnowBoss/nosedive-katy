@@ -9,6 +9,8 @@ import { findHero } from "./hero.ts";
 
 // Katy's tests spawn none of the doctor's checks (npx, gh, az, git ls-remote): those come back unknown. Its own tests pass a fake run.
 process.env.KATY_DOCTOR_RUN ??= "off";
+// Nor nosedive's `next`, which an effort switch quotes in the brain: its tests pass a fake.
+process.env.KATY_NEXT_RUN ??= "off";
 
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];

@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
+import { coreNext, type NextRun, readEffortTree } from "./effort-tree.ts";
 import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
@@ -123,6 +124,8 @@ export type PrepareOptions = {
 	gitTimeoutMs?: number;
 	/** The switch's lock: checked before the checkout moves and before the marker, so a switch whose lock was taken over (it ran past SWITCH_MAX_MS) stops instead of racing the new one. */
 	lock?: { ours: () => boolean };
+	/** nosedive's `next` for the effort's root, quoted in the brain (default: `npx -y nosedive@dev --at <root> next` in the main checkout). */
+	next?: NextRun;
 };
 
 /** The git deadline a switch runs under. */
@@ -233,13 +236,17 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		const wantHooks = common ? join(common, "nosedive-hooks") : null;
 		if (!hooks || !wantHooks || resolve(isAbsolute(hooks) ? hooks : join(main, hooks)) !== resolve(wantHooks) || !existsSync(join(wantHooks, "pre-push"))) fix.push("nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.");
 		if ((await out1(main, ["config", "--bool", "--get", "extensions.worktreeConfig"])) !== "true") fix.push("`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo.");
-		// 6. The brain and the state.
+		// 6. The effort as the switched branch has it (the fetch may have brought its PR or new feats), then the brain,
+		// which opens with what katy reads of the effort's tree (never main mode's), and the state.
+		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
 		const brainFrom = currentBrainEffort(hero) ?? from ?? "main";
 		try {
-			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? net(() => opts.incoming!(to)) : Promise.resolve(null)) });
+			const tree = now ? () => readEffortTree(main, now, { next: opts.next ?? coreNext(main) }) : undefined;
+			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? net(() => opts.incoming!(to)) : Promise.resolve(null)), ...(tree ? { tree } : {}) });
 			if (b.swapped) {
 				brainSwap = { from: brainFrom, to };
-				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
+				const opens = b.tree === "summary" ? ", opening with the effort's summary" : b.tree === "since" ? ", opening with what changed since you were last here" : "";
+				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}${opens}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
 			}
 		} catch (error) {
 			fix.push(`Couldn't swap BRAIN.md: ${(error as Error).message}.`);
@@ -250,9 +257,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			if (saved?.error) fix.push(saved.offline && saved.commit ? `Your state saved locally only (${saved.error}): the next save carries it.` : `Your state wasn't saved (${saved.error}): nothing of this save is kept; the next save tries again.`);
 			else did.push("Saved your state (claim, brains and worktree contexts).");
 		}
-		// 7. The effort as the switched branch has it (the fetch may have brought its PR), and its worktrees, for katy's
-		// session to brief and start difits for.
-		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
+		// 7. The effort's worktrees, for katy's session to brief and start difits for.
 		const worktrees = now ? await worktreesOf(main, now.branch) : [];
 		// 8. Last, the marker: the `effort` event, and the app, follow now.
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");

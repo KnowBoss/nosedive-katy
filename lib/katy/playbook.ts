@@ -139,7 +139,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
-  ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
+  ack it and wait. \`ready\`: re-read BRAIN.md (in an effort, it opens with what the switch read of the effort: a fresh
+  brain's summary of its root, feats, dives and questions, or a kept brain's "Since you were last here"), start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
   WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
   \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
