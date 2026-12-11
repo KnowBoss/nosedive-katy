@@ -85,10 +85,11 @@ export function confirms(confirm: SetupConfirm | null | undefined, harness: stri
 
 /**
  * The model katy's hooks saw the session run on (katy-model-drift): read from the harness's transcript (Claude Code's
- * latest main-chain assistant entry), with when it was seen; `warning`, the id of katy's message telling the pilot it
- * differs from the claim's, while it does.
+ * latest main-chain assistant entry), with when it was seen; `warning`, the id of katy's message telling the pilot about
+ * it, while it differs from the claim's (or the claim says none and it is untested); `warned`, each model katy has told
+ * the pilot about in this session (by `modelKey`) and its message's id, so none is told twice.
  */
-export type ObservedModel = { model: string; at: string; warning?: string };
+export type ObservedModel = { model: string; at: string; warning?: string; warned?: Record<string, string> };
 
 /** Whether an observed model differs from the self-reported one: both known and not the same model (`modelKey`). */
 export function drifted(claimed: string | null | undefined, observed: string | null | undefined): boolean {
@@ -118,6 +119,6 @@ export function modelView(claim: { harness: string; model?: string; observed?: O
 		working: workingModel(claim) || null,
 		source: observed ? "observed" as const : "self-reported" as const,
 		drift: drifted(claim.model, observed),
-		warning: drifted(claim.model, observed) ? claim.observed?.warning ?? null : null,
+		warning: claim.observed?.warning ?? null,
 	};
 }

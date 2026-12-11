@@ -56,7 +56,10 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   on a tested setup but said the wrong harness or model, to reconnect with
   `katy:connect <session> --harness <harness> --model <id>`.
 - What the code can't close, by design: `--model` is self-reported (katy takes the session's word for what it runs
-  on, until its hooks observe another, below); the session runs `katy:setup --confirm` itself, as it records the pilot's word on their rules, so the code holds
+  on, until its hooks observe another, below); and what its hooks observe is only as true as the hook input: a
+  `katy:hook stop` (or `user-prompt`, `agent-start`) run by hand with a forged `transcript_path` records whatever model
+  that file names, so the session itself could pass for a tested model; the observation catches a harness's own switch,
+  not a session lying about it; the session runs `katy:setup --confirm` itself, as it records the pilot's word on their rules, so the code holds
   katy to asking and the yes is the pilot's in the chat; and with no session connected there is no claim, so no setup
   gate (Stop still applies).
 - `katy:setup <session> --confirm`, on the pilot's yes, records it once for the session: with the claim beside the
@@ -64,21 +67,28 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   (`setup` in the signed record and its digest; a record without one hashes as before): one made after it carries it,
   and one already made is made again with it. A compaction's reconnect keeps it; a new session, or another harness or
   model, asks again.
-- A session connected before this katy has no model on its claim: its setup is `unknown`, nothing is refused, and katy
-  reconnects with `--model` when it next onboards (onboard's `next` carries only what the session said, so it is
-  copy-pasteable).
+- A session connected before this katy has no model on its claim: until its hooks observe one, its setup is `unknown`,
+  nothing is refused, and katy reconnects with `--model` when it next onboards (onboard's `next` carries only what the
+  session said, so it is copy-pasteable). Once they observe a model (below), the setup is judged by it: an untested
+  one is refused as above, and katy posts its "Model changed" notice so the pilot knows why.
 - The model can change under the session (the pilot's model switch, a fallback, a compaction that resumes on another
-  one). In Claude Code, `katy:hook stop` and `katy:hook user-prompt` (either mode, katy's own session only) read the
+  one). In Claude Code, `katy:hook stop`, `katy:hook user-prompt` and `katy:hook agent-start` (either mode, katy's own
+  session only) read the
   model of the latest main-chain assistant entry (`message.model`; sidechain and `<synthetic>` entries skipped) from
   the last 4 MiB of the hook input's `transcript_path`, best effort: no transcript or no model records nothing, and the
   hook never fails. The claim records it as `observed: { model, at }`, and the **working model** is the observed one,
   else the self-reported `--model`; the gate above, onboard's `setup` and `katy:setup` judge the working model. Other
-  harnesses observe nothing, so theirs stays self-reported.
-- When the observed model differs from the claim's (matched loosely, as above), katy posts one message to the pilot,
-  titled "Model changed" (attention `look`), naming both models and, on an untested setup, that it publishes or starts
-  nothing until they say to continue; its id is the claim's `observed.warning`. The same drift seen again posts
-  nothing, a drift to a third model posts again, and the claimed model seen again clears the warning with no new
-  message and no new ask. A same-session reconnect keeps `observed`, and one that now says the observed model ends the
+  harnesses observe nothing, so theirs stays self-reported. The gap: a switch is seen at the next of those hooks, and
+  UserPromptSubmit still reads the turn before the switch, so in the first turn on the new model a publishing command
+  run through Bash before any Agent call or the turn's Stop is judged by the model seen before. A PreToolUse hook on
+  every tool call would close it, at the cost of starting nosedive on every call, so katy doesn't; the playbook has katy
+  publish nothing in the turn the pilot switches its model.
+- When the observed model differs from the claim's (matched loosely, as above), or the claim has no model and katy
+  hasn't been tested on the observed one, katy posts a message to the pilot, titled "Model changed" (attention `look`),
+  naming the models and, on an untested setup, that it publishes or starts nothing until they say to continue; its id
+  is the claim's `observed.warning`. Each model is told once per session (`observed.warned`, by model): a drift seen
+  again, or a session switching back and forth, posts nothing more, and a drift to a third model posts once for it.
+  The claimed model seen again clears the warning with no new message and no new ask. A same-session reconnect keeps `observed`, and one that now says the observed model ends the
   drift. `katy:status` answers `model`: `{harness, claimed, observed, observedAt, working, source: "observed" |
   "self-reported", drift, warning}`, null with no claim.
 

@@ -447,7 +447,7 @@ export function latestModel(transcript: string | null): string | null {
 }
 
 /**
- * Claude Code's Stop and UserPromptSubmit, in either mode: the model the session's transcript shows, recorded on katy's
+ * Claude Code's Stop, UserPromptSubmit and PreToolUse on the Agent tool (agent-start), in either mode: the model the session's transcript shows, recorded on katy's
  * claim for the session it names (the channel warns the pilot once when it differs from the claim's). Nothing for any
  * other session, no transcript or no model; never fails the hook.
  */

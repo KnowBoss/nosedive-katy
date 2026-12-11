@@ -123,10 +123,55 @@ test("a model that changes mid-session: exactly one warning naming both, the unt
 	assert.equal(claim(hero).observed.warning, undefined);
 	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, env)).agent, "ada-stone");
 
-	// Drifting again is a new drift: told again, once.
+	// Toggling back and forth never posts again for a model already told; its first message is the warning again.
+	for (const model of ["claude-sonnet-5", "claude-opus-5-5", "claude-sonnet-5", "claude-opus-5-5", "claude-sonnet-5"]) await s.turnOn(model);
+	assert.equal(warnings(hero).length, 1, "one message per model per session, never one per switch");
+	assert.equal(((await runCommand("status", {}, env)).model as Line).warning, told[0]!.id);
+	// A third model is told once, for itself.
+	await s.turnOn("claude-haiku-5");
+	await s.turnOn("claude-sonnet-5");
+	await s.turnOn("claude-haiku-5");
+	const third = warnings(hero);
+	assert.equal(third.length, 2);
+	assert.match(third[1]!.text, /now runs on claude-haiku-5, not claude-opus-5-5/);
+});
+
+test("a claim with no model (connected before --model): an untested observed model is refused with one notice; a tested one says nothing", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	assert.equal(((await runCommand("setup", { session: "s1" }, env)).setup as Line).status, "unknown", "nothing observed yet: the session is asked, nothing refused");
+	const s = session(hero, env);
+	await s.turnOn("claude-opus-5-5");
+	assert.equal(warnings(hero).length, 0, "a tested observed model needs no notice");
+	assert.equal(((await runCommand("setup", { session: "s1" }, env)).setup as Line).status, "tested");
 	await s.turnOn("claude-sonnet-5");
 	await s.turnOn("claude-sonnet-5");
-	assert.equal(warnings(hero).length, 2);
+	const told = warnings(hero);
+	assert.equal(told.length, 1, "the gate shuts with a notice, never silently");
+	assert.match(told[0]!.text, /runs on claude-sonnet-5 .*connected without saying its model.*hasn't been tested on claude-code with claude-sonnet-5/);
+	assert.equal((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
+	const view = (await runCommand("status", {}, env)).model as Line;
+	assert.deepEqual([view.claimed, view.working, view.drift, view.warning], [null, "claude-sonnet-5", false, told[0]!.id]);
+	await s.turnOn("claude-opus-5-5");
+	assert.equal(((await runCommand("status", {}, env)).model as Line).warning, null, "a tested model clears it");
+	assert.equal(warnings(hero).length, 1);
+});
+
+test("the Agent call's hook observes too: a switch in this turn is judged before its subagent starts", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const s = session(hero, env);
+	await s.turnOn("claude-opus-5-5");
+	// The pilot switches models; the next turn's prompt hook still sees the old one, then the new model calls Agent.
+	s.entries.push(user("u9", "go"), { type: "assistant", uuid: "a9", message: { role: "assistant", model: "claude-sonnet-5", content: [{ type: "tool_use", id: "toolu_9", name: "Agent", input: { description: "work", prompt: "do it", subagent_type: "general-purpose" } }] } });
+	writeFileSync(s.path, s.entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+	const start = await runCommand("hook", { step: "agent-start", input: JSON.stringify({ session_id: "s1", transcript_path: s.path, hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "toolu_9", tool_input: { description: "work", prompt: "do it", subagent_type: "general-purpose" } }) }, env);
+	assert.equal(start.why, "untested-setup", "the subagent waits for the pilot's yes");
+	assert.match(String(start.printed), /"permissionDecision":"deny"/);
+	assert.equal(warnings(hero).length, 1);
+	assert.equal(claim(hero).observed.model, "claude-sonnet-5");
 });
 
 test("the pilot's yes holds for the observed model; a reconnect saying it ends the drift", async () => {

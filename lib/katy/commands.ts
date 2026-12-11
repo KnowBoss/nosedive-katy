@@ -1019,6 +1019,8 @@ export const COMMANDS: Command[] = [
 			if (step === "user-prompt") return { ...await userPrompt(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
 			if (step === "stop") return { ...await stop(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			// The Agent call's own turn is in the transcript by now: a model switched this turn is judged before the subagent starts.
+			if (step === "agent-start") await observeModel(channel, { session: agent.session, transcript: agent.transcript, prompt: null, lastReply: null });
 			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent);
 			if (step === "agent-stop") return agentStop(hero, channel, agent);

@@ -1,7 +1,7 @@
 import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
-import { checkSetup, confirms, describeSetup, drifted, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
+import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
@@ -1357,7 +1357,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				// sign-off; any other session starts with none.
 				// The pilot's yes to an untested setup is the session's too, kept while the setup stays the one they said yes to.
 				// What katy's hooks observed stays with the same session; a reconnect that now says the observed model ends a drift.
-				const observed = same && current.observed ? (drifted(said, current.observed.model) ? current.observed : (({ warning: _w, ...rest }) => rest)(current.observed)) : undefined;
+				// A reconnect that says a model keeps only a drift's warning; the models already told stay told.
+				const observed = same && current.observed ? (drifted(said, current.observed.model) || !modelKey(said) ? current.observed : (({ warning: _w, ...rest }) => rest)(current.observed)) : undefined;
 				const setup = same && confirms(current.setup, clean, workingModel({ model: said, observed })) ? current.setup : undefined;
 				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), ...(observed ? { observed } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
 				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, ...(said ? { model: said } : {}), host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
@@ -1465,10 +1466,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * Records the model katy's hooks saw `session` run on (katy-model-drift), when it holds katy; else does nothing
-		 * (null). When that model differs from the claim's (`modelKey`), katy tells the pilot once, in a thread of its own
-		 * naming both models, and the setup is judged by the observed model from then on (the untested-setup gate). The
-		 * same drift seen again says nothing; a drift to a third model says so again; the claim's model seen again clears
-		 * the warning, with no new message.
+		 * (null). Katy tells the pilot, in a thread of its own, when that model differs from the claim's (`modelKey`), or
+		 * when the claim says no model (a session connected before `--model`) and katy hasn't been tested on the observed
+		 * one; the setup is judged by the observed model from then on (the untested-setup gate). Each model is told once
+		 * per session (`observed.warned`, keyed by `modelKey`), so a session switching back and forth posts one message per
+		 * model, never one per switch; the claim's model seen again clears the warning, with no new message.
 		 */
 		async observeModel(session: string, model: string): Promise<{ observed: ObservedModel; claimed: string | null; drift: boolean; warned: string | null } | null> {
 			const seen = model.trim().slice(0, 80);
@@ -1476,27 +1478,33 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return locked(async () => {
 				const current = await claim();
 				if (!current || current.session !== session) return null;
-				const before = current.observed;
+				const told = { ...(current.observed?.warned ?? {}) };
 				const drift = drifted(current.model, seen);
+				const check = checkSetup(current.harness, seen);
+				const confirmed = confirms(current.setup, current.harness, seen);
+				// A claim with no model has nothing to differ from, but an untested observed model still shuts the gate: say why.
+				const unsaid = !modelKey(current.model) && check.status === "untested" && !confirmed;
 				let warning: string | undefined;
 				let warned: string | null = null;
-				if (drift) {
-					// Already told for this very model: no second message.
-					if (before?.warning && !drifted(before.model, seen)) warning = before.warning;
+				if (drift || unsaid) {
+					const key = modelKey(seen);
+					// Already told about this model in this session: no second message, the first one's id kept.
+					if (told[key]) warning = told[key];
 					else {
-						const check = checkSetup(current.harness, seen);
-						const confirmed = confirms(current.setup, current.harness, seen);
 						const gate = check.status === "untested" && !confirmed
 							? ` Katy hasn't been tested on ${describeSetup(check.harness, seen)}, so it publishes or starts nothing (no pushes, merges, PRs or new subagents) until you say to continue.`
 							: check.status === "tested" ? ` Katy has been tested on ${describeSetup(check.harness, seen)}, so it carries on.` : "";
-						const text = `This session now runs on ${seen}, not ${current.model}, the model katy connected with (seen in the session's transcript). Katy treats its setup as changed and judges it by ${seen}.${gate} Switching back to ${current.model} clears this.`;
+						const text = drift
+							? `This session now runs on ${seen}, not ${current.model}, the model katy connected with (seen in the session's transcript). Katy treats its setup as changed and judges it by ${seen}.${gate} Switching back to ${current.model} clears this.`
+							: `This session runs on ${seen} (seen in the session's transcript); it connected without saying its model, so katy judges its setup by ${seen}.${gate}`;
 						const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, session, title: "Model changed", attention: "look" };
 						await appendNow(event);
+						told[key] = event.id;
 						warning = event.id;
 						warned = event.id;
 					}
 				}
-				const observed: ObservedModel = { model: seen, at: iso(), ...(warning ? { warning } : {}) };
+				const observed: ObservedModel = { model: seen, at: iso(), ...(warning ? { warning } : {}), ...(Object.keys(told).length ? { warned: told } : {}) };
 				await saveClaim({ ...current, observed });
 				return { observed, claimed: current.model ?? null, drift, warned };
 			});
