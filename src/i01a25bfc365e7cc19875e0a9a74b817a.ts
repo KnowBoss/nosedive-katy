@@ -5,7 +5,7 @@ import { i97001357faef5d36813461d632b46ad5 } from "./i97001357faef5d36813461d632
 import { i4eae3605ac4d54b6a64fb49e5cee8d5a } from "./i4eae3605ac4d54b6a64fb49e5cee8d5a.ts";
 import { i7b82416f27b35e408a6cfde0ca4fe52f } from "./i7b82416f27b35e408a6cfde0ca4fe52f.ts";
 import { idc222c131607523abb63be08b14fd42c } from "./idc222c131607523abb63be08b14fd42c.ts";
-import { ia791757d8fd05dbb8c37b850749e0fbf } from "./ia791757d8fd05dbb8c37b850749e0fbf.ts";
+import { ic4c7a6ad67c65d608ba6371b0058de07 } from "./ic4c7a6ad67c65d608ba6371b0058de07.ts";
 
 export async function i01a25bfc365e7cc19875e0a9a74b817a(call: ActionCall): Promise<void> {
 	switch (call.usage) {
@@ -21,8 +21,8 @@ export async function i01a25bfc365e7cc19875e0a9a74b817a(call: ActionCall): Promi
 			return i7b82416f27b35e408a6cfde0ca4fe52f(call.args, call.ctx);
 		case "udc222c131607523abb63be08b14fd42c": // pr --ready-check [--effort <name>]
 			return idc222c131607523abb63be08b14fd42c(call.args, call.ctx);
-		case "ua791757d8fd05dbb8c37b850749e0fbf": // pr --ready-check <ref>...
-			return ia791757d8fd05dbb8c37b850749e0fbf(call.args, call.ctx);
+		case "uc4c7a6ad67c65d608ba6371b0058de07": // pr <ref>... --ready-check
+			return ic4c7a6ad67c65d608ba6371b0058de07(call.args, call.ctx);
 		default:
 			throw new Error(`pr has no impl for ${call.usage}`);
 	}

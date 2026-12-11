@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { COMMANDS } from "./commands.ts";
 import { frontMatter } from "./hero.ts";
 
@@ -18,6 +18,39 @@ test("each action doc's usages are the ones katy's command serves", () => {
 		assert.ok(command, `katy has a command ${name}`);
 		assert.deepEqual(usages, command.usage.split(" | "), `${name}'s usages`);
 	}
+});
+
+// nosedive-core's own usage matcher, from the checkout `npm run core-types` makes (tsconfig's paths name the same two).
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const coreJs = [join(repo, "..", "nosedive-core", "dist", "core.js"), join(repo, "..", "core", "dist", "core.js")].find((path) => existsSync(path));
+type MatchUsage = (usages: string[], argv: string[]) => { index: number; args: Record<string, unknown> };
+const matchUsage = async (): Promise<MatchUsage> => {
+	assert.ok(coreJs, "nosedive-core is built next to this checkout: run `npm run core-types`");
+	return ((await import(pathToFileURL(coreJs).href)) as { i01a1335482437c9eb145885f65f12aa1: MatchUsage }).i01a1335482437c9eb145885f65f12aa1;
+};
+
+test("core's parser reads every katy usage", async () => {
+	const match = await matchUsage();
+	for (const command of COMMANDS) {
+		const usages = command.usage.split(" | ");
+		// No argv matches a usage that parses; a usage core can't read throws its grammar error instead.
+		assert.throws(() => match(usages, ["\u0000"]), /^Error: no usage matches /, `${command.name}: ${command.usage}`);
+	}
+});
+
+test("core's parser sends each pr form to its usage", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "pr")!.usage.split(" | ");
+	const at = (argv: string) => {
+		const { index, args } = match(usages, argv.split(" "));
+		return { usage: usages[index], args };
+	};
+	assert.equal(at("pr").usage, "pr [--refresh]");
+	assert.equal(at("pr --list").usage, "pr --list");
+	assert.equal(at("pr --ensure --dry-run").usage, "pr --ensure [--dry-run] [--overview <file>]");
+	assert.deepEqual(at("pr --ready-check"), { usage: "pr --ready-check [--effort <name>]", args: { readyCheck: true, effort: undefined } });
+	assert.deepEqual(at("pr --ready-check owner/name#80 81"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80", "81"] } });
+	assert.deepEqual(at("pr owner/name#80 --ready-check"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80"] } });
 });
 
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {

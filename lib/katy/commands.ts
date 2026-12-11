@@ -1101,7 +1101,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "pr", side: "both",
-		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr --ready-check <ref>...",
+		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check",
 		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it",
 		run: (params, env) => prCommand(params, env),
 	},
