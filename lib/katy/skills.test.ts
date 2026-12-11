@@ -202,6 +202,6 @@ test("the playbook keeps the pilot's hero out of public tool PRs, and every brie
 
 test("the playbook follows its own Public tool PRs rule: no pilot named, no dated quote", async () => {
 	const { PLAYBOOK } = await import("./playbook.ts");
-	assert.doesNotMatch(PLAYBOOK, /Dan Stace/);
+	assert.doesNotMatch(PLAYBOOK, /\((?!Claude Code)[A-Z][a-z]+ [A-Z][a-z]+[,']/, "no rule attributed to a named pilot");
 	assert.doesNotMatch(PLAYBOOK, /\b20\d\d-\d\d-\d\d\b/);
 });
