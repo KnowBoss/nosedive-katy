@@ -412,6 +412,8 @@ export const COMMANDS: Command[] = [
 				apps,
 				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
+				// Heard from a wait but never answered: what a lost wait result or a dead session left (reply or ack each).
+				unhandled: await channel.unhandled(),
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
@@ -462,7 +464,7 @@ export const COMMANDS: Command[] = [
 			}
 			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false), str(params, "model", false));
 			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
-			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)) };
+			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)), unhandled: await channel.unhandled() };
 		},
 	},
 	{
@@ -516,17 +518,19 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>]",
-		gist: "In hook mode, waits for the pilot (110 s by default) and returns their messages and answers",
+		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>] [--no-ack]",
+		gist: "In hook mode, waits for the pilot (110 s by default), returns their messages and answers, and marks what it returns heard (katy-rpc 1.26.8); --no-ack only looks, leaving them delivered",
 		async run(params, env) {
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
 			const { channel } = open(env);
-			const inbound = await channel.wait(str(params, "session"), seconds * 1000);
+			// What a wait returns is marked heard in the same step (a reader that only looks passes --no-ack).
+			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
+			const inbound = await channel.wait(str(params, "session"), seconds * 1000, undefined, { ack });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, presence: presenceView(await channel.pilotPresence()), hint: inbound.length ? `Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{

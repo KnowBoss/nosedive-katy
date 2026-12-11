@@ -102,7 +102,9 @@ Every capability (status, next, subagents, decisions, PRs, the brain) works in b
 nothing to the pilot but what the harness forces (a permission prompt). The pilot doesn't read the session: write no
 reply, recap or "I told you in brij" there, and end each turn with the wait running and no text.
 
-- \`katy:wait <session>\` blocks up to 110 s and returns \`inbound\`: the pilot's messages and their answers. Run it so a
+- \`katy:wait <session>\` blocks up to 110 s and returns \`inbound\`: the pilot's messages and their answers, and marks
+  each item it returns heard in the same step (katy-rpc 1.26.8), so the app never shows one you have
+  in hand as "not heard yet". \`--no-ack\` only looks: nothing is marked, and the items come again. Run it so a
   message wakes you (\`harness.wait\`: in Claude Code a background command whose exit notifies you; elsewhere in the
   foreground, again at once when it comes back empty). Never watch an app's output instead.
 - \`katy:say <session> <text>\` sends a message (markdown); \`--thread <id>\` answers inside the thread a message started;
@@ -129,8 +131,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   Never settle a question whose option pushes, lands, merges, bails, deletes or is otherwise irreversible: those need
   the pilot's click (or their "Go with your recommendation", \`via: action\`).
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
-- \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back: drop it if
-  you haven't acted, else say what you did), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
+- \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back after a \`--no-ack\` wait left it delivered: drop it if
+  you haven't acted, else say what you did; a plain wait marks what it returns heard, which closes the app's Retract), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
   an older app's "Wrap up": work it started carries on; if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
   done), then \`katy:close\` it (a close with no finding is refused, \`no-finding\`); else say why not in it; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
@@ -156,9 +158,16 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing it chose, and ask in the
   thread if you need their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
-  its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). Ack each
-  item once you have taken it in (\`katy:ack <session> <ids>...\`; \`katy:say --reply-to <id>\` acks a message or a
-  request as it answers it), or a reconnect hands it over again, \`redelivered\`.
+  its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). A wait
+  acks what it returns, so there is nothing to ack after it; \`katy:ack <session> <ids>...\` is for items a \`--no-ack\`
+  wait or \`katy:thread\` showed you. Because a returned item is not handed over again,
+  if your session dies or compacts after a wait, or a wait's result is lost (the process was killed after it took the
+  items, before you read its output), \`katy:connect\` and \`katy:onboard\` list \`unhandled\`: the pilot's messages and the
+  requests that want your word (not a snooze, hold, go or answer) that a wait handed over on the current link or on the last
+  earlier link a wait handed items over on, and that you have neither acked nor said anything about in their thread.
+  Check each thread before acting (\`katy:thread\`): what you already did there stands; anything you say in its thread,
+  or \`katy:ack\`, takes it off the list. One word of yours clears every item in its thread, so before you reply in a
+  thread, check every item listed in it and answer each. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
 - A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
   to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
   Post the proposal in the Sweep thread as one message: the legend first, then a blank line, a rule line, a blank line,
