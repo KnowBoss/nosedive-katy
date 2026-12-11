@@ -23,3 +23,18 @@ jobs:
         run: npm run core-types
       - run: npm test
       - run: npm run typecheck
+      # What `nosedive pass --attach-cape katy --ref <commit>` checks (a stale
+      # ## Code section, a code file no doc accounts for, ...), for this commit,
+      # in a throwaway hero that registers this checkout as katy.
+      - name: nosedive attach check
+        run: |
+          commit=$(git rev-parse HEAD)
+          hero="$RUNNER_TEMP/hero"
+          git init -q -b main "$hero"
+          cd "$hero"
+          git config user.name ci
+          git config user.email ci@example.invalid
+          git commit -q --allow-empty -m init
+          npx -y nosedive@dev seed --no-capes
+          npx -y nosedive@dev crud core:repo Katy --name katy --meta:remotes.origin "$GITHUB_WORKSPACE"
+          npx -y nosedive@dev pass --attach-cape katy --ref "$commit"
