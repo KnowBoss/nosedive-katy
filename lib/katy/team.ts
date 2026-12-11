@@ -356,14 +356,17 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 // katy chats related to it, or team-level ones like hero cleanup with no effort selected; a thread's effort comes from
 // its feat, else the one current when it started)
 
-/** The effort the main checkout is on: katy's marker when it names HEAD's branch, else the mode (null: main or none). */
-export async function currentEffortName(heroDir: string): Promise<string | null> {
+/**
+ * The effort the main checkout is on: katy's marker when it names HEAD's branch, else the mode as `pilot` sees it (null:
+ * main or none).
+ */
+export async function currentEffortName(heroDir: string, pilot = ""): Promise<string | null> {
 	const { readMarker } = await import("./efforts.ts");
 	const head = await headBranch(heroDir);
 	const marker = readMarker(heroDir);
 	if (marker && marker.branch && marker.branch === head) return marker.effort;
 	try {
-		const mode = await modeOf({ main: heroDir, pilot: "" });
+		const mode = await modeOf({ main: heroDir, pilot });
 		return mode.mode === "effort" ? mode.effort.name : null;
 	} catch {
 		return null;

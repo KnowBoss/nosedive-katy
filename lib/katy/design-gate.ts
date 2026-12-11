@@ -145,6 +145,8 @@ function checkDesign(dir: string, diveId: string) {
 	}
 	const target = recordTarget(dir, branch);
 	const efforts = rootsAt(dir, "HEAD");
+	// Deliberately whoever's effort it is (no pilot filter, unlike modeOf on the trunk): the gate applies to any
+	// design-stage effort that records to this branch, the trunk included.
 	const effort = efforts.find((e) => e.branch === target) ?? efforts.find((e) => e.branch === branch);
 	if (!effort) {
 		lines.push(`design-read-only: ${branch} records to ${target ?? "nothing"}, which no effort root claims: nothing to check`);

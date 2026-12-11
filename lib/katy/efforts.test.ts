@@ -7,6 +7,8 @@ import { runCommand } from "./commands.ts";
 import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
+import { findWorkIn } from "./find-work.ts";
+import { currentEffortName } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
 
@@ -209,6 +211,35 @@ test("an effort of another pilot is refused, naming its pilot; a branch only ori
 		const s = await switchEffort(b, "beta");
 		assert.equal(s.branch, "beta");
 		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/effort/beta");
+	} finally {
+		t.done();
+	}
+});
+
+test("on the trunk, another pilot's effort that records to the trunk never makes it current: a switch to main is main mode", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const doc = (name: string, pilot: string) => `---\nkind: katy:effort\nid: ${name}-id\nname: ${name}\ngist: "g"\nmeta:\n  pilot: ${pilot}\n  branch: main\n---\n\n# ${name}\n`;
+		const config = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
+		commit(o.main, "an effort another pilot works on the trunk", { "efforts/their-spike/1.md": doc("their-spike", "other-pilot"), ".nosedive/config.yaml": addRootsLine(config, "efforts/their-spike/1.md") });
+		const mode = await modeOf(o);
+		assert.equal(mode.mode, "main", JSON.stringify(mode));
+		const listed = await listEfforts(o);
+		assert.equal(listed.mode.mode, "main");
+		assert.deepEqual(listed.efforts.filter((e) => e.current).map((e) => e.name), [], "no effort is current");
+		// Find work and a new thread's effort read it the same way: main mode (tidy only), no effort, for this pilot.
+		const cats = await runCommand("find-work-categories", {}, { cwd: o.main, env: { ...process.env, NOSEDIVE_HERO: o.main } });
+		assert.deepEqual([cats.mode, cats.effort, (cats.categories as { key: string }[]).map((c) => c.key)], ["main", null, ["tidy"]], JSON.stringify(cats));
+		assert.equal(findWorkIn({ dir: o.main }, undefined, "other-pilot")?.effort, "their-spike", "its own pilot's find work is the effort's");
+		assert.equal(await currentEffortName(o.main, o.pilot), null);
+		assert.equal(await currentEffortName(o.main, "other-pilot"), "their-spike", "with no marker, its own pilot is in it");
+		const sw = await switchEffort(o, "main");
+		assert.equal(sw.branch, "main");
+		assert.equal((await modeOf(o)).mode, "main", "after a switch to main, still main mode");
+		// The pilot whose effort it is works it on the trunk: for them it is current.
+		const theirs = await modeOf({ ...o, pilot: "other-pilot" });
+		assert.equal(theirs.mode === "effort" && theirs.effort.name, "their-spike");
 	} finally {
 		t.done();
 	}
