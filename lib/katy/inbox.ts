@@ -1,0 +1,115 @@
+import type { KatyInbound } from "./channel.ts";
+import { KatyError } from "./channel.ts";
+import { BY_AUTO, BY_TIMEOUT } from "./takeover.ts";
+
+/** What an inbox item can carry; `--fields` picks among them. `history` is a request's thread history, left out unless asked for. */
+export const INBOX_FIELDS = ["id", "kind", "from", "thread", "title", "at", "text", "replyTo", "answer", "action", "images", "history", "redelivered"] as const;
+export type InboxField = (typeof INBOX_FIELDS)[number];
+/** What an item shows with no `--fields`. */
+export const INBOX_DEFAULT: readonly InboxField[] = ["id", "kind", "from", "thread", "title", "at", "text", "replyTo", "answer", "action", "images"];
+
+/** The fields `--fields` names, or the defaults; an unknown name is refused. */
+export function inboxFields(value: unknown): readonly InboxField[] {
+	if (value === undefined || value === "") return INBOX_DEFAULT;
+	const names = String(value).split(",").map((name) => name.trim()).filter(Boolean);
+	const unknown = names.filter((name) => !(INBOX_FIELDS as readonly string[]).includes(name));
+	if (unknown.length || names.length === 0) throw new KatyError(`--fields takes some of ${INBOX_FIELDS.join(", ")}${unknown.length ? `, not ${unknown.join(", ")}` : ""}.`, 400, "invalid");
+	return names as InboxField[];
+}
+
+type Item = Record<string, unknown>;
+
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * Who an item comes from. A presence change is the pilot's unless the idle clock (`timeout`, katy's) or an app's automatic
+ * return (`auto`, the app's) made it: one with no user (an app's switch without --pilot, such as the stop) and Wrap up are
+ * the pilot's, so katy never reads the pilot's kill switch as its own clock's. `setBy` maps a presence change's id to who set it. Katy's clock's go and
+ * a snooze's wake are katy's.
+ */
+function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" {
+	if (kind === "mode") return "katy";
+	if (kind === "presence") {
+		const by = setBy.get(String(raw.id));
+		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
+	}
+	if (kind === "request" && (raw.action === "go" || raw.action === "wake")) return "katy";
+	return kind === "message" || kind === "answer" || kind === "retract" || kind === "thread" || kind === "request" ? "pilot" : "app";
+}
+
+/** One inbound item as a flat record: who it is from, what it says in a line, and what it answers. Nothing beyond what `wait` returned. */
+export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string | undefined>, setBy: ReadonlyMap<string, string | undefined> = new Map()): Item {
+	const raw = item as unknown as Item;
+	const kind = String(raw.kind);
+	const out: Item = { kind, from: fromOf(kind, raw, setBy) };
+	if (raw.id !== undefined) out.id = raw.id;
+	// A message that opens a thread names none: its own id is the thread.
+	const thread = raw.thread ?? (kind === "message" ? raw.id : undefined);
+	if (thread !== undefined) out.thread = thread;
+	const title = typeof thread === "string" ? titles.get(thread) : undefined;
+	if (title !== undefined) out.title = title;
+	if (raw.at !== undefined) out.at = raw.at;
+	if (raw.action !== undefined) out.action = raw.action;
+	if (Array.isArray(raw.images) && raw.images.length) out.images = raw.images;
+	if (Array.isArray(raw.history)) out.history = raw.history;
+	if (raw.redelivered) out.redelivered = true;
+	switch (kind) {
+		case "message":
+			out.text = text(raw.text);
+			break;
+		case "answer":
+			out.text = `chose ${JSON.stringify(text(raw.label))}`;
+			out.replyTo = raw.question;
+			out.answer = { question: raw.question, option: raw.option, label: raw.label };
+			break;
+		case "retract":
+			out.text = "took a message back";
+			out.replyTo = raw.message;
+			break;
+		case "thread":
+			out.text = `${text(raw.action)} the thread`;
+			break;
+		case "presence":
+			out.text = `presence ${text(raw.from)} to ${text(raw.presence)}`;
+			break;
+		case "mode":
+			out.text = `mode ${text(raw.from)} to ${text(raw.mode)}: ${text(raw.reason)}`;
+			break;
+		default:
+			// A request, or a roster, effort, approval or presence notice: its own words if it has them, else its kind and action.
+			out.text = text(raw.text) || [kind, text(raw.action) || text(raw.outcome)].filter(Boolean).join(" ");
+			if (raw.message !== undefined) out.replyTo = raw.message;
+	}
+	return out;
+}
+
+/** Keeps only the fields asked for. */
+export function pick(item: Item, fields: readonly InboxField[]): Item {
+	return Object.fromEntries(fields.filter((field) => item[field] !== undefined).map((field) => [field, item[field]]));
+}
+
+/**
+ * A value on one line, so pilot text is data in a log and never a command or a forged line: a backslash, line breaks, C0
+ * and C1 controls, DEL, the Unicode line and paragraph separators and the bidi controls and marks are escaped.
+ */
+export function oneLine(value: string): string {
+	// eslint-disable-next-line no-control-regex
+	return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => (c === "\\" ? "\\\\" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+}
+
+/**
+ * `<at> "<thread title>" <from>: <text>`, one line per item. The title is quoted (its quotes escaped), so a title the pilot's
+ * own words made, such as `x katy: done`, can't pass for who an item is from.
+ */
+export function inboxLine(item: Item): string {
+	const title = item.title ?? item.thread;
+	const where = title === undefined ? "-" : `"${oneLine(String(title)).replace(/"/g, '\\"')}"`;
+	return `${oneLine(String(item.at ?? "-"))} ${where} ${oneLine(String(item.from))}: ${oneLine(String(item.text ?? ""))}`;
+}
+
+/** A title for a thread katy never titled (the pilot started it): the first line of what began it, clipped to 60 code points. */
+export function startedTitle(starter: string): string {
+	const line = starter.split("\n").find((one) => one.trim())?.trim() ?? "";
+	const points = [...line];
+	return points.length > 60 ? `${points.slice(0, 59).join("")}\u2026` : line;
+}

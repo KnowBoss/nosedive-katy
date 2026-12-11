@@ -28,6 +28,7 @@ import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
+import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -531,6 +532,61 @@ export const COMMANDS: Command[] = [
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
 			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+		},
+	},
+	{
+		name: "inbox", side: "katy", usage: "inbox <session> [--timeout <seconds>] [--max-wait <seconds>] [--fields <names>] [--format json|text] [--no-ack]",
+		gist: "Waits until the pilot says something, then shows it as a flat list (or one line each) and marks it heard",
+		async run(params, env) {
+			const raw = param(params, "timeout");
+			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
+			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
+			const rawMax = param(params, "max-wait");
+			const maxWait = rawMax === undefined || rawMax === "" ? 3600 : Number(rawMax);
+			if (!Number.isFinite(maxWait) || maxWait < 0) throw new KatyError("--max-wait takes seconds: 0 waits for ever.", 400, "invalid");
+			if (maxWait !== 0 && maxWait < seconds) throw new KatyError("--max-wait can't be shorter than --timeout.", 400, "invalid");
+			const format = str(params, "format", false) || "json";
+			if (format !== "json" && format !== "text") throw new KatyError("--format is json or text.", 400, "invalid");
+			const asked = param(params, "fields");
+			const fields = inboxFields(asked);
+			if (format === "text" && asked && !fields.includes("id")) throw new KatyError("--format text needs id among --fields: a line is answered by its item's id.", 400, "invalid");
+			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
+			const { channel } = open(env);
+			const session = str(params, "session");
+			const clock = () => env.now?.() ?? Date.now();
+			const started = clock();
+			let inbound: Awaited<ReturnType<typeof channel.wait>> = [];
+			// Each round is one `wait`, cut to what --max-wait leaves; empty means nothing came, so go round again until something
+			// does or --max-wait passes. --timeout 0 only checks, once.
+			for (;;) {
+				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
+				inbound = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left)));
+				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
+			}
+			const waited = Math.round((clock() - started) / 1000);
+			const presence = presenceView(await channel.pilotPresence());
+			const quiet = "then run the next katy:inbox on its own in the background and end your turn with no text: the pilot reads only the app.";
+			if (!inbound.length) return { items: [], acked: [], waited, timedOut: true, presence, hint: `Nothing from the pilot: ${quiet}` };
+			const titles = new Map((await channel.threads()).map((thread) => [thread.id, thread.title]));
+			// A thread the pilot started has no title of katy's: name it by what began it.
+			if (inbound.some((one) => { const id = (one as { thread?: string }).thread ?? (one as { id?: string }).id; return id !== undefined && !titles.get(id); })) {
+				for (const one of await channel.items(1000)) if (one.kind === "message" && one.from === "pilot" && !titles.get(one.id) && titles.has(one.id)) titles.set(one.id, startedTitle(one.text));
+			}
+			// Who set each presence change (the pilot, the idle clock or an app's automatic return), from the log.
+			const setBy = new Map<string, string | undefined>();
+			if (inbound.some((one) => one.kind === "presence")) for (const event of await channel.events()) if (event.kind === "signal" && event.type === "presence") setBy.set(event.id, event.user);
+			const all = inbound.map((one) => inboxItem(one, titles, setBy));
+			// The text format shows the lines; its items keep what a reply needs (id, thread) unless --fields says more.
+			const view = all.map((one) => pick(one, format === "text" && !asked ? ["id", "thread"] : fields));
+			const out: Record<string, unknown> = { items: view };
+			if (format === "text") out.text = all.map(inboxLine).join("\n");
+			const ids = inbound.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
+			// The answer is built; only now is what it holds marked heard, so a crash before it prints leaves the items to come again.
+			let acked: string[] = [];
+			if (ack && ids.length) {
+				try { acked = (await channel.ack(session, ids)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
+			}
+			return { ...out, acked, waited, presence, hint: `${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
 		},
 	},
 	{
