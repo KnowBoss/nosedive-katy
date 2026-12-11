@@ -742,12 +742,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "close", side: "both", usage: "close <session> <thread> | close <thread> --pilot <user> [--device <id>] [--via <app>]",
+		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] | close <thread> --pilot <user> [--device <id>] [--via <app>]",
 		gist: "Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears",
 		async run(params, env) {
 			const { channel } = open(env);
 			if (given(param(params, "pilot"))) return channel.closeByPilot(str(params, "thread"), pilot(params));
-			return channel.closeByKaty(str(params, "session"), str(params, "thread"));
+			return channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding") });
 		},
 	},
 	app("reopen", "reopen <thread>", "The pilot reopens a closed thread; katy hears it", (channel, params) => channel.reopen(str(params, "thread"), pilot(params))),
