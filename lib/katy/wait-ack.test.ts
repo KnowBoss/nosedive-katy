@@ -5,7 +5,7 @@ import { runCommand } from "./commands.ts";
 import { hookedHero } from "./test-hero.ts";
 
 /**
- * katy:wait marks what it returns heard, in the same locked step (katy-rpc 1.26.x, number to settle). Synthetic
+ * katy:wait marks what it returns heard, in the same locked step (katy-rpc 1.26.8). Synthetic
  * messages only; the clock is real, the waits are zero-second.
  */
 const statusOf = async (cwd: { cwd: string }, id: string) =>
@@ -72,4 +72,39 @@ test("a crash after the wait: the item stays in the log, heard and not answered,
 	assert.equal(await statusOf(cwd, id), "heard");
 	await runCommand("say", { session: "s1", text: "Done", "reply-to": id }, cwd);
 	assert.equal(await statusOf(cwd, id), "answered");
+});
+
+test("a plain wait closes the Retract window (withdraw: read); a --no-ack wait leaves it, and katy gets a retract", async () => {
+	const { cwd, id } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	await assert.rejects(runCommand("withdraw", { id }, cwd), { code: "read" });
+	const next = await runCommand("tell", { text: "Take this back", pilot: "pat", via: "brij" }, cwd);
+	await runCommand("wait", { session: "s1", timeout: 0, "no-ack": true }, cwd);
+	assert.equal((await runCommand("withdraw", { id: next.id }, cwd)).retracted, true);
+	const got = await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	assert.deepEqual((got.inbound as { kind: string; message: string }[]).map((item) => [item.kind, item.message]), [["retract", next.id]]);
+});
+
+test("connect and onboard list what a lost wait result left: heard, not answered (messages and requests)", async () => {
+	const { cwd, id } = await setup();
+	const asked = await runCommand("thread-request", { thread: id, kind: "status", pilot: "pat", via: "brij" }, cwd);
+	// The wait takes both and its output is lost with the process: nothing reads it.
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	const listed = async () => {
+		const connected = await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+		const onboarded = await runCommand("onboard", { session: "s1" }, cwd);
+		assert.deepEqual(connected.unhandled, onboarded.unhandled, "the same list from both");
+		return (onboarded.unhandled as { id: string; kind: string }[]).map((item) => [item.kind, item.id]);
+	};
+	assert.deepEqual(await listed(), [["message", id], ["request", asked.id]]);
+	await runCommand("say", { session: "s1", text: "On it", "reply-to": asked.id }, cwd);
+	assert.deepEqual(await listed(), [["message", id]], "a reply takes a request off the list");
+	await runCommand("ack", { session: "s1", ids: [id] }, cwd);
+	assert.deepEqual(await listed(), [], "so does an ack");
+});
+
+test("a --no-ack wait puts nothing on the unhandled list (it is redelivered instead)", async () => {
+	const { cwd } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0, "no-ack": true }, cwd);
+	assert.deepEqual((await runCommand("onboard", { session: "s1" }, cwd)).unhandled, []);
 });

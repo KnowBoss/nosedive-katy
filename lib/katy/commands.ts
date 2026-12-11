@@ -412,6 +412,8 @@ export const COMMANDS: Command[] = [
 				apps,
 				presence: presenceView(await channel.pilotPresence()),
 				queue: queue(await channel.items(1000)),
+				// Heard from a wait but never answered: what a lost wait result or a dead session left (reply or ack each).
+				unhandled: await channel.unhandled(),
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
@@ -462,7 +464,7 @@ export const COMMANDS: Command[] = [
 			}
 			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false), str(params, "model", false));
 			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
-			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)) };
+			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)), unhandled: await channel.unhandled() };
 		},
 	},
 	{
@@ -517,7 +519,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "wait", side: "katy", usage: "wait <session> [--timeout <seconds>] [--no-ack]",
-		gist: "In hook mode, waits for the pilot (110 s by default), returns their messages and answers, and marks what it returns heard (katy-rpc 1.26.x, number to settle); --no-ack only looks, leaving them delivered",
+		gist: "In hook mode, waits for the pilot (110 s by default), returns their messages and answers, and marks what it returns heard (katy-rpc 1.26.8); --no-ack only looks, leaving them delivered",
 		async run(params, env) {
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);

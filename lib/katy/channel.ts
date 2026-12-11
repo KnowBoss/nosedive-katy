@@ -277,6 +277,8 @@ type Folded = {
 	delivery: Map<string, { status: Delivery; link?: string; delivered: boolean }>;
 	/** Threads with a tag event: the rest are untagged (main). */
 	tagged: Set<string>;
+	/** Items a wait handed over and marked heard that katy has not yet answered (a reply) or acked itself: what a lost wait result leaves. */
+	waited: Set<string>;
 };
 
 function fold(events: readonly KatyEvent[]): Folded {
@@ -288,6 +290,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const answers = new Map<string, Extract<KatyItem, { kind: "answer" }>>();
 	const threads = new Map<string, KatyThread>();
 	const delivery: Folded["delivery"] = new Map();
+	const waited = new Set<string>();
 
 	const touchThread = (id: string | undefined, at: string, title?: string, titleDerived?: boolean) => {
 		if (!id) return undefined;
@@ -310,6 +313,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	};
 	/** katy's message, question or proposal answers `id`: the pilot's message answered, an app's request or a pick heard. */
 	const repliedTo = (id: string) => {
+		waited.delete(id);
 		const asked = byId.get(id);
 		if (asked?.kind === "message" && asked.from === "pilot" && asked.status !== "withdrawn" && asked.status !== "retracted") {
 			asked.status = "answered";
@@ -376,6 +380,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 			for (const id of event.ids) {
 				const state = delivery.get(id);
 				if (!state) continue;
+				if (event.via === "wait") waited.add(id);
+				else waited.delete(id);
 				state.status = "heard";
 				setStatus(id, "heard");
 			}
@@ -558,7 +564,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	}
 	// The unsorted chat thread is listed only while something is in it.
 	if (threads.has(UNSORTED_THREAD) && !items.some((item) => "thread" in item && item.thread === UNSORTED_THREAD)) threads.delete(UNSORTED_THREAD);
-	return { items, threads, delivery, tagged: new Set(tags.keys()) };
+	return { items, threads, delivery, tagged: new Set(tags.keys()), waited };
 }
 
 function given(value: unknown): boolean {
@@ -1226,6 +1232,22 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		apps,
 		async items(limit = 200): Promise<KatyItem[]> {
 			return (await readFolded()).items.slice(-limit);
+		},
+		/**
+		 * What a plain wait handed over and marked heard that katy has not answered or acked itself: the pilot's messages,
+		 * their answers and the requests of an app. A wait's result lost with the process (killed after the take, before its
+		 * output was read) or a session that died leaves exactly these; `katy:connect` and `onboard` list them.
+		 */
+		async unhandled(): Promise<{ id: string; kind: string; at: string; thread?: string; text?: string; action?: string }[]> {
+			const { items, waited } = await readFolded();
+			return items.flatMap((item): { id: string; kind: string; at: string; thread?: string; text?: string; action?: string }[] => {
+				if (!("id" in item) || !waited.has(item.id)) return [];
+				const thread = "thread" in item && item.thread ? { thread: item.thread } : {};
+				if (item.kind === "message" && item.from === "pilot" && item.status === "heard") return [{ id: item.id, kind: "message", at: item.at, ...thread, text: item.text }];
+				if (item.kind === "answer") return [{ id: item.id, kind: "answer", at: item.at, ...thread, text: item.label }];
+				if (isRequest(item)) return [{ id: item.id, kind: item.kind, at: item.at, ...thread, action: (item as { action?: string; data?: { action?: string } }).action ?? (item as { data?: { action?: string } }).data?.action ?? "close-request" }];
+				return [];
+			});
 		},
 		async threads(): Promise<KatyThread[]> {
 			return [...(await readFolded()).threads.values()];
