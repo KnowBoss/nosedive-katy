@@ -175,7 +175,7 @@ test("unhandled holds what went on the current link or the last earlier one a wa
 	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "connects that handed nothing over do not push it out");
 });
 
-test("unhandled holds only what went since the last connect", async () => {
+test("unhandled holds what went on the current link or the last earlier link a wait handed items over on", async () => {
 	const { cwd, id } = await setup();
 	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
 	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
