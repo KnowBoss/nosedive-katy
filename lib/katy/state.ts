@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, presenceOf, type KatyChannel, type KatyEvent, type PilotPresence } from "./channel.ts";
 import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
-import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
+import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
 import { readEfforts } from "./efforts.ts";
 
 /**
@@ -430,14 +430,17 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const restored = restoreFiles(hero, tipFiles, await compareFiles(hero.dir, sync, tip, baseFiles), trees, false, secrets, took, sync.builds ? null : new Set([...sync.local, ...(sync.pending?.local ?? [])]));
 		for (const path of restored.written) if (!pulled.includes(path)) pulled.push(path);
 		backedUp.push(...restored.backedUp);
-		// Brains an older katy parked by an effort's name move to the effort's id, here and on the state, once (the
-		// efforts are read only when a name-keyed one may be there).
+		// Brains an older katy parked by an effort's name move to the effort's id, here and on the state, once. The
+		// efforts are read only when a name-keyed folder may be there that no save checked in the last day: one that
+		// stays (an orphan, a leftover) is recorded, so it doesn't cost every later save a read of the efforts.
 		let tipBrains = tipFiles;
-		const legacy = (path: string) => { const key = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1]; return key !== undefined && legacyBrainKey(key); };
-		if ([...tipFiles.keys()].some(legacy) || parkedKeys(hero).some(legacyBrainKey)) {
+		const legacyKeys = (files: Map<string, string>) => [...files.keys()].flatMap((path) => { const key = /^katy\/efforts\/([^/]+)\/BRAIN\.md$/.exec(path)?.[1]; return key !== undefined && legacyBrainKey(key) ? [key] : []; });
+		const checked = checkedBrainKeys(hero);
+		if ([...legacyKeys(tipFiles), ...parkedKeys(hero).filter(legacyBrainKey)].some((key) => !checked.has(key))) {
 			efforts ??= await readEfforts({ main: hero.dir, pilot: config.pilot }).catch(() => []);
 			migrateBrains(hero, efforts);
 			tipBrains = migrateBrainPaths(tipFiles, efforts);
+			recordCheckedBrainKeys(hero, [...legacyKeys(tipBrains), ...parkedKeys(hero).filter(legacyBrainKey)]);
 		}
 		const localFiles = gather(hero, trees, secrets);
 		for (const [path, text] of tipFiles) if (managed(path) && localFiles.get(path) === text) took.set(path, text);

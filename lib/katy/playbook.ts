@@ -565,7 +565,7 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
   whose first lines link the brain it replaced and carry that brain's \`## Waiting on the pilot\`, marked as carried:
   settle those items in either brain, then drop them from the other. Asked "where did my brain go?", answer from
   \`katy:status\`'s \`brains\` (each brain's \`key\`, \`effort\`, \`path\` and \`changedAt\`; \`orphaned\` ones match no
-  effort and are kept), and read one with \`katy:brain <key>\`.
+  effort and are kept; a \`leftover\` is a copy under its effort's old name), and read one with \`katy:brain <brain>\`.
 
 ## 7. Your state travels
 

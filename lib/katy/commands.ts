@@ -665,17 +665,19 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named.
-			const brains = await brainsOf(hero, env.env ?? process.env);
-			return { ...await status(hero, channel), brains, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read
+			// only; a brain status can't read fails only `brains` (empty, with `brainsError`), never the status.
+			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
+			return { ...await status(hero, channel), ...brains, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
-		name: "brain", side: "both", usage: "brain <key>",
+		name: "brain", side: "both", usage: "brain <brain>",
 		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, main, or an orphaned folder's name), scrubbed as the state keeps it",
 		async run(params, env) {
 			const { hero } = open(env);
-			return readBrain(hero, env.env ?? process.env, str(params, "key"));
+			// `<brain>`, not `key` (an rpc's idempotency key); a missing or malformed one is no brain, `no-brain`.
+			return readBrain(hero, env.env ?? process.env, str(params, "brain", false));
 		},
 	},
 	{
