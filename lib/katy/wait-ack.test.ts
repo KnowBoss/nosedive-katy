@@ -135,6 +135,37 @@ test("a push request is handled by any word of katy's in its thread, no --reply-
 	assert.deepEqual(await unhandledOf(cwd), [], "so does a question in the message's thread");
 });
 
+test("katy's clocks and scripted work in a thread do not take its items off the list (only katy's own word does)", async () => {
+	const { cwd, hero, id } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	const channel = createKatyChannel(`${hero}/.nosedive/local`);
+	// An effort switch's note (scripted, no session).
+	await channel.note("Switching: standing by", id);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "an effort-switch note");
+	// The idle timer's question and its follow-up note, and the End of day's reminder, all under katy's session.
+	await channel.transact(async (_events, { mint, iso }) => {
+		const warning = mint();
+		return {
+			append: [
+				{ kind: "question", id: warning, at: iso(), session: "s1", thread: id, attention: "decide", text: "You look away", options: [{ id: mint(), label: "Defer" }], takeover: { deadline: iso() } },
+				{ kind: "message", id: mint(), at: iso(), from: "katy", text: "Deferred.", thread: id, session: "s1", attention: "fyi", takeover: { question: warning, outcome: "deferred" } },
+			],
+			result: null,
+		};
+	});
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "the idle timer");
+	await channel.transact(async (_events, { mint, iso }) => ({
+		append: [
+			{ kind: "question", id: mint(), at: iso(), session: "s1", thread: id, attention: "fyi", text: "Time to stop?", options: [{ id: mint(), label: "I'm done" }], breaktime: { day: "2026-01-05", step: "remind" } },
+			{ kind: "message", id: mint(), at: iso(), from: "katy", text: "Still here.", thread: id, session: "s1", attention: "fyi", breaktime: { day: "2026-01-05", step: "remind" } },
+		],
+		result: null,
+	}));
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "the End of day reminder");
+	await runCommand("say", { session: "s1", text: "On it", thread: id }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [], "katy's own word does");
+});
+
 test("unhandled holds only what went since the last connect", async () => {
 	const { cwd, id } = await setup();
 	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);

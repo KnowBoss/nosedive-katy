@@ -303,6 +303,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const katySpoke = (thread: string) => {
 		for (const [id, at] of waited) if (at.thread === thread) waited.delete(id);
 	};
+	/** Katy's own word, not its clocks' or scripted work's (an effort switch's notes, the idle timer, the End of day). */
+	const ownWord = (event: { session?: string; takeover?: unknown; breaktime?: unknown }) =>
+		event.session !== SCRIPTED && !event.takeover && !event.breaktime;
 
 	const touchThread = (id: string | undefined, at: string, title?: string, titleDerived?: boolean) => {
 		if (!id) return undefined;
@@ -465,10 +468,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 					if (warning && !warning.answer) warning.expired = true;
 				}
 				if (event.replyTo) repliedTo(event.replyTo);
-				katySpoke(event.thread ?? event.id);
+				if (ownWord(event)) katySpoke(event.thread ?? event.id);
 			}
 		} else if (event.kind === "question") {
-			katySpoke(event.thread ?? event.id);
+			if (ownWord(event)) katySpoke(event.thread ?? event.id);
 			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title, !event.thread && event.titleDerived);
 			if (thread) {
 				thread.asked = null;
@@ -510,7 +513,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				item.status = "heard";
 			}
 		} else if (event.kind === "thread") {
-			if (event.by === "katy") katySpoke(event.thread);
+			if (event.by === "katy" && ownWord(event)) katySpoke(event.thread);
 			const thread = touchThread(event.thread, event.at);
 			if (!thread) continue;
 			if (event.action === "closed") {
