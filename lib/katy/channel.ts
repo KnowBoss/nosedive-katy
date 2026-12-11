@@ -1255,9 +1255,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		/**
 		 * What a plain wait handed over and marked heard that katy has not handled: the pilot's messages and the requests
-		 * that wait for katy's word, with no katy:ack of theirs and nothing katy said in their thread since. Only what went on
-		 * the current link or the one before it (since the last connect): a lost wait result or a dead session leaves exactly
-		 * these. `katy:connect` and `onboard` list them.
+		 * that wait for katy's word, with no katy:ack of theirs and nothing katy said in their thread since (its clocks' and
+		 * scripted notes do not count). Only what went on the current link or on the last earlier link a wait handed items
+		 * over on (connects that hand nothing over do not push an item out): a lost wait result or a dead session leaves
+		 * exactly these. `katy:connect` and `onboard` list them.
 		 */
 		async unhandled(): Promise<{ id: string; kind: string; at: string; thread: string; text?: string; action?: string }[]> {
 			const { items, waited, links } = await readFolded();

@@ -163,9 +163,10 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   wait or \`katy:thread\` showed you. Because a returned item is not handed over again,
   if your session dies or compacts after a wait, or a wait's result is lost (the process was killed after it took the
   items, before you read its output), \`katy:connect\` and \`katy:onboard\` list \`unhandled\`: the pilot's messages and the
-  requests that want your word (not a snooze, hold, go or answer) that a wait handed over since the last connect and
-  that you have neither acked nor said anything about in their thread. Check each thread before acting (\`katy:thread\`):
-  what you already did there stands; anything you say in its thread, or \`katy:ack\`, takes it off the list. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
+  requests that want your word (not a snooze, hold, go or answer) that a wait handed over on the current link or on the last
+  earlier link a wait handed items over on, and that you have neither acked nor said anything about in their thread.
+  Check each thread before acting (\`katy:thread\`): what you already did there stands; anything you say in its thread,
+  or \`katy:ack\`, takes it off the list. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
 - A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
   to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
   Post the proposal in the Sweep thread as one message: the legend first, then a blank line, a rule line, a blank line,

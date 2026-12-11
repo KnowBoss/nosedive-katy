@@ -167,6 +167,14 @@ test("katy's clocks and scripted work in a thread do not take its items off the 
 	assert.deepEqual(await unhandledOf(cwd), [], "katy's own word does");
 });
 
+test("unhandled holds what went on the current link or the last earlier one a wait handed items over on", async () => {
+	const { cwd, id } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "connects that handed nothing over do not push it out");
+});
+
 test("unhandled holds only what went since the last connect", async () => {
 	const { cwd, id } = await setup();
 	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
