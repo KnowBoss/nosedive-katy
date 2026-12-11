@@ -6,7 +6,8 @@ import { assignEfforts, bookkeepingCommit, createEffort, type Effort, type Effor
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { findHero, type Hero } from "./hero.ts";
-import { originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
+import { ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
+import { verdict } from "./ready.ts";
 import { clearPending, pendingState, planPush, readPending, realign, writePending } from "./push.ts";
 import { pilotByGitEmail } from "./state.ts";
 
@@ -258,8 +259,53 @@ async function featPrs(hero: Hero, t: TeamEnv): Promise<Record<string, unknown>[
 	return out;
 }
 
+const where = (o: PrProvider["origin"]) => (o.host === "ado" ? `${o.org}/${o.project}/${o.repo}` : `${o.owner}/${o.repo}`);
+
+/**
+ * `katy:pr --ready-check [<ref>...] [--effort <name>]`: whether each PR is ready to ask the pilot to merge, read only.
+ * A ref is `owner/name#<n>` (GitHub, any repo) or `<n>`/`#<n>` (the hero's own origin, GitHub or Azure DevOps); none
+ * names the current effort's PR (or `--effort`'s). A PR the host can't be asked about is not ready, never an error.
+ */
+async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
+	const given = (Array.isArray(p.ref) ? p.ref : p.ref === undefined ? [] : [p.ref]).map(String);
+	const asked: { provider: PrProvider | null; hint?: string; repo: string; id: string }[] = [];
+	let heroOf: Awaited<ReturnType<typeof heroProvider>> | undefined;
+	const hero = async () => (heroOf ??= await heroProvider((await context(t)).hero, t));
+	for (const ref of given) {
+		const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
+		if (m) {
+			const [owner, repo] = m[1]!.split("/") as [string, string];
+			asked.push({ provider: ghProvider({ host: "github", owner, repo }, t.run), repo: m[1]!, id: m[2]! });
+			continue;
+		}
+		const n = /^#?(\d+)$/.exec(ref)?.[1];
+		if (!n) throw new KatyError(`${ref} isn't a PR: write owner/name#<number>, or a number for the hero's origin`, 400, "invalid");
+		const chosen = await hero();
+		asked.push({ provider: chosen.provider, hint: "hint" in chosen ? chosen.hint : undefined, repo: chosen.provider ? where(chosen.provider.origin) : "", id: n });
+	}
+	if (!given.length) {
+		const { hero: h, o } = await context(t);
+		const c = await current(o);
+		const named = text(p, "effort");
+		const e = named ? (await readEfforts(o)).find((x) => x.name === named) : c.mode === "effort" ? c.effort : null;
+		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>, or give a PR", named ? 404 : 409, named ? "missing" : "main-mode");
+		const chosen = await heroProvider(h, t);
+		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
+		const pr = await chosen.provider.find(e.branch, c.trunk);
+		if (pr.status !== "open" || !pr.id) throw new KatyError(`no open PR from ${e.branch} into ${c.trunk} (${pr.hint ?? pr.status})`, 404, "no-pr");
+		asked.push({ provider: chosen.provider, repo: where(chosen.provider.origin), id: pr.id });
+	}
+	const prs: Record<string, unknown>[] = [];
+	for (const a of asked) {
+		const got = a.provider ? await a.provider.facts(a.id) : { ok: false as const, hint: a.hint ?? "no PR provider" };
+		prs.push(got.ok ? verdict(a.repo, got.facts) : { repo: a.repo, number: Number(a.id), ready: false, blockers: [`unreadable: ${got.hint}`] });
+	}
+	return { prs };
+}
+
 /** `katy:pr`: the PR in context, `--ensure`, `--list`, `--attach <number>` or `--upload <file>`, by which param it has. */
 export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
+	if (flag(p, "ready-check")) return readyCheck(p, t);
 	const { hero, o } = await context(t);
 	if (flag(p, "ensure")) {
 		const file = text(p, "overview");
