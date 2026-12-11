@@ -44,8 +44,11 @@ export type Params = Record<string, unknown>;
  * does.
  */
 export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
-/** Who runs a command: the session that is katy, the apps the pilot talks through, or either. */
-export type Side = "katy" | "app" | "both";
+/**
+ * Who runs a command: the session that is katy, the apps the pilot talks through, or either; `session`: any other session
+ * in the hero (katy:handoff), never katy itself.
+ */
+export type Side = "katy" | "app" | "both" | "session";
 export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
 
 /** A wait shorter than a shell's usual two-minute limit on one command, so any harness can run it as is. */
@@ -434,7 +437,7 @@ export const COMMANDS: Command[] = [
 				signoff: await currentSignoff(hero, channel, session || null, env),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
-				commands: COMMANDS.filter((command) => command.side !== "app").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
+				commands: COMMANDS.filter((command) => command.side !== "app" && command.side !== "session").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				next: you === "connected"
 					? mode === "hook" ? [`nosedive katy:wait ${session}`] : [`nosedive katy:status`]
@@ -693,6 +696,23 @@ export const COMMANDS: Command[] = [
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			return { ...(await channel.tell("braindump", { user: hero.name })), brain: brain(hero).path };
+		},
+	},
+	{
+		name: "handoff", side: "session", usage: "handoff <text> --from <label>",
+		gist: "Another session in the hero hands katy its notes: queued for katy's next wait as a handoff, never as the pilot's word",
+		async run(params, env) {
+			// A handoff says nothing in a thread and asks nothing of the pilot: a thread, a reply, a title, an attention kind
+			// or a pilot is refused, not dropped, so a caller never thinks it posted where it didn't.
+			const extra = ["thread", "reply-to", "title", "kind", "attention", "pilot", "question", "option", "effort"].filter((name) => given(param(params, name)));
+			if (extra.length) throw new KatyError(`A handoff goes to katy alone, in no thread and as no one's word: it takes no ${extra.map((name) => `--${name}`).join(", ")}.`, 400, "invalid");
+			// The session katy holds the claim with has its own commands: a handoff is for the others.
+			const { channel } = open(env);
+			if (env.writer?.session) {
+				const claim = await channel.claim();
+				if (claim && claim.session === env.writer.session) throw new KatyError("katy's own session doesn't hand off to itself: write BRAIN.md (the braindump skill).", 409, "invalid");
+			}
+			return { ...(await channel.handoff(param(params, "text"), param(params, "from"))), queued: true, hint: "Queued for katy's next wait, as notes from another session, never as the pilot's word. Tell the pilot you handed off." };
 		},
 	},
 	{

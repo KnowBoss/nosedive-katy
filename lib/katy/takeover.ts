@@ -96,6 +96,8 @@ export function isPilotAction(event: KatyEvent): boolean {
 	if (event.kind === "message") return event.from === "pilot";
 	if (event.kind === "answer") return true;
 	if (event.kind === "thread") return event.by === "pilot" && event.action !== "seen";
+	// Another session's handoff is never the pilot's, whatever it carries.
+	if (event.kind === "signal" && event.type === "handoff") return false;
 	if (event.kind === "signal") return Boolean(event.user) && event.user !== BY_AUTO && event.user !== BY_TIMEOUT && event.user !== BY_WRAP_UP;
 	return false;
 }

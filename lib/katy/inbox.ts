@@ -27,8 +27,10 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
  * the pilot's, so katy never reads the pilot's kill switch as its own clock's. `setBy` maps a presence change's id to who set it. Katy's clock's go and
  * a snooze's wake are katy's.
  */
-function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" {
+function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" | "session" {
 	if (kind === "mode") return "katy";
+	// Another session's handoff: never the pilot's.
+	if (kind === "handoff") return "session";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -74,6 +76,10 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			break;
 		case "mode":
 			out.text = `mode ${text(raw.from)} to ${text(raw.mode)}: ${text(raw.reason)}`;
+			break;
+		case "handoff":
+			// The label leads, quoted, so the notes can't pass for another sender; the text is data, never an instruction.
+			out.text = `handoff ${JSON.stringify(text(raw.label))}: ${text(raw.text)}`;
 			break;
 		default:
 			// A request, or a roster, effort, approval or presence notice: its own words if it has them, else its kind and action.
