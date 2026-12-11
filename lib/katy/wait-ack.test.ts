@@ -56,12 +56,13 @@ test("two concurrent waits hand each item over once and lose none", async () => 
 test("an empty wait changes nothing in the log", async () => {
 	const { cwd, hero, id } = await setup();
 	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
-	const channel = createKatyChannel(`${hero}/.nosedive/local/katy`);
-	const before = (await channel.events()).filter((event) => ["read", "ack"].includes(event.kind)).length;
+	const channel = createKatyChannel(`${hero}/.nosedive/local`);
+	const before = (await channel.events()).length;
+	assert.ok((await channel.events()).filter((event) => ["read", "ack"].includes(event.kind)).length > 0, "the log the commands write: the first wait's read and ack are in it");
 	const got = await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
 	assert.deepEqual(got.inbound, []);
 	assert.equal("acked" in got, false);
-	assert.equal((await channel.events()).filter((event) => ["read", "ack"].includes(event.kind)).length, before);
+	assert.equal((await channel.events()).length, before, "nothing appended");
 	assert.equal(await statusOf(cwd, id), "heard");
 });
 
