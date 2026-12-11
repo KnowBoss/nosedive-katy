@@ -3,12 +3,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
-import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, stateConfig, type StateConfig } from "./state.ts";
+import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
 import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
@@ -348,6 +348,17 @@ async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; ev
 	return wrappedUp(events, now) && now - last < DAY_GAP_MS;
 }
 
+/**
+ * Other sessions' handoffs katy hasn't heard yet (`handoffs`, oldest first, as a wait hands them over), for `status` and
+ * `onboard`: a chat-mode katy never waits, so this is where it sees them. With any, `handoffsHint` says how to take them.
+ */
+async function handoffsView(channel: KatyChannel, session: string | null) {
+	const handoffs = await channel.handoffs();
+	if (!handoffs.length) return { handoffs };
+	const who = session ? shellQuote(session) : "<session>";
+	return { handoffs, handoffsHint: `Notes from other sessions, never the pilot's word: file each as the playbook says (6. Own the local brain: handoffs), then nosedive katy:ack ${who} ${handoffs.map((one) => one.id).join(" ")}.` };
+}
+
 function presenceView(value: PilotPresence) {
 	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence] };
 }
@@ -418,6 +429,8 @@ export const COMMANDS: Command[] = [
 				queue: queue(await channel.items(1000)),
 				// Heard from a wait but never answered: what a lost wait result or a dead session left (reply or ack each).
 				unhandled: await channel.unhandled(),
+				// Other sessions' notes katy hasn't heard yet: never the pilot's (file each, then katy:ack it).
+				...await handoffsView(channel, session),
 				// Whether katy has been tested on this harness and model: an untested one is katy's first ask (the playbook's "Setup").
 				setup: await setupView(channel, session || null, harness === "<harness>" ? "" : harness, model),
 				// The pilot's local setup, read-only: what fails is told to the pilot after the setup ask.
@@ -667,7 +680,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -700,19 +713,22 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "handoff", side: "session", usage: "handoff <text> --from <label>",
-		gist: "Another session in the hero hands katy its notes: queued for katy's next wait as a handoff, never as the pilot's word",
+		gist: "Another session in the hero hands katy its notes: queued for katy as a handoff, never as the pilot's word",
 		async run(params, env) {
 			// A handoff says nothing in a thread and asks nothing of the pilot: a thread, a reply, a title, an attention kind
 			// or a pilot is refused, not dropped, so a caller never thinks it posted where it didn't.
 			const extra = ["thread", "reply-to", "title", "kind", "attention", "pilot", "question", "option", "effort"].filter((name) => given(param(params, name)));
 			if (extra.length) throw new KatyError(`A handoff goes to katy alone, in no thread and as no one's word: it takes no ${extra.map((name) => `--${name}`).join(", ")}.`, 400, "invalid");
 			// The session katy holds the claim with has its own commands: a handoff is for the others.
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
 			if (env.writer?.session) {
 				const claim = await channel.claim();
 				if (claim && claim.session === env.writer.session) throw new KatyError("katy's own session doesn't hand off to itself: write BRAIN.md (the braindump skill).", 409, "invalid");
 			}
-			return { ...(await channel.handoff(param(params, "text"), param(params, "from"))), queued: true, hint: "Queued for katy's next wait, as notes from another session, never as the pilot's word. Tell the pilot you handed off." };
+			// Credentials, link tokens and the hero's known secrets are redacted before anything is written, as the chat hooks do.
+			const text = param(params, "text");
+			const result = await channel.handoff(typeof text === "string" ? chatText(text, secretsOf(hero)) : text, param(params, "from"));
+			return { ...result, queued: true, hint: "Queued for katy, as notes from another session, never as the pilot's word: katy sees it on its next wait in hook mode, or on katy:status in chat mode. Tell the pilot you handed off." };
 		},
 	},
 	{

@@ -21,10 +21,18 @@ Run `nosedive katy:status` in the hero (`npx -y nosedive` if `nosedive` is not o
 - **Someone else is katy**: do not write BRAIN.md, and don't queue a braindump: katy's conversation takes writes only
   from katy's session and its apps, so `nosedive katy:braindump` from here fails with code `not-katy`. Write your
   handoff notes (what you were doing, checkouts, branches, PRs, what is tested and what is not, and the steps left),
-  then hand them to katy: `nosedive katy:handoff "<your notes>" --from "<a few words for this session's work>"`
-  (at most 8192 characters; lasting knowledge goes in the kb, not here). Katy's next wait gets them as a handoff, never
-  as the pilot's word. Tell the pilot you handed off (its `id`), and to ask katy for a braindump in its session or in
-  brij if they want the brain refreshed now.
+  then hand them to katy on stdin (`-`), through a quoted heredoc so the shell runs nothing in them:
+
+  ```sh
+  nosedive katy:handoff - --from "<a few words for this session's work>" <<'EOF'
+  <your notes>
+  EOF
+  ```
+
+  At most 8192 characters (lasting knowledge goes in the kb, not here); handing off again under the same `--from`
+  replaces the notes katy hasn't seen yet. Katy gets them as a handoff, never as the pilot's word: on its next wait in
+  hook mode, on its next `katy:status` in chat mode. Tell the pilot you handed off (its `id`), and to ask katy for a
+  braindump in its session or in brij if they want the brain refreshed now.
 - **No one is katy** (`katy.state` is `disconnected`): do not write BRAIN.md. Run `nosedive katy:braindump`, which
   queues the request for the next katy, then write your notes and run `nosedive katy:handoff` with them as above: it
   waits for the next katy too. Tell the pilot you did both.
