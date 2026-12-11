@@ -6,13 +6,14 @@ import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 
-// Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of a
-// max concurrent number, each with a random unique "first-last" name so katy and the pilot both know who is being talked
-// about, kept in local context only: `orchestrator: { subagents: [...] }`
-// in the main checkout's `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git
-// config (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
-// katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has no
-// hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json` instead.
+// Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
+// a max concurrent number, each with a random unique "first-last" name so katy and the pilot both know who is being
+// talked about, kept in local context only: `orchestrator: { subagents: [...] }` in the main checkout's
+// `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git config
+// (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
+// katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has
+// no hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json`
+// instead.
 
 /** How many names a missing roster gets when no `concurrent-subagents` says otherwise. */
 export const DEFAULT_ROSTER = 4;

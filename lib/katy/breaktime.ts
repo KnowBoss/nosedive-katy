@@ -5,8 +5,8 @@ import { isPilotAction, parseDuration, setting } from "./takeover.ts";
 
 /**
  * Katy's end-of-day reminder (goal katy-break-reminder): when any pilot has been active for more than 8 hours, remind
- * them once every half hour in an end of day thread, and help them wrap up. It runs on the presence clock beside the idle takeover (lib/katy/rpc.ts,
- * in an app's named rpc), from katy's own log, under its lock.
+ * them once every half hour in an end of day thread, and help them wrap up. It runs on the presence clock beside the
+ * idle takeover (lib/katy/rpc.ts, in an app's named rpc), from katy's own log, under its lock.
  *
  * - **The working day** starts at the pilot's first action after a gap of at least 4 h with none (`DAY_GAP_MS`), and spans
  *   to their latest one; time while away or stopped doesn't count. Actions are takeover's: messages, answers, thread
@@ -192,7 +192,7 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 				return { append: [say(`Snoozed: I'll remind you again after ${clock(until)} if you're still at it.`, s.thread, { step: "snoozed", question: q, until: new Date(until).toISOString() })], result: { step: "snoozed", thread: s.thread } };
 			}
 			if (label === "Wrap up for me") {
-				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as their session picks this up, then says here what's left. You're away from now (to wrap up and start nothing new).", s.thread, { step: "wrap-up", question: q })];
+				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as katy's session picks this up, then says here what's left. You're away from now (to wrap up and start nothing new).", s.thread, { step: "wrap-up", question: q })];
 				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down and start nothing new. Never out of stop.
 				if (s.presence.presence !== "stop" && !(s.presence.presence === "away" && s.presence.by === BY_WRAP_UP)) append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: s.presence.presence, by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };

@@ -66,8 +66,9 @@ export const FIND_WORK: readonly Category[] = [
 ];
 
 /**
- * An effort's stage (design (shape), implement (build), verify (test), evaluate (monitor); design is the default): a progression, forward one stage at a time on the dash's word. Design is
- * read-only: its dives get no work branch, and the design-read-only check backs that up.
+ * An effort's stage (design (shape), implement (build), verify (test), evaluate (monitor); design is the default): a
+ * progression, forward one stage at a time on the dash's word. Design is read-only: its dives get no work branch, and
+ * the design-read-only check backs that up.
  */
 export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -868,13 +869,13 @@ async function holdersOf(main: string, branch: string, tip: string, into: string
 }
 
 /**
- * Retires an effort whose branch was brought whole into another's (goal katy-effort-retire-into; e.g. a
- * trial effort fast-forwarded into another, which never had a PR). Refused, with a code, unless the two efforts have their
- * own branches, the retiring tip on origin is an ancestor of the target's, the target is live (its branch on origin, its
+ * Retires an effort whose branch was brought whole into another's (goal katy-effort-retire-into; e.g. a trial effort
+ * fast-forwarded into another, which never had a PR). Refused, with a code, unless the two efforts have their own
+ * branches, the retiring tip on origin is an ancestor of the target's, the target is live (its branch on origin, its
  * root at its tip), the retiring effort isn't the current one and the target's tip holds its root. Then one bookkeeping
  * commit on the target's tip deleting its root (`rootRemoval`) and `roots:` line, and the commands, in order, that push
- * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for katy to
- * run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
+ * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for katy
+ * to run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
  */
 export async function retireEffortInto(o: EffortOpts, name: string, into: string, dryRun = false): Promise<RetiredInto> {
 	const remote = o.remote ?? "origin";

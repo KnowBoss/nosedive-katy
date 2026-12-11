@@ -9,9 +9,9 @@ import type { Hero } from "./hero.ts";
 import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker, gather, managed, mergeFiles, missing, OLD_CONTEXT, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type FilesRestored, type StateClaim } from "./live-state.ts";
 
 /**
- * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts and
- * the claim, saved to and restored from the pilot's state ref, so a katy on another machine picks them up. Ported from an earlier bridge cape's state (`bridge --save-state`) with its
- * fixed rules (brij "Chat state"):
+ * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts
+ * and the claim, saved to and restored from the pilot's state ref, so a katy on another machine picks them up. Ported
+ * from an earlier bridge cape's state (`bridge --save-state`) with its fixed rules (brij "Chat state"):
  *
  * - Scrub: tokens are redacted as values of the parsed events, then serialized again; never the serialized text.
  * - Never invalid: a local log with a line that isn't JSON is never committed; restore keeps it aside

@@ -353,7 +353,8 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 }
 
 // ---- threads by effort (chats grouped by effort, or none == main, so a pilot changing the effort in brij sees only
-// katy chats related to it, or team-level ones like hero cleanup with no effort selected; a thread's effort comes from its feat, else the one current when it started)
+// katy chats related to it, or team-level ones like hero cleanup with no effort selected; a thread's effort comes from
+// its feat, else the one current when it started)
 
 /** The effort the main checkout is on: katy's marker when it names HEAD's branch, else the mode (null: main or none). */
 export async function currentEffortName(heroDir: string): Promise<string | null> {

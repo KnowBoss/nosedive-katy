@@ -1,7 +1,7 @@
 /**
- * The setups katy has been tested on, vendored in katy like the zerostars list: katy can't
- * guarantee things work on a setup it hasn't been tested on, so a different setup gets a hard ask once per session. It changes only through a reviewed PR,
- * once katy has been run on a new setup end to end; katy never fetches it.
+ * The setups katy has been tested on, vendored in katy like the zerostars list: katy can't guarantee things work on a
+ * setup it hasn't been tested on, so a different setup gets a hard ask once per session. It changes only through a
+ * reviewed PR, once katy has been run on a new setup end to end; katy never fetches it.
  *
  * `harness` is the name onboard and connect take (`--harness`); `model` is matched loosely (see `modelKey`), so a
  * session's own model id (`claude-opus-5-5`) and its marketing name (`Opus 5.5`) both match `opus 5.5`.

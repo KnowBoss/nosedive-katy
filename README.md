@@ -463,7 +463,7 @@ in its log (so it travels with the state ref); no signal is `here`.
 ### Away is the pilot's: auto-return and the idle timer
 
 Katy detects the pilot's return from away by their next action (a click or a typed message). Each pilot can set a timer
-in their KATY.md for how long katy waits before taking over; katy starts a new thread when they are soon to take over, and
+in their KATY.md for how long katy waits before taking over; katy starts a new thread when katy is soon to take over, and
 the pilot can defer it for chunks of time. When the timer expires it is the pilot who is away from the keyboard, not
 katy: katy's cue to find work and make PRs for the pilot to approve on their return.
 

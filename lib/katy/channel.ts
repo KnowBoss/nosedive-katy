@@ -179,11 +179,11 @@ export type KatyItem =
 export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
 
 /**
- * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0: one click takes the thread
- * off the pilot's screen, and katy proceeds safely with it, putting their finding in the thread): `id` and `at` are the
- * `carry-on` request's. `planning` until katy posts its plan (`say --plan`), `holding` while the hold window runs (until
- * `holdUntil`), `held` after the pilot's hold (until they speak or act in the thread), `going` after katy's clock closed
- * the thread and handed katy the go, until katy's finding there.
+ * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0: one click takes the thread off the pilot's screen,
+ * and katy proceeds safely with it, putting katy's finding in the thread): `id` and `at` are the `carry-on` request's.
+ * `planning` until katy posts its plan (`say --plan`), `holding` while the hold window runs (until `holdUntil`), `held`
+ * after the pilot's hold (until they speak or act in the thread), `going` after katy's clock closed the thread and
+ * handed katy the go, until katy's finding there.
  */
 export type ThreadCarry = { id: string; at: string; state: "planning" | "holding" | "held" | "going"; plan?: string; holdUntil?: string };
 /** What `say --plan` records on katy's plan: the `carry-on` it answers and when its hold window ends. */
@@ -497,9 +497,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
-			// Help and Where's this at? on a closed thread are answered there and leave it closed (the pilot's question is about the
-			// past, not a reason to resume it); any other request reopens it.
-			// katy's go comes with its own close of the thread: it never reopens it.
+			// Help and Where's this at? on a closed thread are answered there and leave it closed (the pilot's question is about
+			// the past, not a reason to resume it); any other request reopens it. katy's go comes with its own close of the
+			// thread: it never reopens it.
 			const action = event.type === "request" ? event.data.action ?? "" : "";
 			const reads = action === "help" || action === "status" || action === "go";
 			if (thread && thread.state === "resolved" && !reads) thread.state = "open";
@@ -1529,7 +1529,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/**
 		 * Katy closes a thread it is done with; a close request it was checking is settled. Asked to close (the pilot's Close),
 		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (the timer starts only
-		 * after katy renders their finding, so the pilot has time to read it): a close after the pilot's
+		 * after katy renders katy's finding, so the pilot has time to read it): a close after the pilot's
 		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
 		 */
 		async closeByKaty(session: string, thread: unknown) {
@@ -1572,9 +1572,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
-		 * The pilot's Help (a help button on messages: katy explains the thing and recommends how to proceed safely): katy hears a `help` request in the thread, about one of
-		 * its items (`message`) or the thread itself, and the thread is `asked: help` until katy says something in it. Asking
-		 * again about the same thing before then changes nothing (`already`).
+		 * The pilot's Help (a help button on messages: katy explains the thing and recommends how to proceed safely): katy
+		 * hears a `help` request in the thread, about one of its items (`message`) or the thread itself, and the thread is
+		 * `asked: help` until katy says something in it. Asking again about the same thing before then changes nothing
+		 * (`already`).
 		 */
 		async helpRequest(thread: unknown, message: unknown, pilot: Pilot) {
 			const name = cleanId(thread, "A thread");

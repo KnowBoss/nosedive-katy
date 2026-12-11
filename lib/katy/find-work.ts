@@ -1,8 +1,8 @@
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
-// work on, by broad category; the pilot approves the chosen thing in all cases before it starts): the pilot picks a category for an idle agent, katy proposes one task in that thread, and
-// nothing starts before the pilot approves it.
+// work on, by broad category; the pilot approves the chosen thing in all cases before it starts): the pilot picks a
+// category for an idle agent, katy proposes one task in that thread, and nothing starts before the pilot approves it.
 
 export type Category = { key: string; label: string; hint: string };
 

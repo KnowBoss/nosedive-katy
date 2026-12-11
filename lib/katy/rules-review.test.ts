@@ -122,7 +122,8 @@ test("any edit after the screen was shown: its id confirms nothing", async () =>
 	assert.equal((await run(dir2, "rules", { session: "s1", review: screen2.id })).signoff, null);
 });
 
-// katy-rules-sign-changes: a sign-off is the pilot's, durable across sessions and days; only what changed since it is shown and signed.
+// katy-rules-sign-changes: a sign-off is the pilot's, durable across sessions and days; only what changed since it is
+// shown and signed.
 
 test("an unchanged set since the last sign-off carries: the next day's start shows no screen, every rule holds, its sign-off carried", async () => {
 	const dir = hero({ hero: HERO, pilot: PILOT });

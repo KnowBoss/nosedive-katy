@@ -316,8 +316,9 @@ function name(rule: KatyRule): string {
 /**
  * Folds the hero's rules and the pilot's into one ordered set, with katy's core rules above both. A pilot rule holds once
  * the pilot has signed it, and keeps holding across sessions and days while nothing about it changes
- * (katy-rules-sign-changes: the pilot signs changes, not the whole set, and not every day): one signed in their last sign-off (`previous`, from their verified signatures ref) as it is now is
- * carried (`carried`, never asked), whatever it bears on (katy-rules-sign-changes, "One-line labels"). Every other rule is
+ * (katy-rules-sign-changes: the pilot signs changes, not the whole set, and not every day): one signed in their last
+ * sign-off (`previous`, from their verified signatures ref) as it is now is carried (`carried`, never asked), whatever
+ * it bears on (katy-rules-sign-changes, "One-line labels"). Every other rule is
  * out of force until they confirm it (`confirmed`, the ids `katy:rules <session> <ids>...` or `--review <screen>`
  * recorded with the claim). The start's review (`review`) shows only what changed since that sign-off, as a diff: added,
  * changed (old and new text) and removed rules, the hero's, core and zerostars changes too; with nothing changed there

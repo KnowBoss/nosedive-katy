@@ -111,7 +111,8 @@ test("the picker lists effort roots and main only: a root of another kind, or a 
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		// A bare effort-looking branch with no root on it: never a row: no effort (main), or a root pointing to an effort kind.
+		// A bare effort-looking branch with no root on it: never a row: no effort (main), or a root pointing to an effort
+		// kind.
 		sh(o.main, "push", "-q", t.remote, "main:refs/heads/nosedive/effort/ghost");
 		// A root that isn't an effort, and an effort root outside efforts/.
 		commit(o.main, "roots", {

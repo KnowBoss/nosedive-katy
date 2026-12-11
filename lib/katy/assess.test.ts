@@ -987,7 +987,7 @@ test("trunk hours red in a monorepo: a forgotten red pipeline counts only until 
 	const day = (d: number) => new Date(at("2026-11-26T10:00:00") + d * 86_400_000).toISOString().slice(0, 19);
 	const runs = [];
 	// A busy pipeline, green daily at 10:00-10:10; six path-filtered ones, each failing once and never running again.
-	for (let d = 0; d < 14; d++) runs.push({ at: at(day(d)), end: at(day(d)) + 600_000, ok: true, workflow: "facilities-api" });
+	for (let d = 0; d < 14; d++) runs.push({ at: at(day(d)), end: at(day(d)) + 600_000, ok: true, workflow: "ci-api" });
 	for (let k = 0; k < 6; k++) runs.push({ at: at(`2026-11-2${7 + (k % 3)}T0${k}:00:00`), end: at(`2026-11-2${7 + (k % 3)}T0${k}:30:00`), ok: false, workflow: `svc-${k}` });
 	const health = trunkHealth(runs, { from: "2026-11-26", to: "2026-12-10" }, at("2026-12-09T12:00:00"));
 	assert.equal(health.redSpells, 6);

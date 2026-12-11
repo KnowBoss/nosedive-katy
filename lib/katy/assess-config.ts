@@ -1,5 +1,5 @@
 // The hero's opt-in to katy's quality assessment (goal katy-quality-assessment, katy-md-section): a section in the
-// hero's KATY.md, so it is opt-in, holds the assessment's parameters, and links past reports, so katy sees how they are
+// hero's KATY.md, so it is opt-in, holds the assessment's parameters, and links past reports, so katy sees how katy is
 // performing. A `## Quality assessment` section in
 // the hero root's KATY.md holds the parameters as simple list items, and its `### Reports` lists past reports, newest
 // first. Pure text in, text out: assess.ts reads it from git (the trunk's for the config, the target branch's for the
