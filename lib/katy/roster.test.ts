@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, DEFAULT_ROSTER, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent } from "./roster.ts";
+import { AGENT_NAME, assign, DEFAULT_ROSTER, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent, writeConfigFile } from "./roster.ts";
 import { runCommand } from "./commands.ts";
 import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
@@ -100,6 +100,147 @@ test("roster: a roster that wouldn't read back the same is never written", () =>
 		writeFileSync(configFile(hero), odd);
 		assert.throws(() => ensureRoster(hero), (e: { code?: string }) => e.code === "bad-config");
 		assert.equal(readFileSync(configFile(hero), "utf8"), odd, "katy changed nothing");
+	} finally {
+		h.done();
+	}
+});
+
+const badConfig = (why: RegExp) => (e: { code?: string; message?: string }) => e.code === "bad-config" && why.test(e.message ?? "") && /by hand/.test(e.message ?? "") && /changed nothing/.test(e.message ?? "");
+
+test("roster: a CRLF config reads its roster, and a hire or an orchestrator block list's migration writes it back with CRLF, nothing duplicated", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		const crlf = (s: string) => s.replace(/\n/g, "\r\n");
+		assert.deepEqual(parseRoster(crlf("katy:\n  subagents:\n    - ada-voss  # lead\n    - 'milo-hart'\n")), ["ada-voss", "milo-hart"]);
+		writeFileSync(configFile(hero), crlf("bridge:\n  port: 5\nkaty:\n  subagents: [ada-voss, milo-hart]\n  state-pilot: p\n"));
+		assert.deepEqual(ensureRoster(hero), { names: ["ada-voss", "milo-hart"], generated: [], migrated: [] });
+		hire(hero, "nell-wynn");
+		assert.equal(readFileSync(configFile(hero), "utf8"), crlf("bridge:\n  port: 5\nkaty:\n  subagents: [ada-voss, milo-hart, nell-wynn]\n  state-pilot: p\n"));
+		const old = "orchestrator:\n  subagents:\n    - ada-voss  # lead\n    - milo-hart\n  subagents-limit: soft\n";
+		writeFileSync(configFile(hero), crlf(`${old}katy:\n  state-pilot: p\n`));
+		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss", "milo-hart"]);
+		assert.equal(readFileSync(configFile(hero), "utf8"), crlf(`${old}katy:\n  subagents: [ada-voss, milo-hart]\n  subagents-limit: soft\n  state-pilot: p\n`));
+		assert.deepEqual(ensureRoster(hero).migrated, [], "not migrated again");
+		const mixed = "katy:\r\n  subagents: [ada-voss]\n";
+		writeFileSync(configFile(hero), mixed);
+		assert.throws(() => hire(hero), badConfig(/both CRLF and LF/));
+		assert.equal(readFileSync(configFile(hero), "utf8"), mixed);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a symlinked config is written through to its target, the link kept; a link to a missing file is refused", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		const real = join(tempDir("katy-config-"), "config.yaml");
+		writeFileSync(real, "katy:\n  subagents: [ada-voss]\n");
+		rmSync(configFile(hero));
+		symlinkSync(real, configFile(hero));
+		hire(hero, "milo-hart");
+		assert.ok(lstatSync(configFile(hero)).isSymbolicLink(), "still a link");
+		assert.equal(readFileSync(real, "utf8"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+		assert.deepEqual(readdirSync(dirname(real)), ["config.yaml"], "no temp file or lock left beside it");
+		rmSync(real);
+		assert.throws(() => ensureRoster(hero), badConfig(/symlink to a file that isn't there/));
+		assert.ok(lstatSync(configFile(hero)).isSymbolicLink(), "the link is left as it was");
+		assert.equal(existsSync(real), false);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a write keeps the config's mode past the umask, and a failed write leaves no temp file", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
+		chmodSync(configFile(hero), 0o666);
+		const was = process.umask(0o077);
+		try {
+			hire(hero, "milo-hart");
+		} finally {
+			process.umask(was);
+		}
+		assert.equal(statSync(configFile(hero)).mode & 0o777, 0o666);
+		// A rename onto a directory fails: its temp file goes with it.
+		const target = join(tempDir("katy-config-"), "config.yaml");
+		mkdirSync(join(target, "x"), { recursive: true });
+		assert.throws(() => writeConfigFile(target, "katy:\n"));
+		assert.deepEqual(readdirSync(dirname(target)), ["config.yaml"]);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a config katy can't be sure it reads or edits right is refused, bad-config, byte for byte as it was, never read as no roster", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		const cases: [string, RegExp][] = [
+			["katy:\n  subagents: [ada-voss,\n    milo-hart]\n", /runs over several lines/],
+			["orchestrator:\n  subagents: [ada-voss,\n    milo-hart]\n", /orchestrator\.subagents runs over several lines/],
+			["katy:\n  subagents: ada-voss\n    milo-hart\n", /runs over several lines/],
+			["katy:\n  subagents:\n    - ada-voss\n      milo-hart\n", /isn't a "- first-last" item/],
+			["katy:\n  subagents: ada-voss\n", /isn't a list/],
+			["katy:\n  subagents: [[ada-voss], milo-hart]\n", /can't read as a name/],
+			["katy:\n  subagents:\n    - name: ada-voss\n", /can't read as a name/],
+			["katy:\n  state-pilot: p\n# about the roster\n  subagents: [ada-voss]\n", /comment at column 0 \(line 3\)/],
+			["katy:\n    state-pilot: p\n  subagents: [ada-voss]\n", /line 3 is indented less than katy:'s first entry \(line 2\)/],
+			["katy:\n\tsubagents: [ada-voss]\n", /indented with a tab/],
+			["katy: { subagents: [ada-voss],\n  state-pilot: p }\n", /flow mapping runs over several lines/],
+			["katy: null\n", /value on its own line \(null\)/],
+			["katy: ada-voss\n", /value on its own line/],
+			["katy: { 'a: b': x, subagents: [ada-voss] }\n", /quoted key/],
+			["katy: { \"a:b\": x }\n", /quoted key/],
+			["katy:\n  'state: pilot': p\n  subagents: [ada-voss]\n", /plain key: value entry/],
+			["katy:\n  subagents: [ada-voss]\n  subagents: [milo-hart]\n", /subagents is in katy: twice/],
+			["katy:\n  subagents: [ada-voss]\nkaty:\n  other: x\n", /katy: is in it 2 times/],
+			["katy: { subagents: [] }\n  # a note\n", /would also change/],
+		];
+		for (const [text, why] of cases) {
+			writeFileSync(configFile(hero), text);
+			assert.throws(() => hire(hero, "nell-wynn"), badConfig(why), JSON.stringify(text));
+			assert.throws(() => ensureRoster(hero), badConfig(why), JSON.stringify(text));
+			assert.equal(readFileSync(configFile(hero), "utf8"), text, `untouched: ${JSON.stringify(text)}`);
+		}
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: a migration keeps each name once, the first", () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "orchestrator:\n  subagents: [ada-voss, milo-hart, ada-voss, iris-quill, milo-hart]\n");
+		assert.deepEqual(ensureRoster(hero).migrated, ["ada-voss", "milo-hart", "iris-quill"]);
+		assert.deepEqual(parseRoster(readFileSync(configFile(hero), "utf8")), ["ada-voss", "milo-hart", "iris-quill"]);
+	} finally {
+		h.done();
+	}
+});
+
+test("roster: 4 hires in parallel processes keep all 4 names", async () => {
+	const h = rosterHero();
+	try {
+		const hero = findHero(h.dir, {});
+		writeFileSync(configFile(hero), "katy:\n  subagents: [ada-voss]\n");
+		const roster = new URL("./roster.ts", import.meta.url).href;
+		// Each waits for the same moment, then hires.
+		const at = Date.now() + 1_500;
+		const script = `const { hire } = await import(${JSON.stringify(roster)}); const wait = ${at} - Date.now(); if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait); process.stdout.write(hire({ local: ${JSON.stringify(hero.local)} }));`;
+		const run = () => new Promise<string>((done, fail) => {
+			const p = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+			let out = "";
+			p.stdout.on("data", (d) => (out += d));
+			p.on("exit", (code) => (code === 0 ? done(out) : fail(new Error(`a hire exited ${code}`))));
+		});
+		const hired = await Promise.all([run(), run(), run(), run()]);
+		assert.equal(new Set(hired).size, 4);
+		assert.deepEqual(ensureRoster(hero).names.toSorted(), ["ada-voss", ...hired].toSorted());
 	} finally {
 		h.done();
 	}
