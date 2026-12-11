@@ -166,7 +166,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   requests that want your word (not a snooze, hold, go or answer) that a wait handed over on the current link or on the last
   earlier link a wait handed items over on, and that you have neither acked nor said anything about in their thread.
   Check each thread before acting (\`katy:thread\`): what you already did there stands; anything you say in its thread,
-  or \`katy:ack\`, takes it off the list. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
+  or \`katy:ack\`, takes it off the list. One word of yours clears every item in its thread, so before you reply in a
+  thread, check every item listed in it and answer each. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
 - A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
   to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
   Post the proposal in the Sweep thread as one message: the legend first, then a blank line, a rule line, a blank line,
