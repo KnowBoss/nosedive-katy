@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { makeHero, runImpl, startApp } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
 import { i44d8057f990f562eb156a2a4abc74341 as tell } from "./i44d8057f990f562eb156a2a4abc74341.ts";
-import { id23890af49fc5bb3af71a979f80a99b0 as wait } from "./id23890af49fc5bb3af71a979f80a99b0.ts";
+import { ib12f89fef49856388936141bafdcf299 as wait } from "./ib12f89fef49856388936141bafdcf299.ts";
 import { i4ceec6f90aee5882a32e6fd78f785d5f as withdraw } from "./i4ceec6f90aee5882a32e6fd78f785d5f.ts";
 
 test("withdraw <id>", async () => {

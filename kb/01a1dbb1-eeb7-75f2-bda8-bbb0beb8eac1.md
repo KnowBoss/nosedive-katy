@@ -173,7 +173,7 @@ links:
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
 - [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
-- [Thread request](01a26098-aa58-75e8-9b20-86a05c90d1e1.md): The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, or drop it; katy hears the request
+- [Thread request](01a26098-aa58-75e8-9b20-86a05c90d1e1.md): The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, drop it, leave it to katy (carry-on) or hold that; katy hears the request
 - [Unsettle](01a2608c-c56e-7dc4-8bdd-e17baf32e6ee.md): The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract

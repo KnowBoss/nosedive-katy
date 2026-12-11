@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i8c55ab0405593696123fd65b687eb310 as impl } from "./i8c55ab0405593696123fd65b687eb310.ts";
+import { i911d0713e43951528540694d3f6859bf as impl } from "./i911d0713e43951528540694d3f6859bf.ts";
 
 type Out = { items: Record<string, any>[]; acked: string[]; text?: string; timedOut?: boolean; hint: string; presence: { presence: string } };
 const inbox = (hero: string, params: Record<string, unknown> = {}) => runCommand("inbox", { session: "s1", timeout: 0, ...params }, { cwd: hero }) as unknown as Promise<Out>;
