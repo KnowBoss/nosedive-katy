@@ -1,7 +1,6 @@
 /**
- * The setups katy has been tested on, vendored in katy like the zerostars list (Dan Stace, 2026-12-10: "katy has only been
- * tested with claude code and opus 5.5. should we add a hard ask if a pilot tries to run a different setup? since we
- * can't guarantee things will work"; then he chose "Hard ask once per session"). It changes only through a reviewed PR,
+ * The setups katy has been tested on, vendored in katy like the zerostars list: katy can't
+ * guarantee things work on a setup it hasn't been tested on, so a different setup gets a hard ask once per session. It changes only through a reviewed PR,
  * once katy has been run on a new setup end to end; katy never fetches it.
  *
  * `harness` is the name onboard and connect take (`--harness`); `model` is matched loosely (see `modelKey`), so a

@@ -279,7 +279,7 @@ export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
 	// A prompt that is only the harness's blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
-	// (Dan Stace's chat log, 2026-12-09: a `<task-notification>` showed as a pilot message).
+	// (a `<task-notification>` once showed as a pilot message).
 	if (harnessOnly(input.prompt)) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
@@ -334,7 +334,7 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 	}
 }
 
-// ---- the roster, kept by hooks (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it mechanical?")
+// ---- the roster, kept by hooks (goal katy-agent-hooks: mechanical, not left to the model)
 
 /** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
 export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null };

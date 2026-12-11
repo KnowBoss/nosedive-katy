@@ -74,7 +74,7 @@ const rpc: Transport = {
 	},
 };
 
-const PILOT = { pilot: "dan", via: "brij" };
+const PILOT = { pilot: "test-pilot", via: "brij" };
 
 /** A hero with brij up and katy (s1) connected in hook mode. */
 async function hooked(transport: Transport) {
@@ -573,9 +573,9 @@ const ROWS: Row[] = [
 	{
 		row: "a push request reaches wait",
 		async run({ ok, wait }) {
-			const asked = await ok("push-request", { effort: "brij", branch: "nosedive/pilot/dan", ...PILOT });
+			const asked = await ok("push-request", { effort: "brij", branch: "nosedive/pilot/test-pilot", ...PILOT });
 			const [got] = await wait();
-			assert.deepEqual([got!.kind, got!.action, got!.effort, got!.branch, got!.thread], ["request", "push", "brij", "nosedive/pilot/dan", asked.thread]);
+			assert.deepEqual([got!.kind, got!.action, got!.effort, got!.branch, got!.thread], ["request", "push", "brij", "nosedive/pilot/test-pilot", asked.thread]);
 		},
 	},
 	{
@@ -704,7 +704,7 @@ test("presence: a hooked katy hears the pilot's switch on its wait, which carrie
 	const { runCommand } = await import("./commands.ts");
 	const { hero } = await hookedHero();
 	const cwd = { cwd: hero };
-	await runCommand("presence", { presence: "away", pilot: "dan", via: "brij" }, cwd);
+	await runCommand("presence", { presence: "away", pilot: "test-pilot", via: "brij" }, cwd);
 	const waited = await runCommand("wait", { session: "s1", timeout: 1 }, cwd) as { inbound: Record<string, unknown>[]; presence: { presence: string; rules: string } };
 	const heard = waited.inbound.find((item) => item.kind === "presence");
 	assert.deepEqual([heard?.presence, heard?.from], ["away", "here"]);

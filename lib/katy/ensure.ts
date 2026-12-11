@@ -4,7 +4,7 @@ import { git, trunkOf, why } from "./gitx.ts";
 import { type DiagramRenderer, mmdcRenderer } from "./diagram.ts";
 import { docUrl, type Pr, type PrProvider } from "./pr.ts";
 
-// katy:pr --ensure (ported from team-nosedive's bridge --ensure-pr at b79ea27a): the current effort's PR into the trunk
+// katy:pr --ensure (ported from an earlier bridge cape's --ensure-pr): the current effort's PR into the trunk
 // exists, and its title and description say what the branch holds now: the orchestrator's overview first, kept between
 // its markers, then the branch's feats under nested headers along their parent chain, under Azure DevOps's cap.
 

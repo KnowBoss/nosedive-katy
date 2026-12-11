@@ -32,9 +32,8 @@ pilot's rule), the playbook, notes for its harness, the hero's rules and what to
 
 ## Tested setups and the doctor
 
-Katy has been tested on few setups, and on any other things may break (Dan Stace, 2026-12-10: "katy has only been
-tested with claude code and opus 5.5. should we add a hard ask if a pilot tries to run a different setup? since we
-can't guarantee things will work"; then "Hard ask once per session"). The list is katy's own,
+Katy has been tested on few setups, and on any other things may break: katy can't guarantee
+things work on an untested setup, so a pilot on a different setup gets a hard ask once per session. The list is katy's own,
 [`lib/katy/tested-setups.ts`](lib/katy/tested-setups.ts), vendored like the zerostars and changed only through a reviewed
 PR once katy has run on a new setup end to end. Today it is Claude Code (`claude-code`) with Opus 5.5.
 
@@ -69,8 +68,8 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   reconnects with `--model` when it next onboards (onboard's `next` carries only what the session said, so it is
   copy-pasteable).
 
-`katy:doctor` is a read-only preflight of the pilot's machine (Dan Stace, 2026-12-10: "also, can katy check on whatever
-user-local setup is required to run properly?"); onboard carries the same as `doctor`, and the playbook has katy tell the
+`katy:doctor` is a read-only preflight of the pilot's machine: the user-local setup katy
+needs to run properly; onboard carries the same as `doctor`, and the playbook has katy tell the
 pilot what fails right after the setup ask. Each item is `ok`, `missing` or `unknown`, with the exact `fix`; it never
 changes anything. It checks Node (24 or later), that `npx -y nosedive@dev` runs nosedive core (naming a legacy global
 `nosedive` on the PATH), the become-katy skill, katy's `katy:hook` entries in the hero's `.claude/settings.json`, the
@@ -87,7 +86,7 @@ user-local settings the hero declares, and the logins its repos' hosts need.
   ```
   ````
 
-- **Hosts, never assumed** (Dan Stace, 2026-12-10: "not every hero will have their repos on az or gh"). From the
+- **Hosts, never assumed** (not every hero has its repos on az or gh). From the
   hero's own origin and its repo docs' origins (`.nosedive/repos/*`): github.com calls for `gh auth status`;
   dev.azure.com or visualstudio.com for `az account show` and the azure-devops extension; any other host (GitLab,
   Bitbucket, plain git over ssh or https) gets one `git ls-remote` reachability check and needs no CLI. A hero with no
@@ -193,7 +192,7 @@ for 30 minutes).
 
 ## Efforts, the hero PR and Push
 
-An effort is a root of the hero of kind `katy:effort` (team-nosedive's `bridge:effort` docs read the same; re-kind them
+An effort is a root of the hero of kind `katy:effort` (an earlier bridge cape's `bridge:effort` docs read the same; re-kind them
 with `nosedive crud <id> --kind katy:effort`): its `branch` is the branch its hero PR comes from. The current effort is
 the one the main checkout's branch records to; on the trunk there is none (main mode: no PR, kb cleanup only). Threads
 are tagged with an effort (null: main) when they start, from the app's `effort` param or the current effort, and katy
@@ -218,8 +217,8 @@ is a link to its doc.
 ## Quality assessment
 
 Every 14 days katy can assess whether relying on it improves the hero's implementation repos, against a pre-katy
-baseline from their own history (Dan Stace, 2026-12-09: "we want a hero to be able to analyze itself in a way that
-engineers are not good at doing of themselves"). It is opt-in (Dan Stace, 2026-12-10): a hero turns it on with a
+baseline from their own history: a hero analyzes itself in a way engineers are not good at doing of themselves. It is
+opt-in: a hero turns it on with a
 `## Quality assessment` section in its root KATY.md, committed to the trunk, whose list items are the assessment's
 parameters, each optional:
 
@@ -302,8 +301,7 @@ in the hero's `.nosedive/local/config.yaml` (a missing one gets `concurrent-suba
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
 
-**Agent hooks (Claude Code).** Registration is mechanical (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it
-mechanical?"), so the pilot's pool shows every subagent katy starts, with or without a worktree yet:
+**Agent hooks (Claude Code).** Registration is mechanical (goal katy-agent-hooks), so the pilot's pool shows every subagent katy starts, with or without a worktree yet:
 
 - `katy:hook agent-start`, `PreToolUse` on the Agent tool (matcher `Agent|Task`): only for the session katy's claim
   names; a subagent's own call (it carries `agent_id`) is only noted, so its subagent takes no name. Katy's call holds a roster name for the new
@@ -370,7 +368,7 @@ nosedive katy:rpc --app brij --protocol 1
 Then one request per line:
 
 ```json
-{"id":1,"method":"tell","params":{"text":"start my day","pilot":"dan","via":"brij","key":"brij-7f3a"}}
+{"id":1,"method":"tell","params":{"text":"start my day","pilot":"test-pilot","via":"brij","key":"brij-7f3a"}}
 ```
 
 Each request gets one line back, `{"id":1,"ok":true,"result":{...}}` or `{"id":1,"ok":false,"error","code","status"}`.
@@ -410,8 +408,8 @@ const call = (method, params = {}) => new Promise((resolve) => {
 ## One katy, one writer
 
 While a session holds katy's claim, katy's conversation (`.nosedive/local/katy/log.jsonl` and its threads) takes writes
-only from that session and the apps connected through `katy:rpc` (decision refuse-writes, Dan Stace, 2026-12-09: "we want
-to strongly encourage people to use a single orchestrator session for best results"). A test message from a scratch
+only from that session and the apps connected through `katy:rpc` (decision refuse-writes: a single orchestrator
+session gives the best results). A test message from a scratch
 command run in the wrong folder would otherwise show in the pilot's apps as their own message, or read like an approval.
 
 - **Guarded**: the pilot-side writes: `tell`, `braindump`, `answer`, `withdraw`, `close --pilot`, `reopen`, `delete`,
@@ -419,7 +417,7 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
   `fire`, `approval` and `import`. Katy's own commands (`connect`, `mode`, `disconnect`, `wait`, `say`, `ask`, `ack`,
   `propose`, `close <session>`, `retag`, `settle`) already name their session, which must hold the claim (`not-connected`,
   `taken-over`). Reads are open to all. `state save` and `state restore` write only what the pilot's own state ref holds.
-- **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot dan`. Such a
+- **Katy's session** proves itself by its session id: `KATY_SESSION=<session> nosedive katy:hire --pilot test-pilot`. Such a
   write never refreshes the claim (its `seenAt`): only `katy:connect` and the session's own commands and hooks do, so a
   write can't make a stale claim look live.
 - **An app** proves itself by its named rpc (`katy:rpc --app <name>`): a request over it writes while that app runs (its
@@ -446,8 +444,8 @@ command run in the wrong folder would otherwise show in the pilot's apps as thei
 
 ## The pilot's presence: here, away, stop
 
-Dan Stace, 2026-12-09: "you should be able to work safely in my absence and only stop when you are fully blocked by
-things that need me", and "we need a katy kill-switch". Katy holds the pilot's presence as the last `presence` signal
+Katy works safely in the pilot's absence and stops only when fully blocked by things that need the pilot, and the pilot
+has a kill switch. Katy holds the pilot's presence as the last `presence` signal
 in its log (so it travels with the state ref); no signal is `here`.
 
 - `here`: katy serves Decides one at a time. `away` (`afk` too): katy works on within the pilot's rules, queues every
@@ -464,11 +462,10 @@ in its log (so it travels with the state ref); no signal is `here`.
 
 ### Away is the pilot's: auto-return and the idle timer
 
-Dan Stace, 2026-12-10: "can you just detect when i am back from afk automatically? like when i click a button or type in
-chat?", "each pilot can set a timer in the katy.md for how long you should wait before taking over. and you start a new
-thread when you are soon to take over, and they can defer it for chunks of time", and "when the timer expires that means
-*I* (the pilot) am away (from keyboard), not you (katy) -- that is your cue to begin finding work to do so you can make
-prs for me to approve when i am back".
+Katy detects the pilot's return from away by their next action (a click or a typed message). Each pilot can set a timer
+in their KATY.md for how long katy waits before taking over; katy starts a new thread when they are soon to take over, and
+the pilot can defer it for chunks of time. When the timer expires it is the pilot who is away from the keyboard, not
+katy: katy's cue to find work and make PRs for the pilot to approve on their return.
 
 - Presence is the pilot's: away means the pilot is away from the keyboard, and katy carries on with the work (find
   work, build it, line up draft PRs for the pilot to approve). Nothing reaches production while the pilot is away, so
@@ -483,8 +480,8 @@ prs for me to approve when i am back".
 - **Idle timer**: the pilot's own `.nosedive/local/KATY.md` turns it on with a list item `- **Take over after**: 30m`
   and may set `- **Warn before**: 5m` (the default). A duration is one or more `<number><unit>` (s, m, h, d, short or
   long: `90s`, `1h 30m`, `45 min`, `2 hours`); a bare number is minutes; `off`, `never`, `none` or `0`, or a value katy
-  can't read, is off; no line is off. A lead as long as the timer or longer warns at half the timer. Dan Stace's own
-  setting, under "## Working in my absence" in his KATY.md: `- **Take over after**: 5m`, `- **Warn before**: 1m`.
+  can't read, is off; no line is off. A lead as long as the timer or longer warns at half the timer. For example,
+  under "## Working in my absence" in a pilot's KATY.md: `- **Take over after**: 5m`, `- **Warn before**: 1m`.
 - While the pilot is here, the clock takes their last action (a message, chat-mode turns included, an answer, a thread
   action but seen, a request or switch). At the deadline minus the lead it opens one thread, "You look away: in 5 min I'll
   carry on with the work", with a Decide: +15 min, +1 h, Not today (to the next local midnight). A pick defers by that chunk;
@@ -548,9 +545,8 @@ effort BRAIN.md holds is `.nosedive/local/katy/brain.json`.
 
 ## The effort switchover
 
-An app's effort picker never switches anything itself: it sends `effort-switch <to>` (Dan Stace, 2026-12-09: "the effort
-switcher should send a request to katy and start the switchover in a new thread, telling the pilot to please stand by
-while their environment is prepared"). Katy checks the target (an effort root of this pilot's, or `main`; one switch at
+An app's effort picker never switches anything itself: it sends `effort-switch <to>`, and katy starts the
+switchover in a new thread, asking the pilot to stand by while their environment is prepared. Katy checks the target (an effort root of this pilot's, or `main`; one switch at
 a time, else code `switching`: the lock, `.nosedive/local/katy/switching.json`, is taken atomically, so a shell's request
 and katy:rpc's can't both win), opens a thread "Switching to <to>" tagged with it, says "Please stand by while your
 environment is prepared", and prepares it with a script ([`lib/katy/switchover.ts`](lib/katy/switchover.ts)), no katy
@@ -605,7 +601,7 @@ The pilot is the `kind: pilot` doc whose `meta.git-email` is `git config user.em
 
 ```yaml
 katy:
-  state-pilot: dan-stace
+  state-pilot: test-pilot
   state-ref: refs/nosedive/pilot/<pilot>/state
   state-remote: origin
 ```
@@ -616,7 +612,7 @@ An app moving its own old conversation into katy's does it once with `katy:impor
 its events, by id (deterministic ids, so two machines importing the same old store add each event once), placed by time,
 the ones its old store had heard marked heard; and with `drop`, its old store's paths on the state ref, which the next
 `katy:save-state` drops (`dropped` in its answer). `katy:state-file <path>` reads one such file at the ref's tip. brij
-migrates team-nosedive's bridge chat (`bridge-chat.json`, and the older `chat/messages.json`) this way.
+migrates an earlier bridge cape's chat (`bridge-chat.json`, and the older `chat/messages.json`) this way.
 
 ## Compaction hooks
 
@@ -636,7 +632,7 @@ A harness that compacts a long conversation would leave katy without its context
 
 **Claude Code.** `nosedive katy:hook install` adds this to the `.claude/settings.json` of the checkout it runs in, a worktree's own (`--local` for
 `settings.local.json`; `--nosedive nosedive` if nosedive core is installed globally), keeping everything else, and names
-any team-bridge compaction entries it finds (drop those once katy runs the day):
+any earlier bridge cape's compaction entries it finds (drop those once katy runs the day):
 
 ```json
 {

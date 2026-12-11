@@ -10,7 +10,7 @@ test("answer <question> <option> --pilot <user> [--device <id>] [--via <app>]", 
 	await runImpl(connect, hero, { session: "s1" });
 	const { json: q } = await runImpl(ask, hero, { session: "s1", question: "Which?", options: ["A", "B"] });
 	assert.equal((await runImpl(answer, hero, { question: q.id, option: q.options[1].id })).json.code, "invalid");
-	const ok = await runImpl(answer, hero, { question: q.id, option: q.options[1].id, pilot: "dan", via: "helm" });
+	const ok = await runImpl(answer, hero, { question: q.id, option: q.options[1].id, pilot: "test-pilot", via: "helm" });
 	assert.equal(ok.json.label, "B");
-	assert.equal((await runImpl(answer, hero, { question: q.id, option: q.options[0].id, pilot: "dan" })).json.code, "answered");
+	assert.equal((await runImpl(answer, hero, { question: q.id, option: q.options[0].id, pilot: "test-pilot" })).json.code, "answered");
 });

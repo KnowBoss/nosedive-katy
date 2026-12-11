@@ -63,7 +63,7 @@ test("a tested setup needs no yes; a new session on an untested one asks again",
 
 	// A new session on an untested harness asks again, and the app-side commands wait for the yes too.
 	await runCommand("connect", { session: "s3", harness: "codex", model: "gpt-5.5", "take-over": true }, cwd);
-	assert.equal((await runCommand("hire", { pilot: "dan" }, { cwd: hero, writer: { session: "s3" } }).catch((e) => e)).code, "untested-setup");
+	assert.equal((await runCommand("hire", { pilot: "test-pilot" }, { cwd: hero, writer: { session: "s3" } }).catch((e) => e)).code, "untested-setup");
 });
 
 test("no writer is exempt: hire, fire and effort-switch through an app's rpc or any token wait for the yes too", async () => {
@@ -71,7 +71,7 @@ test("no writer is exempt: hire, fire and effort-switch through an app's rpc or 
 	const cwd = { cwd: hero };
 	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, cwd);
 	for (const writer of [{ token: "bogus" }, { rpc: { app: "brij" } }, { session: "s1", token: "bogus" }, undefined]) {
-		for (const [name, params] of [["hire", { pilot: "dan" }], ["fire", { name: "ada-stone", pilot: "dan" }], ["effort-switch", { to: "main", pilot: "dan" }]] as const) {
+		for (const [name, params] of [["hire", { pilot: "test-pilot" }], ["fire", { name: "ada-stone", pilot: "test-pilot" }], ["effort-switch", { to: "main", pilot: "test-pilot" }]] as const) {
 			const got = await runCommand(name, params, { cwd: hero, ...(writer ? { writer } : {}) }).catch((e) => e);
 			assert.equal(got.code, "untested-setup", `${name} by ${JSON.stringify(writer)}`);
 		}

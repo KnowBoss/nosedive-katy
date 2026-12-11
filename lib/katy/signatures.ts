@@ -4,8 +4,7 @@ import type { KatySignoff } from "./channel.ts";
 import type { SetupConfirm } from "./tested-setups.ts";
 
 /**
- * The pilot's signatures, kept for audit (Dan Stace, 2026-12-09: "can we store the signature in a ref so that we keep it
- * for auditability in future, along with the ruleset that can be used to prove the signature"). One append-only ref per
+ * The pilot's signatures, kept for audit in a ref, along with the rule set that proves each signature. One append-only ref per
  * pilot on the hero's origin, `refs/nosedive/pilot/<pilot>/signatures`, apart from the state ref (which is compacted and
  * force-pushed). Each sign-off is one commit whose parent is the previous one; its tree holds `signoff.json` (pilot,
  * session, time, digest and how it's computed) and `rules/`, the resolved core, hero and pilot rule texts byte for byte,

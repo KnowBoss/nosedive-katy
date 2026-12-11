@@ -7,7 +7,7 @@ import { createEffort, diverToken, switchEffort } from "./efforts.ts";
 import { type Commit, divesAt, featLabel, featMessage, groupCommits, isRecordCommit, pendingFile, planPush, realign } from "./push.ts";
 import { EMAIL, fakeHost, sh, team } from "./test-team.ts";
 
-// Ported from team-nosedive's bridge --push tests (ib3fdb40). Every remote is a temp bare repo: never origin, never a real
+// Ported from an earlier bridge cape's --push tests. Every remote is a temp bare repo: never origin, never a real
 // branch. No test runs the printed force push against anything but that temp remote; gh is a fake.
 
 const c = (subject: string, ...files: string[]): Commit => ({ sha: Math.random().toString(16).slice(2).padEnd(40, "0"), subject, files });
@@ -236,7 +236,7 @@ test("katy:push refuses in main mode, with the refusal in details", async () => 
 	}
 });
 
-test("katy:push refuses while a dive packed on the branch is open: its ref was cut from the history the push rewrites (team-nosedive, 2026-12-09)", async () => {
+test("katy:push refuses while a dive packed on the branch is open: its ref was cut from the history the push rewrites", async () => {
 	const h = await hero();
 	try {
 		const dive = "01a25730-0000-7000-8000-0000000000aa";

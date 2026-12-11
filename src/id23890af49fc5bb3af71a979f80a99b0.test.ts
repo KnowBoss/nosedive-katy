@@ -11,7 +11,7 @@ test("wait <session> [--timeout <seconds>]", async () => {
 	await runImpl(connect, hero, { session: "s1", mode: "hook" });
 	const empty = await runImpl(wait, hero, { session: "s1", timeout: "0" });
 	assert.deepEqual(empty.json.inbound, []);
-	await runImpl(tell, hero, { text: "start my day", pilot: "dan" });
+	await runImpl(tell, hero, { text: "start my day", pilot: "test-pilot" });
 	const got = await runImpl(wait, hero, { session: "s1", timeout: "5" });
 	assert.equal(got.json.inbound.length, 1);
 	assert.equal(got.json.inbound[0].text, "start my day");

@@ -71,7 +71,7 @@ test("hook agent-start", async () => {
 test("hook agent-start denies while the pilot is stopped", async () => {
 	const hero = makeHero();
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
-	await runImpl(setPresence, hero, { presence: "stop", pilot: "dan" }, { KATY_SESSION: undefined, KATY_TOKEN: appToken(hero, "brij") });
+	await runImpl(setPresence, hero, { presence: "stop", pilot: "test-pilot" }, { KATY_SESSION: undefined, KATY_TOKEN: appToken(hero, "brij") });
 	const stopped = await out(hero, call("t1"));
 	assert.equal(stopped.permissionDecision, "deny");
 	assert.match(stopped.permissionDecisionReason, /stop/);

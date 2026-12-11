@@ -7,7 +7,7 @@ import { checkDive, checkLand } from "./design-gate.ts";
 import { addRootsLine, diverToken } from "./efforts.ts";
 import { sh, team } from "./test-team.ts";
 
-// The design-read-only check, ported with its tests from team-nosedive's land gate (kb/artifacts/01a2571c-….mjs): a
+// The design-read-only check, ported with its tests from an earlier bridge cape's land gate: a
 // design effort's dive fails it with a work-branch scope or a hero commit outside kb/, efforts/ and *.md; it passes
 // otherwise, past design, and with no effort. katy:effort --check runs it as a land gate would.
 
@@ -32,7 +32,7 @@ test("design-read-only (katy:effort --check): fails a design effort's dive with 
 		const email = git("config", "user.email");
 		const effort = (stage: string | null) => `---\nkind: bridge:effort\nid: 01a25720-0000-7000-8000-0000000000ef\nname: alpha\ngist: "a"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/alpha\n${stage ? `  stage: ${stage}\n` : ""}---\n\n# Alpha\n`;
 		const dive = (scopes: string) => `---\nkind: dive\nid: ${diveId}\nname: 00d1fe.alpha-goal\ngist: "d"\nscopes:\n${scopes}meta:\n  feat: x\n  diver: ${email}#000000000000\n---\n\n# D\n`;
-		const cape = "  - 01a1b128-2c08-790f-80f4-e2c40a98bfcc:\n      canonical: true\n";
+		const cape = "  - 01a1b128-0000-7000-8000-0000000000a2:\n      canonical: true\n";
 		/** A home branch recording to `upstream` (or none), the effort at `stage`, the dive with `scopes`, its jump, then `files`; on its dive branch. */
 		const setup = (o: { upstream: string | null; stage: string | null; scopes: string; files: Record<string, string> }) => {
 			git("switch", "-q", "--detach", "main");
@@ -64,16 +64,16 @@ test("design-read-only (katy:effort --check): fails a design effort's dive with 
 		};
 		const verdict = () => checkDive(dir, diveId);
 		// Design (the default, no meta.stage), docs only, read-only scopes: passes.
-		setup({ upstream: "nosedive/effort/alpha", stage: null, scopes: `${cape}  - 019db27c-8c00-7085-9e3c-745124afdfb2: {}\n`, files: { "kb/note.md": "n\n", "README.md": "r\n", "kb/artifacts/x.mjs": "//\n" } });
+		setup({ upstream: "nosedive/effort/alpha", stage: null, scopes: `${cape}  - 019db27c-0000-7000-8000-0000000000a1: {}\n`, files: { "kb/note.md": "n\n", "README.md": "r\n", "kb/artifacts/x.mjs": "//\n" } });
 		let v = verdict();
 		assert.equal(v.ok, true, v.lines.join("\n"));
 		assert.match(v.lines.join("\n"), /effort alpha is at design; dive 00d1fe\.alpha-goal is read-only/);
 		assert.equal((await gate(dir, diveId)).ok, true);
 		// Design, a work-branch scope: fails, naming the repo.
-		setup({ upstream: "nosedive/effort/alpha", stage: "design", scopes: `${cape}  - 019db27c-8c00-7085-9e3c-745124afdfb2:\n      work-branch: nosedive/effort/x\n`, files: { "kb/note.md": "n\n" } });
+		setup({ upstream: "nosedive/effort/alpha", stage: "design", scopes: `${cape}  - 019db27c-0000-7000-8000-0000000000a1:\n      work-branch: nosedive/effort/x\n`, files: { "kb/note.md": "n\n" } });
 		v = verdict();
 		assert.equal(v.ok, false);
-		assert.match(v.lines.join("\n"), /scopes 019db27c-8c00-7085-9e3c-745124afdfb2 with a work-branch/);
+		assert.match(v.lines.join("\n"), /scopes 019db27c-0000-7000-8000-0000000000a1 with a work-branch/);
 		assert.equal((await gate(dir, diveId)).ok, false);
 		// Design, code in the dive's commits: fails, naming the files.
 		setup({ upstream: "nosedive/effort/alpha", stage: "design", scopes: cape, files: { "capes/bridge/src/x.ts": "export {};\n", "kb/note.md": "n\n" } });
@@ -81,17 +81,17 @@ test("design-read-only (katy:effort --check): fails a design effort's dive with 
 		assert.equal(v.ok, false);
 		assert.match(v.lines.join("\n"), /change 1 file outside kb\/, efforts\/ and \*\.md: capes\/bridge\/src\/x\.ts/);
 		// Implement: the same dive passes.
-		setup({ upstream: "nosedive/effort/alpha", stage: "implement", scopes: `${cape}  - 019db27c-8c00-7085-9e3c-745124afdfb2:\n      work-branch: nosedive/effort/x\n`, files: { "capes/bridge/src/x.ts": "export {};\n" } });
+		setup({ upstream: "nosedive/effort/alpha", stage: "implement", scopes: `${cape}  - 019db27c-0000-7000-8000-0000000000a1:\n      work-branch: nosedive/effort/x\n`, files: { "capes/bridge/src/x.ts": "export {};\n" } });
 		v = verdict();
 		assert.equal(v.ok, true, v.lines.join("\n"));
 		assert.match(v.lines.join("\n"), /at implement, not design/);
 		// No effort: the home branch records to a branch no effort root claims; passes cleanly.
-		setup({ upstream: "nosedive/pilot/someone", stage: "design", scopes: `${cape}  - 019db27c-8c00-7085-9e3c-745124afdfb2:\n      work-branch: nosedive/effort/x\n`, files: { "capes/bridge/src/x.ts": "export {};\n" } });
+		setup({ upstream: "nosedive/pilot/someone", stage: "design", scopes: `${cape}  - 019db27c-0000-7000-8000-0000000000a1:\n      work-branch: nosedive/effort/x\n`, files: { "capes/bridge/src/x.ts": "export {};\n" } });
 		v = verdict();
 		assert.equal(v.ok, true);
 		assert.match(v.lines.join("\n"), /which no effort root claims: nothing to check/);
-		// A dive's own commits move an effort's stage: fails at any stage, and with no effort current (Dan Stace, 2026-12-08:
-		// "fail any dive whose own commits change an effort's stage").
+		// A dive's own commits move an effort's stage: fails at any stage, and with no effort current: any dive
+		// whose own commits change an effort's stage fails.
 		const ROOT = "efforts/alpha/01a25720-0000-7000-8000-0000000000ef.md";
 		setup({ upstream: "nosedive/effort/alpha", stage: "implement", scopes: cape, files: { [ROOT]: effort("verify") } });
 		v = verdict();
@@ -157,7 +157,7 @@ test("design-read-only finds a katy:effort root wherever roots: puts it, and che
 		mkdirSync(join(dir, "teams", "beta"), { recursive: true });
 		writeFileSync(join(dir, root), "---\nkind: katy:effort\nid: 01a25720-0000-7000-8000-0000000000bf\nname: beta\ngist: \"b\"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/beta\n---\n");
 		writeFileSync(join(dir, ".nosedive", "config.yaml"), addRootsLine(readFileSync(join(dir, ".nosedive", "config.yaml"), "utf8"), root));
-		writeFileSync(join(dir, "kb", `${diveId}.md`), `---\nkind: dive\nid: ${diveId}\nname: 00d2fe.beta-goal\ngist: "d"\nscopes:\n  - 019db27c-8c00-7085-9e3c-745124afdfb2: {}\nmeta:\n  feat: x\n  diver: ${email}#000000000000\n---\n`);
+		writeFileSync(join(dir, "kb", `${diveId}.md`), `---\nkind: dive\nid: ${diveId}\nname: 00d2fe.beta-goal\ngist: "d"\nscopes:\n  - 019db27c-0000-7000-8000-0000000000a1: {}\nmeta:\n  feat: x\n  diver: ${email}#000000000000\n---\n`);
 		git("add", "-A");
 		git("commit", "-qm", "plan");
 		git("switch", "-q", "-c", "home");
@@ -168,9 +168,9 @@ test("design-read-only finds a katy:effort root wherever roots: puts it, and che
 		const v = checkDive(dir, diveId);
 		assert.equal(v.ok, true, v.lines.join("\n"));
 		assert.deepEqual([v.effort, v.stage], ["beta", "design"]);
-		const land = checkLand(dir, { id: diveId, name: "00d2fe.beta-goal" }, [{ repoId: "019db27c-8c00-7085-9e3c-745124afdfb2", branch: "work/x" }]);
+		const land = checkLand(dir, { id: diveId, name: "00d2fe.beta-goal" }, [{ repoId: "019db27c-0000-7000-8000-0000000000a1", branch: "work/x" }]);
 		assert.equal(land.ok, false);
-		assert.match(land.lines[0]!, /lands 019db27c-8c00-7085-9e3c-745124afdfb2 to work\/x/);
+		assert.match(land.lines[0]!, /lands 019db27c-0000-7000-8000-0000000000a1 to work\/x/);
 		assert.ok(existsSync(join(dir, root)));
 		assert.equal(dirname(root), "teams/beta");
 	} finally {

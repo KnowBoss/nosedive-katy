@@ -11,7 +11,7 @@ test("state restore [--force]", async () => {
 	const brain = join(hero, ".nosedive", "local", "BRAIN.md");
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(brain, "saved\n");
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		await runImpl(save, hero);
 		writeFileSync(brain, "changed here\n");

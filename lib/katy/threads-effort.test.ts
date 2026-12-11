@@ -9,7 +9,7 @@ import { serveRpc } from "./rpc.ts";
 import { startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
 
-// Threads by effort (Dan Stace, 2026-12-09: "group chats by effort (or lack thereof == main)"): a thread's effort is set
+// Threads by effort (chats grouped by effort, or none == main): a thread's effort is set
 // once when it starts, from its feat's effort else the one current then; katy may retag it; untagged is main.
 
 type Thread = { id: string; effort: string | null; new: boolean };
@@ -27,17 +27,17 @@ test("a thread takes the app's effort when it starts, else the current one; late
 		const effortOf = async (id: string) => (await threads()).find((x) => x.id === id)!.effort;
 
 		// In main mode, a tell with no effort: main (null).
-		const a = (await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij" }, env)).thread as string;
+		const a = (await runCommand("tell", { text: "tidy the kb", pilot: "test-pilot", via: "brij" }, env)).thread as string;
 		assert.equal(await effortOf(a), null);
 		// The app's selected effort wins.
-		const b = (await runCommand("tell", { text: "push alpha", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
+		const b = (await runCommand("tell", { text: "push alpha", pilot: "test-pilot", via: "brij", effort: "alpha" }, env)).thread as string;
 		assert.equal(await effortOf(b), "alpha");
 		// On beta now: a new thread takes beta; a later message in b keeps b's.
 		await switchEffort(o, "beta");
 		const said = await runCommand("say", { session: "s1", text: "a new line of work", title: "Beta work" }, env);
 		const cId = String(said.thread ?? said.id);
 		assert.equal(await effortOf(cId), "beta");
-		await runCommand("tell", { text: "more on alpha", pilot: "dan", via: "brij", thread: b, effort: "beta" }, env);
+		await runCommand("tell", { text: "more on alpha", pilot: "test-pilot", via: "brij", thread: b, effort: "beta" }, env);
 		assert.equal(await effortOf(b), "alpha", "a thread's effort is set once, when it starts");
 
 		// katy retags: a tag event only when it changes.
@@ -135,10 +135,10 @@ test("a thread the app starts in main while the checkout is in an effort stays i
 		await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, env);
 		const effortOf = async (id: string) => ((await runCommand("thread", {}, env)).threads as Thread[]).find((x) => x.id === id)!.effort;
 		// brij's picker on main sends effort: main; with no effort, a tell takes the current one (alpha).
-		const told = await runCommand("tell", { text: "rotate the VM's key", pilot: "dan", via: "brij", effort: "main" }, env);
+		const told = await runCommand("tell", { text: "rotate the VM's key", pilot: "test-pilot", via: "brij", effort: "main" }, env);
 		const main = told.thread as string;
 		assert.equal(told.effort, null);
-		const plain = (await runCommand("tell", { text: "the picker's badge", pilot: "dan", via: "brij" }, env)).thread as string;
+		const plain = (await runCommand("tell", { text: "the picker's badge", pilot: "test-pilot", via: "brij" }, env)).thread as string;
 		await runCommand("say", { session: "s1", text: "on it", "reply-to": main }, env);
 		await runCommand("ask", { session: "s1", question: "now or later?", options: ["now", "later"], thread: main }, env);
 		await runCommand("say", { session: "s1", text: "on it", "reply-to": plain }, env);
@@ -160,7 +160,7 @@ test("a thread started in main mode records a main tag, with main named or not",
 		const o = t.machines[0]!;
 		const env = { cwd: o.main };
 		for (const effort of [{ effort: "main" }, {}]) {
-			const told = await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij", ...effort }, env);
+			const told = await runCommand("tell", { text: "tidy the kb", pilot: "test-pilot", via: "brij", ...effort }, env);
 			assert.equal(told.effort, null);
 			assert.deepEqual(tagsOf(o.main, told.thread as string).map((e) => e.effort), [null], "one tag event, main");
 		}
@@ -178,7 +178,7 @@ for (const named of [true, false]) {
 			startApp(o.main);
 			const env = { cwd: o.main };
 			await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, env);
-			const told = await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij", ...(named ? { effort: "main" } : {}) }, env);
+			const told = await runCommand("tell", { text: "tidy the kb", pilot: "test-pilot", via: "brij", ...(named ? { effort: "main" } : {}) }, env);
 			const id = told.thread as string;
 			await switchEffort(o, "alpha");
 			await runCommand("say", { session: "s1", text: "on it", "reply-to": id }, env);
@@ -205,9 +205,9 @@ test("effort --retire --into moves the retired effort's threads to the target, a
 		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, env);
 		const threads = async () => (await runCommand("thread", {}, env)).threads as Thread[];
 		const effortOf = async (id: string) => (await threads()).find((x) => x.id === id)!.effort;
-		const a1 = (await runCommand("tell", { text: "alpha one", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
-		const a2 = (await runCommand("tell", { text: "alpha two", pilot: "dan", via: "brij", effort: "alpha" }, env)).thread as string;
-		const m = (await runCommand("tell", { text: "tidy the kb", pilot: "dan", via: "brij" }, env)).thread as string;
+		const a1 = (await runCommand("tell", { text: "alpha one", pilot: "test-pilot", via: "brij", effort: "alpha" }, env)).thread as string;
+		const a2 = (await runCommand("tell", { text: "alpha two", pilot: "test-pilot", via: "brij", effort: "alpha" }, env)).thread as string;
+		const m = (await runCommand("tell", { text: "tidy the kb", pilot: "test-pilot", via: "brij" }, env)).thread as string;
 		await runCommand("close", { session: "s1", thread: a2 }, env);
 
 		const dry = (await runCommand("effort", { retire: "alpha", into: "bravo", "dry-run": true }, env)).retired as { threads: string[]; commit: string | null };

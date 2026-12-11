@@ -1,7 +1,7 @@
-// The hold window of the pilot's ✓ (goal brij-thread-ack; Dan Stace, 2026-12-10: "so maybe it's [checkmark] then you
-// post what you'll do next and close it on the timer, and i see an icon that's like no-entry or something to hold it"):
+// The hold window of the pilot's ✓ (goal brij-thread-ack: after the ✓ katy posts what they will do next and closes the
+// thread on a timer, and the pilot sees a no-entry icon to hold it):
 // how long katy's posted plan waits for the pilot's hold before katy closes the thread and follows it. The defaults
-// below are the goal's recommended ones, pending Dan's feel test: change them here.
+// below are the goal's recommended ones, pending the pilot's feel test: change them here.
 
 import { readFile } from "node:fs/promises";
 

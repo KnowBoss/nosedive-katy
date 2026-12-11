@@ -8,21 +8,21 @@ import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, 
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 
-// Ported from team-nosedive's bridge cape (i491e640, i56d3719, i79f0d8a). Every remote is a temp bare repo.
+// Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
 
-const legacy = `---\nkind: bridge:effort\nid: 01a2\nname: team-bridge\ngist: "g"\nmeta:\n  pilot: dan-stace\n  branch: nosedive/pilot/dan-stace\n  hero-pr: 238644\n  find-work:\n    - key: a\n      label: A thing\n      hint: Do it\nlinks:\n  - kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md:\n      rel: goals.feat\n---\n\n# x\n`;
+const legacy = `---\nkind: bridge:effort\nid: 01a2\nname: example-effort\ngist: "g"\nmeta:\n  pilot: other-pilot\n  branch: nosedive/pilot/other-pilot\n  hero-pr: 1234\n  find-work:\n    - key: a\n      label: A thing\n      hint: Do it\nlinks:\n  - kb/01a25b7b-0000-7000-8000-0000000000e3.md:\n      rel: goals.feat\n---\n\n# x\n`;
 
-test("parseEffort reads the kind's meta (katy's, and team-nosedive's bridge:effort unchanged), and effortName refuses bad names", () => {
-	const e = parseEffort(legacy, "efforts/team-bridge/01a2.md")!;
-	assert.deepEqual({ name: e.name, pilot: e.pilot, branch: e.branch, heroPr: e.heroPr, stage: e.stage, findWork: e.findWork, goals: e.goals }, { name: "team-bridge", pilot: "dan-stace", branch: "nosedive/pilot/dan-stace", heroPr: 238644, stage: "design", findWork: [{ key: "a", label: "A thing", hint: "Do it" }], goals: ["kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md"] });
-	for (const kind of ["katy:effort", "effort", "bridge:effort"]) assert.equal(parseEffort(legacy.replace("kind: bridge:effort", `kind: ${kind}`), "p")?.name, "team-bridge", kind);
+test("parseEffort reads the kind's meta (katy's, and the bridge cape's bridge:effort unchanged), and effortName refuses bad names", () => {
+	const e = parseEffort(legacy, "efforts/example-effort/01a2.md")!;
+	assert.deepEqual({ name: e.name, pilot: e.pilot, branch: e.branch, heroPr: e.heroPr, stage: e.stage, findWork: e.findWork, goals: e.goals }, { name: "example-effort", pilot: "other-pilot", branch: "nosedive/pilot/other-pilot", heroPr: 1234, stage: "design", findWork: [{ key: "a", label: "A thing", hint: "Do it" }], goals: ["kb/01a25b7b-0000-7000-8000-0000000000e3.md"] });
+	for (const kind of ["katy:effort", "effort", "bridge:effort"]) assert.equal(parseEffort(legacy.replace("kind: bridge:effort", `kind: ${kind}`), "p")?.name, "example-effort", kind);
 	assert.equal(parseEffort(legacy.replace("kind: bridge:effort", "kind: other:effort"), "p"), null, "another cape's effort kind isn't katy's");
 	const doc = (stage: string) => parseEffort(`---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n  branch: b\n  stage: ${stage}\n---\n`, "p")!.stage;
 	assert.deepEqual(["design", "implement", "verify", "evaluate", "bogus"].map(doc), ["design", "implement", "verify", "evaluate", "design"], "a stage, design when unknown");
 	assert.equal(parseEffort("---\nkind: memo\nid: x\nname: n\n---\n", "p"), null);
 	assert.equal(parseEffort("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n---\n", "p"), null, "no branch");
-	for (const bad of ["Bad", "state", "main", "-x", "x".repeat(41), "01a25154-20db-7d9a-b81d-347938f7b1b9", "nosedive-0123456789ab-x"]) assert.ok(effortName(bad), bad);
-	assert.equal(effortName("team-bridge"), null);
+	for (const bad of ["Bad", "state", "main", "-x", "x".repeat(41), "01a25154-0000-7000-8000-0000000000e1", "nosedive-0123456789ab-x"]) assert.ok(effortName(bad), bad);
+	assert.equal(effortName("example-effort"), null);
 	assert.match(effortDoc({ id: "i", name: "x-y", pilot: "p", branch: "b", gist: "g" }), /^---\nkind: katy:effort\n/);
 });
 
@@ -64,7 +64,7 @@ test("a switch refuses, naming why: dirty, mid-rebase, on a dive branch", async 
 		mkdirSync(join(gitDir, "rebase-merge"));
 		assert.match((await canMove(o.main))!, /a rebase in progress/);
 		rmSync(join(gitDir, "rebase-merge"), { recursive: true });
-		const dive = `nosedive-${diverToken(sh(o.main, "rev-parse", "--show-toplevel"), "main", EMAIL)}-01a2519b-fbb4-7bfd-85a7-3b16688b68e5`;
+		const dive = `nosedive-${diverToken(sh(o.main, "rev-parse", "--show-toplevel"), "main", EMAIL)}-01a2519b-0000-7000-8000-0000000000e2`;
 		assert.match(dive, DIVE_BRANCH);
 		sh(o.main, "switch", "-q", "-c", dive);
 		assert.match((await canMove(o.main))!, /on the dive branch/);
@@ -111,7 +111,7 @@ test("the picker lists effort roots and main only: a root of another kind, or a 
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		// A bare effort-looking branch with no root on it: never a row (Dan Stace, 2026-12-09: "no effort (main), or a root pointing to an effort kind").
+		// A bare effort-looking branch with no root on it: never a row: no effort (main), or a root pointing to an effort kind.
 		sh(o.main, "push", "-q", t.remote, "main:refs/heads/nosedive/effort/ghost");
 		// A root that isn't an effort, and an effort root outside efforts/.
 		commit(o.main, "roots", {
@@ -281,7 +281,7 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 			assert.match(e.message!, why);
 		};
 		await createEffort(o, "bravo");
-		// alpha starts at bravo's tip, as brij-trial started at team-bridge's.
+		// alpha starts at bravo's tip, as trial-effort started at example-effort's.
 		await createEffort(o, "alpha", { from: "bravo" });
 		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/bravo").split(/\s/)[0];
 		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, which isn't an effort/);
@@ -329,7 +329,7 @@ test("rootRemoval deletes an effort's own directory only, never kb/ or efforts/ 
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		// A legacy root kept in kb/, as team-nosedive's bridge:effort roots were.
+		// A legacy root kept in kb/, as the bridge cape's bridge:effort roots were.
 		const base = sh(o.main, "rev-parse", "origin/main");
 		const path = "kb/01a25000-0000-7000-8000-0000000000e1.md";
 		const c = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000e1", name: "kb", pilot: "test-pilot", branch: "nosedive/effort/kb", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "legacy root\n" });
@@ -408,9 +408,9 @@ test("effortOfFeat: the effort whose root links the feat, or an ancestor, goals.
 		const goal = "01a25000-0000-7000-8000-0000000000a1";
 		const child = "01a25000-0000-7000-8000-0000000000c1";
 		writeFileSync(join(o.main, "kb", `${child}.md`), `---\nkind: goal\nid: ${child}\nname: child\nlinks:\n  - kb/${goal}.md:\n      rel: parent.feat\n---\n`);
-		const e = parseEffort(legacy.replace("kb/01a25b7b-213f-7013-9665-d0f4bb61b899.md", `kb/${goal}.md`), "efforts/x.md")!;
-		assert.equal((await effortOfFeat(o.main, [e], goal))?.name, "team-bridge");
-		assert.equal((await effortOfFeat(o.main, [e], child))?.name, "team-bridge", "through its parent");
+		const e = parseEffort(legacy.replace("kb/01a25b7b-0000-7000-8000-0000000000e3.md", `kb/${goal}.md`), "efforts/x.md")!;
+		assert.equal((await effortOfFeat(o.main, [e], goal))?.name, "example-effort");
+		assert.equal((await effortOfFeat(o.main, [e], child))?.name, "example-effort", "through its parent");
 		assert.equal(await effortOfFeat(o.main, [e], "01a25000-0000-7000-8000-00000000dead"), null);
 	} finally {
 		t.done();

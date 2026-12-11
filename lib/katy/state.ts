@@ -10,7 +10,7 @@ import { changesFrom, CLAIM, listTree, claimText, editTree, foldedIn, foldMarker
 
 /**
  * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts and
- * the claim, saved to and restored from the pilot's state ref, so a katy on another machine picks them up. Ported from team-nosedive's bridge state (`capes/bridge`, `bridge --save-state`) with its
+ * the claim, saved to and restored from the pilot's state ref, so a katy on another machine picks them up. Ported from an earlier bridge cape's state (`bridge --save-state`) with its
  * fixed rules (brij "Chat state"):
  *
  * - Scrub: tokens are redacted as values of the parsed events, then serialized again; never the serialized text.

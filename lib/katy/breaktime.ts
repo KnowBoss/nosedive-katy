@@ -4,9 +4,8 @@ import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { isPilotAction, parseDuration, setting } from "./takeover.ts";
 
 /**
- * Katy's end-of-day reminder (goal katy-break-reminder; Dan Stace, 2026-12-09: "when working with any developer, if you
- * detect that they have been active for more than 8 hours, remind them once every half hour in an end of day thread, and
- * help them wrap up"; then "any pilot, i mean"). It runs on the presence clock beside the idle takeover (lib/katy/rpc.ts,
+ * Katy's end-of-day reminder (goal katy-break-reminder): when any pilot has been active for more than 8 hours, remind
+ * them once every half hour in an end of day thread, and help them wrap up. It runs on the presence clock beside the idle takeover (lib/katy/rpc.ts,
  * in an app's named rpc), from katy's own log, under its lock.
  *
  * - **The working day** starts at the pilot's first action after a gap of at least 4 h with none (`DAY_GAP_MS`), and spans

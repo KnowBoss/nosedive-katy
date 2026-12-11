@@ -6,9 +6,9 @@ import { i14d7ae35d046571697591d22792d6779 as impl } from "./i14d7ae35d046571697
 
 test("fire <name> --pilot <user> [--device <id>] [--via <app>]", async () => {
 	const { hero, ...setup } = await hookedHero();
-	assert.equal((await runImpl(impl, hero, { name: "kit-moss", pilot: "dan" })).json.code, "missing", "only a name on the roster");
-	await runImpl(hire, hero, { name: "kit-moss", pilot: "dan" });
-	assert.equal((await runImpl(impl, hero, { name: "kit-moss", pilot: "dan" })).json.ok, true);
+	assert.equal((await runImpl(impl, hero, { name: "kit-moss", pilot: "test-pilot" })).json.code, "missing", "only a name on the roster");
+	await runImpl(hire, hero, { name: "kit-moss", pilot: "test-pilot" });
+	assert.equal((await runImpl(impl, hero, { name: "kit-moss", pilot: "test-pilot" })).json.ok, true);
 	assert.deepEqual((await setup.wait()).map((item) => item.fired ?? item.hired), ["kit-moss", "kit-moss"]);
-	assert.equal((await runImpl(impl, hero, { name: "ada-stone", pilot: "dan" })).json.code, "last", "never the last");
+	assert.equal((await runImpl(impl, hero, { name: "ada-stone", pilot: "test-pilot" })).json.code, "last", "never the last");
 });

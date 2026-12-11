@@ -15,7 +15,7 @@ const sh = (dir: string, ...args: string[]) => {
 	assert.equal(res.status, 0, res.stderr);
 	return res.stdout.trim();
 };
-const REF = "refs/nosedive/pilot/dan/state";
+const REF = "refs/nosedive/pilot/test-pilot/state";
 
 test("a build record rides the pilot's state ref: saved on one machine, restored on another, scrubbed of machine-local lines", async () => {
 	const remote = tempDir("katy-remote-");
@@ -30,13 +30,13 @@ test("a build record rides the pilot's state ref: saved on one machine, restored
 		sh(dir, "config", "user.name", "Pilot");
 	}
 	const home = { a: tempDir("katy-home-a-"), b: tempDir("katy-home-b-") };
-	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", NOSEDIVE_USER_DIR: home[side] });
+	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: home[side] });
 	const on = (dir: string, side: "a" | "b") => async (name: string, params: Record<string, unknown> = {}) => (await runCommand(name, params, { cwd: dir, env: env(side) })) as Record<string, any>;
 	const A = on(a, "a");
 	const B = on(b, "b");
 
 	const { id } = (await A("build", { step: "start", thing: "a hello action", session: "s1" })).build;
-	await A("build", { step: "note", id, what: "decision", text: "call it hello", by: "Dan Stace" });
+	await A("build", { step: "note", id, what: "decision", text: "call it hello", by: "Test Pilot" });
 	await A("build", { step: "note", id, what: "difit", text: "http://localhost:4966/" });
 	const saved = await A("state", { step: "save", reason: "test" });
 	assert.ok(saved.files.includes(`katy/builds/${id}.jsonl`), JSON.stringify(saved.files));
@@ -46,7 +46,7 @@ test("a build record rides the pilot's state ref: saved on one machine, restored
 
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
-	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Dan Stace", "<machine-local>"], "the difit event kept, its value redacted");
+	assert.deepEqual([there.thing, there.decisions[0].by, there.difit], ["a hello action", "Test Pilot", "<machine-local>"], "the difit event kept, its value redacted");
 	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
 
 	// Removed here once closed and pruned: the next save drops it from the ref, as with a removed worktree's context.
@@ -69,7 +69,7 @@ function twoMachines() {
 		sh(dir, "config", "user.name", "Pilot");
 	}
 	const home = { a: tempDir("katy-home-a-"), b: tempDir("katy-home-b-") };
-	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", NOSEDIVE_USER_DIR: home[side] });
+	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: home[side] });
 	type Run = (name: string, params: Record<string, unknown>, env: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<unknown>;
 	const on = (dir: string, side: "a" | "b", run: Run = runCommand as Run) => async (name: string, params: Record<string, unknown> = {}) => (await run(name, params, { cwd: dir, env: env(side) })) as Record<string, any>;
 	return { remote, a, b, env, on };
@@ -80,7 +80,7 @@ test("a build whose text names a port survives the state ref whole: scrubbed fie
 	const A = on(a, "a");
 	const B = on(b, "b");
 	const { id } = (await A("build", { step: "start", thing: "serve hello on port 8080", session: "s1" })).build;
-	await A("build", { step: "note", id, what: "decision", text: "keep port 8080, the app's", by: "Dan Stace" });
+	await A("build", { step: "note", id, what: "decision", text: "keep port 8080, the app's", by: "Test Pilot" });
 	await A("build", { step: "note", id, what: "log", text: "ran it from /tmp/hello-run, pid 4242" });
 	await A("state", { step: "save", reason: "test" });
 	const onRef = sh(remote, "show", `${REF}:katy/builds/${id}.jsonl`);
@@ -89,7 +89,7 @@ test("a build whose text names a port survives the state ref whole: scrubbed fie
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
 	assert.equal(there.thing, "<machine-local>", "the value naming a port is redacted whole; the start event stays");
-	assert.deepEqual([there.decisions[0].text, there.decisions[0].by], ["<machine-local>", "Dan Stace"]);
+	assert.deepEqual([there.decisions[0].text, there.decisions[0].by], ["<machine-local>", "Test Pilot"]);
 	assert.deepEqual(there.log.map((one: { text: string }) => one.text), ["<machine-local>"]);
 	assert.deepEqual((await B("build", { step: "list" })).builds.map((one: { id: string }) => one.id), [id]);
 });
@@ -123,7 +123,7 @@ test("an older katy restores and saves a ref holding katy/builds/: it leaves the
 	const A = on(a, "a");
 	const older = on(b, "b", (await olderKaty()) as Parameters<typeof on>[2]);
 	const { id } = (await A("build", { step: "start", thing: "serve hello on port 8080" })).build;
-	await A("build", { step: "note", id, what: "decision", text: "call it hello", by: "Dan Stace" });
+	await A("build", { step: "note", id, what: "decision", text: "call it hello", by: "Test Pilot" });
 	await A("state", { step: "save", reason: "test" });
 	const before = sh(remote, "rev-parse", `${REF}:katy/builds/${id}.jsonl`);
 	const restored = await older("state", { step: "restore" });
@@ -215,9 +215,9 @@ test("text after a key updates that item, not a new one", async () => {
 	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
 	const { id } = (await run({ step: "start", thing: "x" })).build;
 	await run({ step: "note", id, what: "decision", text: "call it hello", by: "Ada" });
-	const updated = await run({ step: "note", id, what: "decision", text: "d1 call it greet", by: "Dan Stace" });
+	const updated = await run({ step: "note", id, what: "decision", text: "d1 call it greet", by: "Test Pilot" });
 	assert.equal(updated.key, "d1");
-	assert.deepEqual(updated.build.decisions.map((d: { key: string; text: string; by: string }) => [d.key, d.text, d.by]), [["d1", "call it greet", "Dan Stace"]]);
+	assert.deepEqual(updated.build.decisions.map((d: { key: string; text: string; by: string }) => [d.key, d.text, d.by]), [["d1", "call it greet", "Test Pilot"]]);
 	await run({ step: "note", id, what: "question", text: "which name?" });
 	await run({ step: "note", id, what: "question", text: "q1 which name, hello or greet?" });
 	const answered = await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered" });
@@ -291,7 +291,7 @@ test("ready is cleared by a later failing check, a new question or a blocked div
 	assert.deepEqual((await run({ step: "list" })).builds.map((x: { status: string }) => x.status), ["checking"]);
 	await ready();
 	assert.equal((await run({ step: "note", id, what: "question", text: "rename it?" })).build.status, "checking");
-	await run({ step: "note", id, what: "question", text: "q1", state: "answered", by: "Dan Stace" });
+	await run({ step: "note", id, what: "question", text: "q1", state: "answered", by: "Test Pilot" });
 	await ready();
 	assert.equal((await run({ step: "note", id, what: "dive", text: "abc", state: "blocked" })).build.status, "checking");
 	assert.equal((await run({ step: "note", id, what: "log", text: "still fine" })).build.status, "checking");
@@ -366,10 +366,10 @@ test("a check's verdict survives the scrub; a targeted note merged in before its
 	const at = (m: number) => `2026-12-09T10:0${m}:00.000Z`;
 	const build = fold("x", [
 		{ id: "s", at: at(0), op: "start", thing: "t" },
-		{ id: "ans", at: at(4), op: "note", what: "question", text: "q1", state: "answered", by: "Dan", target: "q1ev" },
+		{ id: "ans", at: at(4), op: "note", what: "question", text: "q1", state: "answered", by: "Test Pilot", target: "q1ev" },
 		{ id: "q1ev", at: at(5), op: "note", what: "question", text: "which name?" },
 	]);
-	assert.deepEqual(build.questions.map((q) => [q.key, q.text, q.state, q.by]), [["q1", "which name?", "answered", "Dan"]]);
+	assert.deepEqual(build.questions.map((q) => [q.key, q.text, q.state, q.by]), [["q1", "which name?", "answered", "Test Pilot"]]);
 });
 
 test("a note or thing quoting a token header or cookie stays valid JSON on the ref and reaches the other machine", async () => {
@@ -403,7 +403,7 @@ test("an event made after seeing another machine's sorts after it, whatever the 
 	await A("build", { step: "note", id, what: "look", text: "the output" });
 	await A("state", { step: "save", reason: "test" });
 	await B("state", { step: "restore" });
-	await runCommand("build", { step: "note", id, what: "pr", text: url, check: "fail: CI red after rebase" }, { cwd: b, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" }, now: () => Date.parse("2026-12-09T10:04:00Z") });
+	await runCommand("build", { step: "note", id, what: "pr", text: url, check: "fail: CI red after rebase" }, { cwd: b, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot" }, now: () => Date.parse("2026-12-09T10:04:00Z") });
 	await B("state", { step: "save", reason: "test" });
 	await A("state", { step: "save", reason: "test" });
 	for (const side of [A, B]) {
@@ -419,7 +419,7 @@ test("concurrent notes on two machines sort by time: a later fail beats an earli
 	const B = on(b, "b");
 	const url = "https://github.com/o/r/pull/1";
 	const at = (hhmm: string) => () => Date.parse(`2026-12-09T${hhmm}:00Z`);
-	const note = (dir: string, side: "a" | "b", now: () => number, params: Record<string, unknown>) => runCommand("build", { step: "note", ...params }, { cwd: dir, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" }, now });
+	const note = (dir: string, side: "a" | "b", now: () => number, params: Record<string, unknown>) => runCommand("build", { step: "note", ...params }, { cwd: dir, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot" }, now });
 	const { id } = (await runCommand("build", { step: "start", thing: "x" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" }, now: at("09:00") })).build as { id: string };
 	await note(a, "a", at("09:01"), { id, what: "pr", text: url, state: "draft", proof: "inline" });
 	await note(a, "a", at("09:02"), { id, what: "look", text: "the output" });
@@ -453,9 +453,9 @@ test("a question answered with text keeps the question and records the answer; r
 	const run = async (params: Record<string, unknown>) => (await runCommand("build", params, { cwd: hero })) as any;
 	const { id } = (await run({ step: "start", thing: "x" })).build;
 	await run({ step: "note", id, what: "question", text: "Name it hello or greet?" });
-	const q = (await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered", by: "Dan Stace" })).build.questions[0];
-	assert.deepEqual([q.text, q.answer, q.state, q.by], ["Name it hello or greet?", "greet", "answered", "Dan Stace"]);
-	assert.match((await run({ step: "show", id })).text, /q1 answered: Name it hello or greet\? Answer: greet \(Dan Stace\)/);
+	const q = (await run({ step: "note", id, what: "question", text: "q1 greet", state: "answered", by: "Test Pilot" })).build.questions[0];
+	assert.deepEqual([q.text, q.answer, q.state, q.by], ["Name it hello or greet?", "greet", "answered", "Test Pilot"]);
+	assert.match((await run({ step: "show", id })).text, /q1 answered: Name it hello or greet\? Answer: greet \(Test Pilot\)/);
 	const { a, b, on } = twoMachines();
 	const A = on(a, "a");
 	const B = on(b, "b");
@@ -468,7 +468,7 @@ test("a question answered with text keeps the question and records the answer; r
 });
 
 test("the record scrub also catches macOS and Windows temp dirs, dev tunnels, a bare :port and an ssh port", () => {
-	for (const text of ["ran in /var/folders/xy/T/katy-123/", "C:\\Users\\dan\\AppData\\Local\\Temp\\x", "pass: moot at https://abc123-4966.uks1.devtunnels.ms/", "server listening on :3000", "ssh -p 2222 dev@10.0.0.4"]) {
+	for (const text of ["ran in /var/folders/xy/T/katy-123/", "C:\\Users\\test-pilot\\AppData\\Local\\Temp\\x", "pass: moot at https://abc123-4966.uks1.devtunnels.ms/", "server listening on :3000", "ssh -p 2222 dev@10.0.0.4"]) {
 		assert.equal(JSON.parse(scrubJsonl(JSON.stringify({ at: "x", op: "note", what: "log", text }))).text, "<machine-local>", text);
 	}
 });
@@ -583,8 +583,8 @@ test("fold: keys update items in place, a cut-short line is skipped, and notRead
 		"dive abc123 is blocked (`katy:build note x dive abc123 --state <state>` once it isn't)",
 		"no summary of what to look at (`katy:build note x look <text>`)",
 	]);
-	const later = fold("x", [...events, { at, op: "note", what: "question", text: "q1", state: "answered", by: "Dan Stace" }, { at, op: "note", what: "pr", text: "u1", state: "closed" }]);
-	assert.deepEqual([later.questions[0]!.state, later.questions[0]!.text, later.questions[0]!.by], ["answered", "which name?", "Dan Stace"]);
+	const later = fold("x", [...events, { at, op: "note", what: "question", text: "q1", state: "answered", by: "Test Pilot" }, { at, op: "note", what: "pr", text: "u1", state: "closed" }]);
+	assert.deepEqual([later.questions[0]!.state, later.questions[0]!.text, later.questions[0]!.by], ["answered", "which name?", "Test Pilot"]);
 	assert.ok(notReady(later).includes("no PR yet (`katy:build note x pr <url> --state draft`)"), "a closed PR doesn't count");
 });
 

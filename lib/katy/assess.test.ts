@@ -67,7 +67,7 @@ test("windows: 14 days each, ending tomorrow, back to the baseline's end, at mos
 });
 
 test("ssh:// Azure DevOps origins, as team heroes clone, are read (katy:pr's provider too)", () => {
-	assert.deepEqual(parseOrigin("ssh://ablcode@vs-ssh.visualstudio.com/v3/ablcode/Lucid/nosedive"), { host: "ado", org: "ablcode", project: "Lucid", repo: "nosedive" });
+	assert.deepEqual(parseOrigin("ssh://example-org@vs-ssh.visualstudio.com/v3/example-org/example-project/nosedive"), { host: "ado", org: "example-org", project: "example-project", repo: "nosedive" });
 	assert.deepEqual(parseOrigin("git@ssh.dev.azure.com:v3/o/p/r"), { host: "ado", org: "o", project: "p", repo: "r" });
 });
 
@@ -180,16 +180,16 @@ test("repos: the hero's own and the capes it wears are left out by default; the 
 test("katy's own log: the pilot overruling a recommendation, denying an approval, declining a proposal, retracting", () => {
 	const at = "2026-12-01T00:00:00Z";
 	const log = [
-		{ kind: "message", id: "m1", at, from: "pilot", text: "hi", user: "dan" },
+		{ kind: "message", id: "m1", at, from: "pilot", text: "hi", user: "test-pilot" },
 		{ kind: "question", id: "q1", at, text: "Which?", options: [{ id: "o1", label: "A" }, { id: "o2", label: "B" }], recommended: "o1", session: "s" },
 		// Katy logs `recommended` as the option's id: the pilot taking it is no overrule.
 		{ kind: "question", id: "q2", at, text: "Which again?", options: [{ id: "o3", label: "C" }, { id: "o4", label: "D" }], recommended: "o3", session: "s" },
-		{ kind: "answer", id: "a2", at, question: "q2", option: "o3", user: "dan" },
-		{ kind: "answer", id: "a1", at, question: "q1", option: "o2", user: "dan" },
+		{ kind: "answer", id: "a2", at, question: "q2", option: "o3", user: "test-pilot" },
+		{ kind: "answer", id: "a1", at, question: "q1", option: "o2", user: "test-pilot" },
 		{ kind: "signal", id: "g1", at, type: "approval", data: { approval: "x", outcome: "deny", command: "git push" } },
 		{ kind: "signal", id: "g2", at, type: "request", data: { action: "find-work-decline" } },
 		{ kind: "withdraw", at, id: "m1", retract: "r1" },
-		{ kind: "message", id: "m0", at: "2026-01-01T00:00:00Z", from: "pilot", text: "old", user: "dan" },
+		{ kind: "message", id: "m0", at: "2026-01-01T00:00:00Z", from: "pilot", text: "old", user: "test-pilot" },
 	].map((e) => JSON.stringify(e)).join("\n");
 	assert.deepEqual(katyMetrics(log, { from: "2026-11-26", to: "2026-12-10" }), { pilotMessages: 1, questions: 2, overruled: 1, denied: 1, declined: 1, retracted: 1, mootCatches: null });
 });
@@ -446,10 +446,10 @@ test("an unreadable repo never makes the report unwritable: the report says a fi
 			{ id: "01a25000-0000-7000-8000-0000000000c1", name: "web", origin: "https://github.com/acme/web.git", trunk: "main" },
 			{ id: "01a25000-0000-7000-8000-0000000000d1", name: "tools", origin: "git@gitlab.com:acme/tools.git" },
 			{ id: "01a25000-0000-7000-8000-0000000000d2", name: "docs", origin: "https://gitlab.com/acme/docs.git" },
-			{ id: "01a25000-0000-7000-8000-0000000000e1", name: "acuity-engineering-workflow-tools-services", origin: "https://github.com/acme/acuity-engineering-workflow-tools-services.git", trunk: "main" },
+			{ id: "01a25000-0000-7000-8000-0000000000e1", name: "example-engineering-workflow-tools-services", origin: "https://github.com/acme/example-engineering-workflow-tools-services.git", trunk: "main" },
 		]);
 		const hero = findHero(main);
-		const long = "acme/acuity-engineering-workflow-tools-services";
+		const long = "acme/example-engineering-workflow-tools-services";
 		const run = fake([
 			...ghRules(),
 			[["gh", "pr", "list", "acme/web"], { code: 1, stderr: "HTTP 404: Not Found (https://api.github.com/repos/acme/web/pulls), ask admin@acme.example" }],
@@ -464,7 +464,7 @@ test("an unreadable repo never makes the report unwritable: the report says a fi
 		const doc = sh(t.remote, "show", `main:${w.path}`);
 		assert.match(doc, /^- tools: its origin is neither GitHub nor Azure DevOps$/m);
 		assert.match(doc, /^- web: gh couldn't read it/m);
-		assert.match(doc, /^### acuity-engineering-workflow-tools-services \(gh, main\)$/m, "a 40+ character repo name in a heading is the cape's, not a secret");
+		assert.match(doc, /^### example-engineering-workflow-tools-services \(gh, main\)$/m, "a 40+ character repo name in a heading is the cape's, not a secret");
 		for (const leak of ["gitlab.com", "api.github.com", "admin@"]) assert.equal(doc.includes(leak), false, leak);
 	} finally {
 		t.done();
@@ -631,7 +631,7 @@ test("the checks read the write-up as it renders: backslash escapes don't hide a
 	assert.match(why("[ref]: https\\://evil.example"), /links to/);
 	assert.match(why("- ghp\\_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"), /GitHub token/);
 	assert.match(why("- password\\=hunter2"), /credential assignment/);
-	assert.match(why("- mail dan\\@example.com"), /email/);
+	assert.match(why("- mail test-pilot\\@example.com"), /email/);
 	assert.match(why("- the token s3cr3t\\-brij\\-token"), /redacts/);
 	assert.deepEqual(unsafeLines("- see <https://github.com/acme/app/pull/3>", { hosts }), []);
 	assert.match(why("- see <https://evil.example/x>"), /links to/);
@@ -668,11 +668,11 @@ test("link destinations without // are checked too: http:host, /\\host, \\\\host
 });
 
 test("the length check reads slashes and bearer tokens; an assessed repo's long path passes", () => {
-	const hosts = ["gh:acme/acuity-engineering-workflow-tools-services"];
+	const hosts = ["gh:acme/example-engineering-workflow-tools-services"];
 	const why = (text: string) => unsafeLines(text, { hosts }).map((u) => u.why).join(" ");
 	assert.match(why("- key Xk3p9Qz8Lm2Vb7Nc4Rt6Yw1Ae5Sd0Fg/Hj8Kl3Zx9Cv4Bn2Mq7Wt5Er1Ty6Ui/Op0As3Df8Gh2Jk5Lz9Xc4Vb7Nm1Qw6Er3Ty8==="), /long high-entropy/);
 	assert.match(why("- sent Authorization: Bearer Xk3p9Qz8Lm2Vb7Nc4Rt6Yw1Ae5Sd0Fg"), /authorization header/);
-	assert.deepEqual(unsafeLines("- [#3](https://github.com/acme/acuity-engineering-workflow-tools-services/pull/3)", { hosts }), []);
+	assert.deepEqual(unsafeLines("- [#3](https://github.com/acme/example-engineering-workflow-tools-services/pull/3)", { hosts }), []);
 });
 
 test("az: a project or repo name with parentheses or an apostrophe still makes a whole link; an origin's credentials stay out of the pull", async () => {
@@ -901,7 +901,7 @@ test("az trunk CI is push-triggered runs only; a first window under 7 days is sh
 	const first = { ...pulled(), windows: [{ from: "2026-12-09", to: "2026-12-10" }], repos: [{ ...pulled().repos[0]!, windows: [{ ...pulled().repos[0]!.windows[0]!, merged: 3 }] }] };
 	assert.match(renderReport(first, "- Fine.", { id: "01a25000-0000-7000-8000-000000000127", heroRoot: null }).text, /^\| Merged PRs \| [\d.]+ \| 3 \|$/m);
 	const why = (text: string) => unsafeLines(text, { hosts: [] }).map((u) => u.why).join(" ");
-	assert.match(why("- Contact dan%40acuity.com"), /email/);
+	assert.match(why("- Contact test-pilot%40example.com"), /email/);
 	assert.equal(why("- Basic misconfigurations dominated fixes"), "");
 	assert.match(why("- sent Authorization: Basic dXNlcjpwYXNzd29yZDEyMw=="), /authorization header/);
 });
@@ -1018,7 +1018,7 @@ test("trunk hours red, through gh and az: a failed pipeline stops counting at th
 	}
 });
 
-// ---- KATY.md's Quality assessment section (goal katy-quality-assessment, katy-md-section; Dan Stace, 2026-12-10)
+// ---- KATY.md's Quality assessment section (goal katy-quality-assessment, katy-md-section)
 
 const DAYS = 86_400_000;
 

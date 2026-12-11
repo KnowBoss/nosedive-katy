@@ -352,9 +352,8 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	return { step: "push", command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push again: ensure the PR, then realign" };
 }
 
-// ---- threads by effort (Dan Stace, 2026-12-09: "group chats by effort (or lack thereof == main), so a pilot changing
-// the effort in brij sees katy chats only related to that thing (or team-level stuff, like hero cleanup, if no effort
-// selected)"; a thread's effort comes from its feat, else the one current when it started)
+// ---- threads by effort (chats grouped by effort, or none == main, so a pilot changing the effort in brij sees only
+// katy chats related to it, or team-level ones like hero cleanup with no effort selected; a thread's effort comes from its feat, else the one current when it started)
 
 /** The effort the main checkout is on: katy's marker when it names HEAD's branch, else the mode (null: main or none). */
 export async function currentEffortName(heroDir: string): Promise<string | null> {

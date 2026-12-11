@@ -1,8 +1,7 @@
 import { git, type Hero } from "./hero.ts";
 
-// Find work, ported from team-nosedive's bridge (Dan Stace, 2026-12-07: "a button to agent cards that prompts you to find
-// something for the agent to work on? maybe with some braad categories"; "i want to be able to approve the chosen thing in
-// all cases before they start"): the pilot picks a category for an idle agent, katy proposes one task in that thread, and
+// Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
+// work on, by broad category; the pilot approves the chosen thing in all cases before it starts): the pilot picks a category for an idle agent, katy proposes one task in that thread, and
 // nothing starts before the pilot approves it.
 
 export type Category = { key: string; label: string; hint: string };
@@ -18,8 +17,7 @@ export const FIND_WORK: readonly Category[] = [
 ];
 
 /**
- * An effort's stage (Dan Stace, 2026-12-08: "design (shape), implement (build), verify (test), evaluate (monitor)"; "i think
- * shape is the default in any case").
+ * An effort's stage: design (shape), implement (build), verify (test), evaluate (monitor); design is the default.
  */
 export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
 export type Stage = (typeof STAGES)[number];

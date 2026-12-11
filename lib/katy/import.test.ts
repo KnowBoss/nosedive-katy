@@ -7,7 +7,7 @@ import { runCommand } from "./commands.ts";
 import { cleanImported } from "./state.ts";
 import { makeHero, startApp, tempDir } from "./test-hero.ts";
 
-// katy:import and katy:state-file: an app's old conversation (brij migrating team-nosedive's bridge chat) taken into
+// katy:import and katy:state-file: an app's old conversation (brij migrating an earlier bridge cape's chat) taken into
 // katy's, once, and the old store's state-ref paths dropped by the next save.
 
 const sh = (dir: string, ...args: string[]) => {
@@ -25,13 +25,13 @@ const U = "0a000000-0000-4000-8000-000000000007";
 const C = "0a000000-0000-4000-8000-000000000008";
 const D = "0a000000-0000-4000-8000-000000000009";
 const old = [
-	{ kind: "message", id: T, at: "2026-12-08T10:00:00.000Z", from: "pilot", text: "start my day", user: "dan-stace", images: ["mabc123.png"] },
+	{ kind: "message", id: T, at: "2026-12-08T10:00:00.000Z", from: "pilot", text: "start my day", user: "other-pilot", images: ["mabc123.png"] },
 	{ kind: "message", id: R, at: "2026-12-08T10:00:05.000Z", from: "katy", text: "Morning.", thread: T, session: "bridge", replyTo: T },
 	{ kind: "question", id: Q, at: "2026-12-08T10:01:00.000Z", text: "Land it?", options: [{ id: O1, label: "Land", hint: "as shown" }, { id: O2, label: "Not yet" }], recommended: O1, thread: T, session: "bridge" },
-	{ kind: "answer", id: A, at: "2026-12-08T10:02:00.000Z", question: Q, option: O1, user: "dan-stace" },
+	{ kind: "answer", id: A, at: "2026-12-08T10:02:00.000Z", question: Q, option: O1, user: "other-pilot" },
 	{ kind: "thread", id: C, at: "2026-12-08T10:03:00.000Z", thread: T, action: "closed", by: "katy", session: "bridge" },
-	{ kind: "message", id: U, at: "2026-12-08T11:00:00.000Z", from: "pilot", text: "never heard", user: "dan-stace" },
-	{ kind: "thread", id: D, at: "2026-12-08T09:00:00.000Z", thread: "0a000000-0000-4000-8000-00000000000a", action: "deleted", by: "pilot", user: "dan-stace", count: 0 },
+	{ kind: "message", id: U, at: "2026-12-08T11:00:00.000Z", from: "pilot", text: "never heard", user: "other-pilot" },
+	{ kind: "thread", id: D, at: "2026-12-08T09:00:00.000Z", thread: "0a000000-0000-4000-8000-00000000000a", action: "deleted", by: "pilot", user: "other-pilot", count: 0 },
 ];
 
 test("import takes an app's old conversation once: by id, placed by time, heard as the old store had it; the rest wait for katy", async () => {
@@ -39,7 +39,7 @@ test("import takes an app's old conversation once: by id, placed by time, heard 
 	startApp(hero);
 	const cwd = { cwd: hero };
 	// katy's own, newer than the old store's.
-	const mine = await runCommand("tell", { text: "already in katy", pilot: "dan" }, cwd);
+	const mine = await runCommand("tell", { text: "already in katy", pilot: "test-pilot" }, cwd);
 	const first = await runCommand("import", { source: "bridge", events: old, heard: [T, A, C, D], drop: ["bridge-chat.json", "chat/messages.json"] }, cwd);
 	assert.deepEqual([first.added, first.kept, first.heard, first.drop], [7, 0, 4, ["bridge-chat.json", "chat/messages.json"]]);
 	const again = await runCommand("import", { source: "bridge", events: old, heard: [T, A, C, D], drop: ["bridge-chat.json", "chat/messages.json"] }, cwd);
@@ -60,7 +60,7 @@ test("import takes an app's old conversation once: by id, placed by time, heard 
 	assert.deepEqual(inbound.map((i) => i.text ?? i.kind), ["never heard", "already in katy"], "only the unheard, in time order");
 	// The CLI reads the events from a file, JSON lines too.
 	const file = join(tempDir("katy-import-"), "events.jsonl");
-	writeFileSync(file, `${JSON.stringify({ kind: "message", id: "0a000000-0000-4000-8000-00000000000b", at: "2026-12-07T00:00:00.000Z", from: "pilot", text: "older", user: "dan" })}\n`);
+	writeFileSync(file, `${JSON.stringify({ kind: "message", id: "0a000000-0000-4000-8000-00000000000b", at: "2026-12-07T00:00:00.000Z", from: "pilot", text: "older", user: "test-pilot" })}\n`);
 	assert.equal((await runCommand("import", { source: "bridge", events: file }, cwd)).added, 1);
 });
 
@@ -73,7 +73,7 @@ test("import refuses what katy can't take, naming the event; nothing is written"
 	await assert.rejects(runCommand("import", { source: "bridge", events: [old[0], { ...old[1], session: undefined }] }, cwd), /Event 2 .*session/);
 	await assert.rejects(runCommand("import", { source: "bridge", events: old, drop: ["../x"] }, cwd), /plain and relative/);
 	await assert.rejects(runCommand("import", { source: "bridge", events: old, drop: ["katy/log.jsonl"] }, cwd), /never katy's own/);
-	assert.deepEqual(cleanImported([{ ...old[0], extra: "dropped", images: ["../evil.png", "ok.png"] }]), [{ kind: "message", id: T, at: old[0]!.at, from: "pilot", text: "start my day", user: "dan-stace", images: ["ok.png"] }], "rebuilt field by field");
+	assert.deepEqual(cleanImported([{ ...old[0], extra: "dropped", images: ["../evil.png", "ok.png"] }]), [{ kind: "message", id: T, at: old[0]!.at, from: "pilot", text: "start my day", user: "other-pilot", images: ["ok.png"] }], "rebuilt field by field");
 	const { items } = await runCommand("thread", {}, cwd) as { items: unknown[] };
 	assert.equal(items.length, 0);
 });
@@ -86,24 +86,24 @@ test("the next save drops the old store's state-ref paths once, keeps every othe
 	sh(a, "config", "user.name", "Pilot");
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot" };
 	// The team bridge's files on the pilot's ref, and a context beside them.
 	const blob = (text: string) => spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: text, encoding: "utf8" }).stdout.trim();
 	const chatTree = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${blob("{\"messages\":[]}\n")}\tmessages.json\n`, encoding: "utf8" }).stdout.trim();
 	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${blob("{\"messages\":[1]}\n")}\tbridge-chat.json\n040000 tree ${chatTree}\tchat\n100644 blob ${blob("ctx\n")}\tCONTEXT.md\n`, encoding: "utf8" }).stdout.trim();
 	const first = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bridge\n", encoding: "utf8" }).stdout.trim();
-	sh(a, "push", "-q", "origin", `${first}:refs/nosedive/pilot/dan/state`);
+	sh(a, "push", "-q", "origin", `${first}:refs/nosedive/pilot/test-pilot/state`);
 	const on = (dir: string) => (name: string, params: Record<string, unknown> = {}) => runCommand(name, params, { cwd: dir, env });
 	const file = await on(a)("state-file", { path: "bridge-chat.json" });
-	assert.deepEqual([file.ref, file.commit, file.text], ["refs/nosedive/pilot/dan/state", first, "{\"messages\":[1]}\n"]);
+	assert.deepEqual([file.ref, file.commit, file.text], ["refs/nosedive/pilot/test-pilot/state", first, "{\"messages\":[1]}\n"]);
 	assert.equal((await on(a)("state-file", { path: "nope.json" })).text, null);
 	await assert.rejects(on(a)("state-file", { path: "../x" }), /plain and relative/);
 	await on(a)("import", { source: "bridge", events: old, heard: [T], drop: ["bridge-chat.json", "chat/messages.json"] });
 	const saved = await on(a)("save-state", { reason: "migrate" });
 	assert.deepEqual(saved.dropped, ["bridge-chat.json", "chat/messages.json"]);
-	const files = sh(remote, "ls-tree", "-r", "--name-only", "refs/nosedive/pilot/dan/state").split("\n");
+	const files = sh(remote, "ls-tree", "-r", "--name-only", "refs/nosedive/pilot/test-pilot/state").split("\n");
 	assert.deepEqual(files.sort(), ["CONTEXT.md", "katy/log.jsonl"], "the old store's paths gone (and the emptied chat/), the context kept");
-	assert.match(sh(remote, "log", "-1", "--format=%s", "refs/nosedive/pilot/dan/state"), /dropped bridge-chat\.json, chat\/messages\.json/);
+	assert.match(sh(remote, "log", "-1", "--format=%s", "refs/nosedive/pilot/test-pilot/state"), /dropped bridge-chat\.json, chat\/messages\.json/);
 	assert.equal((await on(a)("save-state")).changed, false, "once: nothing left to drop");
 	// Another machine: restores, then imports the same old store (the same ids): nothing doubles.
 	const b = tempDir("katy-hero-b-");

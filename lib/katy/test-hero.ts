@@ -123,7 +123,7 @@ export async function hookedHero() {
 	return {
 		hero,
 		/** The pilot says `text` in a new thread: its id. */
-		tell: async (text: string) => (await runCommand("tell", { text, pilot: "dan", via: "brij" }, cwd)).thread as string,
+		tell: async (text: string) => (await runCommand("tell", { text, pilot: "test-pilot", via: "brij" }, cwd)).thread as string,
 		wait: async () => (await runCommand("wait", { session: "s1", timeout: 0 }, cwd)).inbound as Record<string, any>[],
 		thread,
 		state: async (id: string) => (await thread(id)).state,

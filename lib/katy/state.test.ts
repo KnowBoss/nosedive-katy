@@ -30,21 +30,21 @@ function machines() {
 		sh(dir, "config", "user.email", "pilot@example.com");
 		sh(dir, "config", "user.name", "Pilot");
 	}
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot" };
 	const run = (dir: string) => (name: string, params: Record<string, unknown> = {}) => runCommand(name, params, { cwd: dir, env });
 	return { remote, a, b, on: { a: run(a), b: run(b) }, env };
 }
 
 const log = (dir: string) => readFileSync(join(dir, ".nosedive", "local", "katy", "log.jsonl"), "utf8");
-const stateLog = (remote: string) => sh(remote, "show", `refs/nosedive/pilot/dan/state:${CONVERSATION}`);
+const stateLog = (remote: string) => sh(remote, "show", `refs/nosedive/pilot/test-pilot/state:${CONVERSATION}`);
 
 test("save-state then restore-state on another machine carries the conversation; both sides' items survive", async () => {
 	const { remote, a, b, on } = machines();
-	await on.a("tell", { text: "from machine a", pilot: "dan" });
+	await on.a("tell", { text: "from machine a", pilot: "test-pilot" });
 	const saved = await on.a("save-state", { reason: "test" });
-	assert.deepEqual([saved.changed, saved.pushed, saved.ref], [true, true, "refs/nosedive/pilot/dan/state"]);
+	assert.deepEqual([saved.changed, saved.pushed, saved.ref], [true, true, "refs/nosedive/pilot/test-pilot/state"]);
 	assert.match(stateLog(remote), /from machine a/);
-	await on.b("tell", { text: "from machine b", pilot: "dan" });
+	await on.b("tell", { text: "from machine b", pilot: "test-pilot" });
 	const restored = await on.b("restore-state");
 	assert.deepEqual([restored.written, restored.added], [true, 2], "a's message and its thread's tag");
 	assert.match(log(b), /from machine a[^]*from machine b|from machine b[^]*from machine a/);
@@ -53,7 +53,7 @@ test("save-state then restore-state on another machine carries the conversation;
 	assert.match(log(a), /from machine b/);
 	// Nothing new: no commit.
 	assert.equal((await on.a("save-state")).changed, false);
-	assert.equal(sh(remote, "rev-list", "--count", "refs/nosedive/pilot/dan/state"), "2");
+	assert.equal(sh(remote, "rev-list", "--count", "refs/nosedive/pilot/test-pilot/state"), "2");
 });
 
 test("a save carries every other path on the ref untouched and builds on what another machine pushed, never forced", async () => {
@@ -62,25 +62,25 @@ test("a save carries every other path on the ref untouched and builds on what an
 	const other = spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: "{\"messages\":[]}\n", encoding: "utf8" }).stdout.trim();
 	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${other}\tbridge-chat.json\n`, encoding: "utf8" }).stdout.trim();
 	const first = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bridge\n", encoding: "utf8" }).stdout.trim();
-	sh(a, "push", "-q", "origin", `${first}:refs/nosedive/pilot/dan/state`);
-	await on.b("tell", { text: "b's", pilot: "dan" });
-	await on.a("tell", { text: "a's", pilot: "dan" });
+	sh(a, "push", "-q", "origin", `${first}:refs/nosedive/pilot/test-pilot/state`);
+	await on.b("tell", { text: "b's", pilot: "test-pilot" });
+	await on.a("tell", { text: "a's", pilot: "test-pilot" });
 	await on.b("save-state");
 	// a's local ref is behind: the save fetches the tip, merges and pushes a child of it.
-	sh(a, "update-ref", "refs/nosedive/pilot/dan/state", first);
+	sh(a, "update-ref", "refs/nosedive/pilot/test-pilot/state", first);
 	await on.a("save-state");
-	const files = sh(remote, "ls-tree", "-r", "--name-only", "refs/nosedive/pilot/dan/state").split("\n");
+	const files = sh(remote, "ls-tree", "-r", "--name-only", "refs/nosedive/pilot/test-pilot/state").split("\n");
 	assert.deepEqual(files.sort(), ["bridge-chat.json", CONVERSATION].sort());
 	assert.match(stateLog(remote), /b's/);
 	assert.match(stateLog(remote), /a's/);
-	assert.equal(sh(remote, "merge-base", "--is-ancestor", first, "refs/nosedive/pilot/dan/state"), "");
+	assert.equal(sh(remote, "merge-base", "--is-ancestor", first, "refs/nosedive/pilot/test-pilot/state"), "");
 });
 
 test("tokens are scrubbed as values, so the saved log stays valid JSON", async () => {
 	const { remote, a, on } = machines();
 	mkdirSync(join(a, ".nosedive", "local", "brij"), { recursive: true });
 	writeFileSync(join(a, ".nosedive", "local", "brij", "token"), "s3cr3t-brij-token-value\n");
-	await on.a("tell", { text: "open http://127.0.0.1:47862/?t=abcdefghijkl and X-Brij-Token: s3cr3t-brij-token-value \"quoted\\\"\"", pilot: "dan" });
+	await on.a("tell", { text: "open http://127.0.0.1:47862/?t=abcdefghijkl and X-Brij-Token: s3cr3t-brij-token-value \"quoted\\\"\"", pilot: "test-pilot" });
 	await on.a("save-state");
 	const saved = stateLog(remote);
 	assert.ok(!saved.includes("abcdefghijkl") && !saved.includes("s3cr3t-brij-token-value"));
@@ -92,9 +92,9 @@ test("tokens are scrubbed as values, so the saved log stays valid JSON", async (
 
 test("a local log with a line that isn't JSON is never saved; restore keeps it aside and takes the state's", async () => {
 	const { a, b, on } = machines();
-	await on.a("tell", { text: "good", pilot: "dan" });
+	await on.a("tell", { text: "good", pilot: "test-pilot" });
 	await on.a("save-state");
-	await on.b("tell", { text: "local", pilot: "dan" });
+	await on.b("tell", { text: "local", pilot: "test-pilot" });
 	const file = join(b, ".nosedive", "local", "katy", "log.jsonl");
 	writeFileSync(file, readFileSync(file, "utf8") + "{not json\n{\"kind\":\"disconnect\",\"at\":\"x\",\"session\":\"s\"}\n");
 	await assert.rejects(on.b("save-state"), (error: { code?: string; message: string }) => error.code === "not-saved" && /isn't JSON/.test(error.message));
@@ -109,12 +109,12 @@ test("a local log with a line that isn't JSON is never saved; restore keeps it a
 
 test("a state copy that isn't valid leaves the local conversation as it is", async () => {
 	const { a, on } = machines();
-	await on.a("tell", { text: "mine", pilot: "dan" });
+	await on.a("tell", { text: "mine", pilot: "test-pilot" });
 	const bad = spawnSync("git", ["-C", a, "hash-object", "-w", "--stdin"], { input: "{broken\n{also\n", encoding: "utf8" }).stdout.trim();
 	const sub = spawnSync("git", ["-C", a, "mktree"], { input: `100644 blob ${bad}\tlog.jsonl\n`, encoding: "utf8" }).stdout.trim();
 	const tree = spawnSync("git", ["-C", a, "mktree"], { input: `040000 tree ${sub}\tkaty\n`, encoding: "utf8" }).stdout.trim();
 	const commit = spawnSync("git", ["-C", a, "commit-tree", tree], { input: "bad\n", encoding: "utf8" }).stdout.trim();
-	sh(a, "push", "-q", "origin", `${commit}:refs/nosedive/pilot/dan/state`);
+	sh(a, "push", "-q", "origin", `${commit}:refs/nosedive/pilot/test-pilot/state`);
 	const before = log(a);
 	const restored = await on.a("restore-state");
 	assert.equal(restored.written, false);
@@ -124,8 +124,8 @@ test("a state copy that isn't valid leaves the local conversation as it is", asy
 
 test("never an empty or smaller conversation over the state's, but for deleted threads", async () => {
 	const { remote, a, b, on } = machines();
-	const told = await on.a("tell", { text: "keep this thread", pilot: "dan" });
-	await on.a("tell", { text: "and this one", pilot: "dan" });
+	const told = await on.a("tell", { text: "keep this thread", pilot: "test-pilot" });
+	await on.a("tell", { text: "and this one", pilot: "test-pilot" });
 	await on.a("save-state");
 	// Machine b has nothing: its save merges and loses nothing.
 	await on.b("save-state");
@@ -135,7 +135,7 @@ test("never an empty or smaller conversation over the state's, but for deleted t
 	startApp(a);
 	await on.a("connect", { session: "s1" });
 	await on.a("close", { session: "s1", thread: told.thread });
-	await on.a("delete", { thread: told.thread, pilot: "dan" });
+	await on.a("delete", { thread: told.thread, pilot: "test-pilot" });
 	await on.a("save-state");
 	assert.doesNotMatch(stateLog(remote), /keep this thread/);
 	assert.match(stateLog(remote), /and this one/);
@@ -148,7 +148,7 @@ test("never an empty or smaller conversation over the state's, but for deleted t
 });
 
 test("merge by event: each once, in time order, tombstones drop their thread from both sides", () => {
-	const m = (id: string, at: string, thread?: string) => ({ kind: "message", id, at, from: "pilot", text: id, user: "dan", ...(thread ? { thread } : {}) }) as KatyEvent;
+	const m = (id: string, at: string, thread?: string) => ({ kind: "message", id, at, from: "pilot", text: id, user: "test-pilot", ...(thread ? { thread } : {}) }) as KatyEvent;
 	const t = "00000000-0000-4000-8000-000000000001";
 	const a = [m(t, "1"), m("x", "3")];
 	const b = [m(t, "1"), m("y", "2"), m("z", "4", t), { kind: "read", at: "5", ids: ["x"], link: "l" } as KatyEvent];
@@ -162,19 +162,19 @@ test("the pilot comes from the kind: pilot doc by git email, or from config or e
 	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
 	const none = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "" };
 	await assert.rejects(stateConfig(hero, none), (error: { code?: string }) => error.code === "no-pilot");
-	sh(dir, "config", "user.email", "Dan@Example.com");
-	writeFileSync(join(dir, "kb", "dan.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: dan-stace\nmeta:\n  git-email: dan@example.com\n---\n\n# Dan\n");
-	assert.deepEqual(await stateConfig(hero, none), { pilot: "dan-stace", ref: "refs/nosedive/pilot/dan-stace/state", remote: "origin" });
+	sh(dir, "config", "user.email", "Test-Pilot@Example.com");
+	writeFileSync(join(dir, "kb", "test-pilot.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: other-pilot\nmeta:\n  git-email: test-pilot@example.com\n---\n\n# Test Pilot\n");
+	assert.deepEqual(await stateConfig(hero, none), { pilot: "other-pilot", ref: "refs/nosedive/pilot/other-pilot/state", remote: "origin" });
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
-	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: dan\n  state-ref: refs/nosedive/team/<pilot>/katy\n  state-remote: upstream\n");
-	assert.deepEqual(await stateConfig(hero, none), { pilot: "dan", ref: "refs/nosedive/team/dan/katy", remote: "upstream" });
+	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n  state-ref: refs/nosedive/team/<pilot>/katy\n  state-remote: upstream\n");
+	assert.deepEqual(await stateConfig(hero, none), { pilot: "test-pilot", ref: "refs/nosedive/team/test-pilot/katy", remote: "upstream" });
 	assert.equal((await stateConfig(hero, { ...none, KATY_STATE_PILOT: "other", KATY_STATE_REF: "refs/x/<pilot>" })).ref, "refs/x/other");
-	assert.equal((await stateConfig(hero, none, async () => "plugged")).pilot, "dan", "config wins over a resolver");
+	assert.equal((await stateConfig(hero, none, async () => "plugged")).pilot, "test-pilot", "config wins over a resolver");
 	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "");
 	assert.equal((await stateConfig(hero, none, async () => "plugged")).pilot, "plugged");
 });
 
-const REF = "refs/nosedive/pilot/dan/state";
+const REF = "refs/nosedive/pilot/test-pilot/state";
 /** A git call's raw stdout: bytes, never decoded. */
 const raw = (dir: string, args: string[], input?: string | Buffer) => {
 	const res = spawnSync("git", ["-C", dir, ...args], { input });
@@ -229,12 +229,12 @@ test("a push rejected because another writer moved the ref between fetch and pus
 	const bin = mktree(a, [`100644 blob ${put(a, binary)}\tblob.bin`, `100755 blob ${put(a, "#!/bin/sh\necho one\n")}\trun.sh`]);
 	const first = commitTree(a, mktree(a, [`040000 tree ${bin}\tbin`, `100644 blob ${put(a, "{\"messages\":[]}\n")}\tbridge-chat.json`]));
 	sh(a, "push", "-q", "origin", `${first}:${REF}`);
-	await on.a("tell", { text: "a's first", pilot: "dan" });
+	await on.a("tell", { text: "a's first", pilot: "test-pilot" });
 	await on.a("save-state");
 	const fetched = sh(remote, "rev-parse", REF);
 
 	// The competing writer, on the tip this save will fetch: b's own event added, the binary and the executable changed.
-	await on.b("tell", { text: "the competing writer's", pilot: "dan" });
+	await on.b("tell", { text: "the competing writer's", pilot: "test-pilot" });
 	const theirLog = Buffer.concat([raw(remote, ["show", `${fetched}:${CONVERSATION}`]), readFileSync(join(b, ".nosedive", "local", "katy", "log.jsonl"))]);
 	const binary2 = Buffer.from([0xde, 0xad, 0x00, 0xbe, 0xef, 0xf0, 0x9f, 0x98, 0x0a, 0xc0]);
 	const bin2 = mktree(remote, [`100644 blob ${put(remote, binary2)}\tblob.bin`, `100755 blob ${put(remote, "#!/bin/sh\necho two\n")}\trun.sh`, `100755 blob ${put(remote, "#!/bin/sh\nexit 0\n")}\ttool`]);
@@ -242,7 +242,7 @@ test("a push rejected because another writer moved the ref between fetch and pus
 	const chat = sh(remote, "rev-parse", `${fetched}:bridge-chat.json`);
 	const theirs = commitTree(remote, mktree(remote, [`040000 tree ${bin2}\tbin`, `100644 blob ${chat}\tbridge-chat.json`, `040000 tree ${katy}\tkaty`]), fetched);
 
-	await on.a("tell", { text: "a's second", pilot: "dan" });
+	await on.a("tell", { text: "a's second", pilot: "test-pilot" });
 	const { result: saved, calls } = await racing(remote, fetched, theirs, () => on.a("save-state", { reason: "race" }));
 
 	// The first push really was rejected, as a non-fast-forward, not offline; a fetch came before the second, which went through.
@@ -285,7 +285,7 @@ test("a push rejected because another writer moved the ref between fetch and pus
 test("a conversation past 64 KB full of multi-byte characters saves and restores intact", async () => {
 	const { remote, a, b, on } = machines();
 	const texts = Array.from({ length: 120 }, (_, at) => `${at}: “curly” ‘quotes’ — em – en … ¿qué? 😀🚀👍🏽🇨🇦 `.repeat(12).trim());
-	for (const text of texts) await on.a("tell", { text, pilot: "dan" });
+	for (const text of texts) await on.a("tell", { text, pilot: "test-pilot" });
 	assert.ok(Buffer.byteLength(log(a)) > 64 * 1024, `the log is ${Buffer.byteLength(log(a))} bytes`);
 	await on.a("save-state");
 	const saved = raw(remote, ["show", `${REF}:${CONVERSATION}`]).toString("utf8");
@@ -302,12 +302,12 @@ test("a conversation past 64 KB full of multi-byte characters saves and restores
 
 test("a push the remote refuses for good is reported as refused, not offline, and leaves no local commit behind", async () => {
 	const { remote, a, on } = machines();
-	await on.a("tell", { text: "saved", pilot: "dan" });
+	await on.a("tell", { text: "saved", pilot: "test-pilot" });
 	await on.a("save-state");
 	const before = sh(a, "rev-parse", REF);
 	const hook = join(remote, "hooks", "pre-receive");
-	writeFileSync(hook, "#!/bin/sh\necho \"refs/nosedive/pilot/dan/state is protected\" >&2\nexit 1\n", { mode: 0o755 });
-	await on.a("tell", { text: "not yet saved", pilot: "dan" });
+	writeFileSync(hook, "#!/bin/sh\necho \"refs/nosedive/pilot/test-pilot/state is protected\" >&2\nexit 1\n", { mode: 0o755 });
+	await on.a("tell", { text: "not yet saved", pilot: "test-pilot" });
 	await assert.rejects(on.a("save-state"), (error: { code?: string; message: string }) => error.code === "refused" && /protected|declined/.test(error.message));
 	await assert.rejects(on.a("save-state"), (error: { code?: string }) => error.code === "refused");
 	assert.equal(sh(a, "rev-parse", REF), before, "no commit piles up locally");
@@ -318,14 +318,14 @@ test("a push the remote refuses for good is reported as refused, not offline, an
 	assert.deepEqual([saved.changed, saved.pushed, sh(remote, "rev-parse", `${REF}^`)], [true, true, before]);
 	// Unreachable is still offline: the commit kept locally for the next save.
 	sh(a, "remote", "set-url", "origin", join(remote, "gone"));
-	await on.a("tell", { text: "offline", pilot: "dan" });
+	await on.a("tell", { text: "offline", pilot: "test-pilot" });
 	const offline = await on.a("save-state");
 	assert.deepEqual([offline.offline, offline.pushed, offline.refused, sh(a, "rev-parse", REF)], [true, false, undefined, offline.commit]);
 	// How push failures read.
 	assert.equal(pushFailure(" ! [rejected]        abc -> refs/x (fetch first)\nerror: failed to push some refs"), "rejected");
 	assert.equal(pushFailure(" ! [remote rejected] abc -> refs/x (cannot lock ref 'refs/x': is at 1 but expected 2)"), "rejected");
 	assert.equal(pushFailure(" ! [remote rejected] abc -> refs/x (protected branch hook declined)"), "refused");
-	assert.equal(pushFailure("ERROR: Permission to KnowBoss/x.git denied to dan.\nfatal: Could not read from remote repository."), "refused");
+	assert.equal(pushFailure("ERROR: Permission to KnowBoss/x.git denied to test-pilot.\nfatal: Could not read from remote repository."), "refused");
 	assert.equal(pushFailure("remote: error: GH006: Protected branch update failed"), "refused");
 	assert.equal(pushFailure("fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com"), "offline");
 	assert.equal(pushFailure("ssh: connect to host github.com port 22: Network is unreachable\nfatal: Could not read from remote repository."), "offline");
@@ -341,10 +341,10 @@ test("a machine with no git identity still saves: the state commit is made as th
 		sh(a, "config", "--unset", "user.email");
 		sh(a, "config", "--unset", "user.name");
 		assert.notEqual(spawnSync("git", ["-C", a, "var", "GIT_COMMITTER_IDENT"]).status, 0, "no identity here");
-		await on.a("tell", { text: "from a bare machine", pilot: "dan" });
+		await on.a("tell", { text: "from a bare machine", pilot: "test-pilot" });
 		const result = await on.a("save-state", { reason: "test" });
 		assert.deepEqual([result.changed, result.pushed], [true, true]);
-		assert.equal(sh(remote, "log", "-1", "--format=%an <%ae>", "refs/nosedive/pilot/dan/state"), "dan <dan@katy.invalid>");
+		assert.equal(sh(remote, "log", "-1", "--format=%an <%ae>", "refs/nosedive/pilot/test-pilot/state"), "test-pilot <test-pilot@katy.invalid>");
 	} finally {
 		for (const [key, value] of [["GIT_CONFIG_GLOBAL", saved.global], ["GIT_CONFIG_NOSYSTEM", saved.nosystem]] as const) {
 			if (value === undefined) delete process.env[key];

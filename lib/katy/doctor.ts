@@ -8,13 +8,13 @@ import type { Hero } from "./hero.ts";
 import { harnessKey } from "./tested-setups.ts";
 
 /**
- * `katy:doctor`: a read-only preflight of the pilot's own machine for katy (Dan Stace, 2026-12-10: "also, can katy check
- * on whatever user-local setup is required to run properly?"). Each item is `ok`, `missing` or `unknown`, with the exact
+ * `katy:doctor`: a read-only preflight of the pilot's own machine for katy: the user-local setup katy needs to run
+ * properly. Each item is `ok`, `missing` or `unknown`, with the exact
  * command (or edit) that fixes it; the doctor never changes anything itself. Onboard carries its result, and the
  * playbook has katy tell the pilot what fails right after the tested-setup ask.
  *
- * It never assumes a host: the gh and az checks come from the hero's own repos (Dan Stace, 2026-12-10: "not every hero
- * will have their repos on az or gh"); any other host gets a `git ls-remote` reachability check only.
+ * It never assumes a host: the gh and az checks come from the hero's own repos (not every hero has
+ * its repos on az or gh); any other host gets a `git ls-remote` reachability check only.
  */
 export type DoctorStatus = "ok" | "missing" | "unknown";
 export type DoctorItem = { id: string; what: string; status: DoctorStatus; detail: string; fix?: string };

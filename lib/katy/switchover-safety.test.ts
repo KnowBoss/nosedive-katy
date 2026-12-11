@@ -57,7 +57,7 @@ test("an untracked file in the fast-forward's way fails the switch before anythi
 		const events: unknown[] = [];
 		const stop = watchEffort(a.main, (e) => events.push(e), 100);
 		await new Promise((r) => setTimeout(r, 300));
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: a.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		await new Promise((r) => setTimeout(r, 400));
 		stop();
 		assert.deepEqual([r.code, sh(a.main, "branch", "--show-current"), readMarker(a.main)], ["untracked", "main", null]);
@@ -81,7 +81,7 @@ test("a failure after the checkout moved switches it back, and the brain with it
 		// The marker can't be written (a directory in its place): the last step fails, after the switch.
 		mkdirSync(markerFile(o.main), { recursive: true });
 		const brain = join(o.main, ".nosedive", "local", "BRAIN.md");
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		const text = (await said(o.main, r.thread))[1]!;
 		assert.match(text, /I switched it back to `main`, so you're still on main/);
@@ -153,7 +153,7 @@ test("a stalled fetch fails at the switch's git deadline; the switch goes on wit
 		await createEffort(o, "alpha");
 		slowFetch(o.main, 30);
 		const began = Date.now();
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main, env: { ...process.env, KATY_SWITCH_GIT_TIMEOUT_MS: "400" } });
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: o.main, env: { ...process.env, KATY_SWITCH_GIT_TIMEOUT_MS: "400" } });
 		assert.ok(Date.now() - began < 15_000, `took ${Date.now() - began} ms`);
 		assert.equal(r.state, "ready");
 		assert.ok((r.fix as string[]).some((f) => /Couldn't fetch `main` from origin \(git timed out after 400 ms\)/.test(f)), JSON.stringify(r.fix));
@@ -174,7 +174,7 @@ test("already on the effort, behind, with an edit in the way: ready, not fast-fo
 		commit(b.main, "and again", { "y.txt": "third\n" });
 		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
 		writeFileSync(join(a.main, "y.txt"), "mine\n");
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.equal(r.state, "ready");
 		assert.ok((r.fix as string[]).some((f) => /`alpha` is 1 commit behind its upstream; I didn't fast-forward it \(uncommitted changes in `y\.txt`\)/.test(f)), JSON.stringify(r.fix));
 		assert.equal(readFileSync(join(a.main, "y.txt"), "utf8"), "mine\n");
@@ -219,7 +219,7 @@ test("claimed katy: the switch's own notes survive brij going away mid-switch (n
 		const hold = setInterval(() => undefined, 1_000);
 		const done = serveRpc(input, output, { cwd: o.main }, { app: "brij" });
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
-		input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan", via: "brij" } })}\n`);
+		input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot", via: "brij" } })}\n`);
 		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
 		rmSync(app, { force: true }); // brij stopped: no running app holds the rpc now
 		const deadline = Date.now() + 20_000;
@@ -255,7 +255,7 @@ test("a switch whose rpc died mid-way: katy:status reports it; the next effort-s
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		const thread = (await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main })).thread as string;
+		const thread = (await runCommand("effort-switch", { to: "main", pilot: "test-pilot" }, { cwd: o.main })).thread as string;
 		// A dead rpc's record: it had moved HEAD to alpha and never wrote the marker.
 		sh(o.main, "switch", "-q", "alpha");
 		const dead = spawn(process.execPath, ["-e", ""]);
@@ -264,7 +264,7 @@ test("a switch whose rpc died mid-way: katy:status reports it; the next effort-s
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: dead.pid, to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
 		const st = await runCommand("status", {}, { cwd: o.main });
 		assert.deepEqual([(st.staleSwitch as { to: string }).to, sh(o.main, "branch", "--show-current"), existsSync(switchingFile(o.main))], ["alpha", "alpha", true], "status only reports");
-		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: o.main }).catch(() => undefined);
 		assert.equal(existsSync(switchingFile(o.main)), false);
 		const notes = await said(o.main, thread);
 		assert.match(notes.at(-1)!, /^I stopped before the switch to the alpha effort finished: katy:rpc ended mid-switch .* I switched it back to `main`/);
@@ -292,7 +292,7 @@ test("a SIGTERM to katy:rpc mid-switch (brij stopping) lets the switch finish, t
 		});
 		const exited = new Promise<number | null>((r) => proc.on("exit", (code, signal) => r(signal ? -1 : code)));
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
-		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan" } })}\n`);
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot" } })}\n`);
 		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
 		proc.stdin!.end();
 		proc.kill("SIGTERM");
@@ -309,19 +309,19 @@ test("a dead switch's record never undoes the pilot's own moves: HEAD elsewhere 
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		const thread = (await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main })).thread as string;
+		const thread = (await runCommand("effort-switch", { to: "main", pilot: "test-pilot" }, { cwd: o.main })).thread as string;
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
 		sh(o.main, "switch", "-q", "-c", "my-work");
 		commit(o.main, "the pilot's own work");
 		await runCommand("status", {}, { cwd: o.main });
 		assert.equal(sh(o.main, "branch", "--show-current"), "my-work", "status moves nothing");
-		await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		await runCommand("effort-switch", { to: "main", pilot: "test-pilot" }, { cwd: o.main }).catch(() => undefined);
 		const notes = await said(o.main, thread);
 		assert.match(notes.find((n) => n.startsWith("I stopped before"))!, /I didn't switch the checkout back \(HEAD is on `my-work`/);
 		// And a record from long ago, HEAD on its target: left too.
 		sh(o.main, "switch", "-q", "alpha");
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: "2026-11-01T00:00:00.000Z", thread, fromBranch: "main", fromEffort: "main" }));
-		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main }).catch(() => undefined);
+		await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: o.main }).catch(() => undefined);
 		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
 	} finally {
 		t.done();
@@ -337,7 +337,7 @@ test("a switching record older than SWITCH_MAX_MS is stale whatever its pid (a p
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: "2026-11-01T00:00:00.000Z", fromBranch: "old-branch" }));
 		const e = await runCommand("efforts", {}, { cwd: o.main });
 		assert.deepEqual([e.branch, e.switching], ["main", null]);
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.equal(r.state, "ready");
 	} finally {
 		t.done();
@@ -362,7 +362,7 @@ test("brij exiting mid-switch (its end of the pipe closed, then SIGTERM): the sw
 		});
 		const exited = new Promise((r) => proc.on("exit", r));
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
-		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan" } })}\n`);
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot" } })}\n`);
 		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
 		const thread = lines.find((l) => l.event === "effort-switch")!.thread;
 		proc.stdout!.destroy(); // brij is gone: every later write hits a closed pipe
@@ -384,7 +384,7 @@ test("a target branch checked out in another worktree is refused before anything
 		const wt = join(mkdtempSync(join(tmpdir(), "katy-wt-")), "wt");
 		sh(a.main, "worktree", "add", "-q", wt, "alpha");
 		const before = sh(a.main, "rev-parse", "alpha");
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: a.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.equal(r.code, "worktree");
 		assert.doesNotMatch(r.error, /can't switch to alpha: can't switch/);
 		assert.deepEqual([sh(a.main, "rev-parse", "alpha"), sh(wt, "status", "--porcelain"), sh(a.main, "branch", "--show-current")], [before, "", "main"]);
@@ -399,7 +399,7 @@ test("a switch refused for a dirty tree leaves the git config alone (nosedive.he
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.equal(r.code, "dirty");
 		assert.throws(() => sh(o.main, "config", "--local", "--get", "nosedive.hero"), "unset");
 	} finally {
@@ -414,10 +414,10 @@ test("a dead switch is reaped before the next one plans: its from is where the c
 		await createEffort(o, "alpha");
 		await createEffort(o, "beta");
 		writeFileSync(join(o.main, ".nosedive", "local", "BRAIN.md"), "# main mode's brain\n");
-		const thread = (await runCommand("effort-switch", { to: "main", pilot: "dan" }, { cwd: o.main })).thread as string;
+		const thread = (await runCommand("effort-switch", { to: "main", pilot: "test-pilot" }, { cwd: o.main })).thread as string;
 		sh(o.main, "switch", "-q", "alpha");
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
-		const r = await runCommand("effort-switch", { to: "beta", pilot: "dan" }, { cwd: o.main });
+		const r = await runCommand("effort-switch", { to: "beta", pilot: "test-pilot" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.from], ["ready", "main"]);
 		const kept = join(o.main, ".nosedive", "local", "katy", "efforts", "alpha", "BRAIN.md");
 		assert.ok(!existsSync(kept) || !/main mode's brain/.test(readFileSync(kept, "utf8")), "main mode's brain isn't filed under alpha");
@@ -436,7 +436,7 @@ test("a failure after the thread opens still ends it: a failed note and outcome,
 		const gate = async () => {
 			if (++gated >= 2) throw new Error("the guard said no mid-way");
 		};
-		await assert.rejects(runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: o.main, gate }), /the guard said no mid-way/);
+		await assert.rejects(runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: o.main, gate }), /the guard said no mid-way/);
 		const all = await items(o.main);
 		const thread = all.find((i) => i.kind === "effort" && i.data?.state === "preparing")!.thread;
 		assert.ok(thread, "the thread opened");
@@ -456,7 +456,7 @@ test("the first switch on a machine with no local branch never fetches without t
 		sh(b.main, "fetch", "-q", "origin");
 		slowFetch(b.main, 12);
 		const began = Date.now();
-		await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: b.main, env: { ...process.env, KATY_SWITCH_GIT_TIMEOUT_MS: "400" } }).catch(() => undefined);
+		await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: b.main, env: { ...process.env, KATY_SWITCH_GIT_TIMEOUT_MS: "400" } }).catch(() => undefined);
 		assert.ok(Date.now() - began < 8_000, `took ${Date.now() - began} ms`);
 		assert.equal(existsSync(switchingFile(b.main)), false);
 	} finally {
@@ -495,7 +495,7 @@ test("Ctrl-C on brij (SIGINT to the group, then brij's own SIGTERM after stdin e
 		});
 		const exited = new Promise((r) => proc.on("exit", r));
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
-		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan" } })}\n`);
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot" } })}\n`);
 		while (!lines.some((l) => l.event === "effort-switch")) await new Promise((r) => setTimeout(r, 20));
 		proc.kill("SIGINT");
 		proc.stdin!.end();
@@ -516,7 +516,7 @@ test("a dirty tree refused leaves origin/HEAD alone too (set only once the check
 		await createEffort(o, "alpha");
 		sh(o.main, "remote", "set-head", "origin", "--delete");
 		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.equal(r.code, "dirty");
 		assert.throws(() => sh(o.main, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"));
 	} finally {
@@ -536,14 +536,14 @@ test("a refused switch puts back a local branch it repointed (and its tracking),
 		sh(b.main, "fetch", "-q", "origin");
 		writeFileSync(join(b.main, "x.txt"), "mine, untracked\n");
 		// First switch on b: no local alpha. Refused: none is left behind.
-		const first = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		const first = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: b.main });
 		assert.equal(first.code, "untracked");
 		assert.throws(() => sh(b.main, "rev-parse", "-q", "--verify", "refs/heads/alpha"), "no alpha branch left");
 		assert.throws(() => sh(b.main, "config", "--get", "branch.alpha.merge"));
 		// A local alpha of the pilot's, tracking main: refused, it stays as it was.
 		sh(b.main, "branch", "-q", "--track", "alpha", "origin/main");
 		const before = [sh(b.main, "rev-parse", "alpha"), sh(b.main, "config", "--get", "branch.alpha.merge")];
-		const second = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		const second = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: b.main });
 		assert.equal(second.code, "untracked");
 		assert.deepEqual([sh(b.main, "rev-parse", "alpha"), sh(b.main, "config", "--get", "branch.alpha.merge")], before);
 		assert.match((await said(b.main, second.thread)).at(-1)!, /Nothing moved: you're still on main/);
@@ -564,11 +564,11 @@ test("a refused switch from a split home leaves its push refspecs as they were (
 		sh(b.main, "fetch", "-q", "origin");
 		sh(b.main, "switch", "-q", "-c", "home");
 		sh(b.main, "config", "branch.home.pushRemote", "origin");
-		sh(b.main, "config", "--add", "remote.origin.push", "refs/heads/home:refs/heads/nosedive/pilot/dan");
+		sh(b.main, "config", "--add", "remote.origin.push", "refs/heads/home:refs/heads/nosedive/pilot/test-pilot");
 		sh(b.main, "branch", "--set-upstream-to", "origin/main", "home");
 		const before = sh(b.main, "config", "--get-all", "remote.origin.push");
 		writeFileSync(join(b.main, "x.txt"), "mine, untracked\n");
-		const r = await failed({ to: "alpha", pilot: "dan" }, { cwd: b.main });
+		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: b.main });
 		assert.equal(r.code, "untracked");
 		assert.equal(sh(b.main, "config", "--get-all", "remote.origin.push"), before);
 		sh(b.main, "push", "-q", "--dry-run", "origin");
@@ -584,7 +584,7 @@ test("a failed switch never undoes the pilot's own move meanwhile; a tree they d
 		await createEffort(o, "alpha");
 		sh(o.main, "branch", "-q", "other");
 		slowFetch(o.main, 3);
-		const p = failed({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const p = failed({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		await new Promise((r) => setTimeout(r, 1_500));
 		sh(o.main, "switch", "-q", "other");
 		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "the pilot's own edit\n");

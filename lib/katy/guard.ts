@@ -90,8 +90,8 @@ export function holdsRpc(katyDir: string, app: string, pid: number): boolean {
 
 /**
  * Refuses a conversation write from anyone but katy's session or a running app connected through its named `katy:rpc`,
- * while a session holds katy's claim (decision refuse-writes, Dan Stace, 2026-12-09: "we want to strongly encourage people
- * to use a single orchestrator session for best results"). No claim: anyone writes, as before. A stale claim still guards:
+ * while a session holds katy's claim (decision refuse-writes: a single orchestrator session gives
+ * the best results, so katy strongly encourages one). No claim: anyone writes, as before. A stale claim still guards:
  * a session that ended never disconnects, and staleness only lets a new session take the claim over without the pilot's
  * yes. A guarded write never refreshes the claim (only katy:connect and the claimed session's own commands and hooks do),
  * so it can't make a stale claim look live. An rpc writes only as a named app (`--app`) that holds its app's rpc slot,

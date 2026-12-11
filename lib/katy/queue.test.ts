@@ -21,17 +21,17 @@ function cli(cwd: string, name: string, params: Record<string, unknown>): Promis
 test("with no katy session, a resent item (same key) is stored once and answered with the first", async () => {
 	const hero = makeHero();
 	const cwd = { cwd: hero };
-	const first = await runCommand("tell", { text: "start my day", pilot: "dan", key: "brij-1" }, cwd);
-	const again = await runCommand("tell", { text: "start my day", pilot: "dan", key: "brij-1" }, cwd);
+	const first = await runCommand("tell", { text: "start my day", pilot: "test-pilot", key: "brij-1" }, cwd);
+	const again = await runCommand("tell", { text: "start my day", pilot: "test-pilot", key: "brij-1" }, cwd);
 	assert.deepEqual([again.id, again.thread, again.duplicate], [first.id, first.thread, true]);
-	const work = await runCommand("find-work", { agent: "ada-stone", category: "tidy", pilot: "dan", key: "brij-2" }, cwd);
-	assert.equal((await runCommand("find-work", { agent: "ada-stone", category: "tidy", pilot: "dan", key: "brij-2" }, cwd)).id, work.id);
-	await assert.rejects(runCommand("tell", { text: "x", pilot: "dan", key: "has spaces" }, cwd), /idempotency key/);
+	const work = await runCommand("find-work", { agent: "ada-stone", category: "tidy", pilot: "test-pilot", key: "brij-2" }, cwd);
+	assert.equal((await runCommand("find-work", { agent: "ada-stone", category: "tidy", pilot: "test-pilot", key: "brij-2" }, cwd)).id, work.id);
+	await assert.rejects(runCommand("tell", { text: "x", pilot: "test-pilot", key: "has spaces" }, cwd), /idempotency key/);
 	startApp(hero);
 	await runCommand("connect", { session: "s1", mode: "hook" }, cwd);
 	const asked = await runCommand("ask", { session: "s1", question: "Go?", options: ["Go"] }, cwd) as { id: string; options: { id: string }[] };
-	const answered = await runCommand("answer", { question: asked.id, option: asked.options[0]!.id, pilot: "dan", key: "brij-3" }, cwd);
-	const resent = await runCommand("answer", { question: asked.id, option: asked.options[0]!.id, pilot: "dan", key: "brij-3" }, cwd);
+	const answered = await runCommand("answer", { question: asked.id, option: asked.options[0]!.id, pilot: "test-pilot", key: "brij-3" }, cwd);
+	const resent = await runCommand("answer", { question: asked.id, option: asked.options[0]!.id, pilot: "test-pilot", key: "brij-3" }, cwd);
 	assert.deepEqual([resent.id, resent.duplicate], [answered.id, true], "a resent answer is no 'answered' error");
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, cwd)).inbound as { id: string }[];
 	assert.deepEqual(inbound.map(({ id }) => id), [first.id, work.id, answered.id], "each once, in order");
@@ -39,10 +39,10 @@ test("with no katy session, a resent item (same key) is stored once and answered
 
 test("nothing is lost when many app processes write at once with no katy connected", async () => {
 	const hero = makeHero();
-	const sent = await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "dan", key: `k-${n}` })));
+	const sent = await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "test-pilot", key: `k-${n}` })));
 	assert.ok(sent.every((reply) => reply.ok));
 	// Resends race the originals' keys: still one each.
-	await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "dan", key: `k-${n}` })));
+	await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "test-pilot", key: `k-${n}` })));
 	startApp(hero);
 	await runCommand("connect", { session: "s1", mode: "hook" }, { cwd: hero });
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as { text: string }[];

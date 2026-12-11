@@ -127,12 +127,12 @@ test("the pilot's presence: set over a named rpc, a presence event follows, and 
 	const done = serveRpc(input, output, { cwd: hero }, { app: "brij" });
 	const ready = await next((line) => line.event === "ready");
 	assert.equal(ready.presence.presence, "here");
-	input.write(JSON.stringify({ id: 1, method: "presence", params: { presence: "stop", pilot: "dan", via: "brij" } }) + "\n");
+	input.write(JSON.stringify({ id: 1, method: "presence", params: { presence: "stop", pilot: "test-pilot", via: "brij" } }) + "\n");
 	const set = await next((line) => line.id === 1);
 	assert.equal(set.ok, true, JSON.stringify(set));
 	assert.equal(set.result.presence.presence, "stop");
 	const event = await next((line) => line.event === "presence");
-	assert.deepEqual([event.presence, event.from, event.by], ["stop", "here", "dan"]);
+	assert.deepEqual([event.presence, event.from, event.by], ["stop", "here", "test-pilot"]);
 	input.write(JSON.stringify({ id: 2, method: "push", params: {} }) + "\n");
 	const refused = await next((line) => line.id === 2);
 	assert.deepEqual([refused.ok, refused.code, refused.status], [false, "stopped", 423]);
@@ -150,7 +150,7 @@ test("an app's rpc runs the idle clock: with no action it warns, then marks the 
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Take over after**: 2s\n- **Warn before**: 1s\n");
 	await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: hero });
-	await runCommand("tell", { text: "hi", pilot: "dan" }, { cwd: hero });
+	await runCommand("tell", { text: "hi", pilot: "test-pilot" }, { cwd: hero });
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const { next } = reader(output);

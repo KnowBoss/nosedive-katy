@@ -15,13 +15,13 @@ test("hook pre-compact", async () => {
 	writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain\n");
 	// No pilot known: silent, and nothing fails.
 	assert.deepEqual(await runHook(preCompact, hero, input("s1")), []);
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 		writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain, later\n");
 		const saved = await runHook(preCompact, hero, input("s1"));
 		assert.equal(saved.length, 1);
-		assert.match(saved[0]!, /^katy: saved its state to refs\/nosedive\/pilot\/dan\/state \([0-9a-f]{8}, not pushed yet\)/);
+		assert.match(saved[0]!, /^katy: saved its state to refs\/nosedive\/pilot\/test-pilot\/state \([0-9a-f]{8}, not pushed yet\)/);
 		// Unchanged: no commit, silent.
 		assert.deepEqual(await runHook(preCompact, hero, input("s1")), []);
 	} finally {
@@ -34,7 +34,7 @@ test("hook pre-compact", async () => {
 test("hook pre-compact saves only for the session katy's claim names", async () => {
 	const hero = makeHero();
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 		const head = () => runCommand("state", { step: "save" }, { cwd: hero }).then((result) => result.commit);
@@ -45,7 +45,7 @@ test("hook pre-compact saves only for the session katy's claim names", async () 
 		assert.deepEqual(await runHook(preCompact, hero, "{}"), []);
 		assert.deepEqual(await runHook(preCompact, hero, ""), []);
 		const { spawnSync } = await import("node:child_process");
-		assert.equal(spawnSync("git", ["-C", hero, "rev-parse", "refs/nosedive/pilot/dan/state"], { encoding: "utf8" }).stdout.trim(), before, "no save for another session");
+		assert.equal(spawnSync("git", ["-C", hero, "rev-parse", "refs/nosedive/pilot/test-pilot/state"], { encoding: "utf8" }).stdout.trim(), before, "no save for another session");
 		assert.equal((await runHook(preCompact, hero, input("s1"))).length, 1);
 	} finally {
 		delete process.env.KATY_STATE_PILOT;
@@ -56,7 +56,7 @@ test("hook session-start reports a pre-compact save that failed", async () => {
 	const hero = makeHero();
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain\n");
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 		// The conversation has a line that isn't JSON: the pre-compact save is refused, silently.
@@ -82,7 +82,7 @@ test("hook session-start never repeats an old pre-compact failure", async () => 
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain\n");
 	const start = async () => (await runHook(sessionStart, hero, JSON.stringify({ session_id: "s1", source: "compact" }))).join("\n");
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 		const log = join(hero, ".nosedive", "local", "katy", "log.jsonl");

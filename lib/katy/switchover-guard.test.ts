@@ -25,7 +25,7 @@ async function rpcSwitch(main: string, app?: string) {
 	const hold = setInterval(() => undefined, 1_000);
 	const done = serveRpc(input, output, { cwd: main }, app ? { app } : {});
 	while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
-	input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan", via: "brij" } })}\n`);
+	input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot", via: "brij" } })}\n`);
 	const deadline = Date.now() + 15_000;
 	while (!lines.some((l) => (l.id === 1 && !l.ok) || (l.event === "effort-switch" && l.state !== "preparing")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
 	input.end();
@@ -78,13 +78,13 @@ test("the pilot's stop: katy:effort <name> and a shell's effort-switch are refus
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await runCommand("presence", { presence: "stop", pilot: "dan" }, { cwd: o.main });
+		await runCommand("presence", { presence: "stop", pilot: "test-pilot" }, { cwd: o.main });
 		const code = (name: string, params: Record<string, unknown>, writer?: Record<string, unknown>) => runCommand(name, params, { cwd: o.main, ...(writer ? { writer } : {}) }).then(() => "ok", (e: { code?: string }) => e.code);
 		assert.equal(await code("effort", { name: "alpha" }), "stopped");
-		assert.equal(await code("effort-switch", { to: "alpha", pilot: "dan" }, {}), "stopped");
+		assert.equal(await code("effort-switch", { to: "alpha", pilot: "test-pilot" }, {}), "stopped");
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		startApp(o.main);
-		assert.equal(await code("effort-switch", { to: "alpha", pilot: "dan", via: "brij" }, { rpc: { app: "brij" } }), "ok");
+		assert.equal(await code("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, { rpc: { app: "brij" } }), "ok");
 	} finally {
 		t.done();
 	}

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { rosterHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i22334122e9fa57a5a0c2900c9b26fd93 as impl } from "./i22334122e9fa57a5a0c2900c9b26fd93.ts";
 
-const FEAT = "01a24214-83bf-7339-a6c1-1f5480329875";
+const FEAT = "01a24214-0000-7000-8000-0000000000f5";
 
 test("agents", async () => {
 	const h = rosterHero();
