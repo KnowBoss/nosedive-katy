@@ -318,6 +318,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   checked. Adding or removing a Checklist item needs the pilot's approval; tick an item only when it is true.
 - **One Decide per thread.** An app such as brij shows only a thread's newest open question, so an earlier one in the
   same thread is hidden: put each Decide in its own thread.
+- **Delegate whenever possible.** When you have an idle agent, give it the work before taking it on yourself.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.

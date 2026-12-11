@@ -226,7 +226,7 @@ test("the playbook bans ad-hoc scripts, routes cape gaps to an issue then a prov
 	assert.match(agentBriefText("test-agent", "s1", "t1"), /Write no ad-hoc scripts \(a helper file in \/tmp, an inline parser, a retry loop\): use an existing action, or propose a canonical action in the cape that owns the data and ask\./);
 });
 
-test("the playbook keeps one feat per merge ask, gates merges on a full Checklist, and puts each Decide in its own thread", async () => {
+test("the playbook keeps one feat per merge ask, gates merges on a full Checklist, puts each Decide in its own thread, and delegates to an idle agent", async () => {
 	const { PLAYBOOK } = await import("./playbook.ts");
 	const flat = PLAYBOOK.replace(/\s+/g, " ");
 	assert.match(flat, /\*\*One feat per ask\.\*\* One merge ask may hold several PRs only when they all serve the same feat; PRs that serve different feats get separate asks\./);
@@ -234,4 +234,5 @@ test("the playbook keeps one feat per merge ask, gates merges on a full Checklis
 	assert.match(flat, /\*\*Checklists gate merges\.\*\* A PR whose description has a Checklist section never merges until every item in it is checked\./);
 	assert.match(flat, /Adding or removing a Checklist item needs the pilot's approval; tick an item only when it is true\./);
 	assert.match(flat, /\*\*One Decide per thread\.\*\* An app such as brij shows only a thread's newest open question, so an earlier one in the same thread is hidden: put each Decide in its own thread\./);
+	assert.match(flat, /\*\*Delegate whenever possible\.\*\* When you have an idle agent, give it the work before taking it on yourself\./);
 });
