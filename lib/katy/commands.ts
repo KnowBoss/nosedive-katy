@@ -323,9 +323,9 @@ export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
 };
 
-/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down, never carry on with the work. */
+/** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down and start nothing new. */
 export const WRAP_UP_RULES = [
-	"The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down, never carry on with the work. Start nothing new, run no find-work, open no PR.",
+	"The pilot asked you to wrap up for the day (End of day, Wrap up for me) and went away: wind down and start nothing new. Run no find-work, open no PR.",
 	"1. First, say in the End of day thread what's left (dives in flight, unpushed work, open Decides): the pilot is gone, so anything that prompts later would stall you, and they still know.",
 	"2. Tell each running subagent to stop at a safe point (commit, no push) and report; wait for them.",
 	"3. For each dive in flight: write its closing turn (npx -y nosedive@dev pass --turn <dive> - --label handoff), then pack it (npx -y nosedive@dev pack, in its worktree).",

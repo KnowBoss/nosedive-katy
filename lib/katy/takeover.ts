@@ -4,9 +4,9 @@ import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { wrappedUp } from "./breaktime.ts";
 
 /**
- * Katy's idle takeover (Dan Stace, 2026-12-10: "each pilot can set a timer in the katy.md for how long you should wait
- * before taking over. and you start a new thread when you are soon to take over, and they can defer it for chunks of
- * time"). The pilot's own `.nosedive/local/KATY.md` turns it on with one list item, and may set the warning's lead:
+ * Katy's idle takeover: each pilot can set a timer in their KATY.md for how long katy waits before taking over; katy
+ * starts a new thread shortly before taking over, and the pilot can defer it for chunks of time. The pilot's own
+ * `.nosedive/local/KATY.md` turns it on with one list item, and may set the warning's lead:
  *
  *     - **Take over after**: 30m
  *     - **Warn before**: 5m
@@ -22,8 +22,8 @@ import { wrappedUp } from "./breaktime.ts";
  * - a pick defers the deadline by that chunk (Not today: to the next local midnight); any other action cancels it;
  * - at the deadline, with neither, marks the pilot away from the keyboard (`by: timeout`) and says so in that thread:
  *   "You're away; I'm carrying on with the work". Away is the pilot's, never katy's: it is katy's cue to find work and
- *   line up draft PRs for the pilot to approve on their return (Dan Stace, 2026-12-10). Nothing reaches production
- *   while the pilot is away, so the wording never says shipping (after a moot, the pilot chose "carry on").
+ *   line up draft PRs for the pilot to approve on their return. Nothing reaches production while the pilot is away,
+ *   so the wording never says shipping (after a moot, the pilot chose "carry on").
  * Away or stop: no clock. Every step is an event in katy's log, under its lock, so two clocks never act twice.
  */
 export type TakeoverConfig = { afterMs: number; warnMs: number };

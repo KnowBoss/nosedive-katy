@@ -138,7 +138,7 @@ test("Snooze 1 h waits an hour; Not today and I'm done end it for the day; Wrap 
 	const p = await c.channel.pilotPresence();
 	assert.deepEqual([p.presence, p.by], ["away", BY_WRAP_UP]);
 	const st = (await runCommand("status", {}, { cwd: c.hero, env: { ...process.env, NOSEDIVE_HERO: "" }, now: c.now })) as { presence: { rules: string } };
-	assert.match(st.presence.rules, /wind down, never carry on with the work/, "away by wrap-up is no cue to carry on");
+	assert.match(st.presence.rules, /wind down and start nothing new/, "away by wrap-up is no cue to carry on");
 	assert.match(st.presence.rules, /First, say in the End of day thread what's left/);
 	assert.match(st.presence.rules, /Tell each running subagent to stop at a safe point/);
 	assert.match(st.presence.rules, /In main mode, or with no pilot-branch convention, push nothing/);

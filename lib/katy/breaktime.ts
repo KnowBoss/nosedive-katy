@@ -17,8 +17,8 @@ import { isPilotAction, parseDuration, setting } from "./takeover.ts";
  *   me, Snooze 1 h, Not today and I'm done.
  * - **Every Remind every** (default 30 min) after the last reminder, if the pilot acted since and hasn't said done (Not
  *   today, I'm done, Wrap up) or snoozed past it, one more reminder in the same thread, never a new one.
- * - **Wrap up for me**: katy's clock says so, marks the pilot away with `by: wrap-up` (katy's cue to wind down, not to
- *   carry on with the work: the playbook), and katy's session, which gets the answer on its next wait, packs dives, pushes, saves state,
+ * - **Wrap up for me**: katy's clock says so, marks the pilot away with `by: wrap-up` (katy's cue to wind down and
+ *   start nothing new: the playbook), and katy's session, which gets the answer on its next wait, packs dives, pushes, saves state,
  *   writes closing turns, then says what's left. It never stops work on its own.
  *
  * Settings, in the pilot's `.nosedive/local/KATY.md`, beside the idle timer (both optional, these defaults for any pilot):
@@ -193,8 +193,8 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 				return { append: [say(`Snoozed: I'll remind you again after ${clock(until)} if you're still at it.`, s.thread, { step: "snoozed", question: q, until: new Date(until).toISOString() })], result: { step: "snoozed", thread: s.thread } };
 			}
 			if (label === "Wrap up for me") {
-				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as her session picks this up, then says here what's left. You're away from now (to wrap up, not to carry on with the work): she starts nothing new.", s.thread, { step: "wrap-up", question: q })];
-				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down, never carry on with the work. Never out of stop.
+				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as their session picks this up, then says here what's left. You're away from now (to wrap up and start nothing new).", s.thread, { step: "wrap-up", question: q })];
+				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down and start nothing new. Never out of stop.
 				if (s.presence.presence !== "stop" && !(s.presence.presence === "away" && s.presence.by === BY_WRAP_UP)) append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: s.presence.presence, by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };
 			}
