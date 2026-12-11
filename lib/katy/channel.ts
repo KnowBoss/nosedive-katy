@@ -45,6 +45,8 @@ export const MAX_OPTIONS = 8;
 export const MAX_LABEL = 80;
 export const MAX_HINT = 200;
 export const MAX_IMAGES = 8;
+/** How many threads one close may open for the pilot's input (katy-rpc 1.26.19). */
+export const MAX_FOLLOW_UPS = 8;
 export const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const IMAGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(png|jpe?g|gif|webp)$/i;
@@ -101,6 +103,15 @@ export type KatySignoff = {
 export const UNSORTED_THREAD = "00000000-0000-4000-8000-000000000c4a";
 export const UNSORTED_TITLE = "Chat (unsorted)";
 export type KatyOption = { id: string; label: string; hint?: string };
+/**
+ * Where a thread a close opened came from (katy-rpc 1.26.19): the thread katy closed, and the item in it (`from`, a question
+ * or a message) that still needed the pilot, so a later close never opens it again while that thread is open.
+ */
+export type FollowUpMark = { thread: string; from?: string };
+/** A thread a close opened for the pilot's input: a Decide (a question with buttons) or a plain conversation. */
+export type FollowUpOpened = { thread: string; title: string; kind: "decide" | "conversation"; from?: string };
+/** An outstanding item a close left alone because an open thread already tracks it. */
+export type FollowUpTracked = { thread: string; title: string; from?: string };
 /** Who spoke for the pilot: the app's own name for the signed-in user, and the device they used. */
 export type Pilot = { user: string; device?: string; via?: string };
 /** A `/katy:<name>` command the pilot sent, with the instruction their pilot doc gives it. */
@@ -128,8 +139,8 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; takeover?: { deadline: string }; breaktime?: BreakMark }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -160,8 +171,8 @@ export type Delivery = "queued" | "delivered" | "heard";
 /** What an app shows the pilot: the log folded into items, each item for katy with its delivery status. */
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true; followUp?: FollowUpMark }
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -209,7 +220,11 @@ const SNOOZE_MAX = 30 * 24 * 3_600_000;
 /** What a help request is about: one of katy's messages, its question (buttons), a message of the pilot's, or the thread. */
 export type HelpAbout = "message" | "question" | "thread";
 /** One line of a thread's history, as a help request hands it to katy. */
-export type HelpLine = { from: "pilot" | "katy"; at: string; text: string };
+/**
+ * A line of a thread's history, handed to katy with a request: `id`, the item it is (katy-rpc 1.26.19, so a Wrap up's
+ * follow-ups can name it as `from`), and `open` on a question still waiting for the pilot's pick.
+ */
+export type HelpLine = { from: "pilot" | "katy"; at: string; text: string; id?: string; open?: true };
 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
 export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
@@ -459,9 +474,15 @@ function fold(events: readonly KatyEvent[]): Folded {
 					...(event.proposal ? { proposal: true as const } : {}),
 					...(event.attention ? { attention: event.attention } : {}),
 					...(event.plan ? { plan: event.plan } : {}),
+					...(event.followUp ? { followUp: event.followUp } : {}),
 				};
 				items.push(item);
 				byId.set(event.id, item);
+				// A close carried an item into a thread of its own (katy-rpc 1.26.19): a question it came from is spent.
+				if (event.followUp?.from) {
+					const carried = questions.get(event.followUp.from);
+					if (carried && !carried.answer) carried.expired = true;
+				}
 				// The idle timer's note settles its warning (deferred, cancelled or taken): its buttons are spent.
 				if (event.takeover) {
 					const warning = questions.get(event.takeover.question);
@@ -480,7 +501,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 				// katy asks on the way through its plan: its word after the go, as a finding is.
 				if (thread.carried?.state === "going") thread.carried = null;
 			}
-			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.titleDerived ? { titleDerived: true as const } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}) };
+			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.titleDerived ? { titleDerived: true as const } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}), ...(event.followUp ? { followUp: event.followUp } : {}) };
+			// A close carried an open question into a Decide of its own (katy-rpc 1.26.19): the old one's buttons are spent, so
+			// the pilot answers it once, in the new thread.
+			if (event.followUp?.from) {
+				const carried = questions.get(event.followUp.from);
+				if (carried && !carried.answer) carried.expired = true;
+			}
 			// End of day (lib/katy/breaktime.ts): a newer reminder's question spends the day's older unanswered ones.
 			if (event.breaktime) {
 				const day = breakQuestions.get(event.breaktime.day) ?? [];
@@ -614,6 +641,57 @@ function cleanShort(value: unknown, what: string, max = 200): string {
 	if (!text) throw new KatyError(`Give ${what}.`, 400, "invalid");
 	return text.slice(0, max);
 }
+
+/** A question's buttons, checked: 1 to MAX_OPTIONS distinct short labels, hints as `<label>=<hint>`, one recommended label. */
+function checkOptions(labels: readonly unknown[], rawHints: readonly unknown[], rawRecommended: unknown): { labels: string[]; hints: Map<string, string>; recommended?: string } {
+	const clean = labels.map((label) => typeof label === "string" ? label.trim() : "");
+	if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
+	if (clean.some((label) => !label || label.length > MAX_LABEL)) throw new KatyError(`Each option is a short label of at most ${MAX_LABEL} characters.`, 400, "invalid");
+	if (new Set(clean).size !== clean.length) throw new KatyError("Each option needs a label of its own.", 400, "invalid");
+	const hints = new Map<string, string>();
+	for (const raw of rawHints) {
+		const entry = String(raw);
+		const at = entry.indexOf("=");
+		const label = at > 0 ? entry.slice(0, at).trim() : "";
+		const hint = at > 0 ? entry.slice(at + 1).trim() : "";
+		if (!clean.includes(label) || !hint) throw new KatyError(`A hint is <label>=<hint>, for one of the options: ${JSON.stringify(entry)} is not.`, 400, "invalid");
+		hints.set(label, hint.slice(0, MAX_HINT));
+	}
+	const recommended = given(rawRecommended) ? String(rawRecommended).trim() : undefined;
+	if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
+	return { labels: clean, hints, ...(recommended !== undefined ? { recommended } : {}) };
+}
+
+/** An outstanding item for `close` to open a thread for, as katy gave it, checked; options and text may come from `from`. */
+type FollowUpAsk = { title?: string; text?: string; options?: { labels: string[]; hints: Map<string, string>; recommended?: string }; from?: string };
+
+/**
+ * Checks one follow-up: an object, or its JSON (the CLI's `--follow-up:<n> <json>`), with `text` (what needs the pilot),
+ * `title`, `options` (2 or more: a Decide), `hints` and `recommended` as on `ask`, and `from` (the item in the closing thread
+ * it is about). Without `text`, `from` gives it; without `options`, an open question named by `from` gives them.
+ */
+function cleanFollowUp(raw: unknown, at: number): FollowUpAsk {
+	let value = raw;
+	if (typeof value === "string") {
+		try { value = JSON.parse(value); } catch { throw new KatyError(`Follow-up ${at + 1} is not JSON: give {"text", "title"?, "options"?, "recommended"?, "from"?}.`, 400, "invalid"); }
+	}
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new KatyError(`Follow-up ${at + 1} is an object: {"text", "title"?, "options"?, "recommended"?, "from"?}.`, 400, "invalid");
+	const each = value as Record<string, unknown>;
+	const from = given(each.from) ? cleanId(each.from, `Follow-up ${at + 1}'s item (from)`) : undefined;
+	const text = given(each.text) ? cleanText(each.text, `follow-up ${at + 1}'s text`) : undefined;
+	if (!text && !from) throw new KatyError(`Follow-up ${at + 1} needs its text, or the item it is about (from).`, 400, "invalid");
+	const title = given(each.title) ? cleanShort(each.title, "a title", 120) : undefined;
+	let options: FollowUpAsk["options"];
+	if (given(each.options)) {
+		if (!Array.isArray(each.options) || each.options.length < 2) throw new KatyError(`Follow-up ${at + 1}'s options are clear choices: 2 to ${MAX_OPTIONS} labels. Leave them off for a conversation.`, 400, "invalid");
+		const rawHints = Array.isArray(each.hints) ? each.hints : each.hints && typeof each.hints === "object" ? Object.entries(each.hints as Record<string, unknown>).map(([label, hint]) => `${label}=${String(hint)}`) : [];
+		options = checkOptions(each.options, rawHints, each.recommended);
+	} else if (given(each.recommended)) throw new KatyError(`Follow-up ${at + 1} recommends an option but gives none.`, 400, "invalid");
+	return { ...(title ? { title } : {}), ...(text ? { text } : {}), ...(options ? { options } : {}), ...(from ? { from } : {}) };
+}
+
+/** A title as two threads are compared by: case and runs of spaces aside. */
+const sameTitle = (title: string): string => title.trim().toLowerCase().replace(/\s+/g, " ");
 
 /** The title of a thread katy starts: the one it gave, else one derived from its text, which says so. */
 function titleOf(given: string | undefined, text: string): { title: string; titleDerived?: true } | undefined {
@@ -931,9 +1009,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (item.at > at || !("id" in item)) continue;
 			const its = "thread" in item && item.thread ? item.thread : item.id;
 			if (its !== thread) continue;
-			if (item.kind === "message") history.push({ from: item.from, at: item.at, text: cut(item.text) });
-			else if (item.kind === "question") history.push({ from: "katy", at: item.at, text: cut(`${item.text} [${item.options.map((each) => each.label).join(" | ")}]`) });
-			else if (item.kind === "answer") history.push({ from: "pilot", at: item.at, text: `Picked: ${item.label}` });
+			if (item.kind === "message") history.push({ from: item.from, at: item.at, text: cut(item.text), id: item.id });
+			else if (item.kind === "question") history.push({ from: "katy", at: item.at, text: cut(`${item.text} [${item.options.map((each) => each.label).join(" | ")}]`), id: item.id, ...(!item.answer && !item.expired ? { open: true as const } : {}) });
+			else if (item.kind === "answer") history.push({ from: "pilot", at: item.at, text: `Picked: ${item.label}`, id: item.id });
 		}
 		return {
 			kind: "request", action: data.action as "help", at, thread, about,
@@ -1096,6 +1174,76 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const thread = folded.threads.get(id);
 		if (!thread) throw new KatyError("There is no such thread.", 404, "missing");
 		return { folded, thread };
+	}
+
+	/**
+	 * The threads a close opens for each outstanding item it leaves that needs the pilot (katy-rpc 1.26.19), as events for
+	 * the caller to append with its finding and close in one write: a Decide (a question with buttons, `attention: decide`)
+	 * when the item has clear choices or is a question, else a conversation (a titled katy message), each marked
+	 * `followUp` with the closing thread and its item, and tagged with the closing thread's effort (main too). An item is not opened
+	 * again when an open thread a close opened already tracks it: one opened for the same `from`, or, in the same effort,
+	 * one with the same title (its full text when the title was derived, so two clipped titles never collide); nor is one
+	 * this close already opened. Threads the pilot or katy started otherwise never count. Everything is checked first;
+	 * the caller holds the lock.
+	 */
+	function planFollowUps(session: string, folded: Folded, closing: KatyThread, asks: readonly FollowUpAsk[]): { events: KatyEvent[]; opened: FollowUpOpened[]; tracked: FollowUpTracked[] } {
+		const events: KatyEvent[] = [];
+		const opened: FollowUpOpened[] = [];
+		const tracked: FollowUpTracked[] = [];
+		if (!asks.length) return { events, opened, tracked };
+		const name = closing.id;
+		const plans = asks.map((ask, at) => {
+			const source = ask.from ? folded.items.find((item) => "id" in item && item.id === ask.from) : undefined;
+			if (ask.from && (!source || itemThread(source) !== name)) throw new KatyError(`Follow-up ${at + 1}'s item ${ask.from} is not in the thread being closed.`, 404, "missing");
+			const question = source?.kind === "question" && !source.answer && !source.expired ? source : undefined;
+			// An open question stays a Decide, whatever its count of buttons: its own, unless katy gave clearer ones.
+			const options = ask.options ?? (question ? {
+				labels: question.options.map((option) => option.label),
+				hints: new Map(question.options.flatMap((option) => option.hint ? [[option.label, option.hint] as [string, string]] : [])),
+				...(question.recommended ? { recommended: question.options.find((option) => option.id === question.recommended)?.label } : {}),
+			} : undefined);
+			const text = ask.text ?? (source && "text" in source && typeof source.text === "string" ? source.text : undefined);
+			if (!text) throw new KatyError(`Follow-up ${at + 1} needs its text.`, 400, "invalid");
+			const named = titleOf(ask.title, text) ?? { title: text.slice(0, DERIVED_TITLE_MAX), titleDerived: true as const };
+			return { from: ask.from, text, options, named, key: sameTitle(named.titleDerived ? text : named.title) };
+		});
+		// What open threads a close opened already track: by the item they came from, and in this effort by their title.
+		const byFrom = new Map<string, string>();
+		const byTitle = new Map<string, string>();
+		for (const item of folded.items) {
+			if (item.kind !== "message" && item.kind !== "question") continue;
+			const mark = "followUp" in item ? item.followUp : undefined;
+			const where = itemThread(item);
+			const thread = where ? folded.threads.get(where) : undefined;
+			if (!mark || !thread || thread.state !== "open" || thread.id === name) continue;
+			if (mark.from) byFrom.set(mark.from, thread.id);
+			const title = "title" in item ? item.title : undefined;
+			if (thread.effort === closing.effort && title) byTitle.set(sameTitle("titleDerived" in item && item.titleDerived ? item.text : title), thread.id);
+		}
+		const effort = closing.effort;
+		for (const plan of plans) {
+			const hit = (plan.from ? byFrom.get(plan.from) : undefined) ?? byTitle.get(plan.key);
+			if (hit) {
+				tracked.push({ thread: hit, title: folded.threads.get(hit)?.title ?? opened.find((each) => each.thread === hit)?.title ?? plan.named.title, ...(plan.from ? { from: plan.from } : {}) });
+				continue;
+			}
+			const followUp: FollowUpMark = { thread: name, ...(plan.from ? { from: plan.from } : {}) };
+			const id = mint();
+			const at = iso();
+			if (plan.options) {
+				const options = plan.options.labels.map((label) => ({ id: mint(), label, ...(plan.options!.hints.has(label) ? { hint: plan.options!.hints.get(label)! } : {}) }));
+				const pick = plan.options.recommended ? options.find(({ label }) => label === plan.options!.recommended)?.id : undefined;
+				events.push({ kind: "question", id, at, text: plan.text, options, session, ...plan.named, ...(pick ? { recommended: pick } : {}), attention: "decide", followUp });
+			} else {
+				events.push({ kind: "message", id, at, from: "katy", text: plan.text, session, ...plan.named, followUp });
+			}
+			// Always tagged, main included: a thread's first effort is always recorded, so katy's first reply there can't move it.
+			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat } : {}) });
+			opened.push({ thread: id, title: plan.named.title, kind: plan.options ? "decide" : "conversation", ...(plan.from ? { from: plan.from } : {}) });
+			byTitle.set(plan.key, id);
+			if (plan.from) byFrom.set(plan.from, id);
+		}
+		return { events, opened, tracked };
 	}
 
 	/** A thread action the pilot takes, through an app. */
@@ -1555,21 +1703,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
 			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
-			const clean = labels.map((label) => typeof label === "string" ? label.trim() : "");
-			if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
-			if (clean.some((label) => !label || label.length > MAX_LABEL)) throw new KatyError(`Each option is a short label of at most ${MAX_LABEL} characters.`, 400, "invalid");
-			if (new Set(clean).size !== clean.length) throw new KatyError("Each option needs a label of its own.", 400, "invalid");
-			const hints = new Map<string, string>();
-			for (const raw of opts.hints ?? []) {
-				const entry = String(raw);
-				const at = entry.indexOf("=");
-				const label = at > 0 ? entry.slice(0, at).trim() : "";
-				const hint = at > 0 ? entry.slice(at + 1).trim() : "";
-				if (!clean.includes(label) || !hint) throw new KatyError(`A hint is <label>=<hint>, for one of the options: ${JSON.stringify(entry)} is not.`, 400, "invalid");
-				hints.set(label, hint.slice(0, MAX_HINT));
-			}
-			const recommended = given(opts.recommended) ? String(opts.recommended).trim() : undefined;
-			if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
+			const { labels: clean, hints, recommended } = checkOptions(labels, opts.hints ?? [], opts.recommended);
 			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
 			return locked(async () => {
@@ -1606,11 +1740,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * after it (a message, a question, an
 		 * answer, a close, a reopen or a request; the pilot's Seen aside) is refused (`changed`, 409), nothing written.
 		 */
-		async closeByKaty(session: string, thread: unknown, opts: { since?: unknown; finding?: unknown } = {}) {
+		async closeByKaty(session: string, thread: unknown, opts: { since?: unknown; finding?: unknown; followUps?: readonly unknown[] } = {}) {
 			await touch(session);
 			const name = cleanId(thread, "A thread");
 			const since = given(opts.since) ? cleanId(opts.since, "The proposal") : undefined;
 			const finding = given(opts.finding) ? cleanText(opts.finding, "a finding") : undefined;
+			if ((opts.followUps ?? []).length > MAX_FOLLOW_UPS) throw new KatyError(`A close opens at most ${MAX_FOLLOW_UPS} threads.`, 400, "invalid");
+			const asks = (opts.followUps ?? []).map(cleanFollowUp);
 			return locked(async () => {
 				const { folded, thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
@@ -1627,16 +1763,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (request && !finding) {
 					throw new KatyError(`The pilot asked to close this thread: say your finding in it first (katy:say --reply-to ${"id" in request ? request.id : "<the request's id>"}), then close it, so they can read it before it closes.`, 409, "no-finding");
 				}
-				let said: { id: string; at: string } | undefined;
-				if (finding) {
-					const replyTo = request && "id" in request ? request.id : undefined;
-					const message: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: finding, session, thread: name, ...(replyTo ? { replyTo } : {}) };
-					await appendNow(message);
-					said = { id: message.id, at: message.at };
-				}
+				const { events: threads, opened, tracked } = planFollowUps(session, folded, found, asks);
+				const listed = [
+					...(opened.length ? ["Opened for your input:", ...opened.map((each) => `- ${each.kind === "decide" ? "Decide: " : ""}${each.title}`)] : []),
+					...(tracked.length ? [`${opened.length ? "\n" : ""}Already open:`, ...tracked.map((each) => `- ${each.title}`)] : []),
+				].join("\n");
+				// The list always fits: katy's own words give way, clipped, so the finding stays within MAX_TEXT.
+				const room = MAX_TEXT - (listed ? listed.length + 2 : 0);
+				const own = finding && finding.length > room ? `${finding.slice(0, Math.max(0, room - 1))}…` : finding;
+				const text = [own, listed].filter(Boolean).join("\n\n").slice(0, MAX_TEXT);
+				const replyTo = request && "id" in request ? request.id : undefined;
+				const said: KatyEvent | undefined = text ? { kind: "message", id: mint(), at: iso(), from: "katy", text, session, thread: name, ...(replyTo ? { replyTo } : {}) } : undefined;
 				const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "closed", by: "katy", session };
-				await appendNow(event);
-				return { id: event.id, thread: name, action: "closed", at: event.at, ...(said ? { finding: said.id } : {}), ...(since ? { since } : {}) };
+				// One write: the new threads, the finding and the close land together or not at all.
+				await appendNow(...threads, ...(said ? [said] : []), event);
+				return { id: event.id, thread: name, action: "closed", at: event.at, ...(said && "id" in said ? { finding: said.id } : {}), ...(since ? { since } : {}), ...(asks.length ? { opened, tracked } : {}) };
 			});
 		},
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i4dca02ca54ff5d1bb4d7817ccba94048 as impl } from "./i4dca02ca54ff5d1bb4d7817ccba94048.ts";
+import { ia32854a7c418509497aaf742a2e945d9 as impl } from "./ia32854a7c418509497aaf742a2e945d9.ts";
 
-test("close <session> <thread> [--since <id>] [--finding <text>]", async () => {
+test("close <session> <thread> [--since <id>] [--finding <text>] [--follow-up:<n> <json>]...", async () => {
 	const { hero, ...setup } = await hookedHero();
 	const told = await setup.tell("done?");
 	const { json } = await runImpl(impl, hero, { session: "s1", thread: told });
@@ -91,4 +91,38 @@ test("the playbook's Sweep: icons and a legend set off by a rule, imperative but
 	assert.ok(sweep.includes("`katy:close` the Sweep thread itself"));
 	assert.ok(sweep.includes("leave the Sweep thread open"));
 	assert.match(PLAYBOOK, /Label each\n {2}option with what will happen, in the imperative \("Apply as proposed", "Hold off"\), never "I'll …"/);
+});
+
+test("close --follow-up:<n> <json> (the pilot's Wrap up): one Decide, one conversation, in order of n, listed in the finding", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero, ...setup } = await hookedHero();
+	const cwd = { cwd: hero };
+	const told = await setup.tell("get the release ready");
+	await setup.wait();
+	await runCommand("close-request", { thread: told, pilot: "test-pilot", via: "brij" }, cwd);
+	await setup.wait();
+	const closed = (await runImpl(impl, hero, {
+		session: "s1", thread: told, finding: "Release prep is done.",
+		"followUp:": {
+			"2": JSON.stringify({ title: "Who gets the beta", text: "Who should get the beta first?" }),
+			"1": JSON.stringify({ title: "Pick the cache size", text: "Which cache size?", options: ["64 MB", "256 MB"], recommended: "256 MB" }),
+		},
+	})).json;
+	assert.equal(closed.action, "closed");
+	assert.deepEqual(closed.opened.map((each: { kind: string; title: string }) => [each.kind, each.title]), [["decide", "Pick the cache size"], ["conversation", "Who gets the beta"]]);
+	for (const each of closed.opened) assert.equal(await setup.state(each.thread), "open");
+	const { items } = await runCommand("thread", {}, cwd) as { items: Record<string, any>[] };
+	assert.equal(items.find((item) => item.id === closed.finding)!.text, "Release prep is done.\n\nOpened for your input:\n- Decide: Pick the cache size\n- Who gets the beta");
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread: told, "followUp:": { "1": "{not json" } })).json.code, "invalid");
+});
+
+test("the playbook's Wrap up: what still needs the pilot goes to the close as follow-ups, never opened by hand", async () => {
+	const { PLAYBOOK } = await import("../lib/katy/playbook.ts");
+	const wrap = PLAYBOOK.slice(PLAYBOOK.indexOf("the pilot's \"Wrap up\""), PLAYBOOK.indexOf("`find-work`: reply"));
+	assert.ok(wrap.includes("--follow-up:<n> <json>"));
+	assert.ok(wrap.includes("a Decide when it has options or comes from an open question"));
+	assert.ok(wrap.includes("else a conversation titled for the"));
+	assert.ok(wrap.includes("an open thread an earlier close opened already tracks"));
+	assert.ok(wrap.includes("adds the threads it opened (and those already open) to your finding"));
+	assert.ok(wrap.includes("Never open those yourself"));
 });
