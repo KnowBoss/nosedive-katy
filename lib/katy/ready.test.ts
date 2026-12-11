@@ -102,8 +102,35 @@ test("the Proof: a hex prefix of the head; an old head is stale; n/a needs a rea
 	assert.equal(readProof("## Proof\nn/a", HEAD).current, false);
 	assert.equal(readProof(`## Proof\nok\n## Notes\n${HEAD.slice(0, 7)}`, HEAD).current, false);
 	assert.equal(readProof(`## Proof\n### Run\n${HEAD.slice(0, 7)}\n## Notes`, HEAD).current, true);
-	assert.equal(proofSection("## Proof\n```\n## not a heading\n```\nx"), "```\n## not a heading\n```\nx");
+	assert.equal(proofSection("## Proof\n```\n## not a heading\n```\nx"), "## Proof\n```\n## not a heading\n```\nx");
 	assert.equal(readProof("nothing", HEAD).present, false);
+});
+
+test("a Proof naming an old head is stale even when it also says n/a somewhere", () => {
+	const p = readProof(`## Proof\n\nRan against commit ${OLD.slice(0, 7)}; the deploy step: n/a, no live service here.`, HEAD);
+	assert.deepEqual(p, { present: true, names: OLD.slice(0, 7), current: false, na: false });
+});
+
+test("the head named in the Proof's heading line counts", async () => {
+	assert.equal(readProof(`## Proof (synthetic run at ${HEAD.slice(0, 7)})\n\nAll passes.`, HEAD).current, true);
+	const [p] = (await check({ "1": { body: `## What\n\nx\n\n## Proof (at ${HEAD.slice(0, 9)})\n\nAll passes.` } }, ["o/r#1"])).prs;
+	assert.deepEqual([p!.ready, p!.blockers], [true, []]);
+});
+
+test("mergeStateStatus UNKNOWN, or a value it doesn't know, is mergeable unknown and a blocker, never clean", async () => {
+	for (const merge of ["UNKNOWN", "SOMETHING_NEW", ""]) {
+		const [p] = (await check({ "1": { mergeable: "MERGEABLE", merge } }, ["o/r#1"])).prs;
+		assert.deepEqual([p!.mergeable, p!.ready, p!.blockers], ["unknown", false, ["mergeable unknown"]], merge);
+	}
+	for (const merge of ["CLEAN", "HAS_HOOKS", "UNSTABLE"]) assert.equal((await check({ "1": { merge } }, ["o/r#1"])).prs[0]!.mergeable, "clean", merge);
+	assert.equal((await check({ "1": { mergeable: "MERGEABLE", merge: "DIRTY" } }, ["o/r#1"])).prs[0]!.mergeable, "conflict");
+});
+
+test("CI whose every check was skipped or neutral is none, not success; a skipped check beside a green one is ignored", async () => {
+	const [p] = (await check({ "1": { rollup: [ok("ci", "SKIPPED"), ok("lint", "NEUTRAL"), ok("dco")] } }, ["o/r#1"])).prs;
+	assert.deepEqual([p!.ci, p!.ready, p!.blockers], ["none", false, ["no CI reported on the head"]]);
+	assert.equal((await check({ "1": { rollup: [ok("ci"), ok("docs", "SKIPPED"), ok("dco")] } }, ["o/r#1"])).prs[0]!.ci, "success");
+	assert.equal((await check({ "1": { rollup: [ok("ci"), ok("dco", "SKIPPED")] } }, ["o/r#1"])).prs[0]!.dco, "none");
 });
 
 test("az: build policies are CI, a policy named DCO the sign-off, behind-ness from the diffs API", async () => {

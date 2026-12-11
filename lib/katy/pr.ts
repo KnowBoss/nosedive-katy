@@ -132,8 +132,9 @@ async function call(run: Runner, cmd: string, args: string[]) {
 	}
 }
 
-/** Many checks as one: any failure fails, else any pending is pending, none at all is none. */
-function roll(states: string[]): "success" | "failure" | "pending" | "none" {
+/** Many checks as one: any failure fails, else any pending is pending; none at all, or only skipped ones, is none. */
+function roll(all: string[]): "success" | "failure" | "pending" | "none" {
+	const states = all.filter((s) => s !== "skipped");
 	return states.includes("failure") ? "failure" : states.includes("pending") ? "pending" : states.length ? "success" : "none";
 }
 
@@ -200,7 +201,8 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			const one = (c: Record<string, unknown>) => {
 				// A check run's status and conclusion, or a commit status's state.
 				const v = String(c.state ?? (c.status === "COMPLETED" ? c.conclusion : "PENDING")).toUpperCase();
-				return /^(SUCCESS|NEUTRAL|SKIPPED)$/.test(v) ? "success" : /^(PENDING|EXPECTED|QUEUED|IN_PROGRESS|WAITING|REQUESTED|)$/.test(v) ? "pending" : "failure";
+				// Skipped or neutral is no run: it neither passes nor fails (all skipped rolls up as none).
+				return v === "SUCCESS" ? "success" : /^(NEUTRAL|SKIPPED)$/.test(v) ? "skipped" : /^(PENDING|EXPECTED|QUEUED|IN_PROGRESS|WAITING|REQUESTED|)$/.test(v) ? "pending" : "failure";
 			};
 			const isDco = (c: Record<string, unknown>) => /^dco$/i.test(String(c.name ?? c.context ?? ""));
 			let behind: number | null = null;
@@ -213,7 +215,10 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			}
 			const m = String(p.mergeable ?? "");
 			const state = String(p.mergeStateStatus ?? "");
-			return { ok: true, facts: { id: i.id, url: i.url, state: i.state, draft: i.draft, head, target: i.target, body: i.body, ci: roll(checks.filter((c) => !isDco(c)).map(one)), dco: roll(checks.filter(isDco).map(one)), behind, mergeable: m === "CONFLICTING" ? "conflict" : m === "MERGEABLE" ? (state === "BLOCKED" ? "blocked" : "clean") : "unknown" } };
+			// mergeStateStatus: BEHIND, DRAFT and UNSTABLE are their own checks (behind, draft, CI), so the merge itself is
+			// clean; UNKNOWN, or any value not listed here, is unknown (a blocker), never clean.
+			const merge = m === "CONFLICTING" || state === "DIRTY" ? "conflict" : m !== "MERGEABLE" ? "unknown" : state === "BLOCKED" ? "blocked" : /^(CLEAN|HAS_HOOKS|UNSTABLE|BEHIND|DRAFT)$/.test(state) ? "clean" : "unknown";
+			return { ok: true, facts: { id: i.id, url: i.url, state: i.state, draft: i.draft, head, target: i.target, body: i.body, ci: roll(checks.filter((c) => !isDco(c)).map(one)), dco: roll(checks.filter(isDco).map(one)), behind, mergeable: merge } };
 		},
 		async merged(branch, target) {
 			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--base", target, "--state", "merged", "--json", "number", "--limit", "1"]);

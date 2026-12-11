@@ -6,7 +6,10 @@ import type { Facts } from "./pr.ts";
 
 export type Proof = { present: boolean; names: string | null; current: boolean; na: boolean };
 
-/** The Proof section of a PR description: from its heading to the next heading of the same or a higher level. */
+/**
+ * The Proof section of a PR description: its heading line (which may name the commit, `## Proof (at <sha>)`), then
+ * everything to the next heading of the same or a higher level.
+ */
 export function proofSection(body: string): string | null {
 	const lines = body.replace(/\r\n/g, "\n").split("\n");
 	let level = 0;
@@ -16,7 +19,10 @@ export function proofSection(body: string): string | null {
 		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
 		const h = fence ? null : /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
 		if (!level) {
-			if (h && /^proof\b/i.test(h[2]!)) level = h[1]!.length;
+			if (h && /^proof\b/i.test(h[2]!)) {
+				level = h[1]!.length;
+				out.push(line);
+			}
 			continue;
 		}
 		if (h && h[1]!.length <= level) break;
@@ -36,7 +42,8 @@ export function readProof(body: string, head: string): Proof {
 	const tokens = [...section.matchAll(/\b[0-9a-f]{7,40}\b/gi)].map((m) => m[0].toLowerCase());
 	const hit = sha ? tokens.find((t) => sha.startsWith(t)) : undefined;
 	if (hit) return { present: true, names: hit.slice(0, 7), current: true, na: false };
-	const na = /\bn\/a\b\s*[,:;—-]\s*\S[^\n]{2,}/i.test(section);
+	// "n/a, why" counts only when the section names no commit at all: one naming an old head is stale, n/a or not.
+	const na = tokens.length === 0 && /\bn\/a\b\s*[,:;—-]\s*\S[^\n]{2,}/i.test(section);
 	const said = /\bcommit\s+`?([0-9a-f]{7,40})\b/i.exec(section)?.[1]?.toLowerCase();
 	return { present: true, names: said ? said.slice(0, 7) : null, current: na, na };
 }
