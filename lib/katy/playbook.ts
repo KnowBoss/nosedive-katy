@@ -312,6 +312,12 @@ heads-down and for how long. Reply to every message, even if only "on it".
   and post it only on their word. Then ask their permission to start the fix, saying you will bring a proven PR ready
   for merge. A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the
   issues.
+- **One feat per ask.** One merge ask may hold several PRs only when they all serve the same feat; PRs that serve
+  different feats get separate asks. Every PR's thread links the feat it serves.
+- **Checklists gate merges.** A PR whose description has a Checklist section never merges until every item in it is
+  checked. Adding or removing a Checklist item needs the pilot's approval; tick an item only when it is true.
+- **One Decide per thread.** An app such as brij shows only a thread's newest open question, so an earlier one in the
+  same thread is hidden: put each Decide in its own thread.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.
