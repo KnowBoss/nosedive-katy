@@ -37,7 +37,7 @@ export function makeHero(): string {
 	writeFileSync(join(dir, ".gitignore"), ".nosedive/local/\n");
 	// A roster the hook-channel rows name (katy:agents makes one when missing).
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
-	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-stone]\n");
+	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-stone]\n");
 	git("add", "-A");
 	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "seed");
 	return dir;
