@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, presenceOf, type KatyChannel, type KatyEvent, type PilotPresence } from "./channel.ts";
 import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
-import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
+import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, liveBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
 import { readEfforts } from "./efforts.ts";
 
 /**
@@ -438,8 +438,11 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const checked = checkedBrainKeys(hero);
 		if ([...legacyKeys(tipFiles), ...parkedKeys(hero).filter(legacyBrainKey)].some((key) => !checked.has(key))) {
 			efforts ??= await readEfforts({ main: hero.dir, pilot: config.pilot }).catch(() => []);
-			migrateBrains(hero, efforts);
-			tipBrains = migrateBrainPaths(tipFiles, efforts);
+			// An id this machine already holds a brain under (the live BRAIN.md's, the marker's; a folder it had before this
+			// migration) is taken: no name folder or path moves onto it.
+			const moved = new Set(migrateBrains(hero, efforts).map((one) => one.to));
+			const taken = [liveBrainKey(hero, efforts), ...parkedKeys(hero).filter((key) => !moved.has(key))].filter((key): key is string => key !== null);
+			tipBrains = migrateBrainPaths(tipFiles, efforts, taken);
 			recordCheckedBrainKeys(hero, [...legacyKeys(tipBrains), ...parkedKeys(hero).filter(legacyBrainKey)]);
 		}
 		const localFiles = gather(hero, trees, secrets);

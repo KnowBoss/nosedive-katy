@@ -543,14 +543,17 @@ export function parkedKeys(hero: Hero): string[] {
  * Moves each brain an older katy parked by an effort's name to that effort's id (`katy/efforts/<name>/` to
  * `katy/efforts/<id>/`), and the marker with it: only under a lock, on an effort switch or a state save (a read never
  * moves anything: `listBrains` resolves a name-keyed folder in memory). A name whose id already has a brain stays where
- * it is (never merged, never dropped: `katy:status` lists it as a `leftover`), as does a folder matching no effort.
+ * it is (never merged, never dropped: `katy:status` lists it as a `leftover`), as does a folder matching no effort. The
+ * live BRAIN.md is its key's brain too (`liveBrainKey`, `fallback` when no switch was recorded): a name folder is never
+ * moved onto it, or the next switch would park the live brain over it.
  */
-export function migrateBrains(hero: Hero, efforts: readonly EffortKey[]): { from: string; to: string }[] {
+export function migrateBrains(hero: Hero, efforts: readonly EffortKey[], fallback?: string): { from: string; to: string }[] {
 	const keys = parkedKeys(hero);
+	const live = liveBrainKey(hero, efforts, fallback);
 	const out: { from: string; to: string }[] = [];
 	for (const effort of efforts) {
 		const key = keyOf(effort);
-		if (key === effort.name || !keys.includes(effort.name) || keys.includes(key)) continue;
+		if (key === effort.name || !keys.includes(effort.name) || keys.includes(key) || key === live) continue;
 		renameSync(join(effortsDir(hero), effort.name), join(effortsDir(hero), key));
 		out.push({ from: effort.name, to: key });
 	}
@@ -589,17 +592,20 @@ export function recordCheckedBrainKeys(hero: Hero, keys: Iterable<string>, now =
 /**
  * The state's parked brains moved from an effort's name to its id (`katy/efforts/<name>/BRAIN.md` to `<id>`), as
  * `migrateBrains` moves this machine's: the name's path is dropped when the id's holds the same text or none (then it
- * takes the name's); when they differ, both stay.
+ * takes the name's); when they differ, both stay. `taken`, the keys this machine holds a brain under (its live BRAIN.md's,
+ * `liveBrainKey`, and its parked folders'): a state with no path for such an id has not saved it yet (it was the live
+ * one), so the name's path stays put rather than take the id's place.
  */
-export function migrateBrainPaths(files: Map<string, string>, efforts: readonly EffortKey[]): Map<string, string> {
+export function migrateBrainPaths(files: Map<string, string>, efforts: readonly EffortKey[], taken: Iterable<string> = []): Map<string, string> {
 	const out = new Map(files);
+	const has = new Set(taken);
 	for (const effort of efforts) {
 		const key = keyOf(effort);
 		if (key === effort.name) continue;
 		const old = out.get(brainPath(effort.name));
 		if (old === undefined) continue;
 		const now = out.get(brainPath(key));
-		if (now !== undefined && now !== old) continue;
+		if (now === undefined ? has.has(key) : now !== old) continue;
 		out.set(brainPath(key), old);
 		out.delete(brainPath(effort.name));
 	}
@@ -609,7 +615,8 @@ export function migrateBrainPaths(files: Map<string, string>, efforts: readonly 
 /**
  * One brain as `katy:status` lists it. `legacy`: an older katy parked it by its effort's name, and it is listed under the
  * effort's id (`key`) until the next switch or save moves it there. `leftover`: a folder under an effort's old name that
- * stayed because the effort's id has a brain of its own (different text): kept, its effort named, never merged.
+ * stayed because the effort's id has a brain of its own (a parked one, or the live BRAIN.md): kept under its own name,
+ * its effort named, never merged.
  * `orphaned`: a folder matching no effort.
  */
 export type BrainEntry = { key: string; effortId: string | null; effort: string | null; current: boolean; orphaned: boolean; leftover: boolean; legacy: boolean; path: string; changedAt: string; bytes: number };
@@ -623,6 +630,7 @@ export type BrainEntry = { key: string; effortId: string | null; effort: string 
  */
 export function listBrains(hero: Hero, efforts: readonly EffortKey[], fallback: string = MAIN_KEY): BrainEntry[] {
 	const folders = parkedKeys(hero);
+	const live = liveBrainKey(hero, efforts, fallback) ?? MAIN_KEY;
 	const entry = (folder: string, file: string, current: boolean): BrainEntry | null => {
 		let stat;
 		try {
@@ -639,16 +647,16 @@ export function listBrains(hero: Hero, efforts: readonly EffortKey[], fallback: 
 		if (folder !== MAIN_KEY && !effort && !current) {
 			// An older katy's folder, by an effort's name: listed under the id, or a leftover when the id has its own.
 			effort = efforts.find((e) => e.name === folder && keyOf(e) !== e.name) ?? null;
-			if (effort && folders.includes(keyOf(effort))) leftover = true;
+			if (effort && (folders.includes(keyOf(effort)) || keyOf(effort) === live)) leftover = true;
 			else if (effort) [key, legacy] = [keyOf(effort), true];
 		}
 		const orphaned = key !== MAIN_KEY && !effort;
 		return { key, effortId: effort && effort.id ? effort.id : null, effort: key === MAIN_KEY ? MAIN_KEY : effort ? effort.name : null, current, orphaned, leftover, legacy, path: file, changedAt: stat.mtime.toISOString(), bytes: stat.size };
 	};
-	const live = entry(brainRef(currentBrainEffort(hero) ?? fallback, efforts).key, brainFile(hero), true);
+	const liveEntry = entry(live, brainFile(hero), true);
 	const parked = folders.map((folder) => entry(folder, effortBrainFile(hero, folder), false)).filter((one): one is BrainEntry => one !== null);
 	parked.sort((a, b) => (a.changedAt < b.changedAt ? 1 : a.changedAt > b.changedAt ? -1 : a.key.localeCompare(b.key)));
-	return [...(live ? [live] : []), ...parked];
+	return [...(liveEntry ? [liveEntry] : []), ...parked];
 }
 
 /** A brain's `## Waiting on the pilot` section's body (a carried one's too), trimmed; null when it has none or it is empty. */
@@ -707,6 +715,15 @@ export function currentBrainEffort(hero: Hero): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * The live BRAIN.md's key: the marker's (an older katy's effort name resolved to its id), else `fallback`'s, else null.
+ * That key has a brain already, though no folder holds it: a name folder never migrates onto it.
+ */
+export function liveBrainKey(hero: Hero, efforts: readonly EffortKey[], fallback?: string): string | null {
+	const value = currentBrainEffort(hero) ?? fallback;
+	return value === undefined ? null : brainRef(value, efforts).key;
 }
 
 function writeMarker(hero: Hero, ref: BrainRef) {
