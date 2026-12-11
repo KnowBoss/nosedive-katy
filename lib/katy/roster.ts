@@ -52,12 +52,19 @@ const read = (file: string) => {
 	}
 };
 
-/** Splits a YAML flow collection's inside on its top-level commas. */
+/** Splits a YAML flow collection's inside on its top-level commas (not those in quotes). */
 function flowItems(inner: string): string[] {
 	const out: string[] = [];
 	let depth = 0;
+	let quote: string | null = null;
 	let cur = "";
 	for (const c of inner) {
+		if (quote) {
+			if (c === quote) quote = null;
+			cur += c;
+			continue;
+		}
+		if (c === "'" || c === '"') quote = c;
 		if (c === "[" || c === "{") depth++;
 		if (c === "]" || c === "}") depth--;
 		if (c === "," && depth === 0) {
@@ -69,9 +76,31 @@ function flowItems(inner: string): string[] {
 	return out;
 }
 const unquote = (s: string) => s.trim().replace(/^(['"])(.*)\1$/, "$2");
+/**
+ * A YAML value with its inline comment dropped: a `#` at the start or after whitespace, outside quotes, starts one (so
+ * `a#b` and `"a #b"` are kept whole).
+ */
+export function uncomment(s: string): string {
+	let quote: string | null = null;
+	for (let i = 0; i < s.length; i++) {
+		const c = s[i]!;
+		if (quote) {
+			if (c === quote) quote = null;
+		} else if (c === "'" || c === '"') quote = c;
+		else if (c === "#" && (i === 0 || /\s/.test(s[i - 1]!))) return s.slice(0, i).trimEnd();
+	}
+	return s.trimEnd();
+}
 const listOf = (flow: string) => {
-	const m = flow.trim().match(/^\[(.*)\]$/);
+	const m = uncomment(flow).trim().match(/^\[(.*)\]$/);
 	return m ? flowItems(m[1]!).map(unquote).filter(Boolean) : null;
+};
+/** A blank or whole-line comment line, which a block list may hold between its items. */
+const filler = (line: string) => !line.trim() || /^\s*#/.test(line);
+/** A mapping entry's line: its indent, key and value (the value's inline comment dropped). */
+const entryLine = (line: string) => {
+	const m = line.match(/^(\s+)([\w-]+):\s*(.*)$/);
+	return m ? { indent: m[1]!, key: m[2]!, value: uncomment(m[3]!).trim() } : null;
 };
 
 /** The key katy's roster lives under in the pilot's local config: `katy: { subagents: [...] }`. */
@@ -84,7 +113,7 @@ function mappingBlock(lines: string[], key: string): { at: number; end: number; 
 	const head = new RegExp(`^${key}:`);
 	const at = lines.findIndex((l) => head.test(l));
 	if (at < 0) return null;
-	const rest = lines[at]!.replace(head, "").replace(/\s+#.*$/, "").trim();
+	const rest = uncomment(lines[at]!.replace(head, "")).trim();
 	if (rest.startsWith("{")) {
 		const inner = rest.replace(/^\{/, "").replace(/\}$/, "");
 		const flow = new Map<string, string>();
@@ -100,23 +129,36 @@ function mappingBlock(lines: string[], key: string): { at: number; end: number; 
 	return { at, end, flow: null };
 }
 
-/** The raw value of `entry` in the `key` mapping (a flow list, or a block list as `[a, b]`), else undefined. */
-function entryOf(text: string | null, key: string, entry: string): string | undefined {
+/** A block list's items from line `from` on: `- item` lines, blank and comment lines between them skipped. */
+function blockItems(lines: string[], from: number, end: number): { items: string[]; last: number } {
+	const items: string[] = [];
+	let last = from - 1;
+	for (let j = from; j < end; j++) {
+		if (filler(lines[j]!)) continue;
+		const item = lines[j]!.match(/^\s+-(?:\s+(.*))?$/);
+		if (!item) break;
+		items.push(unquote(uncomment(item[1] ?? "")));
+		last = j;
+	}
+	return { items, last };
+}
+
+/**
+ * The value of `entry` in the `key` mapping, its inline comment dropped: a scalar or flow list as written, a block
+ * list as its items (unquoted); else undefined.
+ */
+function entryOf(text: string | null, key: string, entry: string): string | string[] | undefined {
 	const lines = (text ?? "").split("\n");
 	const b = mappingBlock(lines, key);
 	if (!b) return undefined;
-	if (b.flow) return b.flow.get(entry);
+	if (b.flow) {
+		const v = b.flow.get(entry);
+		return v === undefined ? undefined : uncomment(v);
+	}
 	for (let i = b.at + 1; i < b.end; i++) {
-		const m = lines[i]!.match(/^(\s+)([\w-]+):\s*(.*?)\s*(#.*)?$/);
-		if (!m || m[2] !== entry) continue;
-		if (m[3]) return m[3];
-		const items: string[] = [];
-		for (let j = i + 1; j < b.end; j++) {
-			const item = lines[j]!.match(/^\s+-\s*(.+?)\s*$/);
-			if (!item) break;
-			items.push(item[1]!);
-		}
-		return `[${items.join(", ")}]`;
+		const m = entryLine(lines[i]!);
+		if (!m || m.key !== entry) continue;
+		return m.value || blockItems(lines, i + 1, b.end).items;
 	}
 	return undefined;
 }
@@ -127,7 +169,8 @@ function entryOf(text: string | null, key: string, entry: string): string | unde
  */
 export function parseRoster(text: string | null, key: string = ROSTER_KEY): string[] | null {
 	const s = entryOf(text, key, "subagents");
-	return s === undefined ? null : (listOf(s) ?? []);
+	if (s === undefined) return null;
+	return Array.isArray(s) ? s.filter(Boolean) : (listOf(s) ?? []);
 }
 
 /**
@@ -135,7 +178,8 @@ export function parseRoster(text: string | null, key: string = ROSTER_KEY): stri
  * busy) or a soft one (`katy: { subagents-limit: soft }`: the subagent runs unnamed, with a warning).
  */
 export function rosterLimit(text: string | null, key: string = ROSTER_KEY): "hard" | "soft" {
-	return unquote(entryOf(text, key, "subagents-limit") ?? "") === "soft" ? "soft" : "hard";
+	const v = entryOf(text, key, "subagents-limit");
+	return typeof v === "string" && unquote(v) === "soft" ? "soft" : "hard";
 }
 
 /** A config text with `entry: value` set under the top-level `key` mapping (made when missing), the rest of the file kept. */
@@ -156,11 +200,12 @@ function withEntry(text: string | null, key: string, entry: string, value: strin
 	const kept: string[] = [];
 	let placed = false;
 	for (let i = 0; i < body.length; i++) {
-		const m = body[i]!.match(/^(\s+)([\w-]+):\s*(.*?)\s*(#.*)?$/);
-		if (m && m[1] === indent && m[2] === entry) {
+		const m = entryLine(body[i]!);
+		if (m && m.indent === indent && m.key === entry) {
 			if (!placed) kept.push(`${indent}${line}`);
 			placed = true;
-			if (!m[3]) while (i + 1 < body.length && /^\s+-/.test(body[i + 1]!) && body[i + 1]!.match(/^(\s*)/)![1]!.length >= indent.length) i++;
+			// A block list's items go with it, comment lines among them too.
+			if (!m.value) i = blockItems(body, i + 1, body.length).last;
 			continue;
 		}
 		kept.push(body[i]!);
@@ -175,14 +220,36 @@ function withEntry(text: string | null, key: string, entry: string, value: strin
  * as one flow list under `katy`. Anything under `orchestrator` is left as it is.
  */
 export function withRoster(text: string | null, names: string[]): string {
-	return withEntry(text, ROSTER_KEY, "subagents", `[${names.join(", ")}]`);
+	const item = (n: string) => (/^[\w.-]+$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
+	return withEntry(text, ROSTER_KEY, "subagents", `[${names.map(item).join(", ")}]`);
+}
+
+/**
+ * A config text to write with the roster in it, checked: one that wouldn't read back as `names` is refused (katy
+ * changed nothing), so a write never loses the roster or has it migrated again on the next read.
+ */
+function checked(text: string, names: string[], file: string): string {
+	const back = parseRoster(text);
+	if (!back || back.length !== names.length || back.some((n, i) => n !== names[i])) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${file} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
+	return text;
+}
+
+/** Writes the local config whole, through a temp file renamed into place, so a reader never sees half of it. */
+function writeConfig(file: string, text: string): void {
+	mkdirSync(dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	let mode: number | undefined;
+	try {
+		mode = statSync(file).mode & 0o777;
+	} catch { /* a new file */ }
+	writeFileSync(temp, text, mode === undefined ? undefined : { mode });
+	renameSync(temp, file);
 }
 
 /** Writes a roster into the hero's local config, the rest kept. */
 export function writeRoster(hero: Pick<Hero, "local">, names: string[]): void {
 	const file = configFile(hero);
-	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, withRoster(read(file), names));
+	writeConfig(file, checked(withRoster(read(file), names), names, file));
 }
 
 /**
@@ -198,10 +265,10 @@ export function ensureRoster(hero: Pick<Hero, "local">): { names: string[]; gene
 	if (names && names.length) return { names, generated: [], migrated: [] };
 	const old = parseRoster(text, OLD_ROSTER_KEY);
 	if (old && old.length) {
-		let next = withRoster(text, old);
-		if (rosterLimit(text, OLD_ROSTER_KEY) === "soft" && entryOf(text, ROSTER_KEY, "subagents-limit") === undefined) next = withEntry(next, ROSTER_KEY, "subagents-limit", "soft");
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(file, next);
+		// The limit first, so the roster (written at the top of katy:) comes before it.
+		const soft = rosterLimit(text, OLD_ROSTER_KEY) === "soft" && entryOf(text, ROSTER_KEY, "subagents-limit") === undefined;
+		const next = withRoster(soft ? withEntry(text, ROSTER_KEY, "subagents-limit", "soft") : text, old);
+		writeConfig(file, checked(next, old, file));
 		return { names: old, generated: [], migrated: old };
 	}
 	const made = randomNames(DEFAULT_ROSTER);
