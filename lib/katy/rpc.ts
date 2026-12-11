@@ -7,6 +7,7 @@ import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
+import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
@@ -66,6 +67,12 @@ export { slotHolder };
 /** Whether a request saves the pilot's state (`save-state`, `state save`): it runs to its end through a stop's signal. */
 export function savesState(method: unknown, params: Record<string, unknown>): boolean {
 	return method === "save-state" || (method === "state" && params.step === "save");
+}
+
+/** The deadline on a state save's git calls over the rpc, and on its shield: 6 s (inside brij's 8 s grace), or KATY_SAVE_GIT_TIMEOUT_MS. */
+export function saveGitTimeout(env: NodeJS.ProcessEnv = process.env): number {
+	const fromEnv = Number(env.KATY_SAVE_GIT_TIMEOUT_MS);
+	return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 6000;
 }
 
 /** Why `version` is refused, or null when its major is this protocol's. */
@@ -268,14 +275,22 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
-			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short.
-			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) || savesState(request?.method, params) ? shield() : () => undefined;
+			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short. Its git
+			// runs in a process group of its own (an app's group-wide SIGTERM can't reach it) with a deadline on each call, and
+			// the shield lifts at that deadline anyway, so a stalled push never holds a stop past it (brij waits 8 s).
+			const saving = savesState(request?.method, params);
+			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) || saving ? shield() : () => undefined;
+			const saveMs = saving ? saveGitTimeout(env.env ?? process.env) : 0;
+			const cap = saving ? setTimeout(unshield, saveMs) : undefined;
+			cap?.unref();
+			const run = (method: string) => runCommand(method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } });
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
+				? saving ? withGitDetached(() => withGitTimeout(saveMs, () => run(request.method as string))) : run(request.method)
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
 				.finally(() => {
 					pending.delete(job);
+					if (cap) clearTimeout(cap);
 					unshield();
 				});
 			pending.add(job);

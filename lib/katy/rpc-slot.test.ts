@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { hashToken, holdsRpc, tokenApp } from "./guard.ts";
 import { CONVERSATION } from "./state.ts";
-import { appPidOf, savesState, serveRpc, slotHolder } from "./rpc.ts";
+import { appPidOf, saveGitTimeout, savesState, serveRpc, slotHolder } from "./rpc.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 // An app's katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) when a launcher stands between the app and its rpc
@@ -157,7 +156,7 @@ test("behind a launcher that outlives its app, the rpc stops once the app is gon
 });
 
 test("the guard counts a token and a slot only while the rpc's app runs: an orphan whose app is gone stops passing", () => {
-	const katyDir = mkdtempSync(join(tmpdir(), "katy-guard-"));
+	const katyDir = tempDir("katy-guard-");
 	mkdirSync(join(katyDir, "rpc"));
 	const rpc = sleeper();
 	const app = sleeper();
@@ -182,7 +181,11 @@ test("savesState: save-state and state save; not restore, not other commands", (
 	assert.deepEqual([savesState("state", { step: "restore" }), savesState("restore-state", {}), savesState("tell", {})], [false, false, false]);
 });
 
-test("a SIGTERM to katy:rpc mid save-state (brij stopping) lets the state push finish, then the rpc exits", { skip: !POSIX }, async () => {
+/**
+ * A hero with a bare remote whose pushes take `pushSeconds`, and its katy:rpc started as brij starts it: in a process group
+ * of its own, signalled group-wide. Every temp dir goes after the test (tempDir).
+ */
+async function savingRpc(pushSeconds: number, env: NodeJS.ProcessEnv = {}) {
 	const git = (dir: string, ...args: string[]) => {
 		const res = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
 		assert.equal(res.status, 0, res.stderr);
@@ -195,13 +198,11 @@ test("a SIGTERM to katy:rpc mid save-state (brij stopping) lets the state push f
 	git(hero, "push", "-q", "origin", "main");
 	git(hero, "config", "user.email", "pilot@example.com");
 	git(hero, "config", "user.name", "Pilot");
-	// A slow remote: each push takes 2 s.
-	const slow = join(mkdtempSync(join(tmpdir(), "katy-slow-")), "receive-pack.sh");
-	writeFileSync(slow, `#!/bin/sh\nsleep 2\nexec git-receive-pack "$@"\n`);
+	const slow = join(tempDir("katy-slow-"), "receive-pack.sh");
+	writeFileSync(slow, `#!/bin/sh\nsleep ${pushSeconds}\nexec git-receive-pack "$@"\n`);
 	chmodSync(slow, 0o755);
 	git(hero, "config", "remote.origin.receivepack", slow);
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
-	const proc = spawn(process.execPath, [join(repo, "lib", "katy", "rpc-main.ts")], { cwd: hero, env, stdio: ["pipe", "pipe", "inherit"] });
+	const proc = spawn(process.execPath, [join(repo, "lib", "katy", "rpc-main.ts")], { cwd: hero, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", ...env }, stdio: ["pipe", "pipe", "inherit"], detached: true });
 	const lines: Record<string, any>[] = [];
 	let buffer = "";
 	proc.stdout!.on("data", (chunk: Buffer) => {
@@ -211,21 +212,57 @@ test("a SIGTERM to katy:rpc mid save-state (brij stopping) lets the state push f
 		for (const part of parts) if (part) lines.push(JSON.parse(part));
 	});
 	const exited = new Promise<string>((resolve) => proc.on("exit", (code, signal) => resolve(signal ?? String(code))));
-	try {
-		assert.ok(await until(() => lines.some((l) => l.event === "ready"), 15_000), "ready");
-		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "tell", params: { text: "kept", pilot: "dan" } })}\n`);
-		assert.ok(await until(() => lines.some((l) => l.id === 1), 10_000), "told");
-		proc.stdin!.write(`${JSON.stringify({ id: 2, method: "save-state", params: { reason: "stopping" } })}\n`);
-		await new Promise((resolve) => setTimeout(resolve, 500));
-		// brij stopping: stdin ends, then a SIGTERM, while the push is under way.
+	assert.ok(await until(() => lines.some((l) => l.event === "ready"), 15_000), "ready");
+	proc.stdin!.write(`${JSON.stringify({ id: 1, method: "tell", params: { text: "kept", pilot: "dan" } })}\n`);
+	assert.ok(await until(() => lines.some((l) => l.id === 1), 10_000), "told");
+	/** brij stopping: stdin ends, then a SIGTERM to the rpc's whole process group. */
+	const stop = () => {
 		proc.stdin!.end();
-		proc.kill("SIGTERM");
-		const how = await exited;
-		const saved = lines.find((l) => l.id === 2);
-		assert.equal(saved?.ok, true, `the save answered before the rpc exited (${how}): ${JSON.stringify(lines.filter((l) => !l.event))}`);
-		assert.equal(saved.result.pushed, true);
-		assert.match(git(remote, "show", `refs/nosedive/pilot/dan/state:${CONVERSATION}`), /kept/, "the state ref on the remote has it");
+		process.kill(-proc.pid!, "SIGTERM");
+	};
+	const kill = () => {
+		try {
+			process.kill(-proc.pid!, "SIGKILL");
+		} catch { /* gone */ }
+	};
+	return { remote, git, proc, lines, exited, stop, kill };
+}
+
+test("a group-wide SIGTERM to katy:rpc mid save-state (brij stopping) lets the state push finish, then the rpc exits", { skip: !POSIX }, async () => {
+	const rpc = await savingRpc(2);
+	try {
+		rpc.proc.stdin!.write(`${JSON.stringify({ id: 2, method: "save-state", params: { reason: "stopping" } })}\n`);
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		rpc.stop();
+		const how = await rpc.exited;
+		const saved = rpc.lines.find((l) => l.id === 2);
+		assert.equal(saved?.ok, true, `the save answered before the rpc exited (${how}): ${JSON.stringify(rpc.lines.filter((l) => !l.event))}`);
+		assert.equal(saved.result.pushed, true, JSON.stringify(saved.result));
+		assert.match(rpc.git(rpc.remote, "show", `refs/nosedive/pilot/dan/state:${CONVERSATION}`), /kept/, "the state ref on the remote has it");
 	} finally {
-		proc.kill("SIGKILL");
+		rpc.kill();
 	}
+});
+
+test("a stalled state push never holds a stop past the save's deadline: the rpc exits within it", { skip: !POSIX }, async () => {
+	// The push would take 8 s; the save's git deadline (and its shield) is 1.5 s here, 6 s by default.
+	const rpc = await savingRpc(8, { KATY_SAVE_GIT_TIMEOUT_MS: "1500" });
+	try {
+		rpc.proc.stdin!.write(`${JSON.stringify({ id: 2, method: "save-state", params: { reason: "stopping" } })}\n`);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const stopped = Date.now();
+		rpc.stop();
+		await rpc.exited;
+		const took = Date.now() - stopped;
+		assert.ok(took < 5000, `the rpc exited ${took} ms after the stop`);
+		assert.notEqual(rpc.lines.find((l) => l.id === 2)?.result?.pushed, true, "nothing was pushed");
+	} finally {
+		rpc.kill();
+	}
+});
+
+test("saveGitTimeout: 6 s, or KATY_SAVE_GIT_TIMEOUT_MS", () => {
+	assert.equal(saveGitTimeout({}), 6000);
+	assert.equal(saveGitTimeout({ KATY_SAVE_GIT_TIMEOUT_MS: "1500" }), 1500);
+	assert.equal(saveGitTimeout({ KATY_SAVE_GIT_TIMEOUT_MS: "soon" }), 6000);
 });
