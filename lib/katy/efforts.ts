@@ -103,6 +103,19 @@ export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
 export type Effort = { name: string; id: string; path: string; kind: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
 
+/**
+ * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
+ * nosedive's line, so crud mints into the root's directory (`dir`, such as `efforts/<name>`). `--at` stays explicit on
+ * every command: with none, crud mints in the hero's primary root, as always.
+ */
+export const effortAt = (e: Pick<Effort, "id" | "path">): { at: string; dir: string } => ({ at: e.id, dir: posix.dirname(e.path) });
+
+/** The line that tells katy, or a subagent it briefs, how to mint while an effort is current. */
+export function effortAtText(e: Pick<Effort, "name" | "id" | "path" | "branch">): string {
+	const { at, dir } = effortAt(e);
+	return `While the ${e.name} effort is current, mint every new doc in its root: put \`--at ${at}\` first on nosedive's line (\`NOSEDIVE_HERO=<your own checkout> npx -y nosedive@dev --at ${at} crud <kind> <gist>...\`), so the doc lands in ${dir}/; with no \`--at\` it lands in the hero's primary root. The effort's root and its roots: line exist only on its branch, ${e.branch}, so \`--at ${at}\` resolves only in a checkout on that branch: the main checkout while the effort is current, or a worktree cut from \`origin/${e.branch}\`. Cut work for the effort from that branch, and a delegate runs nosedive with \`NOSEDIVE_HERO=<its own worktree>\`, never the main checkout. If core answers that the \`--at\` is none, cut the worktree from ${e.branch} (or ask); never drop \`--at\` silently, which scatters the doc into the primary root. Core's doc kinds (not kind or repo) and the hero's own kinds mint there; a cape's kind (\`<cape>:<kind>\`) mints without \`--at\`, since an effort root wears only its own capes. Edits to existing docs need no \`--at\`: crud finds a doc wherever it lives.`;
+}
+
 /** Why an effort name is refused, or null: lowercase kebab, never `state` or `main`, a feat id's or a dive branch's shape. */
 export function effortName(name: string): string | null {
 	if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return `"${name}" isn't an effort name: lowercase kebab, 1 to 40 letters, digits and dashes, starting with a letter or digit`;

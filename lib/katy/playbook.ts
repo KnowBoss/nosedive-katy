@@ -1,3 +1,5 @@
+import { type Effort, effortAtText } from "./efforts.ts";
+
 /**
  * How to be katy: what `katy:onboard` teaches a fresh agent session. The hero's own KATY.md (committed in the hero) and the
  * pilot's `.nosedive/local/KATY.md` (theirs only) add what the pilot taught katy before, so it outlives any one session.
@@ -282,6 +284,20 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Work through nosedive, never around it: \`help.command\` from onboard's answer lists every action the hero's capes add; read kb docs and edit
   them with \`nosedive crud\`; check other repos out with \`nosedive dock\`; record questions and decisions with the
   route the hero's \`--help --more\` lists (spec gates such as \`nosedive pass --ask|--answer\`, where a cape adds them).
+- **New docs go in the current effort.** While an effort is current, you and your delegates mint every new doc in the
+  effort's root: core's \`--at\` naming that root by its quid, first on nosedive's line,
+  \`NOSEDIVE_HERO=<your own checkout> npx -y nosedive@dev --at <effort root quid> crud <kind> <gist>...\` (\`at\` in
+  \`katy:efforts\` and \`katy:status\`; onboard's playbook ends with the exact line), so the doc lands in
+  \`efforts/<name>/\` and goes with the effort when it is retired. The effort's root and its roots: line exist only on
+  the effort's branch, so \`--at\` resolves only in a checkout on that branch: the main checkout while the effort is
+  current, or a worktree cut from \`origin/<effort branch>\`. Cut work for an effort from the effort's branch, and
+  have each delegate run nosedive with \`NOSEDIVE_HERO=<its own worktree>\`, never the main checkout. If core answers
+  that the \`--at\` is none, cut the worktree from the effort's branch (or ask); never drop \`--at\` silently, which
+  scatters the doc into the primary root. \`--at\` stays explicit on every such command: with none, crud mints in the
+  hero's primary root, the default, never somewhere hidden. Edits to existing docs need no \`--at\`: crud finds a doc
+  wherever it lives. Core's doc kinds (not kind or repo) and the hero's own kinds mint there; a cape's kind (such as
+  \`katy:assessment\`) mints without \`--at\`, since an effort root wears only its own capes. In main mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
+  effort is current names that \`--at\` (katy's agent hook adds the line too).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
 - Test before you open a PR, and give the pilot a way to try what you built.
@@ -584,3 +600,11 @@ tell the pilot and run \`katy:state save\` once the cause is fixed. Elsewhere, r
 When the pilot says stop, goodnight or similar, finish or park what is running, say where everything stands, and run
 \`katy:disconnect <session>\`. Messages the pilot leaves in an app wait for the next katy in hook mode.
 `;
+
+/**
+ * The playbook onboard serves: while an effort is current, it ends with the `--at` new docs are minted with (the
+ * effort's root, by quid); in main mode, or with no effort, it is the playbook as it is.
+ */
+export function playbookFor(effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null): string {
+	return effort ? `${PLAYBOOK}\n## The current effort\n\n${effortAtText(effort)}\n` : PLAYBOOK;
+}

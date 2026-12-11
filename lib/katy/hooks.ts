@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
+import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
@@ -484,8 +485,15 @@ const read = (file: string) => {
 	}
 };
 
-/** What a subagent is told its name is, how it registers its worktree, and a pointer to the playbook's Public tool PRs rule. */
-export function agentBriefText(name: string, session: string, description: string): string {
+/**
+ * What a subagent is told its name is, how it registers its worktree, and a pointer to the playbook's Public tool PRs
+ * rule; while an effort is current, the `--at` it mints new docs with (nothing in main mode).
+ */
+export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
+	return `${agentBriefBase(name, session, description)}${effort ? ` ${effortAtText(effort)}` : ""}`;
+}
+
+function agentBriefBase(name: string, session: string, description: string): string {
 	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule. Write no ad-hoc scripts (a helper file in /tmp, an inline parser, a retry loop): use an existing action, or propose a canonical action in the cape that owns the data and ask. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command (not a saved script), say so in your report, and carry on. Your name is released when you stop.`;
 }
 
@@ -501,7 +509,7 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
  * so a refused call's name and task never pass to the next subagent.
  */
-export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
@@ -530,7 +538,8 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});
 	if (!record) return { event: "agent-brief", agent: null, printed: null, why: "unheld" };
-	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description) } }) };
+	const effort = (await opts.effort?.().catch(() => null)) ?? null;
+	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort) } }) };
 }
 
 /** The Agent call that started a subagent, from Claude Code's own `agent-<id>.meta.json` beside its transcript (undocumented). */
