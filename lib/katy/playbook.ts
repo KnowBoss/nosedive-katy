@@ -290,7 +290,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   and \`katy:status\`; onboard's playbook ends with the exact line), so the doc lands in \`efforts/<name>/\` and goes
   with the effort when it is retired. \`--at\` stays explicit on every such command: with none, crud mints in the
   hero's primary root, the default, never somewhere hidden. Edits to existing docs need no \`--at\`: crud finds a doc
-  wherever it lives. In main mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
+  wherever it lives. Core's kinds and the hero's own kinds mint there; a cape's kind (such as \`katy:assessment\`) is
+  declared only where its cape is worn, and an effort root wears its own capes, not the primary root's: mint one as
+  before, without \`--at\`. In main mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
   effort is current names that \`--at\` (katy's agent hook adds the line too).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.

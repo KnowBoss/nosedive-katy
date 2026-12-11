@@ -20,6 +20,7 @@ test("the effort's --at: its root's quid, first on nosedive's line, landing in i
 	assert.match(line, /lands in efforts\/alpha\//);
 	assert.match(line, /with no `--at` it lands in the hero's primary root/);
 	assert.match(line, /Edits to existing docs need no `--at`/);
+	assert.match(line, /a cape's kind \(`<cape>:<kind>`\) isn't declared in an effort root, which wears only its own capes: mint one without `--at`/);
 });
 
 test("the playbook says new docs go in the current effort with an explicit --at, and ends with the effort's own line only while one is current", () => {

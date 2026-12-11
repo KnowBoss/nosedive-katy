@@ -113,7 +113,7 @@ export const effortAt = (e: Pick<Effort, "id" | "path">): { at: string; dir: str
 /** The line that tells katy, or a subagent it briefs, how to mint while an effort is current. */
 export function effortAtText(e: Pick<Effort, "name" | "id" | "path">): string {
 	const { at, dir } = effortAt(e);
-	return `While the ${e.name} effort is current, mint every new doc in its root: put \`--at ${at}\` first on nosedive's line (\`npx -y nosedive@dev --at ${at} crud <kind> <gist>...\`), so the doc lands in ${dir}/; with no \`--at\` it lands in the hero's primary root. Edits to existing docs need no \`--at\`: crud finds a doc wherever it lives.`;
+	return `While the ${e.name} effort is current, mint every new doc in its root: put \`--at ${at}\` first on nosedive's line (\`npx -y nosedive@dev --at ${at} crud <kind> <gist>...\`), so the doc lands in ${dir}/; with no \`--at\` it lands in the hero's primary root. Core's kinds and the hero's own kinds mint there; a cape's kind (\`<cape>:<kind>\`) isn't declared in an effort root, which wears only its own capes: mint one without \`--at\`. Edits to existing docs need no \`--at\`: crud finds a doc wherever it lives.`;
 }
 
 /** Why an effort name is refused, or null: lowercase kebab, never `state` or `main`, a feat id's or a dive branch's shape. */
