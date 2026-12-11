@@ -76,6 +76,12 @@ export type PrState = "open" | "merged" | "closed";
 export type Pr = { status: "open" | "none" | "unknown"; id?: string; title?: string; body?: string; draft?: boolean; url?: string; branch?: string; target?: string; hint?: string; provider?: string; checkedAt: string };
 /** One PR read by its id. */
 export type PrInfo = { id: string; state: PrState; title: string; body: string; draft: boolean; url: string; branch: string; target: string };
+/** What a host says about one PR, for the ready check: raw facts, each null where the host would not say. */
+export type Facts = {
+	id: string; url: string; state: PrState; draft: boolean; head: string; target: string; body: string;
+	ci: "success" | "failure" | "pending" | "none" | null; dco: "success" | "failure" | "pending" | "none" | null;
+	behind: number | null; mergeable: "clean" | "conflict" | "blocked" | "unknown";
+};
 export type Done = { ok: true; id?: string; url?: string } | { ok: false; hint: string };
 export type Attached = { name: string; url: string; markdown: string; reused?: boolean };
 
@@ -91,6 +97,8 @@ export interface PrProvider {
 	get(id: string): Promise<{ ok: true; pr: PrInfo } | { ok: false; hint: string }>;
 	/** Whether a PR from `branch` into `target` merged: null when the CLI can't say. */
 	merged(branch: string, target: string): Promise<{ merged: boolean | null; id?: string; hint?: string }>;
+	/** A PR's state, head, checks, mergeability and how far it is behind its target, read only (the ready check). */
+	facts(id: string): Promise<{ ok: true; facts: Facts } | { ok: false; hint: string }>;
 	/** Opens a draft PR. */
 	create(branch: string, target: string, title: string, body: string): Promise<Done>;
 	/** Sets an open PR's title and description. */
@@ -122,6 +130,11 @@ async function call(run: Runner, cmd: string, args: string[]) {
 	} catch (e) {
 		return { code: 1 as number | string, stdout: "", stderr: (e as Error).message };
 	}
+}
+
+/** Many checks as one: any failure fails, else any pending is pending, none at all is none. */
+function roll(states: string[]): "success" | "failure" | "pending" | "none" {
+	return states.includes("failure") ? "failure" : states.includes("pending") ? "pending" : states.length ? "success" : "none";
 }
 
 function parseJson<T>(text: string): T | undefined {
@@ -175,6 +188,32 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			if (r.code !== 0) return { ok: false, hint: /no pull requests? found|could not resolve/i.test(r.stderr) ? `no PR ${id} in ${repo}` : cliHint("gh", r) };
 			const p = parseJson<Record<string, unknown>>(r.stdout);
 			return p && typeof p === "object" ? { ok: true, pr: info(p) } : { ok: false, hint: "gh printed something that isn't JSON" };
+		},
+		async facts(id) {
+			const r = await call(run, "gh", ["pr", "view", id, "--repo", repo, "--json", "number,url,state,isDraft,headRefOid,baseRefName,body,mergeable,mergeStateStatus,statusCheckRollup"]);
+			if (r.code !== 0) return { ok: false, hint: /no pull requests? found|could not resolve/i.test(r.stderr) ? `no PR ${id} in ${repo}` : cliHint("gh", r) };
+			const p = parseJson<Record<string, unknown>>(r.stdout);
+			if (!p || typeof p !== "object") return { ok: false, hint: "gh printed something that isn't JSON" };
+			const i = info(p);
+			const head = String(p.headRefOid ?? "");
+			const checks = Array.isArray(p.statusCheckRollup) ? (p.statusCheckRollup as Record<string, unknown>[]) : [];
+			const one = (c: Record<string, unknown>) => {
+				// A check run's status and conclusion, or a commit status's state.
+				const v = String(c.state ?? (c.status === "COMPLETED" ? c.conclusion : "PENDING")).toUpperCase();
+				return /^(SUCCESS|NEUTRAL|SKIPPED)$/.test(v) ? "success" : /^(PENDING|EXPECTED|QUEUED|IN_PROGRESS|WAITING|REQUESTED|)$/.test(v) ? "pending" : "failure";
+			};
+			const isDco = (c: Record<string, unknown>) => /^dco$/i.test(String(c.name ?? c.context ?? ""));
+			let behind: number | null = null;
+			if (i.state === "open" && head && i.target) {
+				const parts = repo.split("/");
+				const host = parts.length === 3 ? ["--hostname", parts[0]!] : [];
+				const cmp = await call(run, "gh", ["api", ...host, `repos/${parts.slice(-2).join("/")}/compare/${i.target.split("/").map(encodeURIComponent).join("/")}...${head}`, "--jq", ".behind_by"]);
+				const n = Number(cmp.stdout.trim());
+				if (cmp.code === 0 && cmp.stdout.trim() !== "" && Number.isInteger(n)) behind = n;
+			}
+			const m = String(p.mergeable ?? "");
+			const state = String(p.mergeStateStatus ?? "");
+			return { ok: true, facts: { id: i.id, url: i.url, state: i.state, draft: i.draft, head, target: i.target, body: i.body, ci: roll(checks.filter((c) => !isDco(c)).map(one)), dco: roll(checks.filter(isDco).map(one)), behind, mergeable: m === "CONFLICTING" ? "conflict" : m === "MERGEABLE" ? (state === "BLOCKED" ? "blocked" : "clean") : "unknown" } };
 		},
 		async merged(branch, target) {
 			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--base", target, "--state", "merged", "--json", "number", "--limit", "1"]);
@@ -242,6 +281,28 @@ export function azProvider(origin: Extract<Origin, { host: "ado" }>, run: Runner
 			if (r.code !== 0) return { ok: false, hint: /does not exist|not found|TF401180/i.test(r.stderr) ? `no PR ${id} in ${origin.project}/${origin.repo}` : cliHint("az", r) };
 			const p = parseJson<Record<string, unknown>>(r.stdout);
 			return p && typeof p === "object" ? { ok: true, pr: info(p) } : { ok: false, hint: "az printed something that isn't JSON" };
+		},
+		async facts(id) {
+			const r = await call(run, "az", ["repos", "pr", "show", "--organization", org, "--id", id, "-o", "json"]);
+			if (r.code !== 0) return { ok: false, hint: /does not exist|not found|TF401180/i.test(r.stderr) ? `no PR ${id} in ${origin.project}/${origin.repo}` : cliHint("az", r) };
+			const p = parseJson<Record<string, unknown>>(r.stdout);
+			if (!p || typeof p !== "object") return { ok: false, hint: "az printed something that isn't JSON" };
+			const i = info(p);
+			const head = String((p.lastMergeSourceCommit as { commitId?: string } | undefined)?.commitId ?? "");
+			// Build policies are CI; a policy or build named DCO is the sign-off check. No policy at all is none.
+			const pol = await call(run, "az", ["repos", "pr", "policy", "list", "--organization", org, "--id", id, "-o", "json"]);
+			const evals = pol.code === 0 ? parseJson<Record<string, unknown>[]>(pol.stdout) : undefined;
+			const named = (e: Record<string, unknown>) => String((e.configuration as { type?: { displayName?: string }; settings?: { displayName?: string } } | undefined)?.settings?.displayName ?? "") + " " + String((e.configuration as { type?: { displayName?: string } } | undefined)?.type?.displayName ?? "");
+			const one = (e: Record<string, unknown>) => (e.status === "approved" || e.status === "notApplicable" ? "success" : e.status === "rejected" || e.status === "broken" ? "failure" : "pending");
+			const builds = Array.isArray(evals) ? evals.filter((e) => /build/i.test(named(e))) : [];
+			let behind: number | null = null;
+			if (i.state === "open" && head && i.target) {
+				const diff = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "diffs", "--route-parameters", `project=${origin.project}`, `repositoryId=${origin.repo}`, "--query-parameters", `baseVersion=${i.target}`, "baseVersionType=branch", `targetVersion=${head}`, "targetVersionType=commit", "--api-version", "7.1", "--query", "behindCount", "-o", "json"]);
+				const n = Number(diff.stdout.trim());
+				if (diff.code === 0 && diff.stdout.trim() !== "" && Number.isInteger(n)) behind = n;
+			}
+			const merge = String(p.mergeStatus ?? "");
+			return { ok: true, facts: { id: i.id, url: i.url, state: i.state, draft: i.draft, head, target: i.target, body: i.body, ci: Array.isArray(evals) ? roll(builds.filter((e) => !/dco/i.test(named(e))).map(one)) : null, dco: Array.isArray(evals) ? roll(builds.filter((e) => /dco/i.test(named(e))).map(one)) : null, behind, mergeable: merge === "conflicts" ? "conflict" : merge === "succeeded" ? "clean" : "unknown" } };
 		},
 		async merged(branch, target) {
 			const r = await call(run, "az", list(branch, target, "completed", "1"));

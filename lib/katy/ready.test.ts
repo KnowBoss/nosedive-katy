@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { azProvider, type Runner } from "./pr.ts";
+import { proofSection, readProof } from "./ready.ts";
+import { prCommand } from "./team.ts";
+
+// `katy:pr --ready-check`: every host here is a fake runner (no real PR is read); a PR is synthetic.
+
+const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+const OLD = "0123456789abcdef0123456789abcdef01234567";
+type Fake = { state?: string; draft?: boolean; body?: string; head?: string; rollup?: Record<string, unknown>[]; mergeable?: string; merge?: string; behind?: string | number; viewFails?: string; apiFails?: boolean };
+const ok = (name: string, conclusion = "SUCCESS") => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+const GREEN = [ok("ci"), ok("dco")];
+const PROOF = `## Proof\n\nRan against commit ${HEAD.slice(0, 7)}: all passes.\n`;
+
+/** A fake gh: `pr view` answers the PR fake for its number, `api` answers the compare's behind_by. */
+const gh = (prs: Record<string, Fake>, calls: string[][] = []): Runner => async (cmd, args) => {
+	calls.push([cmd, ...args]);
+	if (cmd !== "gh") return { code: "ENOENT", stdout: "", stderr: "" };
+	if (args[0] === "pr") {
+		const f = prs[args[2]!];
+		if (!f) return { code: 1, stdout: "", stderr: "GraphQL: Could not resolve to a PullRequest" };
+		if (f.viewFails) return { code: 1, stdout: "", stderr: f.viewFails };
+		return { code: 0, stderr: "", stdout: JSON.stringify({ number: Number(args[2]), url: `https://github.com/o/r/pull/${args[2]}`, state: f.state ?? "OPEN", isDraft: f.draft ?? false, headRefOid: f.head ?? HEAD, baseRefName: "main", body: f.body ?? PROOF, mergeable: f.mergeable ?? "MERGEABLE", mergeStateStatus: f.merge ?? "CLEAN", statusCheckRollup: f.rollup ?? GREEN }) };
+	}
+	if (args[0] === "api") {
+		const f = prs[String(args[1]).includes("compare") ? calls.filter((c) => c[1] === "pr").pop()![3]! : ""];
+		return f?.apiFails ? { code: 1, stdout: "", stderr: "HTTP 404" } : { code: 0, stdout: `${f?.behind ?? 0}\n`, stderr: "" };
+	}
+	return { code: 1, stdout: "", stderr: "unexpected" };
+};
+
+async function check(prs: Record<string, Fake>, refs: string[]) {
+	const calls: string[][] = [];
+	const r = (await prCommand({ readyCheck: true, ref: refs }, { cwd: "/nonexistent", run: gh(prs, calls) })) as { prs: Record<string, any>[] };
+	return { prs: r.prs, calls };
+}
+
+test("an open, published PR with green CI and DCO, not behind, mergeable, and a Proof naming the head is ready", async () => {
+	const { prs } = await check({ "1": {} }, ["o/r#1"]);
+	assert.deepEqual(prs[0], { repo: "o/r", number: 1, url: "https://github.com/o/r/pull/1", state: "open", draft: false, head: HEAD, base: "main", ci: "success", behindMain: 0, mergeable: "clean", dco: "success", proof: { present: true, names: HEAD.slice(0, 7), current: true, na: false }, ready: true, blockers: [] });
+});
+
+test("each blocker alone makes the PR not ready and is named", async () => {
+	const cases: [string, Fake, RegExp][] = [
+		["draft", { draft: true }, /^draft$/],
+		["merged", { state: "MERGED" }, /^merged$/],
+		["closed", { state: "CLOSED" }, /^closed$/],
+		["ci failing", { rollup: [ok("ci", "FAILURE"), ok("dco")] }, /^CI failure$/],
+		["ci pending", { rollup: [{ __typename: "CheckRun", name: "ci", status: "IN_PROGRESS", conclusion: "" }, ok("dco")] }, /^CI pending$/],
+		["no ci", { rollup: [ok("dco")] }, /^no CI reported/],
+		["dco failing", { rollup: [ok("ci"), ok("dco", "FAILURE")] }, /^DCO failure$/],
+		["no dco", { rollup: [ok("ci")] }, /^no DCO check/],
+		["behind", { behind: 2 }, /^behind main by 2$/],
+		["behind unreadable", { apiFails: true }, /^behind main unknown$/],
+		["conflict", { mergeable: "CONFLICTING", merge: "DIRTY" }, /^conflicts with main$/],
+		["blocked", { merge: "BLOCKED" }, /^blocked by the branch's rules$/],
+		["unknown mergeable", { mergeable: "UNKNOWN", merge: "UNKNOWN" }, /^mergeable unknown$/],
+		["no proof", { body: "## What\n\nA change." }, /^no Proof$/],
+		["old proof", { body: `## Proof\n\nRan against commit ${OLD.slice(0, 7)}.` }, new RegExp(`^Proof names ${OLD.slice(0, 7)}, not the head ${HEAD.slice(0, 7)}$`)],
+		["proof names nothing", { body: "## Proof\n\nIt works." }, /^Proof doesn't name the head/],
+	];
+	for (const [name, fake, want] of cases) {
+		const [p] = (await check({ "1": fake }, ["o/r#1"])).prs;
+		assert.equal(p!.ready, false, name);
+		const own = (p!.blockers as string[]).filter((b) => want.test(b));
+		assert.equal(own.length, 1, `${name}: ${JSON.stringify(p!.blockers)}`);
+	}
+	// "Alone": a PR with one fault lists no other.
+	for (const fake of [{ state: "MERGED" }, { draft: true }, { behind: 1 }, { rollup: [ok("ci", "FAILURE"), ok("dco")] }, { body: "no proof here" }]) assert.equal((await check({ "1": fake }, ["o/r#1"])).prs[0]!.blockers.length, 1);
+});
+
+test("an unreadable CI or DCO is a blocker, never a pass; a failed commit status counts", async () => {
+	const status = (context: string, state: string) => ({ __typename: "StatusContext", context, state });
+	assert.equal((await check({ "1": { rollup: [status("ci", "SUCCESS"), status("dco", "SUCCESS")] } }, ["o/r#1"])).prs[0]!.ready, true);
+	assert.deepEqual((await check({ "1": { rollup: [status("ci", "ERROR"), status("dco", "SUCCESS")] } }, ["o/r#1"])).prs[0]!.blockers, ["CI failure"]);
+	assert.deepEqual((await check({ "1": { rollup: [] } }, ["o/r#1"])).prs[0]!.blockers, ["no CI reported on the head", "no DCO check reported"]);
+});
+
+test("a PR the host can't be asked about is not ready, with the reason; several PRs are one answer", async () => {
+	const { prs } = await check({ "1": {}, "2": { draft: true }, "3": { viewFails: "To get started with GitHub CLI, please run:  gh auth login" } }, ["o/r#1", "o/r#2", "o/r#3", "o/r#99"]);
+	assert.deepEqual(prs.map((p) => [p.number, p.ready]), [[1, true], [2, false], [3, false], [99, false]]);
+	assert.match(prs[2]!.blockers[0], /^unreadable: gh isn't logged in/);
+	assert.match(prs[3]!.blockers[0], /^unreadable: no PR 99 in o\/r/);
+});
+
+test("it only reads: every gh call is a view or a GET api", async () => {
+	const { calls } = await check({ "1": {}, "2": { state: "MERGED" } }, ["o/r#1", "o/r#2"]);
+	for (const c of calls) assert.ok((c[1] === "pr" && c[2] === "view") || (c[1] === "api" && !c.includes("-X") && !c.includes("--method")), c.join(" "));
+	// A merged PR is not compared against main.
+	assert.equal(calls.filter((c) => c[1] === "api").length, 1);
+});
+
+test("a ref that isn't a PR is invalid", async () => {
+	await assert.rejects(check({}, ["nonsense"]), /isn't a PR/);
+});
+
+test("the Proof: a hex prefix of the head; an old head is stale; n/a needs a reason; a heading ends its section", () => {
+	assert.equal(readProof(`## Proof\nrun at ${HEAD}`, HEAD).current, true);
+	assert.equal(readProof("## Proof\nrun at abcdef1", HEAD).current, false);
+	assert.deepEqual(readProof("## Proof\nn/a, a docs-only change with nothing to run", HEAD), { present: true, names: null, current: true, na: true });
+	assert.equal(readProof("## Proof\nn/a", HEAD).current, false);
+	assert.equal(readProof(`## Proof\nok\n## Notes\n${HEAD.slice(0, 7)}`, HEAD).current, false);
+	assert.equal(readProof(`## Proof\n### Run\n${HEAD.slice(0, 7)}\n## Notes`, HEAD).current, true);
+	assert.equal(proofSection("## Proof\n```\n## not a heading\n```\nx"), "```\n## not a heading\n```\nx");
+	assert.equal(readProof("nothing", HEAD).present, false);
+});
+
+test("az: build policies are CI, a policy named DCO the sign-off, behind-ness from the diffs API", async () => {
+	const pr = { pullRequestId: 5, status: "active", isDraft: false, title: "t", description: PROOF, sourceRefName: "refs/heads/b", targetRefName: "refs/heads/main", lastMergeSourceCommit: { commitId: HEAD }, mergeStatus: "succeeded" };
+	const pol = [{ status: "approved", configuration: { type: { displayName: "Build" }, settings: { displayName: "ci" } } }, { status: "rejected", configuration: { type: { displayName: "Build" }, settings: { displayName: "DCO" } } }];
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push(args);
+		const out = args[1] === "pr" && args[2] === "show" ? pr : args[1] === "pr" ? pol : args[0] === "devops" ? 3 : null;
+		return { code: 0, stdout: JSON.stringify(out), stderr: "" };
+	};
+	const got = await azProvider({ host: "ado", org: "o", project: "p", repo: "r" }, run).facts("5");
+	assert.ok(got.ok);
+	assert.deepEqual([got.facts.ci, got.facts.dco, got.facts.behind, got.facts.mergeable, got.facts.head, got.facts.state], ["success", "failure", 3, "clean", HEAD, "open"]);
+	assert.ok(calls.every((c) => c[0] === "repos" ? (c[1] === "pr" && (c[2] === "show" || c[2] === "policy")) : c[0] === "devops" && c.includes("--resource") && c.includes("diffs")));
+	assert.equal((await azProvider({ host: "ado", org: "o", project: "p", repo: "r" }, async () => ({ code: 1, stdout: "", stderr: "TF401180: The requested pull request was not found" })).facts("9")).ok, false);
+});
