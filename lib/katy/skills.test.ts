@@ -219,7 +219,8 @@ test("the playbook bans ad-hoc scripts, routes cape gaps to an issue then a prov
 	assert.match(flat, /\*\*A gap in an existing nosedive cape goes to its repo as an issue, then a proven PR\.\*\*/);
 	assert.match(flat, /propose a GitHub issue on its repo to the pilot \(title, why, repo\) and post it only on their word/);
 	assert.match(flat, /ask their permission to start the fix, saying you will bring a proven PR ready for merge/);
-	assert.match(flat, /If the pilot can read the private spec repo \(the dev hero, if they have access\), a spec PR goes there first, linking the issues\./);
+	assert.match(flat, /A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the issues\./);
+	assert.doesNotMatch(flat, /the dev hero|private spec repo/);
 	assert.match(flat, /the line "No ad-hoc scripts: use an existing action, or propose one as a Decide; a script you would run again is not allowed" \(\*\*No ad-hoc scripts\*\*\)/);
 	const { agentBriefText } = await import("./hooks.ts");
 	assert.match(agentBriefText("test-agent", "s1", "t1"), /Write no ad-hoc scripts \(a helper file in \/tmp, an inline parser, a retry loop\): use an existing action, or propose a canonical action in the cape that owns the data and ask\./);

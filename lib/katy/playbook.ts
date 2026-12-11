@@ -310,8 +310,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - **A gap in an existing nosedive cape goes to its repo as an issue, then a proven PR.** When you hit an issue or have a
   feature suggestion for an existing nosedive cape, propose a GitHub issue on its repo to the pilot (title, why, repo)
   and post it only on their word. Then ask their permission to start the fix, saying you will bring a proven PR ready
-  for merge. If the pilot can read the private spec repo (the dev hero, if they have access), a spec PR goes there
-  first, linking the issues.
+  for merge. A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the
+  issues.
 - Keep each message short: lead with the result or the ask. The pilot skims.
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.
