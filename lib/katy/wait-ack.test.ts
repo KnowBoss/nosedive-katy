@@ -97,14 +97,51 @@ test("connect and onboard list what a lost wait result left: heard, not answered
 		return (onboarded.unhandled as { id: string; kind: string }[]).map((item) => [item.kind, item.id]);
 	};
 	assert.deepEqual(await listed(), [["message", id], ["request", asked.id]]);
-	await runCommand("say", { session: "s1", text: "On it", "reply-to": asked.id }, cwd);
-	assert.deepEqual(await listed(), [["message", id]], "a reply takes a request off the list");
 	await runCommand("ack", { session: "s1", ids: [id] }, cwd);
-	assert.deepEqual(await listed(), [], "so does an ack");
+	assert.deepEqual(await listed(), [["request", asked.id]], "katy's own ack takes an item off the list");
+	await runCommand("say", { session: "s1", text: "On it", "reply-to": asked.id }, cwd);
+	assert.deepEqual(await listed(), [], "so does a reply");
 });
 
 test("a --no-ack wait puts nothing on the unhandled list (it is redelivered instead)", async () => {
 	const { cwd } = await setup();
 	await runCommand("wait", { session: "s1", timeout: 0, "no-ack": true }, cwd);
 	assert.deepEqual((await runCommand("onboard", { session: "s1" }, cwd)).unhandled, []);
+});
+
+const unhandledOf = async (cwd: { cwd: string }) =>
+	((await runCommand("onboard", { session: "s1" }, cwd)).unhandled as { id: string; kind: string; action?: string }[]).map((item) => [item.kind, item.action ?? null, item.id]);
+
+test("unhandled leaves out what needs no word: a snooze and the pilot's answer", async () => {
+	const { cwd, id } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	const asked = await runCommand("ask", { session: "s1", question: "Which file?", options: ["A", "B"], thread: id }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [], "katy's question in the message's thread handles the message");
+	await runCommand("answer", { question: asked.id, option: (asked.options as { id: string }[])[0]!.id, pilot: "pat", via: "brij" }, cwd);
+	await runCommand("thread-request", { thread: id, kind: "snooze", until: new Date(Date.now() + 3_600_000).toISOString(), pilot: "pat", via: "brij" }, cwd);
+	const got = await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	assert.deepEqual((got.inbound as { kind: string; action?: string }[]).map((item) => [item.kind, item.action ?? null]), [["answer", null], ["request", "snooze"]]);
+	assert.deepEqual(await unhandledOf(cwd), [], "an answer (acted on through katy:word) and a snooze want no reply");
+});
+
+test("a push request is handled by any word of katy's in its thread, no --reply-to needed", async () => {
+	const { cwd, id } = await setup();
+	const pushed = await runCommand("push-request", { effort: "notes", branch: "feature/notes", pilot: "pat", via: "brij" }, cwd);
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id], ["request", "push", pushed.id]]);
+	await runCommand("say", { session: "s1", text: "Pushed: feature/notes", thread: pushed.thread }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "katy's word in the push's thread settles it");
+	await runCommand("ask", { session: "s1", question: "Which section first?", options: ["Fixes", "Features"], thread: id }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [], "so does a question in the message's thread");
+});
+
+test("unhandled holds only what went since the last connect", async () => {
+	const { cwd, id } = await setup();
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, id]], "the link before this one: listed");
+	const next = await runCommand("tell", { text: "And the changelog", pilot: "pat", via: "brij" }, cwd);
+	await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
+	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook" }, cwd);
+	assert.deepEqual(await unhandledOf(cwd), [["message", null, next.id]], "two connects back: no longer listed");
 });

@@ -135,7 +135,7 @@ export type KatyEvent =
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
 	/** Katy took these in (heard). */
-	| { kind: "ack"; at: string; ids: string[]; session: string; via?: "wait" }
+	| { kind: "ack"; at: string; ids: string[]; session: string; via?: "wait"; link?: string }
 	/** The pilot took a message back; if katy had it already, `retract` is the id of the item that tells katy so. */
 	| { kind: "withdraw"; at: string; id: string; retract?: string }
 	| ({ kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; session?: string; count?: number } & Who)
@@ -199,6 +199,8 @@ export type ThreadActionKind = (typeof THREAD_ACTIONS)[number];
 /** The requests that wait for katy's word in the thread. */
 export type ThreadAsk = "help" | "status" | "proceed" | "drop" | "carry-on";
 const ASKS = new Set<string>(["help", "status", "proceed", "drop", "carry-on"]);
+/** Requests katy acts on without a word in the thread: they never count as unhandled. */
+const NO_REPLY = new Set<string>(["snooze", "wake", "hold", "go", "unsettle"]);
 /** The ✓'s requests and katy's go, each handed to katy's wait with the thread's context, holds first. */
 const CARRY = new Set<string>(["carry-on", "hold", "go"]);
 /** The longest snooze. */
@@ -277,8 +279,13 @@ type Folded = {
 	delivery: Map<string, { status: Delivery; link?: string; delivered: boolean }>;
 	/** Threads with a tag event: the rest are untagged (main). */
 	tagged: Set<string>;
-	/** Items a wait handed over and marked heard that katy has not yet answered (a reply) or acked itself: what a lost wait result leaves. */
-	waited: Set<string>;
+	/**
+	 * Items a wait handed over and marked heard, with their thread and the link they went on, until katy acks one itself
+	 * or says anything in its thread: what a lost wait result or a dead session leaves.
+	 */
+	waited: Map<string, { thread: string; link?: string }>;
+	/** The links items were handed over on, oldest first. */
+	links: string[];
 };
 
 function fold(events: readonly KatyEvent[]): Folded {
@@ -290,7 +297,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 	const answers = new Map<string, Extract<KatyItem, { kind: "answer" }>>();
 	const threads = new Map<string, KatyThread>();
 	const delivery: Folded["delivery"] = new Map();
-	const waited = new Set<string>();
+	const waited: Folded["waited"] = new Map();
+	const links: string[] = [];
+	/** katy said something in `thread` (a message, a question, a proposal, its close): what a wait left there is handled. */
+	const katySpoke = (thread: string) => {
+		for (const [id, at] of waited) if (at.thread === thread) waited.delete(id);
+	};
 
 	const touchThread = (id: string | undefined, at: string, title?: string, titleDerived?: boolean) => {
 		if (!id) return undefined;
@@ -362,6 +374,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 			continue;
 		}
 		if (event.kind === "read") {
+			if (event.link && links.at(-1) !== event.link) links.push(event.link);
 			for (const id of event.ids) {
 				const state = delivery.get(id);
 				if (!state || state.status === "heard") continue;
@@ -380,7 +393,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 			for (const id of event.ids) {
 				const state = delivery.get(id);
 				if (!state) continue;
-				if (event.via === "wait") waited.add(id);
+				const item = byId.get(id) as { kind: string; thread?: string } | undefined;
+				if (event.via === "wait" && item) waited.set(id, { thread: item.thread ?? id, ...(event.link ? { link: event.link } : {}) });
 				else waited.delete(id);
 				state.status = "heard";
 				setStatus(id, "heard");
@@ -451,8 +465,10 @@ function fold(events: readonly KatyEvent[]): Folded {
 					if (warning && !warning.answer) warning.expired = true;
 				}
 				if (event.replyTo) repliedTo(event.replyTo);
+				katySpoke(event.thread ?? event.id);
 			}
 		} else if (event.kind === "question") {
+			katySpoke(event.thread ?? event.id);
 			const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title, !event.thread && event.titleDerived);
 			if (thread) {
 				thread.asked = null;
@@ -494,6 +510,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				item.status = "heard";
 			}
 		} else if (event.kind === "thread") {
+			if (event.by === "katy") katySpoke(event.thread);
 			const thread = touchThread(event.thread, event.at);
 			if (!thread) continue;
 			if (event.action === "closed") {
@@ -564,7 +581,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	}
 	// The unsorted chat thread is listed only while something is in it.
 	if (threads.has(UNSORTED_THREAD) && !items.some((item) => "thread" in item && item.thread === UNSORTED_THREAD)) threads.delete(UNSORTED_THREAD);
-	return { items, threads, delivery, tagged: new Set(tags.keys()), waited };
+	return { items, threads, delivery, tagged: new Set(tags.keys()), waited, links };
 }
 
 function given(value: unknown): boolean {
@@ -1055,7 +1072,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const ids = due(before, link);
 			if (ids.length === 0) return [];
 			const again = new Set(ids.filter((id) => before.delivery.get(id)?.delivered));
-			await appendNow({ kind: "read", at: iso(), ids, link }, ...(ack ? [{ kind: "ack" as const, at: iso(), ids, session, via: "wait" as const }] : []));
+			await appendNow({ kind: "read", at: iso(), ids, link }, ...(ack ? [{ kind: "ack" as const, at: iso(), ids, session, via: "wait" as const, link }] : []));
 			return inbound(fold(await events()), ids, again);
 		});
 	}
@@ -1234,18 +1251,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return (await readFolded()).items.slice(-limit);
 		},
 		/**
-		 * What a plain wait handed over and marked heard that katy has not answered or acked itself: the pilot's messages,
-		 * their answers and the requests of an app. A wait's result lost with the process (killed after the take, before its
-		 * output was read) or a session that died leaves exactly these; `katy:connect` and `onboard` list them.
+		 * What a plain wait handed over and marked heard that katy has not handled: the pilot's messages and the requests
+		 * that wait for katy's word, with no katy:ack of theirs and nothing katy said in their thread since. Only what went on
+		 * the current link or the one before it (since the last connect): a lost wait result or a dead session leaves exactly
+		 * these. `katy:connect` and `onboard` list them.
 		 */
-		async unhandled(): Promise<{ id: string; kind: string; at: string; thread?: string; text?: string; action?: string }[]> {
-			const { items, waited } = await readFolded();
-			return items.flatMap((item): { id: string; kind: string; at: string; thread?: string; text?: string; action?: string }[] => {
-				if (!("id" in item) || !waited.has(item.id)) return [];
-				const thread = "thread" in item && item.thread ? { thread: item.thread } : {};
-				if (item.kind === "message" && item.from === "pilot" && item.status === "heard") return [{ id: item.id, kind: "message", at: item.at, ...thread, text: item.text }];
-				if (item.kind === "answer") return [{ id: item.id, kind: "answer", at: item.at, ...thread, text: item.label }];
-				if (isRequest(item)) return [{ id: item.id, kind: item.kind, at: item.at, ...thread, action: (item as { action?: string; data?: { action?: string } }).action ?? (item as { data?: { action?: string } }).data?.action ?? "close-request" }];
+		async unhandled(): Promise<{ id: string; kind: string; at: string; thread: string; text?: string; action?: string }[]> {
+			const { items, waited, links } = await readFolded();
+			const current = (await claim())?.link;
+			const recent = new Set(links.filter((link) => link !== current).slice(-1).concat(current ? [current] : []));
+			return items.flatMap((item): { id: string; kind: string; at: string; thread: string; text?: string; action?: string }[] => {
+				const at = "id" in item ? waited.get(item.id) : undefined;
+				if (!at || !("id" in item) || !at.link || !recent.has(at.link)) return [];
+				if (item.kind === "message" && item.from === "pilot" && item.status === "heard") return [{ id: item.id, kind: "message", at: item.at, thread: at.thread, text: item.text }];
+				if (item.kind === "thread" && item.action === "close-request") return [{ id: item.id, kind: "request", at: item.at, thread: at.thread, action: "close-request" }];
+				if (item.kind === "request" && !NO_REPLY.has(item.data.action ?? "")) return [{ id: item.id, kind: "request", at: item.at, thread: at.thread, action: item.data.action ?? "" }];
 				return [];
 			});
 		},
