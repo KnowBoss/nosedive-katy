@@ -133,8 +133,17 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - Messages the pilot left in the app while you were away or in chat mode come on your first hook-mode wait, in order.
 - \`inbound\` also carries what the app asks besides messages: \`retract\` (the pilot took a message back after a \`--no-ack\` wait left it delivered: drop it if
   you haven't acted, else say what you did; a plain wait marks what it returns heard, which closes the app's Retract), \`thread\` (the pilot closed, reopened or deleted one), \`request\` (\`close\`:
-  an older app's "Wrap up": work it started carries on; if it is done, say your finding in it first (\`katy:say --reply-to <the request's id>\`: what you checked and why it is
-  done), then \`katy:close\` it (a close with no finding is refused, \`no-finding\`); else say why not in it; \`find-work\`: reply with \`katy:propose\` in
+  the pilot's "Wrap up": work it started carries on; if it is done, \`katy:close\` it with your finding (\`--finding\`: what you checked and why it is done; it goes in
+  as the reply to the request; a close with no finding is refused, \`no-finding\`); else say why not in it. Before
+  closing, list what in it still needs the pilot's input: an open question (\`options\`), something you asked them that
+  they haven't answered, a choice only they can make. Give each to the close as \`--follow-up:<n> <json>\`
+  (\`{"text", "title", "options"?, "recommended"?, "from"?}\`: \`from\` the item it is about, its \`id\` in the request's
+  \`history\`, where an unanswered question is \`open\`; \`options\` only for clear choices) with \`--finding\`: it opens one thread per item, a Decide when it has options or comes from an open question
+  (named by \`from\`: it brings that question's buttons, and spends them there), else a conversation titled for the
+  item; it skips one that an open thread an earlier close opened already tracks (by \`from\`, or by title in the same
+  effort), and adds the threads it opened (and those already open) to your finding. An item that
+  needs the pilot never keeps the thread open: it moves to a thread of its own. Never open those yourself with
+  \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
