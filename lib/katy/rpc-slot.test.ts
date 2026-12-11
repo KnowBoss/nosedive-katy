@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appPidOf, serveRpc, slotHolder } from "./rpc.ts";
-import { makeHero } from "./test-hero.ts";
+import { hashToken, holdsRpc, tokenApp } from "./guard.ts";
+import { CONVERSATION } from "./state.ts";
+import { appPidOf, savesState, serveRpc, slotHolder } from "./rpc.ts";
+import { makeHero, tempDir } from "./test-hero.ts";
 
 // An app's katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) when a launcher stands between the app and its rpc
 // (`npx -y nosedive@dev katy:rpc` is node, then `sh -c`, then katy's node): the rpc's parent isn't the app and may
@@ -50,9 +53,13 @@ test("slotHolder: a record holds the slot while its pid and, if it names one, it
 	assert.equal(slotHolder({ pid: "10" }, 1, isAlive), null, "not a pid");
 });
 
-test("appPidOf: the option, else KATY_APP_PID, else none", () => {
+test("appPidOf: the option, else KATY_APP_PID, else none; KATY_APP_PID is taken out of the environment once read", () => {
 	assert.equal(appPidOf({ appPid: 42 }, { KATY_APP_PID: "7" }), 42);
-	assert.equal(appPidOf({}, { KATY_APP_PID: "7" }), 7);
+	const env: NodeJS.ProcessEnv = { KATY_APP_PID: "7", OTHER: "kept" };
+	process.env.KATY_APP_PID = "7";
+	assert.equal(appPidOf({}, env), 7);
+	assert.deepEqual(env, { OTHER: "kept" }, "a process the rpc starts doesn't inherit its app's pid");
+	assert.equal(process.env.KATY_APP_PID, undefined);
 	assert.equal(appPidOf({}, {}), undefined);
 	assert.equal(appPidOf({}, { KATY_APP_PID: "seven" }), undefined);
 	assert.equal(appPidOf({}, { KATY_APP_PID: "0" }), undefined);
@@ -146,5 +153,79 @@ test("behind a launcher that outlives its app, the rpc stops once the app is gon
 		app.kill("SIGKILL");
 		if (launcherPid && alive(launcherPid)) process.kill(launcherPid, "SIGKILL");
 		if (rpcPid && alive(rpcPid)) process.kill(rpcPid, "SIGKILL");
+	}
+});
+
+test("the guard counts a token and a slot only while the rpc's app runs: an orphan whose app is gone stops passing", () => {
+	const katyDir = mkdtempSync(join(tmpdir(), "katy-guard-"));
+	mkdirSync(join(katyDir, "rpc"));
+	const rpc = sleeper();
+	const app = sleeper();
+	try {
+		const token = "t".repeat(43);
+		const write = (appPid: number) => writeFileSync(join(katyDir, "rpc", "brij.json"), JSON.stringify({ pid: rpc.pid, app: "brij", appPid, tokenHash: hashToken(token) }));
+		write(app.pid!);
+		assert.equal(tokenApp(katyDir, token), "brij");
+		assert.equal(holdsRpc(katyDir, "brij", rpc.pid!), true);
+		write(deadPid());
+		assert.equal(tokenApp(katyDir, token), null, "its app is gone: the token no longer counts");
+		assert.equal(holdsRpc(katyDir, "brij", rpc.pid!), false);
+	} finally {
+		rpc.kill("SIGKILL");
+		app.kill("SIGKILL");
+	}
+});
+
+test("savesState: save-state and state save; not restore, not other commands", () => {
+	assert.equal(savesState("save-state", {}), true);
+	assert.equal(savesState("state", { step: "save" }), true);
+	assert.deepEqual([savesState("state", { step: "restore" }), savesState("restore-state", {}), savesState("tell", {})], [false, false, false]);
+});
+
+test("a SIGTERM to katy:rpc mid save-state (brij stopping) lets the state push finish, then the rpc exits", { skip: !POSIX }, async () => {
+	const git = (dir: string, ...args: string[]) => {
+		const res = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+		assert.equal(res.status, 0, res.stderr);
+		return res.stdout.trim();
+	};
+	const remote = tempDir("katy-remote-");
+	git(remote, "init", "-q", "--bare", "-b", "main");
+	const hero = makeHero();
+	git(hero, "remote", "add", "origin", remote);
+	git(hero, "push", "-q", "origin", "main");
+	git(hero, "config", "user.email", "pilot@example.com");
+	git(hero, "config", "user.name", "Pilot");
+	// A slow remote: each push takes 2 s.
+	const slow = join(mkdtempSync(join(tmpdir(), "katy-slow-")), "receive-pack.sh");
+	writeFileSync(slow, `#!/bin/sh\nsleep 2\nexec git-receive-pack "$@"\n`);
+	chmodSync(slow, 0o755);
+	git(hero, "config", "remote.origin.receivepack", slow);
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan" };
+	const proc = spawn(process.execPath, [join(repo, "lib", "katy", "rpc-main.ts")], { cwd: hero, env, stdio: ["pipe", "pipe", "inherit"] });
+	const lines: Record<string, any>[] = [];
+	let buffer = "";
+	proc.stdout!.on("data", (chunk: Buffer) => {
+		buffer += chunk.toString();
+		const parts = buffer.split("\n");
+		buffer = parts.pop()!;
+		for (const part of parts) if (part) lines.push(JSON.parse(part));
+	});
+	const exited = new Promise<string>((resolve) => proc.on("exit", (code, signal) => resolve(signal ?? String(code))));
+	try {
+		assert.ok(await until(() => lines.some((l) => l.event === "ready"), 15_000), "ready");
+		proc.stdin!.write(`${JSON.stringify({ id: 1, method: "tell", params: { text: "kept", pilot: "dan" } })}\n`);
+		assert.ok(await until(() => lines.some((l) => l.id === 1), 10_000), "told");
+		proc.stdin!.write(`${JSON.stringify({ id: 2, method: "save-state", params: { reason: "stopping" } })}\n`);
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		// brij stopping: stdin ends, then a SIGTERM, while the push is under way.
+		proc.stdin!.end();
+		proc.kill("SIGTERM");
+		const how = await exited;
+		const saved = lines.find((l) => l.id === 2);
+		assert.equal(saved?.ok, true, `the save answered before the rpc exited (${how}): ${JSON.stringify(lines.filter((l) => !l.event))}`);
+		assert.equal(saved.result.pushed, true);
+		assert.match(git(remote, "show", `refs/nosedive/pilot/dan/state:${CONVERSATION}`), /kept/, "the state ref on the remote has it");
+	} finally {
+		proc.kill("SIGKILL");
 	}
 });

@@ -6,7 +6,7 @@ import { KatyError, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
-import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
+import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
@@ -49,21 +49,23 @@ export type RpcOptions = {
 	appPid?: number;
 };
 
-/** The app pid an rpc records: `appPid`, else a positive integer `KATY_APP_PID`, else none. */
+/**
+ * The app pid an rpc records: `appPid`, else a positive integer `KATY_APP_PID`, else none. `KATY_APP_PID` is taken out
+ * of `env` (and this process's environment) once read: it names this rpc's app, not that of a process the rpc starts.
+ */
 export function appPidOf(options: RpcOptions, env: NodeJS.ProcessEnv): number | undefined {
-	const given = options.appPid ?? (/^\d+$/.test(env.KATY_APP_PID ?? "") ? Number(env.KATY_APP_PID) : undefined);
+	const raw = env.KATY_APP_PID ?? "";
+	delete env.KATY_APP_PID;
+	delete process.env.KATY_APP_PID;
+	const given = options.appPid ?? (/^\d+$/.test(raw) ? Number(raw) : undefined);
 	return given !== undefined && Number.isInteger(given) && given > 0 ? given : undefined;
 }
 
-/**
- * Who holds an app's slot, or null when nobody does: a record is stale (the next rpc takes the slot over) when its pid is
- * dead, or when it names its app's pid (`appPid`) and that is dead: an rpc a launcher's layers kept running after its app
- * exited serves nobody.
- */
-export function slotHolder(held: { pid?: unknown; appPid?: unknown }, self = process.pid, isAlive: (pid: number) => boolean = alive): number | null {
-	if (typeof held.pid !== "number" || held.pid === self || !isAlive(held.pid)) return null;
-	if (typeof held.appPid === "number" && held.appPid > 0 && !isAlive(held.appPid)) return null;
-	return held.pid;
+export { slotHolder };
+
+/** Whether a request saves the pilot's state (`save-state`, `state save`): it runs to its end through a stop's signal. */
+export function savesState(method: unknown, params: Record<string, unknown>): boolean {
+	return method === "save-state" || (method === "state" && params.step === "save");
 }
 
 /** Why `version` is refused, or null when its major is this protocol's. */
@@ -266,7 +268,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
-			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) ? shield() : () => undefined;
+			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short.
+			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) || savesState(request?.method, params) ? shield() : () => undefined;
 			const job = (typeof request?.method === "string"
 				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
