@@ -5,7 +5,7 @@ import { i45f214171f575ec8917f64de93a1c0cc as restoreState } from "./i45f214171f
 
 test("restore-state", async () => {
 	const hero = makeHero();
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		// Nothing saved yet: nothing written.
 		const { json } = await runImpl(restoreState, hero);

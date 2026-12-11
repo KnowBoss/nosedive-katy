@@ -13,7 +13,7 @@ test("word <option>", async () => {
 	const none = await runImpl(word, hero, { option: q.options[0].id });
 	assert.equal(none.failed, true);
 	assert.equal(none.json.code, "no-word");
-	await runImpl(answer, hero, { question: q.id, option: q.options[0].id, pilot: "dan" });
+	await runImpl(answer, hero, { question: q.id, option: q.options[0].id, pilot: "test-pilot" });
 	assert.equal((await runImpl(word, hero, { option: q.options[0].id })).json.word.label, "Push");
 	assert.equal((await runImpl(word, hero, { option: q.options[1].id })).failed, true);
 });

@@ -72,8 +72,8 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
 export type KatyClaim = { session: string; harness: string; model?: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
 
 /**
- * The pilot's sign-off for a katy session (Dan Stace, 2026-12-09: "signoff on every resolved KATY rules becomes that
- * pilot's signature for that session"): who, which session, when, and the exact rule set they resolved, with its digest.
+ * The pilot's sign-off for a katy session (their sign-off on every resolved KATY rule set is their signature for that
+ * session): who, which session, when, and the exact rule set they resolved, with its digest.
  * Whatever katy does on the pilot's standing rules in the session cites it (pilot and digest).
  */
 export type KatySignoff = {
@@ -108,7 +108,7 @@ export type KatyCommand = { name: string; instruction?: string };
 /** What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's outcome. */
 export type SignalType = "request" | "roster" | "effort" | "approval" | "presence" | "activity";
 /**
- * The pilot's presence, held by katy and set by the pilot through an app (Dan Stace, 2026-12-09: "i want an afk toggle"):
+ * The pilot's presence, held by katy and set by the pilot through an app (an afk toggle):
  * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
  * `stop` (the kill switch: no new subagents, no pushes, merges, lands or PRs; reads only, until the pilot leaves it).
  */
@@ -179,19 +179,19 @@ export type KatyItem =
 export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
 
 /**
- * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0; Dan Stace, 2026-12-10: "a thing i can click so it get
- * that thread off my screen, and you proceed safely with it, putting your finding in the thread"): `id` and `at` are the
- * `carry-on` request's. `planning` until katy posts its plan (`say --plan`), `holding` while the hold window runs (until
- * `holdUntil`), `held` after the pilot's hold (until they speak or act in the thread), `going` after katy's clock closed
- * the thread and handed katy the go, until katy's finding there.
+ * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0: one click takes the thread off the pilot's screen,
+ * and katy proceeds safely with it, putting katy's finding in the thread): `id` and `at` are the `carry-on` request's.
+ * `planning` until katy posts its plan (`say --plan`), `holding` while the hold window runs (until `holdUntil`), `held`
+ * after the pilot's hold (until they speak or act in the thread), `going` after katy's clock closed the thread and
+ * handed katy the go, until katy's finding there.
  */
 export type ThreadCarry = { id: string; at: string; state: "planning" | "holding" | "held" | "going"; plan?: string; holdUntil?: string };
 /** What `say --plan` records on katy's plan: the `carry-on` it answers and when its hold window ends. */
 export type KatyPlan = { request: string; holdUntil: string };
 
 /**
- * The pilot's quick actions on a thread (Dan Stace, 2026-12-10: "i think we need a quick action picker where Close currently
- * sits on a thread ... some way i want you to engage with this thread"): where it's at, explain it, go with katy's
+ * The pilot's quick actions on a thread (a picker where Close sat, one per way the pilot wants katy to engage with the
+ * thread): where it's at, explain it, go with katy's
  * recommendation, snooze it, close it (`close-request`), or drop it (close it and stop its work).
  */
 export const THREAD_ACTIONS = ["status", "help", "proceed", "snooze", "close", "drop", "carry-on", "hold"] as const;
@@ -497,9 +497,9 @@ function fold(events: readonly KatyEvent[]): Folded {
 			continue;
 		} else if (event.kind === "signal") {
 			const thread = touchThread(event.thread, event.at, event.thread === event.id ? event.title : undefined);
-			// Help and Where's this at? on a closed thread are answered there and leave it closed (Dan's question is about the
-			// past, not a reason to resume it); any other request reopens it.
-			// katy's go comes with its own close of the thread: it never reopens it.
+			// Help and Where's this at? on a closed thread are answered there and leave it closed (the pilot's question is about
+			// the past, not a reason to resume it); any other request reopens it. katy's go comes with its own close of the
+			// thread: it never reopens it.
 			const action = event.type === "request" ? event.data.action ?? "" : "";
 			const reads = action === "help" || action === "status" || action === "go";
 			if (thread && thread.state === "resolved" && !reads) thread.state = "open";
@@ -1528,8 +1528,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * Katy closes a thread it is done with; a close request it was checking is settled. Asked to close (the pilot's Close),
-		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (Dan Stace, 2026-12-09:
-		 * "the timer should only start after you render your finding so i have time to read it"): a close after the pilot's
+		 * katy says its finding in the thread first, so the pilot reads why before the thread goes (the timer starts only
+		 * after katy renders the finding, so the pilot has time to read it): a close after the pilot's
 		 * latest close request, with no word from katy in the thread since, is refused (`no-finding`).
 		 */
 		async closeByKaty(session: string, thread: unknown) {
@@ -1572,10 +1572,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
-		 * The pilot's Help (Dan Stace, 2026-12-10: "i think i need a help button on messages. that will have katy explain the
-		 * thing and make a recommendation for how to proceed safely"): katy hears a `help` request in the thread, about one of
-		 * its items (`message`) or the thread itself, and the thread is `asked: help` until katy says something in it. Asking
-		 * again about the same thing before then changes nothing (`already`).
+		 * The pilot's Help (a help button on messages: katy explains the thing and recommends how to proceed safely): katy
+		 * hears a `help` request in the thread, about one of its items (`message`) or the thread itself, and the thread is
+		 * `asked: help` until katy says something in it. Asking again about the same thing before then changes nothing
+		 * (`already`).
 		 */
 		async helpRequest(thread: unknown, message: unknown, pilot: Pilot) {
 			const name = cleanId(thread, "A thread");
@@ -1602,8 +1602,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
-		 * The pilot's quick action on a thread (THREAD_ACTIONS; Dan Stace, 2026-12-10: "i am finding myself clicking it just to
-		 * get you to remind me where the thread's at"): `status` (where it's at), `help` (helpRequest), `proceed` (go with the
+		 * The pilot's quick action on a thread (THREAD_ACTIONS; so the pilot needn't close a thread
+		 * just to hear where it's at): `status` (where it's at), `help` (helpRequest), `proceed` (go with the
 		 * recommendation of katy's open question in the thread: the pilot's answer, `via: action`, recorded at once, then katy
 		 * acts on it), `snooze` (`until` an ISO time, at most 30 days on: katy raises nothing there until then), `close`
 		 * (closeRequest) or `drop` (close it and stop its work). Each but snooze and close waits for katy's word (`asked`);
@@ -1748,8 +1748,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
-		 * katy settles its open question from the pilot's typed answer (Dan Stace, 2026-12-10: "the original button should
-		 * probably get marked as though it was clicked if you functionally have a decision"): the pilot's answer, `via: text`,
+		 * katy settles its open question from the pilot's typed answer (once katy
+		 * functionally has a decision, the original button reads as clicked): the pilot's answer, `via: text`,
 		 * linked to their message (`from`). Only katy's session, only a message of the pilot's in the question's thread, said
 		 * after the question; the pilot can undo it (`unsettle`).
 		 */

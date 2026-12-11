@@ -7,10 +7,10 @@ test("thread-request <thread> <kind> --pilot <user> [--message <id>] [--until <w
 	const { hero, ...setup } = await hookedHero();
 	const told = await setup.tell("where is the land?");
 	await setup.wait();
-	const asked = await runImpl(impl, hero, { thread: told, kind: "status", pilot: "dan" });
+	const asked = await runImpl(impl, hero, { thread: told, kind: "status", pilot: "test-pilot" });
 	assert.equal(asked.json.ok, true);
 	assert.equal(((await setup.thread(told)) as unknown as { asked: string }).asked, "status");
 	const [status] = await setup.wait();
 	assert.deepEqual([status!.kind, status!.action, status!.thread, status!.history.length], ["request", "status", told, 1]);
-	assert.equal((await runImpl(impl, hero, { thread: told, kind: "nap", pilot: "dan" })).json.code, "invalid");
+	assert.equal((await runImpl(impl, hero, { thread: told, kind: "nap", pilot: "test-pilot" })).json.code, "invalid");
 });

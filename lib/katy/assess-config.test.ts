@@ -22,14 +22,14 @@ test("parameters are read robustly: bold or not, any case, aliases, backticks, a
 	const c = cfg([
 		"# KATY", "", "## Quality assessment", "",
 		"Katy assesses our product repos.", "",
-		"- repos: `ewt-clients`,  ewt-services;0193-id",
+		"- repos: `example-clients`,  example-services;0193-id",
 		"- **Adoption date:** 2026-10-15 (the day we started)",
 		"* Every = 2w",
 		"- __Reports to__: `nosedive/effort/quality`",
 		"- Time budget: 20 minutes",
 		"", "## Pushes", "", "- **Repos**: not this section's",
 	].join("\n"));
-	assert.deepEqual(c, { repos: ["ewt-clients", "ewt-services", "0193-id"], adopted: "2026-10-15", cadenceDays: 14, reportsTo: "nosedive/effort/quality", budgetMs: 20 * 60_000, warnings: [] });
+	assert.deepEqual(c, { repos: ["example-clients", "example-services", "0193-id"], adopted: "2026-10-15", cadenceDays: 14, reportsTo: "nosedive/effort/quality", budgetMs: 20 * 60_000, warnings: [] });
 	assert.deepEqual(cfg("## Quality assessment\n"), { repos: null, adopted: null, cadenceDays: 14, reportsTo: null, budgetMs: 8 * 60_000, warnings: [] });
 	assert.equal(cfg("## Quality assessment\n\n- Repos: all\n- Reports to: trunk\n").repos, null);
 	assert.equal(cfg("## Quality assessment\n\n- Reports to: the trunk\n").reportsTo, null);

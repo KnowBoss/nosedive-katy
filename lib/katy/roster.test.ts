@@ -9,10 +9,10 @@ import { runCommand } from "./commands.ts";
 import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
 
-// Ported from team-nosedive's bridge roster tests (capes/bridge/src/i6f9168f…, ibc2a2a0…, ia37c2c0…).
+// Ported from an earlier bridge cape's roster tests.
 
-const FEAT = "01a24214-83bf-7339-a6c1-1f5480329875";
-const DIVE = "01a24214-83bf-7339-a6c1-1f54803298d1";
+const FEAT = "01a24214-0000-7000-8000-0000000000f5";
+const DIVE = "01a24214-0000-7000-8000-0000000000d1";
 
 test("roster names are random, unique, lowercase first-last", () => {
 	const names = randomNames(30);
@@ -141,8 +141,8 @@ test("an app's resent hire (the same rpc key) adds one name to the roster, and a
 	const h = rosterHero();
 	try {
 		const env = { cwd: h.dir };
-		const first = await runCommand("hire", { pilot: "dan", via: "brij", key: "hire-1" }, env);
-		const again = await runCommand("hire", { pilot: "dan", via: "brij", key: "hire-1" }, env);
+		const first = await runCommand("hire", { pilot: "test-pilot", via: "brij", key: "hire-1" }, env);
+		const again = await runCommand("hire", { pilot: "test-pilot", via: "brij", key: "hire-1" }, env);
 		assert.equal(again.duplicate, true);
 		assert.equal(again.id, first.id);
 		assert.deepEqual(ensureRoster(findHero(h.dir, {})).names, ["ada-stone", first.name]);

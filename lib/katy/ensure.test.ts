@@ -7,10 +7,10 @@ import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, fea
 import { providerFor, type PrProvider, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
-// Ported from team-nosedive's bridge --ensure-pr tests (b79ea27a). Every remote here is a temp bare repo, and az and gh
+// Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
 // are fakes (test-team.ts): no real PR is ever looked up or made.
 
-const ADO = "ablcode@vs-ssh.visualstudio.com:v3/ablcode/Lucid/nosedive";
+const ADO = "example-org@vs-ssh.visualstudio.com:v3/example-org/example-project/nosedive";
 const GH = "git@github.com:o/hero.git";
 const BRANCH = `nosedive/pilot/${PILOT}`;
 
@@ -45,14 +45,14 @@ test("isRecord leaves out nosedive's records and kb bookkeeping, keeps the chang
 
 test("compose groups the changes by feat, names the feats in the title, and never says draft", () => {
 	const c = compose({
-		branch: "nosedive/pilot/dan-stace",
+		branch: "nosedive/pilot/other-pilot",
 		target: "main",
 		subjects: ["jump(abcdef.chat.bridge.dev-workflow): picked", "feat(chat.bridge.dev-workflow): threads", "feat(state.bridge.dev-workflow): the state ref", "feat(d31246.chat.bridge.dev-workflow): Esc undoes", "fix the readme"],
 		shortstat: " 3 files changed, 10 insertions(+), 2 deletions(-)\n",
 		dirstat: "  66.6% capes/bridge/src/\n  33.3% kb/\n",
 	});
-	assert.equal(c.title, "nosedive/pilot/dan-stace: chat, state");
-	assert.match(c.body, /^Changes on `nosedive\/pilot\/dan-stace` not yet on `main` \(3 files changed, 10 insertions\(\+\), 2 deletions\(-\)\), by feat:/);
+	assert.equal(c.title, "nosedive/pilot/other-pilot: chat, state");
+	assert.match(c.body, /^Changes on `nosedive\/pilot\/other-pilot` not yet on `main` \(3 files changed, 10 insertions\(\+\), 2 deletions\(-\)\), by feat:/);
 	assert.match(c.body, /\n## dev-workflow\n\n### bridge\n\n#### chat\n- threads\n- Esc undoes\n\n#### state\n- the state ref\n\n## Other\n- fix the readme\n/, "nested headings by the name's chain, each feat's own commits under it, Other last");
 	assert.match(c.body, /Where: `capes\/bridge\/src\/` 66\.6%, `kb\/` 33\.3% of the files changed\./);
 	assert.ok(!c.body.includes(OVERVIEW_OPEN), "no overview, no markers");
@@ -90,9 +90,9 @@ test("katy:pr --ensure creates the PR as a draft on Azure DevOps when none is op
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run) });
 		assert.equal(r.action, "created");
 		assert.deepEqual([r.status, r.id, r.draft, r.branch, r.target, r.commits], ["open", "41", true, BRANCH, "main", 5]);
-		assert.equal(r.url, "https://dev.azure.com/ablcode/Lucid/_git/nosedive/pullrequest/41");
+		assert.equal(r.url, "https://dev.azure.com/example-org/example-project/_git/nosedive/pullrequest/41");
 		const create = host.calls.find((c) => c[3] === "create")!;
-		assert.deepEqual(create.slice(0, 15), ["az", "repos", "pr", "create", "--organization", "https://dev.azure.com/ablcode", "--project", "Lucid", "--repository", "nosedive", "--source-branch", BRANCH, "--target-branch", "main", "--title"]);
+		assert.deepEqual(create.slice(0, 15), ["az", "repos", "pr", "create", "--organization", "https://dev.azure.com/example-org", "--project", "example-project", "--repository", "nosedive", "--source-branch", BRANCH, "--target-branch", "main", "--title"]);
 		assert.deepEqual(create.slice(-6), ["--draft", "true", "--squash", "true", "-o", "json"], "a draft, squashed on merge");
 		assert.equal(host.prs[0]!.title, `${BRANCH}: chat, state`);
 		assert.match(host.prs[0]!.body, /#### chat\n- a chat\n/);
@@ -175,8 +175,8 @@ test("katy:pr --ensure fails with a hint: no pilot branch, a foreign origin, a l
 test("katy:pr --ensure refuses, with a hint, a branch that is mostly another pilot's, so it never duplicates that pilot's PR", async () => {
 	const { t, a } = hero();
 	try {
-		// Dan's branch holds the bridge; the teammate branched from it (the trunk lacks it) and added one commit.
-		sh(a.main, "push", "-q", "origin", "bridge:refs/heads/nosedive/pilot/dan-stace");
+		// The other pilot's branch holds the bridge; the teammate branched from it (the trunk lacks it) and added one commit.
+		sh(a.main, "push", "-q", "origin", "bridge:refs/heads/nosedive/pilot/other-pilot");
 		sh(a.main, "push", "-q", "origin", `--delete`, BRANCH);
 		writeFileSync(join(a.main, "mine.txt"), "mine");
 		sh(a.main, "add", ".");
@@ -186,7 +186,7 @@ test("katy:pr --ensure refuses, with a hint, a branch that is mostly another pil
 		for (const dryRun of [true, false]) {
 			const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), dryRun });
 			assert.equal(r.action, "refused", `dryRun ${dryRun}`);
-			assert.match(r.hint!, /5 of nosedive\/pilot\/test-pilot's 6 commits not on main are nosedive\/pilot\/dan-stace's, whose own PR into main carries them: no PR made/);
+			assert.match(r.hint!, /5 of nosedive\/pilot\/test-pilot's 6 commits not on main are nosedive\/pilot\/other-pilot's, whose own PR into main carries them: no PR made/);
 		}
 		assert.ok(!host.calls.some((c) => c.includes("create")), "no duplicate PR");
 
@@ -215,7 +215,7 @@ test("katy:pr --ensure keeps the overview across regenerations, sets it with ove
 	try {
 		const host = fakeHost();
 		// Past the 400 characters Azure DevOps's list shows: kept whole only because the whole description is read.
-		const overview = `## What the team gets\n\nOne chat for the pilot.\n\n![flow](https://dev.azure.com/ablcode/Lucid/_apis/git/repositories/nosedive/pullRequests/41/attachments/ab12cd34-flow.png)\n\n${"Fewer words. ".repeat(40)}`;
+		const overview = `## What the team gets\n\nOne chat for the pilot.\n\n![flow](https://dev.azure.com/example-org/example-project/_apis/git/repositories/nosedive/pullRequests/41/attachments/ab12cd34-flow.png)\n\n${"Fewer words. ".repeat(40)}`;
 		assert.equal((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), overview })).action, "created");
 		assert.ok(host.prs[0]!.body.startsWith(`${OVERVIEW_OPEN}\n${overview.trim()}\n${OVERVIEW_CLOSE}\n\nChanges on`), "the overview first, between its markers");
 
@@ -431,7 +431,7 @@ test("katy:pr --ensure on Azure DevOps draws each diagram once, uploads it to th
 		assert.ok(net.uploads.every((u) => u.includes("/pullRequests/41/attachments/")), "uploaded to the PR just made");
 		const body = host.prs[0]!.body;
 		assert.ok(!body.includes("```mermaid"), "no mermaid left for Azure DevOps");
-		assert.match(body, new RegExp(`\\n#### chat\\nThe pilot's chat\\n- a chat\\n- its diagram\\n\\n!\\[chat diagram d-${diagramHash(FLOW)}\\]\\(https://dev\\.azure\\.com/ablcode/Lucid/_apis/git/repositories/nosedive/pullRequests/41/attachments/[0-9a-f]{8}-diagram-${diagramHash(FLOW)}\\.png\\)\\n`));
+		assert.match(body, new RegExp(`\\n#### chat\\nThe pilot's chat\\n- a chat\\n- its diagram\\n\\n!\\[chat diagram d-${diagramHash(FLOW)}\\]\\(https://dev\\.azure\\.com/example-org/example-project/_apis/git/repositories/nosedive/pullRequests/41/attachments/[0-9a-f]{8}-diagram-${diagramHash(FLOW)}\\.png\\)\\n`));
 		assert.match(overviewOf(body)!, /^## What you get\n\n!\[diagram d-[0-9a-f]{8}\]\(https:\/\/dev\.azure\.com\/.*\.png\)$/);
 		assert.deepEqual(host.calls.filter((c) => c[3] === "create" || c[3] === "update").map((c) => c[3]), ["create", "update"], "made with links, then set with the images");
 
@@ -453,7 +453,7 @@ test("katy:pr --ensure on Azure DevOps without mermaid-cli links each diagram to
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), renderer });
 		assert.equal(r.action, "created");
 		assert.equal(r.hint, MMDC_MISSING);
-		assert.match(host.prs[0]!.body, /\n\[chat diagram\]\(https:\/\/dev\.azure\.com\/ablcode\/Lucid\/_git\/nosedive\?path=%2Fkb%2Fchat\.md&version=GBnosedive%2Fpilot%2Ftest-pilot\)\n/);
+		assert.match(host.prs[0]!.body, /\n\[chat diagram\]\(https:\/\/dev\.azure\.com\/example-org\/example-project\/_git\/nosedive\?path=%2Fkb%2Fchat\.md&version=GBnosedive%2Fpilot%2Ftest-pilot\)\n/);
 		const dry = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run), dryRun: true, renderer: async () => assert.fail("a dry run draws nothing") });
 		assert.equal(dry.action, "unchanged");
 	} finally {
@@ -477,7 +477,7 @@ test("katy:pr --ensure on Azure DevOps draws only the diagrams that survive the 
 		const drawn: string[] = [];
 		const renderer = async (source: string) => (drawn.push(source), { ok: true as const, bytes: Buffer.from(source) });
 		const provider = providerFor(ADO, { run: host.run, fetch: net.fetch }).provider!;
-		const overview = `## Why\n\n${"Words the pilot reads first. ".repeat(70)}`;
+		const overview = `## Why\n\n${"Words the pilot reads first. ".repeat(64)}`;
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider, renderer, overview });
 		assert.equal(r.action, "created");
 		const body = host.prs[0]!.body;

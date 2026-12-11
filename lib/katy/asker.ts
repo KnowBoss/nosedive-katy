@@ -4,10 +4,9 @@ import type { KatyPresence } from "./channel.ts";
 import { frontMatter, git, mainCheckout, type Hero } from "./hero.ts";
 import { assignments, nameOfAgent, worktreeAgent } from "./roster.ts";
 
-// Who asks for an approval, ported from team-nosedive's approve hook (Dan Stace, 2026-12-08: "can we have the approvals say
-// the name of the subagent (or KATY if it's you) asking for the thing? and also list the feat in question, if there is
-// one"; on a card reading "KATY wants to land 01a25738-…": "the dive id in this request is not useful. it should be a link
-// to the dive doc, showing its name"). The hook is an app's (brij's); katy decides who asks, from its claim and the
+// Who asks for an approval, ported from an earlier bridge cape's approve hook: an approval names the subagent (or KATY)
+// asking for the thing and the feat in question, if there is one, and links a dive by its doc and name, never a bare
+// dive id the pilot can't read. The hook is an app's (brij's); katy decides who asks, from its claim and the
 // worktree's own git config, which `katy:agent` sets.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

@@ -8,9 +8,8 @@ import { foldRules, parseRules, resolvedSet, ruleId, screenText, topicOf } from 
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero } from "./test-hero.ts";
 
-// Katy's rule fold (Dan Stace, 2026-12-09): "Ask every rule once", then "forcing a pilot to re-engage with their own
-// values each time they start katy is probably for the best", then "signoff on every resolved KATY rules becomes that
-// pilot's signature for that session".
+// Katy's rule fold: ask every rule once; a pilot re-engages with their own values each time they start katy; their
+// sign-off on every resolved KATY rule set is their signature for that session.
 
 const HERO_KATY = `# KATY
 

@@ -7,7 +7,7 @@ test("help-request <thread> --pilot <user> [--message <id>] [--device <id>] [--v
 	const { hero, ...setup } = await hookedHero();
 	const told = await setup.tell("is the land safe?");
 	await setup.wait();
-	const asked = await runImpl(impl, hero, { thread: told, message: told, pilot: "dan" });
+	const asked = await runImpl(impl, hero, { thread: told, message: told, pilot: "test-pilot" });
 	assert.equal(asked.json.ok, true);
 	assert.equal(asked.json.about, "message");
 	assert.equal(((await setup.thread(told)) as unknown as { asked: string }).asked, "help");

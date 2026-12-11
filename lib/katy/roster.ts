@@ -6,13 +6,14 @@ import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 
-// Katy's subagent roster, ported from team-nosedive's bridge (Dan Stace, 2026-12-07: "the local context should define a
-// list of subagents, replacing the max concurrent number... you can give them random unique names (like "first-last") so
-// both you and pilot know who is being talked about. they live in local context only"): `orchestrator: { subagents: [...] }`
-// in the main checkout's `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git
-// config (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
-// katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has no
-// hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json` instead.
+// Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
+// a max concurrent number, each with a random unique "first-last" name so katy and the pilot both know who is being
+// talked about, kept in local context only: `orchestrator: { subagents: [...] }` in the main checkout's
+// `.nosedive/local/config.yaml`, its length the limit. Who works where is each worktree's own git config
+// (`nosedive.agent`, `nosedive.feat`, `nosedive.dive`, `nosedive.agentSince`, set with `git config --worktree`), so
+// katy derives it and nothing is posted anywhere. Work outside the hero (a cape clone, a dock, any git work tree) has
+// no hero worktree config to hold it: katy records it in the main checkout's `.nosedive/local/katy/agents.json`
+// instead.
 
 /** How many names a missing roster gets when no `concurrent-subagents` says otherwise. */
 export const DEFAULT_ROSTER = 4;
@@ -350,8 +351,7 @@ export function lastActivity(dir: string, since: string | null = null): string |
 export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean };
 
 /**
- * The roster with who is busy where, busy names first, the most recently active at the top (Dan Stace, 2026-12-07: "could
- * we just sort busy agents first? ordered by last activity time or something?"), then idle ones by name.
+ * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
  */
 export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; generated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
 	const { names, generated } = ensureRoster(hero);
@@ -437,7 +437,7 @@ export function release(hero: Hero, name: string): Assignment | null {
 	return w;
 }
 
-// ---- names katy's agent hooks hold (goal katy-agent-hooks; Dan Stace, 2026-12-10: "can we make it mechanical?")
+// ---- names katy's agent hooks hold (goal katy-agent-hooks: mechanical, not left to the model)
 //
 // Claude Code's PreToolUse on the Agent tool reserves a name for the subagent katy's session starts, SubagentStart binds
 // it to the subagent's `agent_id`, and SubagentStop releases it. A name so held is busy even before the subagent has a

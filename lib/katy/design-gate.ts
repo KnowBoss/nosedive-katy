@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { diverToken, EFFORT_KIND, frontOf, rootsOf, stageOf, type Stage } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 
-// design-read-only (ported from team-nosedive's land gate kb/artifacts/01a2571c-….mjs; Dan Stace, 2026-12-08: "no code in
-// deisgn. any dive created in design has read-nly scopes (no work branch)"): the backstop to planning a design effort's
+// design-read-only (ported from an earlier bridge cape's land gate: no code in design, so any dive created in design
+// has read-only scopes, no work branch): the backstop to planning a design effort's
 // dives without a work branch. It finds the dive's effort, the effort root whose `branch` the hero's current branch
 // records to (a dive branch counts as its home branch), read at HEAD, so a stage move (a dash decision) counts once it is
 // on the branch. None, or a stage other than design: it passes. A design effort: it fails when the dive has a scope with
 // a `work-branch`, or when the dive's hero commits change anything but docs (`kb/`, `efforts/`, `*.md`,
 // `.nosedive/config.yaml`). At any stage, and with no effort, it also fails a dive whose own commits move an effort
-// root's stage (Dan Stace, 2026-12-08: "Stage moves then happen only as separate, explicit changes (a dash
-// decision)."). A dive's own commits are those after its first jump that its home branch doesn't hold: a rebase onto a
+// root's stage: stage moves then happen only as separate, explicit changes (a dash
+// decision). A dive's own commits are those after its first jump that its home branch doesn't hold: a rebase onto a
 // newer home (which may carry a stage move) adds none. Effort roots are found by kind, wherever `roots:` puts them.
 
 const git = (dir: string, args: string[]): string | null => {

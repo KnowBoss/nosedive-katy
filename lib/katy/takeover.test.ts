@@ -7,7 +7,7 @@ import { findHero, heroChannel } from "./hero.ts";
 import { makeHero } from "./test-hero.ts";
 import { DEFAULT_WARN_MS, parseDuration, parseTakeover, takeoverConfig, takeoverTick } from "./takeover.ts";
 
-const DAN = "# Dan's rules for katy\n\n- Always ask before a land.\n\n## Working in my absence\n\n- **Take over after**: 5m\n- **Warn before**: 1m\n";
+const PILOT = "# A pilot's rules for katy\n\n- Always ask before a land.\n\n## Working in my absence\n\n- **Take over after**: 5m\n- **Warn before**: 1m\n";
 
 test("the idle timer's KATY.md syntax: one list item, bold and colon optional, units short or long; off when absent", () => {
 	assert.equal(parseDuration("30m"), 30 * 60_000);
@@ -23,8 +23,8 @@ test("the idle timer's KATY.md syntax: one list item, bold and colon optional, u
 	assert.deepEqual(parseTakeover("- **Take over after**: 2m\n- **Warn before**: 5m"), { afterMs: 120_000, warnMs: 60_000 }, "a lead past the timer warns at half of it");
 	assert.deepEqual(parseTakeover("- **Take over after**: 2m\n- **Warn before**: 2m"), { afterMs: 120_000, warnMs: 60_000 }, "so does a lead as long as the timer");
 	assert.deepEqual(parseTakeover("- **Take over after**: 3m"), { afterMs: 180_000, warnMs: 90_000 }, "the 5 min default too");
-	// Dan Stace's own setting (his .nosedive/local/KATY.md, 2026-12-10), as written.
-	assert.deepEqual(parseTakeover(DAN), { afterMs: 5 * 60_000, warnMs: 60_000 });
+	// A pilot's setting in their .nosedive/local/KATY.md, as written.
+	assert.deepEqual(parseTakeover(PILOT), { afterMs: 5 * 60_000, warnMs: 60_000 });
 	assert.equal(parseTakeover("- **Take over after**: off"), null);
 	assert.equal(parseTakeover("- **Take over after**: whenever"), null, "a value katy can't read is off");
 	assert.equal(parseTakeover("- Always ask before a land."), null, "no line: off");
@@ -49,7 +49,7 @@ const MIN = 60_000;
 test("idle timer: warns at the deadline minus the lead, then marks the pilot away (by timeout) and says so in the thread", async () => {
 	const c = await clockHero("- **Take over after**: 30m\n");
 	assert.equal((await c.tick()).step, "idle", "no action yet: no clock");
-	await c.channel.tell("start my day", { user: "dan" });
+	await c.channel.tell("start my day", { user: "test-pilot" });
 	const start = c.now();
 	c.at(start + 20 * MIN);
 	assert.equal((await c.tick()).step, "idle");
@@ -76,12 +76,12 @@ test("idle timer: warns at the deadline minus the lead, then marks the pilot awa
 
 test("idle timer: a pick defers by its chunk; any other action cancels; Not today waits for midnight; stop and away run no clock", async () => {
 	const c = await clockHero("- **Take over after**: 30m\n- **Warn before**: 5m\n");
-	await c.channel.tell("hi", { user: "dan" });
+	await c.channel.tell("hi", { user: "test-pilot" });
 	const start = c.now();
 	c.at(start + 26 * MIN);
 	await c.tick();
 	const q = (await c.channel.items()).find((item) => item.kind === "question") as { id: string; options: { id: string; label: string }[] };
-	await c.channel.answer(q.id, q.options[0]!.id, { user: "dan" });
+	await c.channel.answer(q.id, q.options[0]!.id, { user: "test-pilot" });
 	const deferred = await c.tick();
 	assert.equal(deferred.step, "deferred");
 	assert.equal(deferred.deadline, new Date(start + 41 * MIN).toISOString(), "+15 min from the pick");
@@ -90,21 +90,21 @@ test("idle timer: a pick defers by its chunk; any other action cancels; Not toda
 	c.at(start + 36 * MIN);
 	assert.equal((await c.tick()).step, "warned", "warned again before the deferred deadline");
 	// Any other action cancels the warning: the pilot is here.
-	await c.channel.tell("still here", { user: "dan" });
+	await c.channel.tell("still here", { user: "test-pilot" });
 	assert.equal((await c.tick()).step, "cancelled");
 	assert.equal((await c.channel.pilotPresence()).presence, "here");
 	// Not today: no takeover before midnight.
 	c.at(start + 36 * MIN + 26 * MIN);
 	assert.equal((await c.tick()).step, "warned");
 	const q2 = (await c.channel.items()).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string; label: string }[] };
-	await c.channel.answer(q2.id, q2.options[2]!.id, { user: "dan" });
+	await c.channel.answer(q2.id, q2.options[2]!.id, { user: "test-pilot" });
 	const later = await c.tick();
 	assert.equal(later.step, "deferred");
 	const midnight = new Date(c.now());
 	midnight.setHours(24, 0, 0, 0);
 	assert.equal(later.deadline, midnight.toISOString());
 	// Stop: the clock never moves the pilot.
-	await c.channel.setPresence("stop", { user: "dan" });
+	await c.channel.setPresence("stop", { user: "test-pilot" });
 	c.at(midnight.getTime() + 60 * MIN);
 	assert.equal((await c.tick()).step, "idle");
 	assert.equal((await c.channel.pilotPresence()).presence, "stop");
@@ -112,11 +112,11 @@ test("idle timer: a pick defers by its chunk; any other action cancels; Not toda
 
 test("idle timer: off without the KATY.md line; status shows the clock", async () => {
 	const off = await clockHero("- Always ask before a land.\n");
-	await off.channel.tell("hi", { user: "dan" });
+	await off.channel.tell("hi", { user: "test-pilot" });
 	off.at(off.now() + 24 * 60 * MIN);
 	assert.equal((await off.tick()).step, "off");
 	const on = await clockHero("- **Take over after**: 30m\n");
-	await on.channel.tell("hi", { user: "dan" });
+	await on.channel.tell("hi", { user: "test-pilot" });
 	const status = await runCommand("status", {}, { cwd: on.hero }) as { takeover: { on: boolean; afterMs: number; deadline: string | null } };
 	assert.equal(status.takeover.on, true);
 	assert.equal(status.takeover.afterMs, 30 * MIN);
@@ -125,18 +125,18 @@ test("idle timer: off without the KATY.md line; status shows the clock", async (
 
 test("auto return: an app's --auto brings the pilot from away to here (by auto), never out of stop", async () => {
 	const hero = makeHero();
-	await runCommand("presence", { presence: "away", pilot: "dan" }, { cwd: hero });
+	await runCommand("presence", { presence: "away", pilot: "test-pilot" }, { cwd: hero });
 	const back = await runCommand("presence", { presence: "here", auto: true, via: "brij" }, { cwd: hero }) as { presence: { presence: string; by: string }; changed: boolean };
 	assert.deepEqual([back.presence.presence, back.presence.by, back.changed], ["here", "auto", true]);
-	await runCommand("presence", { presence: "stop", pilot: "dan" }, { cwd: hero });
+	await runCommand("presence", { presence: "stop", pilot: "test-pilot" }, { cwd: hero });
 	const stuck = await runCommand("presence", { presence: "here", auto: true }, { cwd: hero }) as { presence: { presence: string }; changed: boolean };
 	assert.deepEqual([stuck.presence.presence, stuck.changed], ["stop", false], "stop never clears automatically");
 	await assert.rejects(runCommand("presence", { presence: "away", auto: true }, { cwd: hero }), (error: { code?: string }) => error.code === "invalid");
 });
 
-test("Dan's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () => {
-	const c = await clockHero(DAN);
-	await c.channel.tell("start my day", { user: "dan" });
+test("a pilot's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () => {
+	const c = await clockHero(PILOT);
+	await c.channel.tell("start my day", { user: "test-pilot" });
 	const start = c.now();
 	c.at(start + 3 * MIN + 59_000);
 	assert.equal((await c.tick()).step, "idle");
@@ -151,8 +151,8 @@ test("Dan's setting (5m, warn 1m): warned at 4 min idle, away at 5", async () =>
 });
 
 test("the warning's buttons are spent once the clock settles it: its question is expired", async () => {
-	const c = await clockHero(DAN);
-	await c.channel.tell("hi", { user: "dan" });
+	const c = await clockHero(PILOT);
+	await c.channel.tell("hi", { user: "test-pilot" });
 	const start = c.now();
 	c.at(start + 4 * MIN);
 	await c.tick();
@@ -164,40 +164,40 @@ test("the warning's buttons are spent once the clock settles it: its question is
 });
 
 test("typing counts: an app's --active pushes the deadline (one signal per 5 s), brings the pilot back from away, never out of stop", async () => {
-	const c = await clockHero(DAN);
-	await c.channel.tell("hi", { user: "dan" });
+	const c = await clockHero(PILOT);
+	await c.channel.tell("hi", { user: "test-pilot" });
 	const start = c.now();
 	c.at(start + 3 * MIN);
 	const env = { cwd: c.hero, now: c.now };
-	const typed = await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { logged: boolean; presence: { presence: string } };
+	const typed = await runCommand("presence", { active: true, pilot: "test-pilot", via: "brij" }, env) as { logged: boolean; presence: { presence: string } };
 	assert.deepEqual([typed.logged, typed.presence.presence], [true, "here"]);
-	assert.equal((await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { logged: boolean }).logged, false, "throttled");
+	assert.equal((await runCommand("presence", { active: true, pilot: "test-pilot", via: "brij" }, env) as { logged: boolean }).logged, false, "throttled");
 	c.at(start + 4 * MIN);
 	assert.equal((await c.tick()).step, "idle", "typing at 3 min moved the warning to 7 min");
 	c.at(start + 7 * MIN);
 	assert.equal((await c.tick()).step, "warned");
 	// Typing during the warning cancels it.
-	await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env);
+	await runCommand("presence", { active: true, pilot: "test-pilot", via: "brij" }, env);
 	assert.equal((await c.tick()).step, "cancelled");
 	// No item, nothing for katy: the activity is only the clock's.
 	assert.equal((await c.channel.items(500)).some((item) => (item as { kind: string }).kind === "activity"), false);
-	await c.channel.setPresence("away", { user: "dan" });
+	await c.channel.setPresence("away", { user: "test-pilot" });
 	c.at(start + 8 * MIN);
-	const back = await runCommand("presence", { active: true, pilot: "dan", via: "brij" }, env) as { presence: { presence: string; by: string } };
+	const back = await runCommand("presence", { active: true, pilot: "test-pilot", via: "brij" }, env) as { presence: { presence: string; by: string } };
 	assert.deepEqual([back.presence.presence, back.presence.by], ["here", "auto"]);
-	await c.channel.setPresence("stop", { user: "dan" });
+	await c.channel.setPresence("stop", { user: "test-pilot" });
 	c.at(start + 9 * MIN);
-	assert.equal((await runCommand("presence", { active: true, pilot: "dan" }, env) as { presence: { presence: string } }).presence.presence, "stop");
+	assert.equal((await runCommand("presence", { active: true, pilot: "test-pilot" }, env) as { presence: { presence: string } }).presence.presence, "stop");
 });
 
 test("a chat-mode terminal turn counts as activity; choosing away during a warning says so", async () => {
-	const c = await clockHero(DAN);
+	const c = await clockHero(PILOT);
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: c.hero, now: c.now });
 	const start = c.now();
-	await c.channel.chatMessage("s1", "start my day", "dan", "turn-1");
+	await c.channel.chatMessage("s1", "start my day", "test-pilot", "turn-1");
 	c.at(start + 4 * MIN);
 	assert.equal((await c.tick()).step, "warned");
-	await c.channel.setPresence("away", { user: "dan" });
+	await c.channel.setPresence("away", { user: "test-pilot" });
 	assert.equal((await c.tick()).step, "cancelled");
 	const note = (await c.channel.items(100)).filter((item) => item.kind === "message" && item.from === "katy").pop() as { text: string };
 	assert.equal(note.text, "You chose away: no warning needed.");

@@ -12,7 +12,7 @@ import { makeHero, tempDir } from "./test-hero.ts";
 import { fetchSnapshot, LIMITS, setZerostarOriginForTests, ZEROSTAR_ORIGIN, zerostarOf } from "../../scripts/zerostars-refresh.ts";
 import { LINE, vendoredZerostars, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 
-// The pilot's zerostars in katy's core rules (Dan Stace, 2026-12-09, "Vendor it in katy"): the vendored list, and the
+// The zerostars in katy's core rules, vendored in katy: the vendored list, and the
 // maintainer's refresh script against a local stub of zerostar.io (no network in CI).
 
 const ZS = {
@@ -117,14 +117,14 @@ test("attack: markup, delimiters or link syntax in a name or gist refuse the fet
 	docs[ZS.zerostar] = kept;
 });
 
-// The moot on #40 (2026-12-09): "fix first".
+// The moot on #40.
 
 test("moot: a record signed before the zerostars (on katy main) still verifies: no zerostars, no key hashed", async () => {
 	const { signoffDigest } = await import("./signatures.ts");
-	const record = { pilot: "dan", session: "s-main", at: "2026-12-09T21:00:00.000Z", rules: { core: ["core one"], hero: ["**Tone**: be friendly."], pilot: ["My katy rules\n**Tone**: dry."] } };
-	// 937a24f3865a318d: what katy main's signoffDigest gives this record.
-	assert.equal(signoffDigest({ ...record, rules: { ...record.rules, zerostars: [] } }), "937a24f3865a318d");
-	assert.notEqual(signoffDigest({ ...record, rules: { ...record.rules, zerostars: [EXPECTED] } }), "937a24f3865a318d");
+	const record = { pilot: "test-pilot", session: "s-main", at: "2026-12-09T21:00:00.000Z", rules: { core: ["core one"], hero: ["**Tone**: be friendly."], pilot: ["My katy rules\n**Tone**: dry."] } };
+	// e0deae207443b0e1: what katy main's signoffDigest gives this record.
+	assert.equal(signoffDigest({ ...record, rules: { ...record.rules, zerostars: [] } }), "e0deae207443b0e1");
+	assert.notEqual(signoffDigest({ ...record, rules: { ...record.rules, zerostars: [EXPECTED] } }), "e0deae207443b0e1");
 	const { resolvedSet, foldRules } = await import("./pilot-rules.ts");
 	const { createHash } = await import("node:crypto");
 	const set = resolvedSet(foldRules("- **Tone**: be friendly.\n", null), null)!;
@@ -169,7 +169,7 @@ test("moot: an index listing more zerostars than katy takes is refused, not cut 
 	LIMITS.docs = was;
 });
 
-test("the vendored list: Dan's format and entries sorted by id; checked as katy reads it", async () => {
+test("the vendored list: its format and entries sorted by id; checked as katy reads it", async () => {
 	const text = vendoredZerostars();
 	assert.equal(text.split("\n").length, 5);
 	assert.ok(text.split("\n").every((line) => LINE.test(line)));
@@ -202,14 +202,14 @@ test("the sign-off covers the vendored list byte for byte, on the signatures ref
 	const dir = makeHero();
 	spawnSync("git", ["-C", dir, "remote", "add", "origin", remote]);
 	spawnSync("git", ["-C", dir, "push", "-q", "origin", "main"]);
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: dan\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
 	await run(dir, "connect", { session: "s1", harness: "codex" });
 	const { signoff, signature } = await run(dir, "rules", { session: "s1" });
 	const text = vendoredZerostars();
 	assert.deepEqual(signoff.rules.zerostars, [text]);
 	assert.equal(spawnSync("git", ["-C", remote, "cat-file", "blob", `${signature.commit}:rules/zerostars/001.md`], { encoding: "utf8" }).stdout, text);
 	assert.equal((await run(dir, "signoff", { digest: signoff.digest })).signature.verified, true);
-	assert.equal(signaturesRef("dan"), "refs/nosedive/pilot/dan/signatures");
+	assert.equal(signaturesRef("test-pilot"), "refs/nosedive/pilot/test-pilot/signatures");
 });
 
 test("the refresh script: one deadline for the whole fetch; a doc it can't take fails the run", async () => {

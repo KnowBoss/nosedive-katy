@@ -10,9 +10,9 @@ test("signoff <digest>", async () => {
 	await runCommand("connect", { session: "s1", harness: "codex" }, { cwd: hero });
 	const { signoff } = (await runCommand("rules", { session: "s1" }, { cwd: hero })) as { signoff: { digest: string; trailer: string; session: string } };
 	// The trailer a commit carries parses as a git trailer, beside the DCO's Signed-off-by, and its digest names the record.
-	const message = `feat(x): y\n\nBody.\n\nSigned-off-by: Dan Stace <dstace@gmail.com>\n${signoff.trailer}\n`;
+	const message = `feat(x): y\n\nBody.\n\nSigned-off-by: Test Pilot <test-pilot@example.com>\n${signoff.trailer}\n`;
 	const parsed = spawnSync("git", ["interpret-trailers", "--parse"], { input: message, encoding: "utf8" }).stdout;
-	assert.equal(parsed, `Signed-off-by: Dan Stace <dstace@gmail.com>\nNosedive-Katy: ${signoff.digest}\n`);
+	assert.equal(parsed, `Signed-off-by: Test Pilot <test-pilot@example.com>\nNosedive-Katy: ${signoff.digest}\n`);
 	const { json, failed } = await runImpl(impl, hero, { digest: signoff.digest });
 	assert.equal(failed, false, json.error);
 	assert.deepEqual([json.signoff.digest, json.signoff.session], [signoff.digest, "s1"]);

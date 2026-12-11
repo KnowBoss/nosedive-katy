@@ -6,11 +6,11 @@ import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { makeHero } from "./test-hero.ts";
 
-// Ported from team-nosedive's approve hook tests (capes/bridge/src/i7ae8d9a7….test.ts: "names the asker", "names a land's dive").
+// Ported from an earlier bridge cape's approve hook tests ("names the asker", "names a land's dive").
 
 const FEAT = "01a25730-0000-7000-8000-0000000000f1";
-const DIVE = "01a25738-2fdc-7c83-a0e0-9d0c8b6ab246";
-const OTHER = "01a25738-2fdc-7c83-a0e0-9d0c8b6ab2b1";
+const DIVE = "01a25738-0000-7000-8000-0000000000d1";
+const OTHER = "01a25738-0000-7000-8000-0000000000d2";
 
 function setup() {
 	const hero = makeHero();

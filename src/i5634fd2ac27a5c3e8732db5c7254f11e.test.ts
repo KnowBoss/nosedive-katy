@@ -16,7 +16,7 @@ test("status", async () => {
 	const wt = join(tempDir("katy-wt-"), "feat-x");
 	spawnSync("git", ["-C", hero, "worktree", "add", "-q", "-b", "feat-x", wt]);
 	await runImpl(connect, hero, { session: "s1", harness: "claude-code" });
-	await runImpl(tell, hero, { text: "hi", pilot: "dan" });
+	await runImpl(tell, hero, { text: "hi", pilot: "test-pilot" });
 	const after = (await runImpl(status, wt)).json;
 	assert.equal(realpathSync.native(after.hero.dir), realpathSync.native(hero), "a worktree's session reaches the main checkout's katy");
 	assert.equal(after.katy.state, "busy");

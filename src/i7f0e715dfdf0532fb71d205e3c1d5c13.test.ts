@@ -38,7 +38,7 @@ test("rpc", async () => {
 	assert.ok(ready.commands.some((c: { name: string }) => c.name === "tell"));
 	input.write(JSON.stringify({ id: 1, method: "connect", params: { session: "s1", harness: "claude-code" } }) + "\n");
 	assert.equal((await next((line) => line.id === 1)).ok, true);
-	input.write(JSON.stringify({ id: 2, method: "tell", params: { text: "hello katy", pilot: "dan", via: "helm" } }) + "\n");
+	input.write(JSON.stringify({ id: 2, method: "tell", params: { text: "hello katy", pilot: "test-pilot", via: "helm" } }) + "\n");
 	const told = await next((line) => line.id === 2);
 	assert.equal(told.ok, true);
 	assert.match(told.result.id, /^[0-9a-f-]{36}$/, "a result's own id never clobbers the request's");

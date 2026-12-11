@@ -54,7 +54,7 @@ test("a hero with only a GitLab remote: no gh or az check, a git ls-remote reach
 });
 
 test("GitHub repos call for gh, Azure DevOps repos for az and its extension, other hosts for git ls-remote", async () => {
-	const hero = heroWith(["https://github.com/org/app.git", "ssh://ablcode@vs-ssh.visualstudio.com/v3/ablcode/Lucid/repo", "git@bitbucket.org:team/lib.git"]);
+	const hero = heroWith(["https://github.com/org/app.git", "ssh://example-org@vs-ssh.visualstudio.com/v3/example-org/example-project/repo", "git@bitbucket.org:team/lib.git"]);
 	const home = tempDir("katy-home-");
 	const { run, ran } = machine({ "gh auth status": { code: 1 }, "az account show": { code: 0 }, "az extension show": { code: 1 }, "git -c core.sshCommand": { code: 128 } });
 	const result = await doctor(hero, { harness: "claude-code", run, home, node: "24.0.0", env: { PATH: "" } });
@@ -123,12 +123,12 @@ test("user settings: the hero declares them in a katy-user-settings block, and k
 test("missingSettings and remoteHost", () => {
 	assert.deepEqual(missingSettings({ a: { b: [1, "x"] }, c: true }, { a: { b: ["x"] } }), ["a.b[0]", "c"]);
 	assert.deepEqual(missingSettings({ a: [{ k: 1 }] }, { a: [{ k: 1, extra: 2 }] }), []);
-	assert.equal(remoteHost("ssh://ablcode@vs-ssh.visualstudio.com/v3/x"), "vs-ssh.visualstudio.com");
+	assert.equal(remoteHost("ssh://example-org@vs-ssh.visualstudio.com/v3/x"), "vs-ssh.visualstudio.com");
 	assert.equal(remoteHost("git@gitlab.example.com:team/x.git"), "gitlab.example.com");
 	assert.equal(remoteHost("https://user@GitHub.com/org/x"), "github.com");
 	assert.equal(remoteHost("/srv/git/x.git"), null);
 	assert.equal(remoteHost("file:///srv/git/x.git"), null);
-	assert.deepEqual(["github.com", "dev.azure.com", "ssh.dev.azure.com", "ablcode.visualstudio.com", "gitlab.com"].map(hostKind), ["github", "azure", "azure", "azure", "other"]);
+	assert.deepEqual(["github.com", "dev.azure.com", "ssh.dev.azure.com", "example-org.visualstudio.com", "gitlab.com"].map(hostKind), ["github", "azure", "azure", "azure", "other"]);
 });
 
 test("the doctor changes nothing: the hero stays clean, the pilot's settings untouched", async () => {
@@ -142,13 +142,13 @@ test("the doctor changes nothing: the hero stays clean, the pilot's settings unt
 });
 
 test("a remote's user info never reaches the report: no token in detail or fix", async () => {
-	const hero = heroWith(["https://dan:ghp_SECRET123@gitlab.example.com/team/app.git"]);
+	const hero = heroWith(["https://test-pilot:ghp_SECRET123@gitlab.example.com/team/app.git"]);
 	const home = tempDir("katy-home-");
 	for (const code of [0, 128]) {
 		const { run, ran } = machine({ "git -c core.sshCommand": { code } });
 		const result = await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } });
 		const text = JSON.stringify(result);
-		assert.ok(!text.includes("SECRET") && !text.includes("dan:"), text);
+		assert.ok(!text.includes("SECRET") && !text.includes("test-pilot:"), text);
 		assert.match(text, /https:\/\/gitlab\.example\.com\/team\/app\.git/);
 		assert.ok(ran.some((line) => line.includes("ghp_SECRET123@")), "git itself still gets the url as written");
 	}
@@ -223,9 +223,9 @@ test("nits: no settings text in a parse error, URLs masked with @ in the passwor
 	const text = JSON.stringify(result);
 	assert.ok(!text.includes("SECRET") && !text.includes("sk-"), "a parse error names the file, not its text");
 	assert.ok(!text.includes("p@ss") && !text.includes("u:p"), text);
-	assert.equal(shownUrl("https://dan:p@ss@host.example/x.git"), "https://host.example/x.git");
+	assert.equal(shownUrl("https://test-pilot:p@ss@host.example/x.git"), "https://host.example/x.git");
 	assert.equal(shownUrl("u:p@ss@host:team/x.git"), "host:team/x.git");
-	assert.equal(remoteHost("https://dan:p@ss@host.example/x.git"), "host.example");
+	assert.equal(remoteHost("https://test-pilot:p@ss@host.example/x.git"), "host.example");
 	assert.equal(remoteHost("u:p@ss@host:team/x.git"), "host");
 
 	const spaced = heroWith([]);

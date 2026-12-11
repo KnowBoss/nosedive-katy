@@ -8,7 +8,7 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
 /**
  * Katy's live state besides the conversation: BRAIN.md (the main checkout's live state, per effort), each managed
  * worktree's CONTEXT.md and katy's claim, as files on the pilot's state ref (goal katy-brain-is-live-state). Ported from
- * team-nosedive's bridge state (`capes/bridge`, `bridge --save-state`):
+ * an earlier bridge cape's state (`bridge --save-state`):
  *
  *   katy/BRAIN.md                     <main>/.nosedive/local/BRAIN.md (the current effort's)
  *   katy/efforts/<effort>/BRAIN.md    <main>/.nosedive/local/katy/efforts/<effort>/BRAIN.md (another effort's, kept)

@@ -40,7 +40,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		const env = { cwd: o.main };
-		const done = await runCommand("effort-switch", { to: "alpha", pilot: "dan", via: "brij" }, env);
+		const done = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, env);
 		assert.deepEqual([done.state, done.to, done.from, done.branch], ["ready", "alpha", "main", "alpha"]);
 		// The checkout, the config and the marker.
 		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
@@ -65,7 +65,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 		// BRAIN.md is alpha's; main mode's is kept.
 		assert.match(readFileSync(join(o.main, ".nosedive", "local", "BRAIN.md"), "utf8"), /effort alpha/);
 		// And back to main: no effort, no PR.
-		const back = await runCommand("effort-switch", { to: "main", pilot: "dan" }, env);
+		const back = await runCommand("effort-switch", { to: "main", pilot: "test-pilot" }, env);
 		assert.deepEqual([back.state, back.branch, sh(o.main, "branch", "--show-current"), readMarker(o.main)!.effort], ["ready", "main", "main", null]);
 		assert.equal((await items(o.main)).threads.find((x) => x.id === back.thread)!.effort, null);
 	} finally {
@@ -79,7 +79,7 @@ test("a dirty tree fails the switch, listing the files; nothing moves, nothing i
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		writeFileSync(join(o.main, "kb", `${HERO_ID}.md`), "changed\n");
-		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code], ["failed", "dirty"]);
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		assert.equal(readMarker(o.main), null);
@@ -101,7 +101,7 @@ test("a checkout whose nosedive.hero names another hero is refused, unchanged", 
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		sh(o.main, "config", HERO_KEY, "01a25000-0000-7000-8000-00000000beef");
-		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code, sh(o.main, "branch", "--show-current"), config(o.main, HERO_KEY)], ["failed", "hero-mismatch", "main", "01a25000-0000-7000-8000-00000000beef"]);
 	} finally {
 		t.done();
@@ -115,7 +115,7 @@ test("the target is checked before any thread opens: unknown, another pilot's, o
 		await createEffort(o, "alpha");
 		await createEffort(o, "theirs", { pilot: "someone-else" });
 		const env = { cwd: o.main };
-		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "dan", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
+		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "test-pilot", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
 		assert.equal(await code({ to: "nope" }), "missing");
 		assert.equal(await code({ to: "theirs" }), "refused");
 		assert.equal(await code({ to: "Bad Name" }), "invalid");
@@ -139,7 +139,7 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 		const doc = sh(b.main, "ls-files", "efforts/alpha");
 		commit(b.main, "its PR", { [doc]: setMeta(readFileSync(join(b.main, doc), "utf8"), "hero-pr", "9") });
 		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
-		const r = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
+		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.deepEqual([r.state, r.heroPr], ["ready", 9]);
 		const said = (await items(a.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
 		assert.match(said[1]!, /\(recording to `nosedive\/effort\/alpha`, PR #9\)/);
@@ -149,7 +149,7 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 		commit(a.main, "mine");
 		commit(b.main, "theirs");
 		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
-		const again = await runCommand("effort-switch", { to: "alpha", pilot: "dan" }, { cwd: a.main });
+		const again = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.equal(again.state, "ready");
 		assert.ok((again.fix as string[]).some((f) => /1 commit its upstream lacks and is 1 behind/.test(f)), JSON.stringify(again.fix));
 	} finally {
@@ -176,7 +176,7 @@ test("katy:rpc answers at once, then writes effort-switch preparing and ready, a
 		const done = serveRpc(input, output, { cwd: o.main });
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
 		await new Promise((r) => setTimeout(r, 1_200));
-		input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "dan", via: "brij" } })}\n`);
+		input.write(`${JSON.stringify({ id: 1, method: "effort-switch", params: { to: "alpha", pilot: "test-pilot", via: "brij" } })}\n`);
 		const deadline = Date.now() + 15_000;
 		while (!lines.some((l) => l.event === "effort") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
 		input.end();
@@ -276,7 +276,7 @@ test("nosedive.hero that can't be set stops the switch before the checkout moves
 		// A held config lock: git config fails, as on a locked or read-only .git/config.
 		const lock = join(sh(o.main, "rev-parse", "--path-format=absolute", "--git-common-dir"), "config.lock");
 		writeFileSync(lock, "");
-		const r = await failedSwitch({ to: "alpha", pilot: "dan" }, { cwd: o.main });
+		const r = await failedSwitch({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.deepEqual([r.state, r.code], ["failed", "config"]);
 		assert.equal(sh(o.main, "branch", "--show-current"), "main", "the checkout didn't move");
 		assert.equal(readMarker(o.main), null);

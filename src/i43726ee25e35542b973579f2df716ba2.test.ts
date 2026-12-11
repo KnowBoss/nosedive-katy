@@ -5,8 +5,8 @@ import { worktreeAgent } from "../lib/katy/roster.ts";
 import { rosterHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { i43726ee25e35542b973579f2df716ba2 as impl } from "./i43726ee25e35542b973579f2df716ba2.ts";
 
-const FEAT = "01a24214-83bf-7339-a6c1-1f5480329875";
-const DIVE = "01a24214-83bf-7339-a6c1-1f54803298d1";
+const FEAT = "01a24214-0000-7000-8000-0000000000f5";
+const DIVE = "01a24214-0000-7000-8000-0000000000d1";
 
 test("agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>]", async () => {
 	const h = rosterHero();

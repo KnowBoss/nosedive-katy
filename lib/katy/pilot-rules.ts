@@ -8,16 +8,16 @@ import { fencedLines, findSection } from "./assess-config.ts";
  * `.nosedive/local/KATY.md` (gitignored, machine-local, this pilot's only). Onboard returns both raw and folded into one
  * ordered set, so katy works by them rather than echoing the files. Katy's core rules rank above both.
  *
- * The fold asks every rule once (Dan Stace, 2026-12-09, "Ask every rule once", after three attacks broke every fold that
+ * The fold asks every rule once (after three attacks broke every fold that
  * decided by reading words): while the hero has any rule, no pilot rule is in force until the pilot has settled it, as
  * written, against the hero's rules as they are. The words only shape the question: which hero rules katy cites.
  *
- * The review (katy-rules-reengage, Dan Stace, 2026-12-10: "Merge it"; it lightens his "ask every rule once" of 2026-12-09):
+ * The review (katy-rules-reengage; it lightens "ask every rule once"):
  * one review screen (`review`): each pilot rule to sign as written, with only the hero and core rules it really bears on,
  * and Confirm all shown / Review one by one / Not now. Nothing on the screen is in force until they confirm.
  *
- * Only changes are signed (katy-rules-sign-changes, Dan Stace, 2026-12-10: "i should only have to sign changes. not the
- * whole thing, and not every day"): a sign-off is the pilot's, durable across sessions and days. A rule signed as it is now
+ * Only changes are signed (katy-rules-sign-changes: the pilot signs changes, not the whole set, and not every day): a
+ * sign-off is the pilot's, durable across sessions and days. A rule signed as it is now
  * carries over; the screen shows only the diff against their last sign-off (added, changed with old and new text,
  * removed, and the hero's, core and zerostars changes); with nothing changed there is no screen.
  */
@@ -316,9 +316,9 @@ function name(rule: KatyRule): string {
 /**
  * Folds the hero's rules and the pilot's into one ordered set, with katy's core rules above both. A pilot rule holds once
  * the pilot has signed it, and keeps holding across sessions and days while nothing about it changes
- * (katy-rules-sign-changes, Dan Stace, 2026-12-10: "i should only have to sign changes. not the whole thing, and not
- * every day"): one signed in their last sign-off (`previous`, from their verified signatures ref) as it is now is
- * carried (`carried`, never asked), whatever it bears on (katy-rules-sign-changes, "One-line labels"). Every other rule is
+ * (katy-rules-sign-changes: the pilot signs changes, not the whole set, and not every day): one signed in their last
+ * sign-off (`previous`, from their verified signatures ref) as it is now is carried (`carried`, never asked), whatever
+ * it bears on (katy-rules-sign-changes, "One-line labels"). Every other rule is
  * out of force until they confirm it (`confirmed`, the ids `katy:rules <session> <ids>...` or `--review <screen>`
  * recorded with the claim). The start's review (`review`) shows only what changed since that sign-off, as a diff: added,
  * changed (old and new text) and removed rules, the hero's, core and zerostars changes too; with nothing changed there

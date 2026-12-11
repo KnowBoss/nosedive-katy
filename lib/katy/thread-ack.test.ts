@@ -10,7 +10,7 @@ import { HOLD_WINDOW_DEFAULT_MS, HOLD_WINDOW_MAX_MS, HOLD_WINDOW_MIN_MS, holdWin
  * The pilot's ✓ and its hold (goal brij-thread-ack): each transition of a thread's `carried`, the refusals, the hold
  * window on katy's clock, and what katy's hook-mode wait is handed. The clock is the test's: `at` moves it.
  */
-const PILOT = { user: "dan", via: "brij" };
+const PILOT = { user: "test-pilot", via: "brij" };
 const START = Date.parse("2026-12-10T17:30:00.000Z");
 
 async function setup(o: { katyMd?: string } = {}) {

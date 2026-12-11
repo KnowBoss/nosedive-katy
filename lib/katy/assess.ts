@@ -12,13 +12,13 @@ import { parseLog, pushFailure, secretsOf } from "./state.ts";
 import { addReport, branchName, configText, DEFAULT_BUDGET_MS, findSection, parseConfig, parseReports, TEMPLATE, TEMPLATE_HELP, type QualityConfig, type ReportLink } from "./assess-config.ts";
 import { effortsAt } from "./efforts.ts";
 
-// Katy's quality assessment (goal katy-quality-assessment; Dan Stace, 2026-12-09): every 14 days, whether relying on katy
+// Katy's quality assessment (goal katy-quality-assessment): every 14 days, whether relying on katy
 // improves the hero's implementation repos, against a pre-katy baseline from their own history. The pull is a script, no
 // model: merged PRs, trunk CI and PR CI through gh or az (as katy:pr picks them by origin), the hero's git and katy's own
 // log. What it keeps, prints and commits is counts, rates, trends and links to the repos' own PRs: titles, bodies,
 // comments, file paths, authors and branch names are read in memory to classify, then dropped. `--write` commits katy's
 // report on the target branch, built on origin's tip with git plumbing (the pilot's checkout untouched), never forced.
-// Opt-in (Dan Stace, 2026-12-10): only a hero whose root KATY.md has a `## Quality assessment` section is assessed, by
+// Opt-in: only a hero whose root KATY.md has a `## Quality assessment` section is assessed, by
 // its parameters (assess-config.ts); each report's commit links it from that section on the target branch, and onboard
 // reads those links back as katy's performance.
 
@@ -534,7 +534,7 @@ export function trunkHealth(runs: readonly RunRecord[] | null, span: Span, now =
 	for (const r of [...runs].filter((r) => r.ok !== null).sort((a, b) => a.at - b.at)) byFlow.set(r.workflow, [...(byFlow.get(r.workflow) ?? []), r]);
 	let spells = 0;
 	for (const list of byFlow.values()) list.forEach((r, i) => { if (r.ok === false && (i === 0 || list[i - 1]!.ok !== false) && Number.isFinite(r.end) && inSpan(span, r.at)) spells++; });
-	// Hours red: latest finished run only (Dan Stace, 2026-12-10). A per-workflow spell to that workflow's own next green
+	// Hours red: latest finished run only. A per-workflow spell to that workflow's own next green
 	// read a monorepo of path-filtered pipelines red nearly all the time: a pipeline that failed once
 	// stays quiet for weeks while every other one builds green. Any later green on the trunk ends the red.
 	const done = runs.filter((r) => r.ok !== null && Number.isFinite(r.end)).sort((a, b) => a.end - b.end || Number(a.ok) - Number(b.ok));
@@ -766,7 +766,7 @@ export async function assessmentDue(heroDir: string, now = Date.now(), quality?:
 
 /**
  * The periodic chores katy owns, for onboard and status: the quality assessment only when the hero opted in, by a
- * `## Quality assessment` section in its root KATY.md (Dan Stace, 2026-12-10); none without one.
+ * `## Quality assessment` section in its root KATY.md; none without one.
  */
 export async function dueChores(heroDir: string, now = Date.now()): Promise<DueItem[]> {
 	const quality = await qualityOf(heroDir).catch(() => null);
@@ -1482,7 +1482,7 @@ const param = (params: Params, name: string): unknown => params[name] ?? params[
 /** `katy:assess`: the pull (`--repos`, `--baseline-until`), or `--write <file>`, katy's write-up committed as the report. */
 export async function assessCommand(params: Params, env: { cwd: string; hero: Hero; now?: () => number; run?: Runner; progress?: (line: string) => void }): Promise<Record<string, unknown>> {
 	const now = env.now?.() ?? Date.now();
-	// Opt-in (Dan Stace, 2026-12-10): a hero assesses only with a `## Quality assessment` section in its root KATY.md.
+	// Opt-in: a hero assesses only with a `## Quality assessment` section in its root KATY.md.
 	const quality = await qualityOf(env.hero.dir).catch(() => null);
 	if (!quality) throw Object.assign(new KatyError(`katy's quality assessment is opt-in: add a "## Quality assessment" section to the hero's root KATY.md (commit it to the trunk so every pilot shares it), then run katy:assess again. Each item is optional: ${Object.entries(TEMPLATE_HELP).map(([k, v]) => `${k}, ${v}`).join("; ")}. A template:\n\n${TEMPLATE}`, 409, "opt-in"), { details: { template: TEMPLATE, help: TEMPLATE_HELP } });
 	const write = param(params, "write");

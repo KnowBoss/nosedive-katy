@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { type Effort, findWorkFor, findWorkIn, modeOf, parseEffort, STAGES, type Stage } from "./find-work.ts";
 import { makeHero } from "./test-hero.ts";
 
-// Ported from team-nosedive's bridge (capes/bridge/src/i491e640e…: findWorkFor), plus katy's own effort reading.
+// Ported from an earlier bridge cape (findWorkFor), plus katy's own effort reading.
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode, the default six with no effort", () => {
 	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", branch: "b", heroPr: 5, stage, findWork });

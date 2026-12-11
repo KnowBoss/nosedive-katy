@@ -10,11 +10,11 @@ import { RPC_VERSION, serveRpc } from "./rpc.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 
 /**
- * Decision refuse-writes (Dan Stace, 2026-12-09): while a session holds katy's claim, katy's conversation takes writes
+ * Decision refuse-writes: while a session holds katy's claim, katy's conversation takes writes
  * only from that session and the apps connected through katy:rpc.
  */
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PILOT = { pilot: "dan", via: "brij" };
+const PILOT = { pilot: "test-pilot", via: "brij" };
 const log = (hero: string) => readFileSync(join(hero, ".nosedive", "local", "katy", "log.jsonl"), "utf8");
 
 /** `nosedive katy:<method>` as a separate process run in `hero`, with KATY_SESSION / KATY_TOKEN as given (and no others). */
@@ -87,7 +87,7 @@ test("katy's own session writes, by KATY_SESSION; the write never refreshes the 
 	assert.equal(told.ok, true, told.error);
 	const status = cli(hero, "status", {});
 	assert.equal(status.katy.seenAt, "2026-12-09T10:00:00.000Z", "a guarded write leaves seenAt alone");
-	assert.equal(cli(hero, "hire", { pilot: "dan", name: "ada-moss" }, { KATY_SESSION: "s1" }).ok, true);
+	assert.equal(cli(hero, "hire", { pilot: "test-pilot", name: "ada-moss" }, { KATY_SESSION: "s1" }).ok, true);
 });
 
 test("an app connected through katy:rpc writes: in band, and by the token its ready event carries", async () => {
@@ -172,9 +172,9 @@ test("anyone else is refused, loudly, and nothing is written", async () => {
 	assert.doesNotMatch(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_SESSION: "s2" }).error, /\bs[12]\b/);
 	assert.equal(cli(hero, "tell", { text: "x", ...PILOT }, { KATY_TOKEN: "forged" }).code, "not-katy");
 	// Every pilot-side write, not only tell: an answer could read as an approval.
-	assert.equal(cli(hero, "answer", { question: "q", option: "o", pilot: "dan" }).code, "not-katy");
+	assert.equal(cli(hero, "answer", { question: "q", option: "o", pilot: "test-pilot" }).code, "not-katy");
 	assert.equal(cli(hero, "braindump", {}).code, "not-katy");
-	assert.equal(cli(hero, "close", { thread: "00000000-0000-4000-8000-000000000001", pilot: "dan" }).code, "not-katy");
+	assert.equal(cli(hero, "close", { thread: "00000000-0000-4000-8000-000000000001", pilot: "test-pilot" }).code, "not-katy");
 	assert.equal(log(hero), before, "nothing was written");
 	// Reads stay open to all; katy's own close names its session, which the claim checks as before.
 	assert.equal(cli(hero, "status", {}).ok, true);

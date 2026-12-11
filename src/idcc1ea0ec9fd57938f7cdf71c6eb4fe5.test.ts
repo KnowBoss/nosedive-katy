@@ -50,10 +50,10 @@ test("a stale serve.json (its pid gone) is no app", async () => {
 test("chat mode has no wait; messages left meanwhile reach the next hook-mode wait, in order, once", async () => {
 	const hero = makeHero();
 	const cwd = { cwd: hero };
-	await runCommand("tell", { text: "while katy was away", pilot: "dan", via: "brij" }, cwd);
+	await runCommand("tell", { text: "while katy was away", pilot: "test-pilot", via: "brij" }, cwd);
 	await runCommand("connect", { session: "s1" }, cwd);
 	await assert.rejects(runCommand("wait", { session: "s1", timeout: 0 }, cwd), /chat mode/);
-	await runCommand("tell", { text: "while katy was in chat mode", pilot: "dan", via: "brij" }, cwd);
+	await runCommand("tell", { text: "while katy was in chat mode", pilot: "test-pilot", via: "brij" }, cwd);
 	startApp(hero);
 	await runCommand("mode", { session: "s1", mode: "hook" }, cwd);
 	const { inbound, hint } = await runCommand("wait", { session: "s1", timeout: 0 }, cwd) as { inbound: { text: string }[]; hint: string };

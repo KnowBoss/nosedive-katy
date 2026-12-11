@@ -11,18 +11,18 @@ test("withdraw <id>", async () => {
 	const hero = makeHero();
 	startApp(hero);
 	await runImpl(connect, hero, { session: "s1", mode: "hook" });
-	const a = (await runImpl(tell, hero, { text: "oops", pilot: "dan" })).json.id;
+	const a = (await runImpl(tell, hero, { text: "oops", pilot: "test-pilot" })).json.id;
 	assert.equal((await runImpl(withdraw, hero, { id: a })).json.withdrawn, true);
 	assert.deepEqual((await runImpl(wait, hero, { session: "s1", timeout: "0" })).json.inbound, [], "a withdrawn message is never handed over");
 	// Delivered but not heard: retracted, and katy's next wait hands over a retract.
-	const b = (await runImpl(tell, hero, { text: "take this back", pilot: "dan" })).json.id;
+	const b = (await runImpl(tell, hero, { text: "take this back", pilot: "test-pilot" })).json.id;
 	await runImpl(wait, hero, { session: "s1", timeout: "1" });
 	const retracted = (await runImpl(withdraw, hero, { id: b })).json;
 	assert.deepEqual([retracted.withdrawn, retracted.retracted], [true, true]);
 	const told = (await runImpl(wait, hero, { session: "s1", timeout: "1" })).json.inbound;
 	assert.deepEqual(told.map((item: { kind: string; message: string }) => [item.kind, item.message]), [["retract", b]]);
 	// Heard: refused with read.
-	const c = (await runImpl(tell, hero, { text: "keep", pilot: "dan" })).json.id;
+	const c = (await runImpl(tell, hero, { text: "keep", pilot: "test-pilot" })).json.id;
 	await runImpl(wait, hero, { session: "s1", timeout: "1" });
 	await runCommand("ack", { session: "s1", ids: [c] }, { cwd: hero });
 	assert.equal((await runImpl(withdraw, hero, { id: c })).json.code, "read");

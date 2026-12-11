@@ -5,7 +5,7 @@ import { ib312e601412758b4a4c8de1af34f3df7 as compact } from "./ib312e601412758b
 
 test("state compact", async () => {
 	const hero = makeHero();
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		// No remote to fetch the ref from: refused, nothing compacted (the two-machine run is in lib/katy/live-state.test.ts).
 		const { json, failed } = await runImpl(compact, hero);

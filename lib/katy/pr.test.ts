@@ -12,12 +12,12 @@ import { commit, fakeGhOnPath, fakeHost, type FakePr, sh, team } from "./test-te
 // fake (test-team.ts), every remote a temp bare repo: no real PR is looked up or made.
 
 const GH = "git@github.com:o/hero.git";
-const ADO = "https://dev.azure.com/ablcode/Lucid/_git/nosedive";
+const ADO = "https://dev.azure.com/example-org/example-project/_git/nosedive";
 const pr = (o: Partial<FakePr> & { id: string; branch: string }): FakePr => ({ title: "t", body: "b", draft: false, target: "main", state: "open", ...o });
 
 test("providerFor follows origin's URL, gh for GitHub and az for Azure DevOps, overridable; anything else is a hint", () => {
 	for (const url of [GH, "https://github.com/o/hero.git", "ssh://git@github.com/o/hero"]) assert.equal(providerFor(url).provider?.name, "gh", url);
-	for (const url of [ADO, "ablcode@vs-ssh.visualstudio.com:v3/ablcode/Lucid/nosedive", "https://ablcode.visualstudio.com/Lucid/_git/nosedive"]) assert.equal(providerFor(url).provider?.name, "az", url);
+	for (const url of [ADO, "example-org@vs-ssh.visualstudio.com:v3/example-org/example-project/nosedive", "https://example-org.visualstudio.com/example-project/_git/nosedive"]) assert.equal(providerFor(url).provider?.name, "az", url);
 	const foreign = providerFor("git@gitlab.com:o/hero.git");
 	assert.equal(foreign.provider, null);
 	assert.match(foreign.provider ? "" : foreign.hint, /neither Azure DevOps nor GitHub \(set katy: pr-provider/);
@@ -26,7 +26,7 @@ test("providerFor follows origin's URL, gh for GitHub and az for Azure DevOps, o
 	assert.match(String((providerFor("git@gitlab.com:o/hero.git", { override: "az" }) as { hint: string }).hint), /isn't an Azure DevOps URL/);
 	assert.match(String((providerFor(GH, { override: "svn" }) as { hint: string }).hint), /isn't one katy knows/);
 	assert.match(String((providerFor(null) as { hint: string }).hint), /no origin remote/);
-	assert.deepEqual(parseOrigin(ADO), { host: "ado", org: "ablcode", project: "Lucid", repo: "nosedive" });
+	assert.deepEqual(parseOrigin(ADO), { host: "ado", org: "example-org", project: "example-project", repo: "nosedive" });
 });
 
 test("a missing or logged-out CLI is a status with a hint, never a throw", async () => {
@@ -67,7 +67,7 @@ test("gh: find, get, merged, create (a draft) and update, through gh pr", async 
 test("az: the whole description through az repos pr show, get, merged, and an upload with az's token (reused when the same bytes are there)", async () => {
 	const long = "x".repeat(600);
 	const host = fakeHost([pr({ id: "5", branch: "b", body: long }), pr({ id: "6", branch: "done", state: "merged" })]);
-	const az = azProvider({ host: "ado", org: "ablcode", project: "Lucid", repo: "nosedive" }, host.run, (async (url: string, init: { headers: Record<string, string> }) => {
+	const az = azProvider({ host: "ado", org: "example-org", project: "example-project", repo: "nosedive" }, host.run, (async (url: string, init: { headers: Record<string, string> }) => {
 		assert.equal(init.headers.Authorization, "Bearer tok");
 		if (url.includes("reused")) return { status: 409, ok: false } as Response;
 		return { status: 201, ok: true, json: async () => ({ url: "https://att/1" }) } as unknown as Response;
@@ -75,7 +75,7 @@ test("az: the whole description through az repos pr show, get, merged, and an up
 	assert.equal((await az.find("b", "main")).body!.length, 400, "the list cuts it");
 	assert.deepEqual(await az.description("5"), { ok: true, body: long });
 	const got = await az.get("6");
-	assert.deepEqual(got.ok && [got.pr.state, got.pr.branch, got.pr.url], ["merged", "done", "https://dev.azure.com/ablcode/Lucid/_git/nosedive/pullrequest/6"]);
+	assert.deepEqual(got.ok && [got.pr.state, got.pr.branch, got.pr.url], ["merged", "done", "https://dev.azure.com/example-org/example-project/_git/nosedive/pullrequest/6"]);
 	assert.deepEqual(await az.merged("done", "main"), { merged: true, id: "6" });
 	const up = await az.upload("5", "/x/flow chart.png", Buffer.from("png"));
 	assert.equal(up.url, "https://att/1");
@@ -185,9 +185,9 @@ test("katy:pr through the real CLI path: a fake gh on PATH answers, and katy rea
 });
 
 test("docUrl opens a file on a branch: GitHub's blob view (Enterprise too), Azure DevOps's file view", () => {
-	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero" }, "nosedive/pilot/dan-stace", "kb/a b.md"), "https://github.com/o/hero/blob/nosedive/pilot/dan-stace/kb/a%20b.md");
+	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero" }, "nosedive/pilot/test-pilot", "kb/a b.md"), "https://github.com/o/hero/blob/nosedive/pilot/test-pilot/kb/a%20b.md");
 	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero", hostname: "git.example.test" }, "main", "/kb/x.md"), "https://git.example.test/o/hero/blob/main/kb/x.md");
-	assert.equal(docUrl({ host: "ado", org: "ablcode", project: "Lucid Team", repo: "nosedive" }, "nosedive/effort/x", "kb/x.md"), "https://dev.azure.com/ablcode/Lucid%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Feffort%2Fx");
+	assert.equal(docUrl({ host: "ado", org: "example-org", project: "example-project Team", repo: "nosedive" }, "nosedive/effort/x", "kb/x.md"), "https://dev.azure.com/example-org/example-project%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Feffort%2Fx");
 });
 
 test("mmdcRenderer runs mermaid-cli on the source to a PNG, its sandbox kept unless asked, and says why when it can't", async () => {

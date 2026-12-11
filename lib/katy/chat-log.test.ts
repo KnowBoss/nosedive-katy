@@ -35,7 +35,7 @@ const toolResult = (uuid: string): Line => ({ type: "user", uuid, message: { rol
 
 /** A hero with katy (s1, claude-code) connected in chat mode, and the two hooks run as Claude Code runs them. */
 async function chatHero(dir = makeHero()) {
-	const env = { cwd: dir, env: { ...process.env, KATY_STATE_PILOT: "dan" } };
+	const env = { cwd: dir, env: { ...process.env, KATY_STATE_PILOT: "test-pilot" } };
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
 	let turn = 0;
 	const entries: Line[] = [];
@@ -81,7 +81,7 @@ test("hook user-prompt and stop log a chat-mode turn: the pilot's message via ch
 	const r = await h.reply("Two dives: the docs and the CI job.");
 	assert.deepEqual([r.recorded, r.printed, r.thread], [true, null, UNSORTED_THREAD]);
 	const [pilot, katy] = messages(h.dir);
-	assert.deepEqual([pilot.from, pilot.text, pilot.via, pilot.user, pilot.thread], ["pilot", "what is left on the release?", "chat", "dan", UNSORTED_THREAD]);
+	assert.deepEqual([pilot.from, pilot.text, pilot.via, pilot.user, pilot.thread], ["pilot", "what is left on the release?", "chat", "test-pilot", UNSORTED_THREAD]);
 	assert.deepEqual([katy.from, katy.text, katy.via, katy.session, katy.replyTo, katy.thread], ["katy", "Two dives: the docs and the CI job.", "claude-code", "s1", pilot.id, UNSORTED_THREAD]);
 	assert.ok(log(h.dir).some((event) => event.kind === "ack" && event.ids.includes(pilot.id)), "stored heard: no wait hands it over");
 	const listed = await runCommand("thread", {}, h.env);

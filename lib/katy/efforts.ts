@@ -5,14 +5,13 @@ import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 
-// Efforts (goal katy-efforts, ported from team-nosedive's bridge cape): an effort is a root of the hero, any `roots:`
-// entry whose doc is of the effort kind (`katy:effort`; team-nosedive's `bridge:effort` reads the same), wherever it
+// Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
+// entry whose doc is of the effort kind (`katy:effort`; the bridge cape's `bridge:effort` reads the same), wherever it
 // lives. Its meta.branch is the branch its hero PR comes from, meta.hero-pr that PR, meta.stage where it is (design,
 // implement, verify, evaluate). The current effort is the one whose branch the main checkout's HEAD records to; on the
 // trunk there is none: main mode (no PR in context, kb cleanup only). Branches only find roots (a root rides its own
-// branch until it lands); a branch with no root is never an effort (Dan Stace, 2026-12-09: "is the effort picker
-// actually based on effort roots or just plain branches? it should be the former. no effort (main), or a root pointing
-// to an effort kind").
+// branch until it lands); a branch with no root is never an effort: the effort picker is
+// based on effort roots, not plain branches; no effort (main), or a root pointing to an effort kind.
 
 const read = (file: string): string | null => {
 	try {
@@ -67,9 +66,9 @@ export const FIND_WORK: readonly Category[] = [
 ];
 
 /**
- * An effort's stage (Dan Stace, 2026-12-08: "design (shape), implement (build), verify (test), evaluate (monitor)"; "i
- * think shape is the default in any case"): a progression, forward one stage at a time on the dash's word. Design is
- * read-only: its dives get no work branch, and the design-read-only check backs that up.
+ * An effort's stage (design (shape), implement (build), verify (test), evaluate (monitor); design is the default): a
+ * progression, forward one stage at a time on the dash's word. Design is read-only: its dives get no work branch, and
+ * the design-read-only check backs that up.
  */
 export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -99,7 +98,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 };
 
-/** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or team-nosedive's `bridge:effort`, read the same until re-kinded. */
+/** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
 export type Effort = { name: string; id: string; path: string; kind: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
@@ -870,13 +869,13 @@ async function holdersOf(main: string, branch: string, tip: string, into: string
 }
 
 /**
- * Retires an effort whose branch was brought whole into another's (goal katy-effort-retire-into; Dan Stace, 2026-12-10:
- * brij-trial, fast-forwarded into team-bridge, never had a PR). Refused, with a code, unless the two efforts have their
- * own branches, the retiring tip on origin is an ancestor of the target's, the target is live (its branch on origin, its
+ * Retires an effort whose branch was brought whole into another's (goal katy-effort-retire-into; e.g. a trial effort
+ * fast-forwarded into another, which never had a PR). Refused, with a code, unless the two efforts have their own
+ * branches, the retiring tip on origin is an ancestor of the target's, the target is live (its branch on origin, its
  * root at its tip), the retiring effort isn't the current one and the target's tip holds its root. Then one bookkeeping
  * commit on the target's tip deleting its root (`rootRemoval`) and `roots:` line, and the commands, in order, that push
- * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for katy to
- * run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
+ * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for katy
+ * to run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
  */
 export async function retireEffortInto(o: EffortOpts, name: string, into: string, dryRun = false): Promise<RetiredInto> {
 	const remote = o.remote ?? "origin";

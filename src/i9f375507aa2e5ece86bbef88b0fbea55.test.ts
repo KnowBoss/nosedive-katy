@@ -10,7 +10,7 @@ test("import <source> --events <file> [--heard <ids>] [--drop <paths>]", async (
 	const hero = makeHero();
 	const id = "0a000000-0000-4000-8000-000000000001";
 	const file = join(tempDir("katy-import-"), "events.json");
-	writeFileSync(file, JSON.stringify([{ kind: "message", id, at: "2026-12-08T10:00:00.000Z", from: "pilot", text: "from the bridge", user: "dan" }]));
+	writeFileSync(file, JSON.stringify([{ kind: "message", id, at: "2026-12-08T10:00:00.000Z", from: "pilot", text: "from the bridge", user: "test-pilot" }]));
 	const { json } = await runImpl(importEvents, hero, { source: "bridge", events: file, heard: id, drop: "bridge-chat.json" });
 	assert.deepEqual([json.ok, json.added, json.heard, json.drop], [true, 1, 1, ["bridge-chat.json"]]);
 	const { items } = (await runCommand("thread", {}, { cwd: hero })) as { items: { id: string; status: string }[] };

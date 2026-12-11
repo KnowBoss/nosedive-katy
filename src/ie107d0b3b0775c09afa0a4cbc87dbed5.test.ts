@@ -9,11 +9,11 @@ test("state save [--reason <reason>]", async () => {
 	const hero = makeHero();
 	mkdirSync(join(hero, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(hero, ".nosedive", "local", "BRAIN.md"), "# brain\n");
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		// No remote: the commit is kept locally, for the next save to push.
 		const { json } = await runImpl(save, hero, { reason: "test" });
-		assert.deepEqual([json.ok, json.ref, json.changed, json.pushed, json.files], [true, "refs/nosedive/pilot/dan/state", true, false, ["katy/BRAIN.md"]]);
+		assert.deepEqual([json.ok, json.ref, json.changed, json.pushed, json.files], [true, "refs/nosedive/pilot/test-pilot/state", true, false, ["katy/BRAIN.md"]]);
 		assert.equal((await runImpl(save, hero)).json.changed, false, "unchanged: no commit");
 	} finally {
 		delete process.env.KATY_STATE_PILOT;

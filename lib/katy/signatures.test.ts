@@ -7,7 +7,7 @@ import { runCommand } from "./commands.ts";
 import { signaturesRef, verifySignature } from "./signatures.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
-// The pilot's signatures ref (Dan Stace, 2026-12-09): an append-only chain of sign-offs on the hero's origin, each with the
+// The pilot's signatures ref: an append-only chain of sign-offs on the hero's origin, each with the
 // rule texts that prove its digest.
 
 const sh = (dir: string, ...args: string[]) => {
@@ -27,7 +27,7 @@ function origin() {
 	return { remote, a };
 }
 function machine(dir: string) {
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: dan\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
 	writeFileSync(join(dir, "KATY.md"), "- **Tone**: be friendly.\n");
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(dir, ".nosedive", "local", "KATY.md"), "- **Tone**: dry.\n");
@@ -40,15 +40,15 @@ async function sign(dir: string, session: string) {
 	const ids = (await run(dir, "onboard", { session })).katyRules.conflicts.map((c: any) => c.id);
 	return run(dir, "rules", { session, ids });
 }
-const chain = (remote: string) => sh(remote, "rev-list", "--parents", signaturesRef("dan")).split("\n").map((line) => line.split(" "));
+const chain = (remote: string) => sh(remote, "rev-list", "--parents", signaturesRef("test-pilot")).split("\n").map((line) => line.split(" "));
 
 test("a sign-off is a commit on the pilot's signatures ref: signoff.json and the rule texts, the trailer in its message; katy:signoff verifies it", async () => {
 	const { remote, a } = origin();
 	machine(a);
 	const signed = await sign(a, "s1");
-	assert.deepEqual([signed.signature.pushed, signed.signature.ref], [true, signaturesRef("dan")]);
+	assert.deepEqual([signed.signature.pushed, signed.signature.ref], [true, signaturesRef("test-pilot")]);
 	const commit = signed.signature.commit;
-	assert.equal(sh(remote, "rev-parse", signaturesRef("dan")), commit);
+	assert.equal(sh(remote, "rev-parse", signaturesRef("test-pilot")), commit);
 	assert.deepEqual(sh(remote, "ls-tree", "-r", "--name-only", commit).split("\n").filter((p) => !p.startsWith("rules/core/")), ["rules/hero/001.md", "rules/pilot/001.md", "rules/zerostars/001.md", "signoff.json"]);
 	assert.equal(sh(remote, "cat-file", "blob", `${commit}:rules/pilot/001.md`), "**Tone**: dry.");
 	assert.equal(JSON.parse(sh(remote, "cat-file", "blob", `${commit}:signoff.json`)).digest, signed.signoff.digest);
@@ -86,8 +86,8 @@ test("verification fails when a single byte of the stored rules is tampered with
 	const newTree = spawnSync("git", ["-C", a, "mktree"], { input: `${top}\n`, encoding: "utf8" }).stdout.trim();
 	const message = sh(a, "log", "-1", "--format=%B", commit);
 	const forged = spawnSync("git", ["-C", a, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit-tree", newTree, "-m", message], { encoding: "utf8" }).stdout.trim();
-	sh(a, "update-ref", signaturesRef("dan"), forged);
-	const genuine = await verifySignature(a, join(a, "no-such-remote"), "dan", signed.signoff.digest);
+	sh(a, "update-ref", signaturesRef("test-pilot"), forged);
+	const genuine = await verifySignature(a, join(a, "no-such-remote"), "test-pilot", signed.signoff.digest);
 	assert.equal(genuine!.commit, forged);
 	assert.equal(genuine!.verified, false);
 	assert.notEqual(genuine!.recomputed, signed.signoff.digest);
@@ -131,10 +131,10 @@ test("attack: a remote chain rewritten under this machine is reported, and nothi
 	machine(a);
 	const first = await sign(a, "s1");
 	await sign(a, "s2");
-	sh(remote, "update-ref", signaturesRef("dan"), first.signature.commit);
+	sh(remote, "update-ref", signaturesRef("test-pilot"), first.signature.commit);
 	const third = await sign(a, "s3");
 	assert.deepEqual([third.signature.pushed, third.signature.rewritten], [false, true]);
-	assert.equal(sh(remote, "rev-parse", signaturesRef("dan")), first.signature.commit, "left as it was");
+	assert.equal(sh(remote, "rev-parse", signaturesRef("test-pilot")), first.signature.commit, "left as it was");
 });
 
 test("attack: a forged record in the conversation isn't shown for a real digest; a commit for another pilot doesn't verify", async () => {
@@ -145,8 +145,8 @@ test("attack: a forged record in the conversation isn't shown for a real digest;
 	const shown = await run(a, "signoff", { digest: signed.signoff.digest });
 	assert.deepEqual(shown.signoff.rules.pilot, signed.signoff.rules.pilot);
 	assert.equal(shown.signature.verified, true);
-	// A record naming another pilot on dan's ref: it hashes, but isn't dan's.
-	const other = await verifySignature(a, join(a, "nowhere"), "dan", signed.signoff.digest);
+	// A record naming another pilot on test-pilot's ref: it hashes, but isn't test-pilot's.
+	const other = await verifySignature(a, join(a, "nowhere"), "test-pilot", signed.signoff.digest);
 	assert.equal(other!.verified, true);
 	assert.equal((await verifySignature(a, join(a, "nowhere"), "eve", signed.signoff.digest)), null);
 });

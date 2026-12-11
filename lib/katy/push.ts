@@ -4,8 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { diverToken } from "./efforts.ts";
 import { DIVE_BRANCH, git, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 
-// katy:push (goal katy-push, ported from team-nosedive's bridge --push; Dan Stace, 2026-12-08: "it will compact the
-// commit history since main locally, then push, then update the pr description"): it checks that nothing is on deck,
+// katy:push (goal katy-push, ported from an earlier bridge cape's --push: compact the commit
+// history since main locally, then push, then update the PR description): it checks that nothing is on deck,
 // refuses landed dives not yet dropped (katy condenses them first), rebuilds the effort branch's history on the trunk as
 // one commit per feat (in memory: git merge-tree and commit-tree, never a working tree), checks the compacted tree equals
 // the rebased one, and prints the one plain force push with a lease for katy to run (the force-push ask rule prompts the
@@ -276,7 +276,7 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	dives.landed = dives.landed.filter((d) => !onTrunk.landed.includes(d));
 	// An open (packed or held) dive whose doc the branch changed: its ref was cut from the branch's history, which the
 	// compaction rewrites, so jumping it after the push would replay commits that live on under other hashes and conflict
-	// (team-nosedive, 2026-12-09: dives 0eceb0, 338b7b and abb3cf). Refused, listed: land, bail or drop them first.
+	// (as three packed dives once were). Refused, listed: land, bail or drop them first.
 	const blobs = async (rev: string) => new Map((await must(main, ["ls-tree", "-r", rev])).split("\n").map((l) => l.match(/^\S+ blob (\S+)\t(?:.*\/)?kb\/([0-9a-f-]{36})\.md$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => [m[2]!, m[1]!]));
 	const [onBranch, onBase] = [await blobs(plan.old), await blobs(plan.base)];
 	dives.packed = dives.packed.filter((d) => !onTrunk.packed.includes(d) || onBranch.get(d) !== onBase.get(d));

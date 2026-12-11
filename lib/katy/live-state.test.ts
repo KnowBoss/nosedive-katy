@@ -15,7 +15,7 @@ const sh = (dir: string, ...args: string[]) => {
 	assert.equal(res.status, 0, res.stderr);
 	return res.stdout.trim();
 };
-const REF = "refs/nosedive/pilot/dan/state";
+const REF = "refs/nosedive/pilot/test-pilot/state";
 
 /** Two clones of one hero (two machines, each with its own nosedive home) sharing a bare remote, the pilot named by env. */
 function machines() {
@@ -32,7 +32,7 @@ function machines() {
 		sh(dir, "config", "user.name", "Pilot");
 	}
 	const home = { a: mkdtempSync(join(tmpdir(), "katy-home-a-")), b: mkdtempSync(join(tmpdir(), "katy-home-b-")) };
-	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", NOSEDIVE_USER_DIR: home[side] });
+	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: home[side] });
 	const run = (dir: string, side: "a" | "b") => async (name: string, params: Record<string, unknown> = {}) => (await runCommand(name, params, { cwd: dir, env: env(side) })) as Record<string, any>;
 	/** An ad-hoc worktree of a hero, under its nosedive home, with a CONTEXT.md. */
 	const worktree = (side: "a" | "b", name: string, context?: string) => {
@@ -79,7 +79,7 @@ test("a save on one machine and a restore on another give the same BRAIN.md, wor
 	writeBrain(a, BRAIN_TEXT);
 	worktree("a", "wt1", "# wt1\n\n- doing the thing\n");
 	await on.a("connect", { session: "s-a", harness: "claude-code" });
-	await on.a("tell", { text: "from machine a", pilot: "dan" });
+	await on.a("tell", { text: "from machine a", pilot: "test-pilot" });
 	const saved = await on.a("state", { step: "save", reason: "test" });
 	assert.equal(saved.changed, true);
 	assert.deepEqual(files(remote), ["claim.json", "context/adhoc/wt1.md", "katy/BRAIN.md", "katy/log.jsonl"]);
@@ -166,10 +166,10 @@ test("migration, once: onboard reports the old CONTEXT.md and the ref's old cont
 	const onboard = await on.a("onboard");
 	assert.equal(onboard.brain.oldContext, true);
 	assert.deepEqual(onboard.brain.oldState.map((each: { path: string }) => each.path).sort(), ["context/bridge-effort/main-checkout.md", "context/main-checkout.md"]);
-	assert.match(onboard.brain.oldState[0].show, /^git show refs\/nosedive\/pilot\/dan\/state:context\//);
+	assert.match(onboard.brain.oldState[0].show, /^git show refs\/nosedive\/pilot\/test-pilot\/state:context\//);
 
 	// Not folded yet: nothing dropped.
-	await on.a("tell", { text: "hello", pilot: "dan" });
+	await on.a("tell", { text: "hello", pilot: "test-pilot" });
 	const early = await on.a("state", { step: "save" });
 	assert.equal(early.dropped, undefined);
 	assert.ok(files(remote).includes("context/main-checkout.md"));
@@ -192,7 +192,7 @@ test("migration, once: onboard reports the old CONTEXT.md and the ref's old cont
 	const next = spawnSync("git", ["-C", a, "mktree"], { input: `${top}\n040000 tree ${re}\tcontext\n`, encoding: "utf8" }).stdout.trim();
 	const bridged = spawnSync("git", ["-C", a, "commit-tree", next, "-p", again], { input: "bridge again\n", encoding: "utf8" }).stdout.trim();
 	sh(a, "push", "-q", "origin", `${bridged}:${REF}`);
-	await on.a("tell", { text: "more", pilot: "dan" });
+	await on.a("tell", { text: "more", pilot: "test-pilot" });
 	const later = await on.a("state", { step: "save" });
 	assert.equal(later.dropped, undefined);
 	assert.ok(files(remote).includes("context/main-checkout.md"));
@@ -242,7 +242,7 @@ test("compact replaces the ref's history with one commit of the same tree, refus
 	writeBrain(a, "three\n");
 	await on.a("state", { step: "save" });
 	const hero = findHero(a, { NOSEDIVE_HERO: "" });
-	const config = await stateConfig(hero, { KATY_STATE_PILOT: "dan" });
+	const config = await stateConfig(hero, { KATY_STATE_PILOT: "test-pilot" });
 	const moved = await compactState(hero, heroChannel(hero), config, {
 		beforePush: async () => {
 			writeBrain(a, "four\n");
@@ -380,7 +380,7 @@ test("an offline save never becomes the sync base: the next save, after a forced
 	// Still offline: an unchanged save mustn't advance the base either.
 	await on.a("state", { step: "save" });
 	// Meanwhile b saves something else.
-	await on.b("tell", { text: "from b", pilot: "dan" });
+	await on.b("tell", { text: "from b", pilot: "test-pilot" });
 	await on.b("state", { step: "save" });
 	sh(a, "remote", "set-url", "origin", remote);
 	await on.a("state", { step: "save" });
@@ -399,7 +399,7 @@ test("a save that retries after a rejected push never reverts the other machine'
 	// a has something of its own to save (a message), and its brain is behind (X0, the tip has X1). While a fetches, b
 	// saves X2 on top of the tip a fetched (a reference-transaction hook stands in for b's racing save), so a's first push
 	// is rejected and it retries.
-	await on.a("tell", { text: "a's message", pilot: "dan" });
+	await on.a("tell", { text: "a's message", pilot: "test-pilot" });
 	const flag = join(a, ".git", "raced");
 	const hook = join(a, ".git", "hooks", "reference-transaction");
 	writeFileSync(hook, `#!/bin/sh
@@ -444,5 +444,5 @@ test("a save reports files changed on both machines, and an offline save says wh
 	writeBrain(a, "v3\n");
 	const offline = await on.a("state", { step: "save" });
 	assert.equal(offline.offline, true);
-	assert.match(offline.error, /^couldn't reach origin to push refs\/nosedive\/pilot\/dan\/state \(.*katy-nowhere.*\): the save is kept on this machine/);
+	assert.match(offline.error, /^couldn't reach origin to push refs\/nosedive\/pilot\/test-pilot\/state \(.*katy-nowhere.*\): the save is kept on this machine/);
 });

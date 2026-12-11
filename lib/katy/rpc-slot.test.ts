@@ -202,7 +202,7 @@ async function savingRpc(pushSeconds: number, env: NodeJS.ProcessEnv = {}) {
 	writeFileSync(slow, `#!/bin/sh\nsleep ${pushSeconds}\nexec git-receive-pack "$@"\n`);
 	chmodSync(slow, 0o755);
 	git(hero, "config", "remote.origin.receivepack", slow);
-	const proc = spawn(process.execPath, [join(repo, "lib", "katy", "rpc-main.ts")], { cwd: hero, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "dan", ...env }, stdio: ["pipe", "pipe", "inherit"], detached: true });
+	const proc = spawn(process.execPath, [join(repo, "lib", "katy", "rpc-main.ts")], { cwd: hero, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", ...env }, stdio: ["pipe", "pipe", "inherit"], detached: true });
 	const lines: Record<string, any>[] = [];
 	let buffer = "";
 	proc.stdout!.on("data", (chunk: Buffer) => {
@@ -213,7 +213,7 @@ async function savingRpc(pushSeconds: number, env: NodeJS.ProcessEnv = {}) {
 	});
 	const exited = new Promise<string>((resolve) => proc.on("exit", (code, signal) => resolve(signal ?? String(code))));
 	assert.ok(await until(() => lines.some((l) => l.event === "ready"), 15_000), "ready");
-	proc.stdin!.write(`${JSON.stringify({ id: 1, method: "tell", params: { text: "kept", pilot: "dan" } })}\n`);
+	proc.stdin!.write(`${JSON.stringify({ id: 1, method: "tell", params: { text: "kept", pilot: "test-pilot" } })}\n`);
 	assert.ok(await until(() => lines.some((l) => l.id === 1), 10_000), "told");
 	/** brij stopping: stdin ends, then a SIGTERM to the rpc's whole process group. */
 	const stop = () => {
@@ -238,7 +238,7 @@ test("a group-wide SIGTERM to katy:rpc mid save-state (brij stopping) lets the s
 		const saved = rpc.lines.find((l) => l.id === 2);
 		assert.equal(saved?.ok, true, `the save answered before the rpc exited (${how}): ${JSON.stringify(rpc.lines.filter((l) => !l.event))}`);
 		assert.equal(saved.result.pushed, true, JSON.stringify(saved.result));
-		assert.match(rpc.git(rpc.remote, "show", `refs/nosedive/pilot/dan/state:${CONVERSATION}`), /kept/, "the state ref on the remote has it");
+		assert.match(rpc.git(rpc.remote, "show", `refs/nosedive/pilot/test-pilot/state:${CONVERSATION}`), /kept/, "the state ref on the remote has it");
 	} finally {
 		rpc.kill();
 	}

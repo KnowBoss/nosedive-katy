@@ -7,6 +7,6 @@ test("close <thread> --pilot <user> [--device <id>] [--via <app>]", async () => 
 	const { hero, ...setup } = await hookedHero();
 	const told = await setup.tell("enough");
 	await setup.wait();
-	assert.equal((await runImpl(impl, hero, { thread: told, pilot: "dan", via: "brij" })).json.ok, true);
+	assert.equal((await runImpl(impl, hero, { thread: told, pilot: "test-pilot", via: "brij" })).json.ok, true);
 	assert.deepEqual((await setup.wait()).map((item) => item.action), ["closed"]);
 });

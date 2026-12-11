@@ -30,7 +30,7 @@ test("hook session-start", async () => {
 
 test("hook session-start reads the claim from the local state ref when this machine has none", async () => {
 	const hero = makeHero();
-	process.env.KATY_STATE_PILOT = "dan";
+	process.env.KATY_STATE_PILOT = "test-pilot";
 	try {
 		// The connect records the claim on the state ref (kept locally: no remote); then this machine's claim goes.
 		await runCommand("connect", { session: "s9", harness: "claude-code" }, { cwd: hero });

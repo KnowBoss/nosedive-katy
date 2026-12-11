@@ -9,7 +9,7 @@ test("settle <session> <question> <option> --from <message>", async () => {
 	const cwd = { cwd: hero };
 	const thread = await setup.tell("land it?");
 	const asked = await runCommand("ask", { session: "s1", question: "Land now?", options: ["Land", "Wait"], thread }, cwd);
-	const said = await runCommand("tell", { text: "your rec, wait", thread, pilot: "dan", via: "brij" }, cwd);
+	const said = await runCommand("tell", { text: "your rec, wait", thread, pilot: "test-pilot", via: "brij" }, cwd);
 	await setup.wait();
 	const settled = await runImpl(impl, hero, { session: "s1", question: asked.id as string, option: "wait", from: said.id as string });
 	assert.equal(settled.json.ok, true);

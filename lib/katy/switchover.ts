@@ -8,12 +8,12 @@ import type { Hero } from "./hero.ts";
 import { currentBrainEffort, switchBrain } from "./live-state.ts";
 import { pilotByGitEmail } from "./state.ts";
 
-// The effort switchover (goal katy-effort-switchover, Dan Stace, 2026-12-09: "the effort switcher should send a request
-// to katy and start the switchover in a new thread, telling the pilot to please stand by while their environment is
-// prepared"; "then [katy] will set up the pilot's git environment and update the ui to reflect the new state after it's
-// done"; "this should include stuff like ensuring nosedive.hero is set in git config"). A script, no session: only a
+// The effort switchover (goal katy-effort-switchover): the effort switcher sends a request to katy, which starts the
+// switchover in a new thread, asking the pilot to stand by while their environment is prepared; katy then sets up the
+// pilot's git environment (nosedive.hero in git config and the like) and the app shows the new state once it is done.
+// A script, no session: only a
 // dirty tree needs judgment, and the script never settles one itself (it fails, listing the files; katy's session asks).
-// Ported from team-nosedive's `bridge --effort` (capes/bridge, effort.bridge 01a25154, frozen 2026-12-09): its refusals,
+// Ported from an earlier bridge cape's `bridge --effort`: its refusals,
 // the local branch made from origin, the split record target, the context swapped per effort and the state saved; the
 // marker now moves last, so the `effort` event (and the app) follows only once the environment is ready.
 
