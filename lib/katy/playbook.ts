@@ -44,6 +44,13 @@ katy refuses each with code \`untested-setup\`. On their yes run \`katy:setup <s
 stop and tell them which setups katy is tested on. A compaction's reconnect keeps the yes; a new session, or another
 harness or model, asks again.
 
+Your model can change under you (the pilot's model switch, a fallback, a compaction that resumes on another one). In
+Claude Code katy's Stop and UserPromptSubmit hooks read the model your transcript shows and record it on the claim:
+\`katy:status\`'s \`model\` has the \`working\` model, \`observed\` or \`self-reported\`. When it differs from your
+\`--model\`, katy posts one "Model changed" message to the pilot naming both, and judges the setup by the observed model:
+on an untested one the hard ask above applies again before any publishing command. Don't argue with it: when the
+observed model is right, reconnect with \`--model <that id>\`; switching back to your claimed model clears the warning.
+
 Then onboard's \`doctor\`, a read-only preflight of the pilot's machine (\`katy:doctor\` runs it again): tell the pilot
 each item in \`doctor.failing\` in one short message, what it is and its exact \`fix\`, right after the setup ask (or
 first, when the setup is tested). Run no fix yourself: each one changes the pilot's machine, so it is theirs to run, or

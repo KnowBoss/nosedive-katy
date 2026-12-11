@@ -1,7 +1,7 @@
 import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
-import { confirms, type SetupConfirm } from "./tested-setups.ts";
+import { checkSetup, confirms, describeSetup, drifted, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
@@ -66,10 +66,11 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
  */
 /** The session holding katy, and, for that session only, the pilot rules the pilot confirmed (`katy:rules <session> <ids>...`): a new session starts with none. */
 /**
- * `model` is the model the session says it runs on (`--model`, self-reported); `setup`, the pilot's yes to running katy on
- * a setup it hasn't been tested on, for this session only (tested-setups.ts).
+ * `model` is the model the session says it runs on (`--model`, self-reported); `observed`, the model katy's hooks last
+ * saw it run on (katy-model-drift), which wins when there is one; `setup`, the pilot's yes to running katy on a setup it
+ * hasn't been tested on, for this session only (tested-setups.ts).
  */
-export type KatyClaim = { session: string; harness: string; model?: string; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
+export type KatyClaim = { session: string; harness: string; model?: string; observed?: ObservedModel; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
 
 /**
  * The pilot's sign-off for a katy session (their sign-off on every resolved KATY rule set is their signature for that
@@ -1355,8 +1356,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
 				// sign-off; any other session starts with none.
 				// The pilot's yes to an untested setup is the session's too, kept while the setup stays the one they said yes to.
-				const setup = same && confirms(current.setup, clean, said) ? current.setup : undefined;
-				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
+				// What katy's hooks observed stays with the same session; a reconnect that now says the observed model ends a drift.
+				const observed = same && current.observed ? (drifted(said, current.observed.model) ? current.observed : (({ warning: _w, ...rest }) => rest)(current.observed)) : undefined;
+				const setup = same && confirms(current.setup, clean, workingModel({ model: said, observed })) ? current.setup : undefined;
+				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), ...(observed ? { observed } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
 				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, ...(said ? { model: said } : {}), host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
 				return { session, harness: clean, model: said || null, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
@@ -1431,8 +1434,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async confirmSetup(session: string, carried: KatySignoff | null = null): Promise<{ setup: SetupConfirm; recorded: boolean; signoff?: KatySignoff | null }> {
 			return locked(async () => {
 				const current = await holder(session);
-				if (current.setup && confirms(current.setup, current.harness, current.model)) return { setup: current.setup, recorded: false };
-				const setup: SetupConfirm = { at: iso(), harness: current.harness, model: current.model ?? null };
+				// The working model: the one katy's hooks observed, else the one the session said.
+				const model = workingModel(current) || null;
+				if (current.setup && confirms(current.setup, current.harness, model)) return { setup: current.setup, recorded: false };
+				const setup: SetupConfirm = { at: iso(), harness: current.harness, model };
 				// A sign-off already made in this session is made again with the yes, so it covers it (same rules, new digest). A
 				// session running on the pilot's carried sign-off (katy-rules-sign-changes) gets that one made again for this
 				// session: the rules they signed, unchanged, with this session's yes; the carried one never brings an old setup.
@@ -1456,6 +1461,45 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				return signoff;
 			}
 			return null;
+		},
+
+		/**
+		 * Records the model katy's hooks saw `session` run on (katy-model-drift), when it holds katy; else does nothing
+		 * (null). When that model differs from the claim's (`modelKey`), katy tells the pilot once, in a thread of its own
+		 * naming both models, and the setup is judged by the observed model from then on (the untested-setup gate). The
+		 * same drift seen again says nothing; a drift to a third model says so again; the claim's model seen again clears
+		 * the warning, with no new message.
+		 */
+		async observeModel(session: string, model: string): Promise<{ observed: ObservedModel; claimed: string | null; drift: boolean; warned: string | null } | null> {
+			const seen = model.trim().slice(0, 80);
+			if (!seen) return null;
+			return locked(async () => {
+				const current = await claim();
+				if (!current || current.session !== session) return null;
+				const before = current.observed;
+				const drift = drifted(current.model, seen);
+				let warning: string | undefined;
+				let warned: string | null = null;
+				if (drift) {
+					// Already told for this very model: no second message.
+					if (before?.warning && !drifted(before.model, seen)) warning = before.warning;
+					else {
+						const check = checkSetup(current.harness, seen);
+						const confirmed = confirms(current.setup, current.harness, seen);
+						const gate = check.status === "untested" && !confirmed
+							? ` Katy hasn't been tested on ${describeSetup(check.harness, seen)}, so it publishes or starts nothing (no pushes, merges, PRs or new subagents) until you say to continue.`
+							: check.status === "tested" ? ` Katy has been tested on ${describeSetup(check.harness, seen)}, so it carries on.` : "";
+						const text = `This session now runs on ${seen}, not ${current.model}, the model katy connected with (seen in the session's transcript). Katy treats its setup as changed and judges it by ${seen}.${gate} Switching back to ${current.model} clears this.`;
+						const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, session, title: "Model changed", attention: "look" };
+						await appendNow(event);
+						warning = event.id;
+						warned = event.id;
+					}
+				}
+				const observed: ObservedModel = { model: seen, at: iso(), ...(warning ? { warning } : {}) };
+				await saveClaim({ ...current, observed });
+				return { observed, claimed: current.model ?? null, drift, warned };
+			});
 		},
 
 		/** Ends the claim, under the log's lock as connect takes it. */

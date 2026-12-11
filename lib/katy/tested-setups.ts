@@ -82,3 +82,42 @@ export function confirms(confirm: SetupConfirm | null | undefined, harness: stri
 	if (!confirm) return false;
 	return harnessKey(confirm.harness) === harnessKey(harness) && modelKey(confirm.model) === modelKey(model);
 }
+
+/**
+ * The model katy's hooks saw the session run on (katy-model-drift): read from the harness's transcript (Claude Code's
+ * latest main-chain assistant entry), with when it was seen; `warning`, the id of katy's message telling the pilot it
+ * differs from the claim's, while it does.
+ */
+export type ObservedModel = { model: string; at: string; warning?: string };
+
+/** Whether an observed model differs from the self-reported one: both known and not the same model (`modelKey`). */
+export function drifted(claimed: string | null | undefined, observed: string | null | undefined): boolean {
+	const said = modelKey(claimed);
+	const seen = modelKey(observed);
+	return Boolean(said && seen && said !== seen);
+}
+
+/** The model katy judges a session by: the one its hooks observed, else the one it said (`--model`); empty for none. */
+export function workingModel(claim: { model?: string; observed?: ObservedModel } | null | undefined): string {
+	return claim?.observed?.model || claim?.model || "";
+}
+
+/**
+ * The session's model as `katy:status` shows it (an app's /katy view): the harness, the self-reported (`claimed`) and the
+ * observed model, the working one and where it comes from, and whether they differ (with the warning's id). Null with
+ * no claim. A harness whose hooks read no transcript has no observed model, so its working model is self-reported.
+ */
+export function modelView(claim: { harness: string; model?: string; observed?: ObservedModel } | null | undefined) {
+	if (!claim) return null;
+	const observed = claim.observed?.model || null;
+	return {
+		harness: claim.harness,
+		claimed: claim.model || null,
+		observed,
+		observedAt: observed ? claim.observed!.at : null,
+		working: workingModel(claim) || null,
+		source: observed ? "observed" as const : "self-reported" as const,
+		drift: drifted(claim.model, observed),
+		warning: drifted(claim.model, observed) ? claim.observed?.warning ?? null : null,
+	};
+}

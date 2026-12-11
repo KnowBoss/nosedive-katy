@@ -388,23 +388,8 @@ export const TRANSCRIPT_TAIL = 4 * 1024 * 1024;
  */
 export function refusedCalls(transcript: string | null): Set<string> {
 	const out = new Set<string>();
-	if (!transcript) return out;
-	let text: string;
-	try {
-		const fd = openSync(transcript, "r");
-		try {
-			const size = fstatSync(fd).size;
-			const length = Math.min(size, TRANSCRIPT_TAIL);
-			const buffer = Buffer.alloc(length);
-			readSync(fd, buffer, 0, length, size - length);
-			// A cut first line isn't JSON and is skipped.
-			text = buffer.toString("utf8");
-		} finally {
-			closeSync(fd);
-		}
-	} catch {
-		return out;
-	}
+	const text = transcriptTail(transcript);
+	if (text === null) return out;
 	for (const line of text.split("\n")) {
 		if (!line.includes('"tool_result"') || !line.includes('"is_error"')) continue;
 		try {
@@ -416,6 +401,67 @@ export function refusedCalls(transcript: string | null): Set<string> {
 		} catch { /* not JSON */ }
 	}
 	return out;
+}
+
+/** A transcript's last TRANSCRIPT_TAIL bytes, null when there is none to read. A cut first line isn't JSON, so callers skip it. */
+function transcriptTail(transcript: string | null): string | null {
+	if (!transcript) return null;
+	try {
+		const fd = openSync(transcript, "r");
+		try {
+			const size = fstatSync(fd).size;
+			const length = Math.min(size, TRANSCRIPT_TAIL);
+			const buffer = Buffer.alloc(length);
+			readSync(fd, buffer, 0, length, size - length);
+			return buffer.toString("utf8");
+		} finally {
+			closeSync(fd);
+		}
+	} catch {
+		return null;
+	}
+}
+
+// ---- the model the session runs on (katy-model-drift)
+
+/**
+ * The model of the transcript's latest main-chain assistant entry (Claude Code's `message.model`), from its last
+ * TRANSCRIPT_TAIL bytes: a subagent's (sidechain) entry and Claude Code's own `<synthetic>` ones (an error or an
+ * interrupt it writes itself) are skipped. Null for no transcript, or none with a model: best effort, never a throw.
+ */
+export function latestModel(transcript: string | null): string | null {
+	const text = transcriptTail(transcript);
+	if (text === null) return null;
+	const lines = text.split("\n");
+	for (let at = lines.length - 1; at >= 0; at--) {
+		const line = lines[at]!;
+		if (!line.includes('"assistant"') || !line.includes('"model"')) continue;
+		try {
+			const entry = JSON.parse(line) as Entry & { message?: { model?: unknown } };
+			if (entry.type !== "assistant" || entry.isSidechain) continue;
+			const model = typeof entry.message?.model === "string" ? entry.message.model.trim() : "";
+			if (model && !/^<.*>$/.test(model)) return model;
+		} catch { /* not JSON */ }
+	}
+	return null;
+}
+
+/**
+ * Claude Code's Stop and UserPromptSubmit, in either mode: the model the session's transcript shows, recorded on katy's
+ * claim for the session it names (the channel warns the pilot once when it differs from the claim's). Nothing for any
+ * other session, no transcript or no model; never fails the hook.
+ */
+export async function observeModel(channel: KatyChannel, input: ChatHookInput): Promise<{ model?: { observed: string; claimed: string | null; drift: boolean; warned: string | null } }> {
+	try {
+		if (!input.session) return {};
+		if ((await channel.claim())?.session !== input.session) return {};
+		const seen = latestModel(input.transcript);
+		if (!seen) return {};
+		const result = await channel.observeModel(input.session, seen);
+		return result ? { model: { observed: result.observed.model, claimed: result.claimed, drift: result.drift, warned: result.warned } } : {};
+	} catch {
+		return {};
+	}
 }
 
 /** The started file without the unbound holds and noted calls whose Agent call was refused. */

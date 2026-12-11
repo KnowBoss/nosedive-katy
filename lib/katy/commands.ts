@@ -8,7 +8,7 @@ import { describeClaim, nextClaim } from "./live-state.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, observeModel, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
@@ -24,7 +24,7 @@ import { asker, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
-import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
+import { checkSetup, confirms, modelView, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
@@ -276,9 +276,9 @@ async function currentSignoff(hero: Hero, channel: ReturnType<typeof heroChannel
 async function setupView(channel: KatyChannel, session: string | null, harness: string, model: string) {
 	const claim = await channel.claim();
 	const held = session && claim?.session === session ? claim : null;
-	// A connected session's own claim wins: it is what the gate checks.
-	const check = checkSetup(held ? held.harness : harness, held ? (held.model ?? "") : model);
-	const confirmed = check.status === "untested" && held && confirms(held.setup, held.harness, held.model) ? held.setup! : null;
+	// A connected session's own claim wins, by its working model (observed, else said): it is what the gate checks.
+	const check = checkSetup(held ? held.harness : harness, held ? workingModel(held) : model);
+	const confirmed = check.status === "untested" && held && confirms(held.setup, held.harness, workingModel(held)) ? held.setup! : null;
 	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: check.status === "untested" && !confirmed };
 }
 
@@ -289,10 +289,12 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<string | null> {
 	const claim = await channel.claim();
 	if (!claim) return null;
-	const check = checkSetup(claim.harness, claim.model);
+	// Judged by the working model: the one katy's hooks observed the session run on, else the one it said (katy-model-drift).
+	const model = workingModel(claim);
+	const check = checkSetup(claim.harness, model);
 	// Only a setup the session named and katy hasn't been tested on: an unknown one (no harness or model said) refuses nothing.
-	if (check.status !== "untested" || confirms(claim.setup, claim.harness, claim.model)) return null;
-	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. On a tested setup? reconnect with \`katy:connect ${claim.session} --harness <harness> --model <id>\`.`;
+	if (check.status !== "untested" || confirms(claim.setup, claim.harness, model)) return null;
+	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. ${claim.observed?.model ? `${claim.observed.model} is the model katy's hooks saw this session run on${claim.model && claim.model !== claim.observed.model ? ` (it said ${claim.model})` : ""}; switching back to a tested model clears this.` : `On a tested setup? reconnect with \`katy:connect ${claim.session} --harness <harness> --model <id>\`.`}`;
 }
 
 /**
@@ -476,7 +478,7 @@ export const COMMANDS: Command[] = [
 			const session = str(params, "session");
 			const claim = await channel.claim();
 			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
-			if (!flag(params, "confirm") || checkSetup(claim.harness, claim.model).status !== "untested") return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
+			if (!flag(params, "confirm") || checkSetup(claim.harness, workingModel(claim)).status !== "untested") return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
 			// Running on the pilot's carried sign-off: it is made again for this session with the yes, so the yes reaches the ref.
 			const inForce = claim.signoff ? null : await currentSignoff(hero, channel, session, env);
 			const { recorded, signoff } = await channel.confirmSetup(session, inForce?.carried ? inForce : null);
@@ -664,7 +666,7 @@ export const COMMANDS: Command[] = [
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
 			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
-			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, model: modelView(await channel.claim()), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -1013,8 +1015,9 @@ export const COMMANDS: Command[] = [
 			if (step === "pre-compact") return preCompact(hero, channel, env.env ?? process.env, input);
 			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
 			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
-			if (step === "user-prompt") return userPrompt(hero, channel, env.env ?? process.env, chat);
-			if (step === "stop") return stop(hero, channel, env.env ?? process.env, chat);
+			// Both chat hooks, in either mode, also note the model the session's transcript shows (katy-model-drift), best effort.
+			if (step === "user-prompt") return { ...await userPrompt(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
+			if (step === "stop") return { ...await stop(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent);
