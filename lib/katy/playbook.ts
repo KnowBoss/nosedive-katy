@@ -265,9 +265,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   public on GitHub (katy's own cape among them; a private one is not covered): it serves every user of the tools. In its
   PR bodies, commit messages, code comments, docs, tests, fixtures and proof screenshots, never name the hero's
   branches, efforts, PRs, the hero's own git host org or project (not KnowBoss), kb doc or dive ids, local paths or
-  host names, pilots or their emails, or customers and products, and never quote the pilot with a time. Say the need
-  generically ("a pilot asked for …"), give the reason in a comment rather than who said it, and use synthetic names
-  in fixtures (\`test-pilot\`, \`example-org\`). Take proof from a synthetic hero at neutral paths, so no banner shows a
+  host names, pilots or their emails, or customers and products, and never quote the pilot with a time. Name the goal
+  a PR serves by its name only (such as \`katy-rules-sign-changes\`): a goal's name is allowed, but no link, sha or id
+  into the private repo that holds it and no \`Nosedive-Goal: <id>\` trailer; the PR's own text gives the why. Say the
+  need generically ("a pilot asked for …"), give the reason in a comment rather than who said it, and use synthetic
+  names in fixtures (\`test-pilot\`, \`example-org\`). Take proof from a synthetic hero at neutral paths, so no banner shows a
   home directory. Before you publish or push, check the outgoing diff, body and messages for these. When you
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
   required sign-off line stays.
@@ -319,7 +321,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   the goal it serves, in the hero that tracks that repo (katy's and brij's goals live in nosedive-dev), with the pilot's
   decision quoted and dated; that goal is pushed before anything is built. Spec commits go through the hero's dock of
   that repo (\`~/.nosedive/docks/<hero>/<repo>\`: fetch and rebase onto its trunk, edit with \`crud\`, push from the dock),
-  never from a scratch clone. Every PR links its goal, and a moot or check fails any PR whose goal doesn't describe it.
+  never from a scratch clone. Every PR names its goal (by name only in a public tool repo: no private links, shas or
+  ids), and a moot or check fails any PR whose goal doesn't describe it.
 - Course corrections go to the running subagent; work after its pack, land or bail goes to a new one. One that needs
   correcting again and again is replaced: stop it, release its name, start a fresh one with a better brief, and tell
   the pilot.

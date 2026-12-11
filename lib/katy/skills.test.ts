@@ -194,6 +194,9 @@ test("the playbook keeps the pilot's hero out of public tool PRs, and every brie
 	assert.match(flat, /The repo's required sign-off line stays/);
 	assert.match(flat, /A public tool repo is a KnowBoss nosedive-\* repo that is public on GitHub \(katy's own cape among them; a private one is not covered\)/);
 	assert.match(flat, /the hero's own git host org or project \(not KnowBoss\)/);
+	assert.match(flat, /Name the goal a PR serves by its name only \(such as `katy-rules-sign-changes`\): a goal's name is allowed, but no link, sha or id into the private repo that holds it and no `Nosedive-Goal: <id>` trailer; the PR's own text gives the why\./);
+	assert.match(flat, /Every PR names its goal \(by name only in a public tool repo: no private links, shas or ids\)/);
+	assert.doesNotMatch(flat, /Every PR links its goal/);
 	assert.match(flat, /whenever it works in a public tool repo, \*\*Public tool PRs\*\* with its full text copied in \(subagents never read this playbook\)/);
 	assert.match(flat, /Each brief requires a draft PR[^.]*in a public tool repo, \*\*Public tool PRs\*\*, its full text copied in/);
 	const { agentBriefText } = await import("./hooks.ts");
