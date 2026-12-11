@@ -6,7 +6,8 @@ import { KatyError, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
-import { hashToken, mintToken, writerFromEnv } from "./guard.ts";
+import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
+import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
@@ -31,7 +32,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.1";
+export const RPC_VERSION = "1.26.2";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -41,7 +42,38 @@ export type RpcOptions = {
 	protocol?: string;
 	/** Stop when the process that started this one is gone (the app exited without closing stdin). */
 	watchParent?: boolean;
+	/**
+	 * The app's own pid (default: `KATY_APP_PID` from the environment), recorded in the slot: when a launcher (npx, a
+	 * shell) stands between the app and this rpc, the parent isn't the app. Once the app is gone, its slot is stale for
+	 * the next rpc, and this rpc stops as with `watchParent`.
+	 */
+	appPid?: number;
 };
+
+/**
+ * The app pid an rpc records: `appPid`, else a positive integer `KATY_APP_PID`, else none. `KATY_APP_PID` is taken out
+ * of `env` (and this process's environment) once read: it names this rpc's app, not that of a process the rpc starts.
+ */
+export function appPidOf(options: RpcOptions, env: NodeJS.ProcessEnv): number | undefined {
+	const raw = env.KATY_APP_PID ?? "";
+	delete env.KATY_APP_PID;
+	delete process.env.KATY_APP_PID;
+	const given = options.appPid ?? (/^\d+$/.test(raw) ? Number(raw) : undefined);
+	return given !== undefined && Number.isInteger(given) && given > 0 ? given : undefined;
+}
+
+export { slotHolder };
+
+/** Whether a request saves the pilot's state (`save-state`, `state save`): it runs to its end through a stop's signal. */
+export function savesState(method: unknown, params: Record<string, unknown>): boolean {
+	return method === "save-state" || (method === "state" && params.step === "save");
+}
+
+/** The deadline on a state save's git calls over the rpc, and on its shield: 6 s (inside brij's 8 s grace), or KATY_SAVE_GIT_TIMEOUT_MS. */
+export function saveGitTimeout(env: NodeJS.ProcessEnv = process.env): number {
+	const fromEnv = Number(env.KATY_SAVE_GIT_TIMEOUT_MS);
+	return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 6000;
+}
 
 /** Why `version` is refused, or null when its major is this protocol's. */
 export function versionMismatch(version: unknown): string | null {
@@ -74,7 +106,7 @@ function alive(pid: number): boolean {
  * holds katy's claim, katy takes their conversation writes only while the app runs (its `serve.json`, pid alive) and this
  * rpc holds its slot; an unnamed rpc writes as the CLI does (KATY_SESSION or KATY_TOKEN), and reads stay open to both. A named rpc's `ready` also carries `token`, for the app's other processes
  * (its approve hook) to pass as `KATY_TOKEN` to the CLI while this rpc runs; only its hash is written down. The process ends when stdin ends, or with `watchParent` when its parent is
- * gone.
+ * gone, or when its app (`appPid`, `KATY_APP_PID`) is gone.
  */
 export async function serveRpc(input: Readable, output: Writable, env: Env, options: RpcOptions = {}): Promise<{ refused?: string }> {
 	// The app may be gone (brij exited: EPIPE): writes are best-effort then, so a switch in flight still finishes.
@@ -102,19 +134,21 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const channel = heroChannel(hero, env.now);
 	let lock: string | undefined;
 	let token: string | undefined;
+	const appPid = appPidOf(options, env.env ?? process.env);
 	if (options.app !== undefined) {
 		if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(options.app)) return refuse(new KatyError(`--app names the app in lowercase kebab, not ${JSON.stringify(options.app)}.`, 400, "invalid"));
 		lock = join(channel.dir, "rpc", `${options.app}.json`);
-		let held: { pid?: number } = {};
+		let held: { pid?: unknown; appPid?: unknown } = {};
 		try {
 			held = JSON.parse(readFileSync(lock, "utf8"));
 		} catch { /* none */ }
-		if (typeof held.pid === "number" && held.pid !== process.pid && alive(held.pid)) {
-			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${held.pid}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
+		const holder = slotHolder(held);
+		if (holder !== null) {
+			return refuse(new KatyError(`${options.app} already runs katy:rpc (pid ${holder}): one per app. Use that one, or stop it first.`, 409, "rpc-running"));
 		}
 		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
 		token = mintToken();
-		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
+		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, ...(appPid ? { appPid } : {}), since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
 	}
 	const releaseSlot = () => {
 		if (!lock) return;
@@ -174,10 +208,12 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	}
 	const lines = createInterface({ input, terminal: false });
 	let parentWatch: NodeJS.Timeout | undefined;
-	if (options.watchParent) {
+	if (options.watchParent || appPid) {
 		const parent = process.ppid;
 		parentWatch = setInterval(() => {
-			if (process.ppid !== parent || !alive(parent)) lines.close();
+			if (options.watchParent && (process.ppid !== parent || !alive(parent))) lines.close();
+			// The app itself, behind a launcher's layers (its parent may outlive it).
+			if (appPid && !alive(appPid)) lines.close();
 		}, 1_000);
 		parentWatch.unref();
 	}
@@ -239,13 +275,22 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
 				continue;
 			}
-			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) ? shield() : () => undefined;
+			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short. Its git
+			// runs in a process group of its own (an app's group-wide SIGTERM can't reach it) with a deadline on each call, and
+			// the shield lifts at that deadline anyway, so a stalled push never holds a stop past it (brij waits 8 s).
+			const saving = savesState(request?.method, params);
+			const unshield = request?.method === "effort-switch" || (request?.method === "effort" && (params.name !== undefined)) || saving ? shield() : () => undefined;
+			const saveMs = saving ? saveGitTimeout(env.env ?? process.env) : 0;
+			const cap = saving ? setTimeout(unshield, saveMs) : undefined;
+			cap?.unref();
+			const run = (method: string) => runCommand(method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } });
 			const job = (typeof request?.method === "string"
-				? runCommand(request.method, params, { ...served, writer: options.app ? { rpc: { app: options.app } } : { rpc: {}, ...writerFromEnv(env.env ?? process.env) } })
+				? saving ? withGitDetached(() => withGitTimeout(saveMs, () => run(request.method as string))) : run(request.method)
 				: Promise.reject(Object.assign(new Error("A request names its method."), { code: "invalid", status: 400 })))
 				.then(({ ok: _ok, ...result }) => write({ id, ok: true, result }), (error: unknown) => write({ id, ...failure(error) }))
 				.finally(() => {
 					pending.delete(job);
+					if (cap) clearTimeout(cap);
 					unshield();
 				});
 			pending.add(job);

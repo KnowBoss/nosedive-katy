@@ -48,7 +48,19 @@ function alive(pid: number): boolean {
 	}
 }
 
-/** The app whose running `katy:rpc` issued `token` (`.nosedive/local/katy/rpc/<app>.json`, its pid alive), or null. */
+/**
+ * Who holds an app's katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`), or null when nobody does: a record is stale
+ * (the next rpc takes the slot over, and its token and writes stop counting) when its pid is dead, or when it names its
+ * app's pid (`appPid`) and that is dead: an rpc a launcher's layers kept running after its app exited serves nobody.
+ * `self` is the pid that never counts as another holder (an rpc reading its own record); -1 for none.
+ */
+export function slotHolder(held: { pid?: unknown; appPid?: unknown }, self = process.pid, isAlive: (pid: number) => boolean = alive): number | null {
+	if (typeof held.pid !== "number" || held.pid === self || !isAlive(held.pid)) return null;
+	if (typeof held.appPid === "number" && held.appPid > 0 && !isAlive(held.appPid)) return null;
+	return held.pid;
+}
+
+/** The app whose running `katy:rpc` issued `token` (`.nosedive/local/katy/rpc/<app>.json`, holding its slot), or null. */
 export function tokenApp(katyDir: string, token: string): string | null {
 	const hash = hashToken(token);
 	let names: string[];
@@ -59,18 +71,18 @@ export function tokenApp(katyDir: string, token: string): string | null {
 	}
 	for (const name of names) {
 		try {
-			const held = JSON.parse(readFileSync(join(katyDir, "rpc", name), "utf8")) as { pid?: unknown; app?: unknown; tokenHash?: unknown };
-			if (held.tokenHash === hash && typeof held.pid === "number" && alive(held.pid)) return typeof held.app === "string" ? held.app : name.slice(0, -5);
+			const held = JSON.parse(readFileSync(join(katyDir, "rpc", name), "utf8")) as { pid?: unknown; appPid?: unknown; app?: unknown; tokenHash?: unknown };
+			if (held.tokenHash === hash && slotHolder(held, -1) !== null) return typeof held.app === "string" ? held.app : name.slice(0, -5);
 		} catch { /* unreadable: not this one */ }
 	}
 	return null;
 }
 
-/** Whether `app`'s katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) is held by process `pid`, alive. */
+/** Whether `app`'s katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) is held by process `pid`, alive, its app too. */
 export function holdsRpc(katyDir: string, app: string, pid: number): boolean {
 	try {
-		const held = JSON.parse(readFileSync(join(katyDir, "rpc", `${app}.json`), "utf8")) as { pid?: unknown; app?: unknown };
-		return held.pid === pid && held.app === app && alive(pid);
+		const held = JSON.parse(readFileSync(join(katyDir, "rpc", `${app}.json`), "utf8")) as { pid?: unknown; appPid?: unknown; app?: unknown };
+		return held.pid === pid && held.app === app && slotHolder(held, -1) === pid;
 	} catch {
 		return false;
 	}
