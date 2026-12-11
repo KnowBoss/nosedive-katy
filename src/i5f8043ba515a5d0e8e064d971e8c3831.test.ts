@@ -35,10 +35,11 @@ test("thread-feat <session> <thread> <feat>", async () => {
 	assert.deepEqual(await featOf(thread), { id: FEAT, name: "threads-carry-a-feat" });
 	assert.equal((await runImpl(impl, hero, { session: "s1", thread, feat: FEAT })).json.changed, false, "idempotent");
 
-	// Changed, to a doc under .nosedive/kinds too, then cleared.
+	// Changed, then cleared. A doc outside kb/ (a kind's) isn't a feat.
 	assert.equal((await runImpl(impl, hero, { session: "s1", thread, feat: OTHER })).json.changed, true);
 	assert.deepEqual(await featOf(thread), { id: OTHER, name: "an-expanded-thread-shows-its-feat" });
-	assert.deepEqual((await runImpl(impl, hero, { session: "s1", thread, feat: KIND })).json.feat, { id: KIND, name: "a-kind" });
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread, feat: KIND })).json.code, "no-feat");
+	assert.deepEqual(await featOf(thread), { id: OTHER, name: "an-expanded-thread-shows-its-feat" });
 	const cleared = await runImpl(impl, hero, { session: "s1", thread, feat: "none" });
 	assert.deepEqual([cleared.json.feat, cleared.json.changed], [null, true]);
 	assert.equal(await featOf(thread), null);
@@ -51,6 +52,14 @@ test("thread-feat <session> <thread> <feat>", async () => {
 	const other = await runImpl(impl, hero, { session: "s2", thread, feat: FEAT }, { KATY_SESSION: "s2", KATY_TOKEN: undefined });
 	assert.deepEqual([other.failed, other.json.code], [true, "taken-over"]);
 	assert.equal(await featOf(thread), null, "nothing a refusal wrote");
+
+	// A closed thread may still be re-tagged; a deleted one is refused.
+	await runCommand("close", { session: "s1", thread }, { cwd: hero });
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread, feat: FEAT })).json.changed, true);
+	await runCommand("delete", { thread, pilot: "test-pilot", via: "brij" }, { cwd: hero });
+	const deleted = await runImpl(impl, hero, { session: "s1", thread, feat: OTHER });
+	assert.deepEqual([deleted.failed, deleted.json.code], [true, "invalid"]);
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread, feat: "none" })).json.code, "invalid");
 });
 
 test("say and ask set a thread's feat with --feat; an unknown id is refused and nothing is said; katy:thread reads the name now, so a rename shows", async () => {

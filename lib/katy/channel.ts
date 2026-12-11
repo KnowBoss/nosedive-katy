@@ -1304,9 +1304,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };
 			});
 		},
+		/** A thread's tag when something tagged it (its effort; null: main), else null: an untagged thread, or none. */
+		async tagOf(thread: string): Promise<{ effort: string | null } | null> {
+			const folded = fold(await events());
+			const found = folded.threads.get(thread);
+			return found && folded.tagged.has(thread) ? { effort: found.effort } : null;
+		},
 		/**
 		 * Sets a thread's feat (a kb doc the caller resolved; null clears it), as katy's `session` only: idempotent, a `feat`
-		 * event only when the id changes.
+		 * event only when the id changes. A closed thread may be re-tagged; a deleted one is refused.
 		 */
 		async setFeat(thread: unknown, feat: { id: string; name: string } | null, session: string) {
 			const name = cleanId(thread, "A thread");
@@ -1314,6 +1320,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return locked(async () => {
 				const found = fold(await events()).threads.get(name);
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
+				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
 				const was = found.feat?.id ?? null;
 				if (was === (feat?.id ?? null)) return { thread: name, feat: was, changed: false };
 				await appendNow({ kind: "feat", id: mint(), at: iso(), thread: name, feat: feat?.id ?? null, ...(feat ? { name: feat.name } : {}), by: "katy", session });

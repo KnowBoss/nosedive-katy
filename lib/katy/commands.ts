@@ -9,7 +9,7 @@ import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-ru
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, hookInput, installClaudeHooks, preCompact, sessionStart, stop, userPrompt } from "./hooks.ts";
-import { findHero, heroChannel, heroDoc, heroStart, type Hero } from "./hero.ts";
+import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -20,7 +20,7 @@ import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rost
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
-import { asker, heroWorktreeOf } from "./asker.ts";
+import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
@@ -91,16 +91,21 @@ function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> }
 
 /**
  * Tags the thread a call started (or wrote in) with its effort, only when nothing tagged it yet: the call's `effort`
- * param (an app's current effort; `main` for none), else its `feat`'s effort, else the effort current now. With a `feat`
- * (katy's say or ask, resolved by featParam before it wrote), the thread carries that feat from now on.
+ * param (an app's current effort; `main` for none), else its `feat`'s effort (none, main, for a trunk feat), else the
+ * effort current now; a thread tagged already keeps its effort, unlooked-up. With a `feat` (katy's say or ask, resolved by
+ * featParam before it wrote), the thread carries that feat from now on. A `duplicate` (an app's keyed resend) is left as
+ * it is: say and ask aren't keyed, so one never carries a feat.
  */
 async function tagThread(env: Env, params: Params, result: Record<string, unknown>, by: "pilot" | "katy", feat?: { id: string; name: string }) {
 	const thread = typeof result.thread === "string" ? result.thread : typeof result.id === "string" && !params.thread ? result.id : null;
 	if (!thread || result.duplicate) return result;
 	const { hero, channel } = open(env);
-	const given = effortParam(params);
-	const effort = given !== undefined ? given : (feat ? await effortOfFeatId(hero.dir, feat.id) : null) ?? await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
-	const tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
+	let tag = await channel.tagOf(thread);
+	if (!tag) {
+		const given = effortParam(params);
+		const effort = given !== undefined ? given : feat ? await effortOfFeatId(hero.dir, feat.id) : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
+		tag = await channel.tag(thread, effort, { by, ifUntagged: true }).catch(() => null);
+	}
 	if (feat) await channel.setFeat(thread, feat, str(params, "session"));
 	return { ...result, ...(tag ? { effort: tag.effort } : {}), ...(feat ? { feat } : {}) };
 }
@@ -113,7 +118,7 @@ async function featParam(env: Env, params: Params): Promise<{ id: string; name: 
 
 /** A thread as `katy:thread` lists it: its feat as `{ id, name }` (the doc's name now, else when it was set) or null. */
 function threadView(heroDir: string, thread: KatyThread) {
-	const feat = thread.feat ? { id: thread.feat.id, name: heroDoc(heroDir, thread.feat.id)?.name ?? thread.feat.name ?? null } : null;
+	const feat = thread.feat ? { id: thread.feat.id, name: docRef(thread.feat.id, [heroDir]).name || thread.feat.name || null } : null;
 	return { ...thread, feat };
 }
 
