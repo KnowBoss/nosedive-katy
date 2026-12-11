@@ -137,8 +137,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:word <option>` | both | Succeeds only if the pilot chose that option (`via: text` and `from` when katy settled it from their message) |
 | `katy:settle <session> <question> <option> --from <message>` | agent | Katy marks its open question answered from the pilot's typed word ("your rec", "yes"): the pilot's pick, `via: text`, linked to their message; katy's session only, a later pilot message in that thread only |
 | `katy:presence [<here\|away\|stop>]` | both | The pilot's presence; reading is open, only the pilot sets it through an app (never katy's session) |
-| `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, open builds, the pilot's brains (`brains`: the live BRAIN.md first, then the parked ones newest first, each `{key, effortId, effort, current, orphaned, path, changedAt, bytes}`), and the sign-off in force (the session's, or the pilot's last one, carried) |
-| `katy:brain <key>` | both | Read only: one brain's text by its key (an effort's id, `main`, or an orphaned folder's name), scrubbed as the state keeps it: `{key, effort, text}`; an unknown key is `no-brain` |
+| `katy:status` | both | Katy's connection and mode, running apps, the pilot's queue, worktrees, docks, open builds, the pilot's brains (`brains`: the live BRAIN.md first, then the parked ones newest first, each `{key, effortId, effort, current, orphaned, leftover, legacy, path, changedAt, bytes}`; read only, an older katy's name-keyed folder listed under its effort's id with `legacy`, a copy left under an effort's old name `leftover`, one matching no effort `orphaned`; a brain it can't read leaves `brains` empty with `brainsError`, never failing the status), and the sign-off in force (the session's, or the pilot's last one, carried) |
+| `katy:brain <brain>` | both | Read only: one brain's text by its key (an effort's id, `main`, or a leftover's or an orphaned folder's name; rpc params `{brain}`, as `key` is the call's idempotency key), scrubbed as the state keeps it: `{key, effort, text}`; an unknown, empty or malformed one is `no-brain` |
 | `katy:rules <session> [<ids>...]` | agent | Records the pilot's word on their own rules (only what changed since their last sign-off is asked; the rest carries across sessions); once every rule is resolved, their sign-off (with the claim, in the conversation and on their signatures ref) |
 | `katy:signoff <digest>` | both | The sign-off a commit's `Nosedive-Katy` trailer names, verified against the pilot's signatures ref |
 | `katy:thread [--limit <n>]` | app | The conversation, oldest first, with katy's connection |
@@ -573,10 +573,12 @@ session needed:
    `nosedive seed`), `extensions.worktreeConfig` for the roster.
 6. It swaps BRAIN.md and saves the pilot's state, then lists the effort's worktrees. The outgoing brain is parked by its
    effort's id (`.nosedive/local/katy/efforts/<id>/BRAIN.md`, main mode's under `main`), so renaming an effort keeps its
-   brain; one an older katy parked by the effort's name moves to the id. An incoming effort with no brain yet starts a
-   fresh one that links the brain it replaced (its effort's name and path) and carries its `## Waiting on the pilot`,
-   marked as carried. `katy:status` lists every brain (`brains`; a folder matching no effort is kept, `orphaned`), and
-   `katy:brain <key>` reads one.
+   brain; one an older katy parked by the effort's name moves to the id here, under the switch's lock (and on a state
+   save), never on a read. An incoming effort with no brain yet starts a fresh one that links the brain it replaced (its
+   effort's name and path) and carries its `## Waiting on the pilot`, marked as carried; a failed switch that puts the
+   brain back drops that fresh brain rather than parking it. `katy:status` lists every brain (`brains`; a name-keyed
+   folder not yet moved is listed under its effort's id, `legacy`; one left under an effort's old name because the id
+   has its own is a `leftover`; a folder matching no effort is kept, `orphaned`), and `katy:brain <brain>` reads one.
 7. Last, it writes the effort marker (`.nosedive/local/katy/effort.json`): the `effort` event and the app move now.
 
 Katy then says in the thread that it's ready (the branch, PR and git config) or what failed and what to do; on a
