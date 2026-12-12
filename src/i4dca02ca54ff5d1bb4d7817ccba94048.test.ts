@@ -80,11 +80,19 @@ test("close --finding answers the pilot's close request in one step", async () =
 	assert.equal(items.find((item) => item.id === request!.id)!.status, "heard");
 });
 
-test("the playbook's Sweep: icons and a legend set off by a rule, imperative buttons, close --since, skipped rows, the Sweep thread closed on Apply", async () => {
+test("the playbook's Sweep: rows grouped by action under headers that explain their icons, one thread per line, imperative buttons, close --since, skipped rows, the Sweep thread closed on Apply", async () => {
 	const { PLAYBOOK } = await import("../lib/katy/playbook.ts");
 	const sweep = PLAYBOOK.slice(PLAYBOOK.indexOf("`command: sweep`"), PLAYBOOK.indexOf("- The pilot's ✓"));
-	assert.ok(sweep.includes("✅ close · ⏳ waiting on your answer · 👀 waiting on your look · 🔧 in progress\n\n  ---\n\n  ✅ 1. "));
-	assert.ok(sweep.includes("`<icon> N. <title>: <one-line reason>`"));
+	const flat = sweep.replace(/\s+/g, " ");
+	assert.ok(flat.includes("every sweep, from an app's button or asked for in chat"), "the layout applies to chat sweeps too");
+	assert.ok(flat.includes("`✅ Close (n)`, `🔁 Keep: work running (n)`, `⏳ Keep: waiting on you (n)`, `💡 Keep: parked idea or spec (n)`"), "the groups, in order, each header saying what its icon means");
+	assert.ok(flat.includes("no separate legend"));
+	assert.ok(flat.includes("One thread per line, in every group"));
+	assert.ok(flat.includes("`N. <title>: <one-line reason>`, N its number in the list you were given"));
+	assert.ok(flat.includes("End with the line `Close N, keep M.`"));
+	assert.ok(sweep.includes("  ✅ Close (1)\n  1. Retry the flaky upload test: "), "the example: a header, then its rows, numbers kept");
+	assert.ok(sweep.includes("  ⏳ Keep: waiting on you (1)\n  2. Pick the cache size: "));
+	assert.ok(sweep.includes("  Close 1, keep 1.\n"));
 	assert.ok(sweep.includes('"Apply as proposed" (recommended) and "Hold off"'));
 	assert.ok(sweep.includes("katy:close <session> <thread> --since <proposal id> --finding <its finding>"));
 	assert.ok(sweep.includes('"skipped: changed since the proposal"'));
