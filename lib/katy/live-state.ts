@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError } from "./channel.ts";
+import { type EffortTree, treeSummary, withTree } from "./effort-tree.ts";
 import { git, gitBytes } from "./state.ts";
 import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
 
@@ -520,12 +521,21 @@ function writeMarker(hero: Hero, effort: string) {
 	writeFileSync(markerFile(hero), `${JSON.stringify({ effort, at: new Date().toISOString() }, null, 2)}\n`);
 }
 
+/** A fresh brain's text: the effort's summary on top when katy read its tree (`treeSummary`), then the line naming it. */
+export function freshBrain(to: string, tree: EffortTree | null = null, at = new Date()): string {
+	const started = `${at.toISOString().slice(0, 10)}: katy started this brain for ${to === "main" ? "main mode" : `effort ${to}`}.\n`;
+	return tree ? `${treeSummary(tree)}\n${started}` : started;
+}
+
 /**
  * Puts the incoming effort's BRAIN.md in place (katy-efforts calls this on a switch; `main` is main mode): the outgoing
  * BRAIN.md is kept as that effort's (`katy/efforts/<from>/BRAIN.md`), `save` runs (the state then holds it), and the
  * incoming one's copy (this machine's, else the state's `incoming`) becomes BRAIN.md, or a fresh one naming the effort.
+ * For an effort, `tree` reads its feat tree: a fresh brain opens with its summary, a kept one with what changed since it
+ * was parked in place of katy's previous tree section (`withTree`; nothing changed leaves it as it was); a tree that
+ * can't be read leaves the brain as it was. Main mode reads none.
  */
-export async function switchBrain(hero: Hero, from: string, to: string, options: { save?: () => Promise<unknown>; incoming?: () => Promise<string | null> } = {}): Promise<{ from: string; to: string; swapped: boolean; source: "local" | "state" | "new" }> {
+export async function switchBrain(hero: Hero, from: string, to: string, options: { save?: () => Promise<unknown>; incoming?: () => Promise<string | null>; tree?: () => Promise<EffortTree | null> } = {}): Promise<{ from: string; to: string; swapped: boolean; source: "local" | "state" | "new"; tree?: "summary" | "since" | "unchanged" }> {
 	for (const name of [from, to]) if (!NAME.test(name)) throw new Error(`${JSON.stringify(name)} is not an effort name`);
 	if (from === to) return { from, to, swapped: false, source: "local" };
 	const current = read(brainFile(hero));
@@ -536,10 +546,14 @@ export async function switchBrain(hero: Hero, from: string, to: string, options:
 	await options.save?.();
 	const kept = read(effortBrainFile(hero, to));
 	const fromState = kept === null ? await options.incoming?.() ?? null : null;
-	const text = kept ?? fromState ?? `${new Date().toISOString().slice(0, 10)}: katy started this brain for ${to === "main" ? "main mode" : `effort ${to}`}.\n`;
+	const tree = to !== "main" && options.tree ? await options.tree().catch(() => null) : null;
+	const prior = kept ?? fromState;
+	const opened = prior !== null && tree ? withTree(prior, tree) : null;
+	const text = prior === null ? freshBrain(to, tree) : opened ? opened.text : prior;
 	mkdirSync(dirname(brainFile(hero)), { recursive: true });
 	writeFileSync(brainFile(hero), text);
 	if (kept !== null) rmSync(dirname(effortBrainFile(hero, to)), { recursive: true, force: true });
 	writeMarker(hero, to);
-	return { from, to, swapped: true, source: kept !== null ? "local" : fromState !== null ? "state" : "new" };
+	const how = !tree ? null : opened ? opened.how : "summary";
+	return { from, to, swapped: true, source: kept !== null ? "local" : fromState !== null ? "state" : "new", ...(how ? { tree: how } : {}) };
 }
