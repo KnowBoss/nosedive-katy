@@ -245,7 +245,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			const b = await switchBrain(hero, brainFrom, to, { incoming: () => (opts.incoming ? net(() => opts.incoming!(to)) : Promise.resolve(null)), ...(tree ? { tree } : {}) });
 			if (b.swapped) {
 				brainSwap = { from: brainFrom, to };
-				const opens = b.tree === "summary" ? ", opening with the effort's summary" : b.tree === "since" ? ", opening with what changed since you were last here" : "";
+				const opens = b.tree === "summary" ? ", opening with the effort's summary" : b.tree === "since" ? ", opening with what changed since you were last here" : b.tree === "unchanged" ? "; its tree hasn't changed since you were last here" : "";
 				did.push(`BRAIN.md is ${to === "main" ? "main mode's" : `${to}'s`} now (${b.source === "new" ? "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}${opens}); ${brainFrom === "main" ? "main mode's" : `${brainFrom}'s`} is kept.`);
 			}
 		} catch (error) {

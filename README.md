@@ -551,16 +551,20 @@ incoming effort's in place (this machine's copy, else the state's, else a fresh 
 effort BRAIN.md holds is `.nosedive/local/katy/brain.json`.
 
 On a switch to an effort (never to main), katy also reads the effort (`lib/katy/effort-tree.ts`): its root doc, the feats
-its `goals.feat` links name and every doc under them by `parent.feat` (memos, questions, gates and dives aside), their
-dives (by the feats' `planned`, `jumped` (on deck), `packed`, `landed` and `bailed` `.dive` links, a dive's own
-`meta.feat` and `meta.outcome`, and a worktree on its dive branch), the questions linked to or from any of them, and
-`npx -y nosedive@dev --at <root id> next` (the lines naming the tree's docs, else its first lines). A fresh brain opens
-with a short summary of it: what the effort is for, its stage, branch and PR, its open feats and dives with their owners,
-the questions waiting on the pilot, and `next`'s lines, each with its id and a link. A kept brain opens with a dated
-"Since you were last here" section instead: feats and dives added, landed, bailed or dropped, dives on deck or packed
-since, and a stage change, against the snapshot (`<!-- katy:tree … -->`) the last switch left in it (a brain without one
-gets the summary). Only facts with ids and links; no doc is ever edited, and a tree that can't be read leaves the brain as
-it was. The summary is `treeSummary`, which the fresh brain's text (`freshBrain`) calls.
+its `goals.feat` links name and every doc under them by `parent.feat` or a feat's `child.feat` (memos, questions, gates
+and dives aside), their dives (by the feats' `planned`, `jumped` (on deck), `packed`, `landed` and `bailed` `.dive`
+links, a dive's own `meta.feat` and `meta.outcome`, and a worktree on its dive branch; its owner is `meta.diver`, else
+`meta.packer`), the open questions (no `meta.chosen`) linked to or from any of them, and
+`npx -y nosedive@dev --at <root id> next` (only the lines naming the tree's docs: `--at` doesn't narrow it; a hero behind
+its trunk still gets the list, marked "behind trunk"; `next` may fetch origin, so offline it can take up to its 20 s
+bound). It reads only each doc's front matter. A fresh brain opens with a short summary of it: what the effort is for,
+its stage, branch and PR, its open feats and dives with their owners, the questions waiting on the pilot, and `next`'s
+lines, each with its id and a link. A kept brain opens with a dated "Since you were last here" section instead: feats and
+dives added, landed, bailed or dropped, dives on deck or packed since, and a stage change, against the snapshot (a
+`<!-- katy:tree … -->` line) the last switch left in it (a brain without one gets the summary). That section replaces
+katy's previous one (summary or since), and the rest of the brain stays; a switch where nothing changed leaves the brain
+as it was. Only facts with ids and links; no doc is ever edited, and a tree that can't be read leaves the brain as it
+was. The summary is `treeSummary`, which the fresh brain's text (`freshBrain`) calls.
 
 ## The effort switchover
 

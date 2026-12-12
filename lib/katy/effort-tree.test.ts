@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { coreNext, parseTreeDoc, readMarker, withTree, type EffortTree } from "./effort-tree.ts";
-import { createEffort } from "./efforts.ts";
+import { coreNext, parseTreeDoc, readEffortTree, readMarker, treeMarker, treeSummary, withTree, type EffortTree } from "./effort-tree.ts";
+import { createEffort, parseEffort } from "./efforts.ts";
+import { freshBrain } from "./live-state.ts";
 import { findHero } from "./hero.ts";
 import { planSwitch, prepareSwitch } from "./switchover.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -39,7 +40,7 @@ function seed(main: string, rootPath: string, rootId: string, goalRel: "packed" 
 }
 
 const brain = (main: string) => readFileSync(join(main, ".nosedive", "local", "BRAIN.md"), "utf8");
-const fakeNext = async () => `team  kb/x.md\n  goal widget-speed  kb/${GOAL}.md\n  goal elsewhere  kb/y.md\n`;
+const fakeNext = async () => ({ out: `team  kb/x.md\n  goal widget-speed  kb/${GOAL}.md\n  goal elsewhere  kb/y.md\n`, behind: false });
 
 test("a switch to a fresh effort opens BRAIN.md with its summary; back to main adds nothing; back again adds what changed since", async () => {
 	const t = team(1);
@@ -93,17 +94,23 @@ test("a switch to a fresh effort opens BRAIN.md with its summary; back to main a
 		assert.match(kept, new RegExp(`- Feats added \\(1\\):\n  - \\[widget-prefetch\\]\\(\\.\\./\\.\\./kb/${LATER}\\.md\\) \`${LATER}\``));
 		assert.match(kept, new RegExp(`- Dives landed \\(1\\):\n  - \\[d1\\.widget-speed\\]\\(\\.\\./\\.\\./kb/${DIVE}\\.md\\)`));
 		assert.doesNotMatch(kept, /Feats dropped|Dives added|Dives dropped/);
-		// The brain it left is all still there, under the section, with one snapshot: the new one.
-		assert.ok(kept.includes(fresh.replace(/^<!-- katy:tree [^\n]*-->\n/m, "")), "the kept brain follows");
-		assert.match(kept, /katy's own note\n$/);
+		// The since section replaced the summary; the rest of the brain is all still there, with one snapshot: the new one.
+		assert.doesNotMatch(kept, /what katy read on the switch/);
+		assert.match(kept, /\n<!-- katy:tree [^\n]*-->\n\n\d{4}-\d\d-\d\d: katy started this brain for effort alpha\.\nkaty's own note\n$/);
 		assert.equal(kept.match(/<!-- katy:tree /g)!.length, 1);
 		assert.equal(readMarker(kept)!.dives.get(DIVE), "landed");
+
+		// Back again with nothing changed: no new section, the brain as it was.
+		await prepareSwitch(hero, await planSwitch(o, "main"), { next: fakeNext });
+		const same = await prepareSwitch(hero, await planSwitch(o, "alpha"), { next: fakeNext });
+		assert.match(same.text, /its tree hasn't changed since you were last here/);
+		assert.equal(brain(o.main), kept);
 	} finally {
 		t.done();
 	}
 });
 
-test("a kept brain with no snapshot opens with the summary; an unchanged tree says so", () => {
+test("a kept brain with no snapshot opens with the summary; an unchanged tree keeps it as it is; a change replaces it", () => {
 	const tree: EffortTree = {
 		at: "2026-12-11T10:00:00.000Z",
 		root: { id: "01a26000-0000-7000-8000-000000000001", name: "beta", path: "efforts/beta/x.md", gist: "Beta", stage: "design", branch: "nosedive/effort/beta", heroPr: 7 },
@@ -114,13 +121,70 @@ test("a kept brain with no snapshot opens with the summary; an unchanged tree sa
 		names: new Map(),
 	};
 	const first = withTree("an old brain\n", tree);
-	assert.match(first, /^## beta: what katy read on the switch \(2026-12-11\)\n/);
-	assert.match(first, /branch `nosedive\/effort\/beta`, PR #7: Beta/);
-	assert.match(first, /- Waits on you: no open question in the tree\n- nosedive next: didn't answer\n/);
-	assert.match(first, /an old brain\n$/);
-	const again = withTree(first, { ...tree, at: "2026-12-12T10:00:00.000Z" });
-	assert.match(again, /^## Since you were last here \(2026-12-11 to 2026-12-12\)\n\n- No feat or dive added, landed or dropped\.\n<!-- katy:tree 2026-12-12T10:00:00\.000Z stage:design /);
-	assert.equal(readMarker(again)!.dives.get(DIVE), "on deck");
+	assert.equal(first.how, "summary");
+	assert.match(first.text, /^## beta: what katy read on the switch \(2026-12-11\)\n/);
+	assert.match(first.text, /branch `nosedive\/effort\/beta`, PR #7: Beta/);
+	assert.match(first.text, /- Waits on you: no open question in the tree\n- nosedive next: didn't answer\n/);
+	assert.match(first.text, /an old brain\n$/);
+	const again = withTree(first.text, { ...tree, at: "2026-12-12T10:00:00.000Z" });
+	assert.deepEqual(again, { text: first.text, how: "unchanged" });
+	const moved = withTree(first.text, { ...tree, at: "2026-12-12T10:00:00.000Z", root: { ...tree.root, stage: "implement" } });
+	assert.equal(moved.how, "since");
+	assert.match(moved.text, /^## Since you were last here \(2026-12-11 to 2026-12-12\)\n\n- Stage: design to implement\n<!-- katy:tree 2026-12-12T10:00:00\.000Z stage:implement f:/);
+	assert.equal(moved.text.replace(/^[\s\S]*?-->\n\n/, ""), "an old brain\n", "the summary it replaced is gone, the rest kept");
+	assert.equal(readMarker(moved.text)!.dives.get(DIVE), "on deck");
+});
+
+const EMPTY: EffortTree = {
+	at: "2026-12-11T10:00:00.000Z",
+	root: { id: "01a26000-0000-7000-8000-000000000002", name: "gamma", path: "efforts/gamma/x.md", gist: "Gamma", stage: "design", branch: "nosedive/effort/gamma", heroPr: null },
+	feats: [],
+	dives: [],
+	questions: [],
+	next: [],
+	names: new Map(),
+};
+
+test("an empty tree's snapshot reads back: switching in and out keeps one section", () => {
+	assert.equal(treeMarker(EMPTY), "<!-- katy:tree 2026-12-11T10:00:00.000Z stage:design -->");
+	assert.deepEqual(readMarker(treeMarker(EMPTY)), { at: EMPTY.at, stage: "design", feats: new Set(), dives: new Map() });
+	let text = `${freshBrain("gamma", EMPTY, new Date(EMPTY.at))}a note\n`;
+	for (const day of ["12", "13", "14"]) {
+		const out = withTree(text, { ...EMPTY, at: `2026-12-${day}T10:00:00.000Z` });
+		assert.equal(out.how, "unchanged");
+		text = out.text;
+	}
+	assert.equal(text.match(/what katy read on the switch/g)!.length, 1);
+	assert.equal(text.match(/<!-- katy:tree /g)!.length, 1);
+	// A stage change replaces that section with a since, still one.
+	const moved = withTree(text, { ...EMPTY, at: "2026-12-15T10:00:00.000Z", root: { ...EMPTY.root, stage: "build" } });
+	assert.equal(moved.how, "since");
+	assert.doesNotMatch(moved.text, /what katy read on the switch/);
+	assert.match(moved.text, /<!-- katy:tree 2026-12-15T10:00:00\.000Z stage:build -->\n\n2026-12-11: katy started this brain for effort gamma\.\na note\n$/);
+	const later = withTree(moved.text, { ...EMPTY, at: "2026-12-16T10:00:00.000Z", root: { ...EMPTY.root, stage: "done" } });
+	assert.equal(later.text.match(/^## /gm)!.length, 1);
+	assert.match(later.text, /- Stage: build to done\n/);
+});
+
+test("a snapshot is read only at a line's start: a gist quoting one is no snapshot, and is kept", () => {
+	const fake = "<!-- katy:tree 2020-01-01T00:00:00.000Z stage:fake f:01a26000-0000-7000-8000-0000000000ff -->";
+	const tree = { ...EMPTY, root: { ...EMPTY.root, gist: `see ${fake}` } };
+	const fresh = freshBrain("gamma", tree, new Date(EMPTY.at));
+	assert.deepEqual(readMarker(fresh), { at: EMPTY.at, stage: "design", feats: new Set(), dives: new Map() });
+	assert.equal(readMarker(`a note quoting ${fake}\n`), null);
+	// The first line-start snapshot wins; a stray one further down is stripped with the section.
+	const stacked = `${fresh}${treeMarker({ ...EMPTY, at: "2019-01-01T00:00:00.000Z", root: { ...EMPTY.root, stage: "old" } })}\n`;
+	assert.equal(readMarker(stacked)!.stage, "design");
+	const moved = withTree(stacked, { ...tree, at: "2026-12-12T10:00:00.000Z", root: { ...tree.root, stage: "build" } });
+	assert.equal(moved.text.match(/^<!-- katy:tree /gm)!.length, 1);
+	assert.match(moved.text, /- Stage: design to build\n/);
+});
+
+test("next names only this tree's docs, behind trunk noted; nothing of it says so", () => {
+	const at = (next: string[] | null, nextBehind?: boolean) => treeSummary({ ...EMPTY, next, ...(nextBehind ? { nextBehind } : {}) });
+	assert.match(at([]), new RegExp(`- nosedive next \\(\`--at ${EMPTY.root.id}\`\\): no next steps name this effort's docs\n`));
+	assert.match(at([`goal x  kb/${GOAL}.md`], true), new RegExp(`- nosedive next \\(\`--at ${EMPTY.root.id}\`, behind trunk\\):\n  \`\`\`\n  goal x  kb/${GOAL}\\.md\n`));
+	assert.match(at(null), /- nosedive next: didn't answer\n/);
 });
 
 test("the tree's doc parser reads links by id and meta; next runs core at the effort's root in the hero", async () => {
@@ -132,8 +196,53 @@ test("the tree's doc parser reads links by id and meta; next runs core at the ef
 		calls.push([cmd, args, options?.cwd, options?.env?.NOSEDIVE_HERO]);
 		return { code: 0, stdout: "line\n", stderr: "" };
 	});
-	assert.equal(await next("root-id"), "line\n");
+	assert.deepEqual(await next("root-id"), { out: "line\n", behind: false });
 	assert.deepEqual(calls, [["npx", ["-y", "nosedive@dev", "--at", "root-id", "next"], "/hero", "/hero"]]);
 	const failing = coreNext("/hero", async () => ({ code: 1, stdout: "", stderr: "no" }));
 	assert.equal(await failing("root-id"), null);
+	const timedOut = coreNext("/hero", async () => ({ code: "ETIMEDOUT", stdout: "half a li", stderr: "" }));
+	assert.equal(await timedOut("root-id"), null);
+	// Core exits 1 when the hero is behind its trunk, but still prints the list on stdout.
+	const behind = coreNext("/hero", async () => ({ code: 1, stdout: "  goal g  kb/x.md\n", stderr: "warning: the hero lacks 1 commits origin's trunk has: rebase onto origin/main before trusting this list\nnosedive: the hero is behind origin/main\n" }));
+	assert.deepEqual(await behind("root-id"), { out: "  goal g  kb/x.md\n", behind: true });
+});
+
+const PARENT = "01a26000-0000-7000-8000-000000000010";
+const KID = "01a26000-0000-7000-8000-000000000011";
+const PACKED = "01a26000-0000-7000-8000-0000000000d3";
+const ANSWERED = "01a26000-0000-7000-8000-0000000000e2";
+
+test("the tree follows child.feat, reads a null diver as none (the packer owns it), leaves answered questions out, and quotes only next's lines naming it", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const made = await createEffort(o, "alpha");
+		const rootId = made.path.match(/([0-9a-f-]{36})\.md$/)![1]!;
+		seed(o.main, made.path, rootId, "packed", {
+			[`kb/${PARENT}.md`]: doc("goal", PARENT, "widget-parent", "Has a child", links([GOAL, "parent.feat"], [KID, "child.feat"], [PACKED, "packed.dive"])),
+			[`kb/${KID}.md`]: doc("goal", KID, "widget-kid", "Linked only from its parent", ""),
+			[`kb/${PACKED}.md`]: doc("dive", PACKED, "d3.widget-parent", "Put down", `meta:\n  feat: ${PARENT}\n  diver: null\n  packer: bo@example.com#0123456789ab\n  outcome: ~\n`),
+			[`kb/${ANSWERED}.md`]: doc("question", ANSWERED, "answered.widget-speed", "Already decided", `meta:\n  category: work\n  chosen: yes\n${links([GOAL, "about.feat"])}`),
+		});
+		sh(o.main, "switch", "-q", "alpha");
+		const effort = parseEffort(readFileSync(join(o.main, made.path), "utf8"), made.path)!;
+		const tree = await readEffortTree(o.main, effort, { next: async () => ({ out: "team  kb/x.md\n  goal elsewhere  kb/y.md\n", behind: true }) });
+		sh(o.main, "switch", "-q", "main");
+		assert.deepEqual(tree.feats.find((f) => f.id === KID), { id: KID, name: "widget-kid", kind: "goal", path: `kb/${KID}.md`, parent: PARENT, owner: null });
+		const packed = tree.dives.find((d) => d.id === PACKED)!;
+		assert.deepEqual([packed.state, packed.owner], ["packed", "bo@example.com"]);
+		assert.deepEqual(tree.questions.map((q) => q.id), [QUESTION]);
+		assert.deepEqual([tree.next, tree.nextBehind], [[], true], "no fallback to next's first lines");
+		const summary = treeSummary(tree);
+		assert.match(summary, /d3\.widget-parent[^\n]* packed, widget-parent, bo@example\.com\n/);
+		assert.doesNotMatch(summary, /null|answered\.widget-speed|elsewhere/);
+		assert.match(summary, /, behind trunk\): no next steps name this effort's docs\n/);
+	} finally {
+		t.done();
+	}
+});
+
+test("the doc parser reads YAML's null and ~ as no value", () => {
+	const d = parseTreeDoc(doc("dive", DIVE, "d", "g", "meta:\n  diver: null\n  packer: ~\n  outcome: ''\n  feat: x\n"), "x.md")!;
+	assert.deepEqual(d.meta, { feat: "x" });
 });

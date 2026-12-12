@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { type DoctorRun, runReadOnly } from "./doctor.ts";
 import { type Effort, frontOf } from "./efforts.ts";
@@ -12,6 +12,8 @@ import { DEFAULT_NOSEDIVE } from "./hooks.ts";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 const unq = (v: string) => v.replace(/^["']|["']$/g, "");
+/** YAML's empty values: a `null` or `~` meta is no value at all, never the string. */
+const EMPTY = /^(null|~|Null|NULL)?$/;
 
 /** A kb doc's front matter, as much as the tree needs: its links are `{ id, rel }`, by the id their path holds. */
 export type TreeDoc = { id: string; kind: string; name: string; gist: string; path: string; meta: Record<string, string>; links: { id: string; rel: string }[] };
@@ -23,7 +25,10 @@ export function parseTreeDoc(text: string, path: string): TreeDoc | null {
 	const id = top("id");
 	if (!fm || !UUID.test(id)) return null;
 	const meta: Record<string, string> = {};
-	for (const m of (fm.match(/^meta:\n((?: {2}.*(?:\n|$))*)/m)?.[1] ?? "").matchAll(/^ {2}([\w-]+): (.+)$/gm)) meta[m[1]!] = unq(m[2]!.trim());
+	for (const m of (fm.match(/^meta:\n((?: {2}.*(?:\n|$))*)/m)?.[1] ?? "").matchAll(/^ {2}([\w-]+): (.+)$/gm)) {
+		const v = unq(m[2]!.trim());
+		if (!EMPTY.test(v)) meta[m[1]!] = v;
+	}
 	const links: { id: string; rel: string }[] = [];
 	let at: string | null = null;
 	for (const line of (fm.match(/^links:\n((?: .*(?:\n|$))*)/m)?.[1] ?? "").split("\n")) {
@@ -47,9 +52,12 @@ export type EffortTree = {
 	root: { id: string; name: string; path: string; gist: string; stage: string; branch: string; heroPr: number | null };
 	feats: TreeFeat[];
 	dives: TreeDive[];
+	/** The open questions on the tree: an answered one (`meta.chosen`) waits on no one. */
 	questions: { id: string; name: string; path: string }[];
-	/** nosedive's `next`, the lines naming this tree's docs (else its first lines); null when it didn't answer. */
+	/** nosedive's `next`, only the lines naming this tree's docs (`--at` doesn't narrow it); null when it didn't answer. */
 	next: string[] | null;
+	/** `next` said the hero is behind its trunk: its list may be stale. */
+	nextBehind?: boolean;
 	/** Every doc's name and path the read saw, by id: a since section names what left the tree. */
 	names: Map<string, { name: string; path: string }>;
 };
@@ -57,17 +65,32 @@ export type EffortTree = {
 /** Kinds that are never feats under a goal: notes, questions, gates and dives (a closed feat turns into a memo). */
 const NOT_FEAT = /(^|:)(memo|question|gate|dive|pilot|dash)$/;
 
-/** Runs nosedive's `next` for a root (its id): its stdout, or null when it failed. `KATY_NEXT_RUN=off` (katy's own tests) runs nothing. */
-export type NextRun = (root: string) => Promise<string | null>;
+/**
+ * Runs nosedive's `next` for a root (its id): its stdout, and whether it said the hero is behind its trunk (core then
+ * exits 1 but still lists); null when it said nothing. It may fetch origin first: offline, it can take up to its 20 s
+ * bound. `KATY_NEXT_RUN=off` (katy's own tests) runs nothing.
+ */
+export type NextRun = (root: string) => Promise<{ out: string; behind: boolean } | null>;
 export const coreNext = (hero: string, run: DoctorRun = runReadOnly): NextRun => async (root) => {
 	if (run === runReadOnly && process.env.KATY_NEXT_RUN === "off") return null;
 	const [cmd, ...args] = DEFAULT_NOSEDIVE.split(" ");
 	const got = await run(cmd!, [...args, "--at", root, "next"], { cwd: hero, env: { NOSEDIVE_HERO: hero }, timeoutMs: 20_000 });
-	return got.code === 0 ? got.stdout : null;
+	const behind = /the hero is behind/.test(got.stderr);
+	return got.code === 0 || (typeof got.code === "number" && got.stdout.trim()) ? { out: got.stdout, behind } : null;
 };
 
+/** A doc's head: its first 16 KiB when its front matter closes in them (the tree reads nothing else), else all of it. */
 const readText = (file: string): string | null => {
 	try {
+		const fd = openSync(file, "r");
+		try {
+			const buf = Buffer.alloc(16_384);
+			const n = readSync(fd, buf, 0, buf.length, 0);
+			const head = buf.subarray(0, n).toString("utf8");
+			if (n < buf.length || frontOf(head)) return head;
+		} finally {
+			closeSync(fd);
+		}
 		return readFileSync(file, "utf8");
 	} catch {
 		return null;
@@ -76,9 +99,9 @@ const readText = (file: string): string | null => {
 
 /**
  * Reads the effort's tree from the main checkout (on the effort's branch once a switch moved it): its root doc, the feats
- * its `goals.feat` links name and every doc under them by `parent.feat` (not memos, questions, gates or dives), the dives
+ * its `goals.feat` links name and every doc under them by `parent.feat` or a feat's `child.feat` (not memos, questions, gates or dives), the dives
  * of those feats (by the feats' `<state>.dive` links and the dives' `meta.feat`, on deck when a worktree is on their
- * branch), the questions linked to or from any of them, and `next`'s lines. Never writes.
+ * branch), the open questions linked to or from any of them, and `next`'s lines naming them. Never writes.
  */
 export async function readEffortTree(main: string, effort: Effort, opts: { next?: NextRun; at?: Date } = {}): Promise<EffortTree> {
 	const docs = new Map<string, TreeDoc>();
@@ -104,13 +127,13 @@ export async function readEffortTree(main: string, effort: Effort, opts: { next?
 		const d = docs.get(id);
 		if (d && NOT_FEAT.test(d.kind)) continue;
 		feats.set(id, { id, name: d?.name || id, kind: d?.kind || "feat", path: d?.path ?? null, parent, owner: d?.meta.owner || d?.meta.pilot || null });
-		for (const c of children.get(id) ?? []) queue.push({ id: c, parent: id });
+		for (const c of [...(children.get(id) ?? []), ...(d?.links ?? []).filter((l) => l.rel === "child.feat").map((l) => l.id)]) queue.push({ id: c, parent: id });
 	}
 
 	const dives = new Map<string, TreeDive>();
 	const dive = (id: string, feat: string, state: DiveState) => {
 		const d = docs.get(id);
-		dives.set(id, { id, name: d?.name || id, path: d?.path ?? null, feat, state, owner: d?.meta.diver?.split("#")[0] || null });
+		dives.set(id, { id, name: d?.name || id, path: d?.path ?? null, feat, state, owner: (d?.meta.diver || d?.meta.packer)?.split("#")[0] || null });
 	};
 	for (const f of feats.values()) for (const l of docs.get(f.id)?.links ?? []) {
 		const state = REL_STATE[l.rel.replace(/\.dive$/, "")];
@@ -128,15 +151,10 @@ export async function readEffortTree(main: string, effort: Effort, opts: { next?
 
 	const inTree = new Set([...(rootDoc ? [rootDoc.id] : []), ...feats.keys(), ...dives.keys()]);
 	const linked = new Set([...inTree].flatMap((id) => (docs.get(id)?.links ?? []).map((l) => l.id)));
-	const questions = [...docs.values()].filter((d) => /(^|:)question$/.test(d.kind) && (linked.has(d.id) || d.links.some((l) => inTree.has(l.id)))).map((d) => ({ id: d.id, name: d.name, path: d.path }));
+	const questions = [...docs.values()].filter((d) => /(^|:)question$/.test(d.kind) && !d.meta.chosen && (linked.has(d.id) || d.links.some((l) => inTree.has(l.id)))).map((d) => ({ id: d.id, name: d.name, path: d.path }));
 
-	let next: string[] | null = null;
 	const said = opts.next && effort.id ? await opts.next(effort.id).catch(() => null) : null;
-	if (said !== null) {
-		const lines = said.split("\n").filter((l) => l.trim());
-		const ours = lines.filter((l) => [...inTree].some((id) => l.includes(id)));
-		next = (ours.length ? ours : lines).slice(0, 5).map((l) => l.trimEnd());
-	}
+	const next = said === null ? null : said.out.split("\n").filter((l) => l.trim() && [...inTree].some((id) => l.includes(id))).slice(0, 5).map((l) => l.trimEnd());
 	const names = new Map([...docs.values()].map((d) => [d.id, { name: d.name, path: d.path }]));
 	return {
 		at: (opts.at ?? new Date()).toISOString(),
@@ -145,6 +163,7 @@ export async function readEffortTree(main: string, effort: Effort, opts: { next?
 		dives: [...dives.values()],
 		questions,
 		next,
+		...(said?.behind ? { nextBehind: true } : {}),
 		names,
 	};
 }
@@ -156,17 +175,23 @@ const href = (path: string) => `../../${path}`;
 const ref = (x: { id: string; name: string; path: string | null }) => (x.path ? `[${x.name}](${href(x.path)}) \`${x.id}\`` : `\`${x.id}\``);
 const capped = <T>(all: T[], n: number, line: (x: T) => string) => [...all.slice(0, n).map(line), ...(all.length > n ? [`  - and ${all.length - n} more`] : [])];
 
-/** The tree's snapshot, as one comment a later switch reads back: the stage, every feat, every dive with its state. */
+/** The tree's snapshot, as one comment line a later switch reads back: the stage, every feat, every dive with its state. */
 export function treeMarker(tree: EffortTree): string {
-	return `<!-- katy:tree ${tree.at} stage:${tree.root.stage} ${[...tree.feats.map((f) => `f:${f.id}`), ...tree.dives.map((d) => `d:${d.id}:${d.state.replace(" ", "-")}`)].join(" ")} -->`;
+	return `<!-- katy:tree ${[tree.at, `stage:${tree.root.stage}`, ...tree.feats.map((f) => `f:${f.id}`), ...tree.dives.map((d) => `d:${d.id}:${d.state.replace(" ", "-")}`)].join(" ")} -->`;
 }
+
+/** A snapshot line: only at a line's start (a gist quoting one mid-line is not one). */
+const MARKER_LINE = /^<!-- katy:tree (\S+) stage:(\S+)((?: [fd]:\S+)*)[ \t]*-->[ \t]*$/m;
+/** Every snapshot line, with its newline: a brain keeps only the one its tree section ends with. */
+const MARKER_LINES = /^<!-- katy:tree [^\n]*-->[ \t]*(?:\n|$)/gm;
+/** Katy's tree section: its heading (a summary's or a since's) down to its snapshot line, and the blank line after. */
+const TREE_SECTION = /^## (?:[^\n]*: what katy read on the switch|Since you were last here) \([^\n]*\)\n(?:(?!## |<!-- katy:tree )[^\n]*\n)*<!-- katy:tree [^\n]*-->[ \t]*(?:\n|$)\n?/gm;
 
 type Snapshot = { at: string; stage: string; feats: Set<string>; dives: Map<string, DiveState> };
 
-/** The last snapshot a brain holds, or null (a brain from before #113, or one whose marker was edited away). */
+/** The snapshot a brain holds (its first snapshot line), or null (a brain from before #113, or one whose marker was edited away). */
 export function readMarker(text: string): Snapshot | null {
-	const all = [...text.matchAll(/<!-- katy:tree (\S+) stage:(\S+)((?: [fd]:\S+)*) -->/g)];
-	const m = all.at(-1);
+	const m = text.match(MARKER_LINE);
 	if (!m) return null;
 	const feats = new Set<string>();
 	const dives = new Map<string, DiveState>();
@@ -195,7 +220,7 @@ export function treeSummary(tree: EffortTree): string {
 		...capped(open, 6, (d) => `  - ${ref(d)} ${d.state}, ${featName(d.feat)}${d.owner ? `, ${d.owner}` : ""}`),
 		`- Waits on you: ${tree.questions.length ? `${tree.questions.length} question${tree.questions.length === 1 ? "" : "s"}` : "no open question in the tree"}`,
 		...capped(tree.questions, 4, (q) => `  - ${ref(q)}`),
-		tree.next === null ? "- nosedive next: didn't answer" : `- nosedive next (\`--at ${r.id}\`):${tree.next.length ? "" : " nothing"}`,
+		tree.next === null ? "- nosedive next: didn't answer" : `- nosedive next (\`--at ${r.id}\`${tree.nextBehind ? ", behind trunk" : ""}):${tree.next.length ? "" : " no next steps name this effort's docs"}`,
 		...(tree.next?.length ? ["  ```", ...tree.next.map((l) => `  ${l}`), "  ```"] : []),
 		treeMarker(tree),
 		"",
@@ -206,9 +231,9 @@ export function treeSummary(tree: EffortTree): string {
 /**
  * A kept brain's dated "since you were last here" section, from the snapshot its last switch left (null when it has
  * none: the caller opens it with the summary instead): feats and dives added, landed, bailed or dropped, dives on deck
- * or packed since, the stage.
+ * or packed since, the stage. `changed` is false when none of that moved.
  */
-export function treeSince(kept: string, tree: EffortTree): string | null {
+export function treeSince(kept: string, tree: EffortTree): { section: string; changed: boolean } | null {
 	const old = readMarker(kept);
 	if (!old) return null;
 	const name = (id: string) => {
@@ -231,13 +256,19 @@ export function treeSince(kept: string, tree: EffortTree): string | null {
 	const lines = [`## Since you were last here (${old.at.slice(0, 10)} to ${tree.at.slice(0, 10)})`, ""];
 	if (old.stage !== tree.root.stage) lines.push(`- Stage: ${old.stage} to ${tree.root.stage}`);
 	for (const [label, ids] of rows) if (ids.length) lines.push(`- ${label} (${ids.length}):`, ...capped(ids, 5, (id) => `  - ${name(id)}`));
-	if (lines.length === 2) lines.push("- No feat or dive added, landed or dropped.");
+	const changed = lines.length > 2;
 	lines.push(treeMarker(tree), "");
-	return lines.join("\n");
+	return { section: lines.join("\n"), changed };
 }
 
-/** A kept brain opened with what changed since (or the summary, when it holds no snapshot), its older snapshots dropped. */
-export function withTree(kept: string, tree: EffortTree): string {
-	const head = treeSince(kept, tree) ?? treeSummary(tree);
-	return `${head}\n${kept.replace(/^<!-- katy:tree [^\n]*-->\n?/gm, "")}`;
+/**
+ * A kept brain opened with what changed since (or the summary, when it holds no snapshot) in place of katy's previous
+ * tree section and snapshot; the rest of the brain (the pilot's and katy's own text) stays. Nothing changed: the brain
+ * is kept as it is (`unchanged`), its section and snapshot too.
+ */
+export function withTree(kept: string, tree: EffortTree): { text: string; how: "summary" | "since" | "unchanged" } {
+	const since = treeSince(kept, tree);
+	if (since && !since.changed) return { text: kept, how: "unchanged" };
+	const rest = kept.replace(TREE_SECTION, "").replace(MARKER_LINES, "");
+	return { text: `${since?.section ?? treeSummary(tree)}\n${rest}`, how: since ? "since" : "summary" };
 }
