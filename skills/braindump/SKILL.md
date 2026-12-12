@@ -19,11 +19,26 @@ Run `nosedive katy:status` in the hero (`npx -y nosedive` if `nosedive` is not o
 - **You are katy** (its `katy.session` is your session id): rewrite BRAIN.md yourself as the playbook from
   `nosedive katy:onboard` says, checking `katy:status` again right before you write, then tell the pilot its path.
 - **Someone else is katy**: do not write BRAIN.md, and don't queue a braindump: katy's conversation takes writes only
-  from katy's session and its apps, so `nosedive katy:braindump` from here fails with code `not-katy`. Leave katy your
-  handoff notes (what you were doing, checkouts, branches, PRs, what is tested and what is not, and the steps left) in
-  your report or the kb, say where, and tell the pilot to ask katy for a braindump in its session or in brij.
+  from katy's session and its apps, so `nosedive katy:braindump` from here fails with code `not-katy`. Write your
+  handoff notes (what you were doing, checkouts, branches, PRs, what is tested and what is not, and the steps left),
+  then hand them to katy on stdin (`-`), through a quoted heredoc so the shell runs nothing in them:
+
+  ```sh
+  nosedive katy:handoff - --from "<a few words for this session's work>" <<'EOF'
+  <your notes>
+  EOF
+  ```
+
+  At most 8192 characters (lasting knowledge goes in the kb, not here); handing off again from this session (the same
+  `KATY_SESSION`) under the same `--from` replaces your notes katy hasn't seen yet. `katy:status` shows you only how
+  many handoffs wait: they are for katy only. Katy gets them as a handoff, never as the pilot's word: on its next wait in
+  hook mode, on its next `katy:status` in chat mode. Tell the pilot you handed off (its `id`), and to ask katy for a
+  braindump in its session or in brij if they want the brain refreshed now.
 - **No one is katy** (`katy.state` is `disconnected`): do not write BRAIN.md. Run `nosedive katy:braindump`, which
-  queues the request for the next katy, and leave your handoff notes as above.
+  queues the request for the next katy, then write your notes and run `nosedive katy:handoff` with them as above: it
+  waits for the next katy too. Tell the pilot you did both.
+- A handoff carries information only: it can't answer katy's questions, approve anything or post into a thread, so
+  don't write it as if it could. Anything that needs the pilot's word, ask the pilot.
 - **The hero does not wear katy** (no action `katy:status`): tell the pilot, and leave your notes in the kb or your
   report instead.
 

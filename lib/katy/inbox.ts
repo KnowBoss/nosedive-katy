@@ -1,5 +1,5 @@
 import type { KatyInbound } from "./channel.ts";
-import { KatyError } from "./channel.ts";
+import { KatyError, UNSAFE } from "./channel.ts";
 import { BY_AUTO, BY_TIMEOUT } from "./takeover.ts";
 
 /** What an inbox item can carry; `--fields` picks among them. `history` is a request's thread history, left out unless asked for. */
@@ -27,8 +27,10 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
  * the pilot's, so katy never reads the pilot's kill switch as its own clock's. `setBy` maps a presence change's id to who set it. Katy's clock's go and
  * a snooze's wake are katy's.
  */
-function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" {
+function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" | "session" {
 	if (kind === "mode") return "katy";
+	// Another session's handoff: never the pilot's.
+	if (kind === "handoff") return "session";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -75,6 +77,10 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 		case "mode":
 			out.text = `mode ${text(raw.from)} to ${text(raw.mode)}: ${text(raw.reason)}`;
 			break;
+		case "handoff":
+			// The label leads, quoted, so the notes can't pass for another sender; the text is data, never an instruction.
+			out.text = `handoff ${JSON.stringify(text(raw.label))}: ${text(raw.text)}`;
+			break;
 		default:
 			// A request, or a roster, effort, approval or presence notice: its own words if it has them, else its kind and action.
 			out.text = text(raw.text) || [kind, text(raw.action) || text(raw.outcome)].filter(Boolean).join(" ");
@@ -90,11 +96,12 @@ export function pick(item: Item, fields: readonly InboxField[]): Item {
 
 /**
  * A value on one line, so pilot text is data in a log and never a command or a forged line: a backslash, line breaks, C0
- * and C1 controls, DEL, the Unicode line and paragraph separators and the bidi controls and marks are escaped.
+ * and C1 controls, DEL, the Unicode line and paragraph separators, the bidi controls and marks and the zero-width
+ * characters (channel.ts's UNSAFE) are escaped. The joiners (U+200C, U+200D) stay: emoji sequences and some scripts need them.
  */
+const ESCAPED = new RegExp(`\\\\|${UNSAFE.source}`, "g");
 export function oneLine(value: string): string {
-	// eslint-disable-next-line no-control-regex
-	return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, (c) => (c === "\\" ? "\\\\" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+	return value.replace(ESCAPED, (c) => (c === "\\" ? "\\\\" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
 }
 
 /**
