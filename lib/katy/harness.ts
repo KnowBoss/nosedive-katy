@@ -1,3 +1,4 @@
+import { harnessKey } from "./tested-setups.ts";
 /**
  * What `katy:onboard` tells a session about its own harness: the skill and the playbook name no harness-only tool, so
  * where the session id comes from, how to wait on the pilot, how to ask, and how to run work in the background come from
@@ -40,9 +41,9 @@ const NOTES: Record<string, Partial<Omit<HarnessNotes, "name" | "known">>> = {
 	gemini: {},
 };
 
-/** The notes for `name` (case-insensitive; `claude` is Claude Code), else the generic ones. */
+/** The notes for `name`, keyed as `harnessKey` keys it (`Claude Code`, `claude_code` and `claude` are Claude Code), else the generic ones. */
 export function harnessNotes(name: string): HarnessNotes {
-	const key = name.trim().toLowerCase().replace(/^claude$/, "claude-code");
+	const key = harnessKey(name);
 	const specific = NOTES[key];
 	return { name: key || "unknown", known: specific !== undefined, ...GENERIC, ...(specific ?? {}) };
 }
