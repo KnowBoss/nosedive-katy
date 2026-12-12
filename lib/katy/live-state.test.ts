@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
-import { BRAIN, currentBrainEffort, editTree, machineLocal, mergeFiles, scrubText, switchBrain } from "./live-state.ts";
+import { BRAIN, brainRef, checkedBrainKeys, currentBrainEffort, recordCheckedBrainKeys, editTree, freshBrain, listBrains, machineLocal, mergeFiles, migrateBrainPaths, migrateBrains, scrubText, switchBrain, waitingOnPilot } from "./live-state.ts";
+import { addRootsLine, effortDoc } from "./efforts.ts";
 import { compactState, saveState, stateConfig } from "./state.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -278,6 +279,259 @@ test("an effort switch keeps the outgoing BRAIN.md as that effort's and puts the
 	const incoming = show(remote, "katy/efforts/bridge-ui/BRAIN.md") + "\n";
 	const fromState = await switchBrain(heroB, "main", "bridge-ui", { incoming: async () => incoming });
 	assert.deepEqual([fromState.source, brainOf(b)], ["state", incoming]);
+});
+
+// ---- brains by effort id
+
+const ALPHA = "01a26000-0000-7000-8000-00000000000a";
+const brainDir = (dir: string, key: string) => local(dir, "katy", "efforts", key);
+const park = (dir: string, key: string, text: string) => {
+	mkdirSync(brainDir(dir, key), { recursive: true });
+	writeFileSync(join(brainDir(dir, key), "BRAIN.md"), text);
+};
+
+test("a switch parks and reads brains by effort id, and renaming the effort keeps its brain", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	writeBrain(dir, "main's brain\n");
+	const alpha = brainRef(ALPHA, [{ id: ALPHA, name: "alpha" }]);
+	assert.deepEqual(alpha, { key: ALPHA, name: "alpha" });
+	await switchBrain(hero, "main", alpha);
+	assert.equal(currentBrainEffort(hero), ALPHA);
+	writeBrain(dir, "alpha's brain\n");
+	await switchBrain(hero, alpha, brainRef("main", []));
+	assert.equal(readFileSync(join(brainDir(dir, ALPHA), "BRAIN.md"), "utf8"), "alpha's brain\n", "parked under the id");
+	assert.equal(existsSync(brainDir(dir, "alpha")), false, "never under the name");
+	// Renamed: the same id, a new name. The brain is found by the id, with no move.
+	const beta = brainRef("beta", [{ id: ALPHA, name: "beta" }]);
+	assert.deepEqual(beta, { key: ALPHA, name: "beta" });
+	const back = await switchBrain(hero, "main", beta);
+	assert.deepEqual([back.source, brainOf(dir)], ["local", "alpha's brain\n"]);
+	assert.deepEqual(listBrains(hero, [{ id: ALPHA, name: "beta" }]).map(({ key, effortId, effort, current, orphaned }) => ({ key, effortId, effort, current, orphaned })), [
+		{ key: ALPHA, effortId: ALPHA, effort: "beta", current: true, orphaned: false },
+		{ key: "main", effortId: null, effort: "main", current: false, orphaned: false },
+	]);
+});
+
+test("a new brain links the brain it replaced and carries its Waiting on the pilot, marked as carried", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	writeBrain(dir, "2026-12-10: katy.\n\n## Open with these\n\n- the deploy\n\n## Waiting on the pilot\n\n- Merge #12?\n- Pick a name for the flag.\n\n## Log\n\n- old\n");
+	const out = await switchBrain(hero, { key: ALPHA, name: "alpha" }, "main");
+	assert.deepEqual([out.source, out.replaced], ["new", ALPHA]);
+	const text = brainOf(dir);
+	assert.match(text, /katy started this brain for main mode\./);
+	assert.ok(text.includes(`Replaced effort alpha's brain, parked at \`katy/efforts/${ALPHA}/BRAIN.md\``), text);
+	assert.ok(text.includes(`\`katy:brain ${ALPHA}\` reads it`), text);
+	assert.equal(waitingOnPilot(text), "Carried from effort alpha's brain: still open there until settled.\n\n- Merge #12?\n- Pick a name for the flag.");
+	assert.doesNotMatch(text, /the deploy|## Log/, "only the waiting list is carried");
+	// A brain with no waiting list is still linked; none is carried. A failed switch putting the brain back links nothing.
+	assert.doesNotMatch(freshBrain({ key: "main", name: "main" }, { ref: { key: ALPHA, name: "alpha" }, text: "# no list\n" }), /Waiting on the pilot/);
+	await switchBrain(hero, "main", { key: "x1", name: "x1" }, { link: false });
+	assert.doesNotMatch(brainOf(dir), /Replaced/);
+});
+
+test("a failed switch putting the brain back parks nothing new: the fresh brain it started (link, carried list) is dropped", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const alpha = { key: ALPHA, name: "alpha" };
+	const main = { key: "main", name: "main" };
+	const alphaText = "2026-12-10: katy, on alpha.\n\n## Waiting on the pilot\n\n- Merge #12?\n";
+	writeBrain(dir, alphaText);
+	// The switch to main starts a fresh brain, linking alpha's and carrying its list; then it fails and is put back.
+	const out = await switchBrain(hero, alpha, main);
+	assert.deepEqual([out.source, out.replaced], ["new", ALPHA]);
+	assert.match(brainOf(dir), /Replaced effort alpha's brain[^]*Carried from effort alpha's brain/);
+	await switchBrain(hero, main, alpha, { link: false });
+	assert.equal(brainOf(dir), alphaText, "alpha's brain is back");
+	assert.equal(existsSync(brainDir(dir, "main")), false, "no brain parked for main that claims to have replaced alpha's");
+	assert.equal(existsSync(brainDir(dir, ALPHA)), false);
+	assert.deepEqual(listBrains(hero, [{ id: ALPHA, name: "alpha" }]).map((one) => one.key), [ALPHA]);
+	// One with no brain to link (the incoming side had none) is dropped the same way.
+	rmSync(local(dir, "BRAIN.md"));
+	await switchBrain(hero, alpha, main);
+	assert.doesNotMatch(brainOf(dir), /Replaced/);
+	await switchBrain(hero, main, alpha, { link: false });
+	assert.equal(existsSync(brainDir(dir, "main")), false);
+	// A brain the pilot already wrote in is kept, as always.
+	writeBrain(dir, alphaText);
+	await switchBrain(hero, alpha, main);
+	writeBrain(dir, `${brainOf(dir)}\n- a note from main mode\n`);
+	await switchBrain(hero, main, alpha, { link: false });
+	assert.match(readFileSync(join(brainDir(dir, "main"), "BRAIN.md"), "utf8"), /a note from main mode/);
+	assert.equal(brainOf(dir), alphaText);
+});
+
+test("listing brains is read only: a name-keyed folder is listed under its effort's id, a leftover and an orphan named, nothing moved", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const BETA = "01a26000-0000-7000-8000-00000000000b";
+	const efforts = [{ id: ALPHA, name: "alpha" }, { id: BETA, name: "beta" }];
+	writeBrain(dir, "beta's live brain\n");
+	park(dir, "alpha", "alpha's, by name\n");
+	park(dir, "gone", "a retired effort's\n");
+	park(dir, BETA, "beta's, by id\n");
+	park(dir, "beta", "beta's, by name, older\n");
+	mkdirSync(local(dir, "katy"), { recursive: true });
+	const marker = JSON.stringify({ effort: "beta" });
+	writeFileSync(local(dir, "katy", "brain.json"), marker);
+	const view = () => listBrains(hero, efforts).map(({ key, effortId, effort, current, orphaned, leftover, legacy, path }) => ({ key, effortId, effort, current, orphaned, leftover, legacy, path }));
+	const before = view();
+	for (let i = 0; i < 3; i++) assert.deepEqual(view(), before, "the same each time");
+	const byPath = new Map(before.map((one) => [one.path, one]));
+	assert.deepEqual(before[0], { key: BETA, effortId: BETA, effort: "beta", current: true, orphaned: false, leftover: false, legacy: false, path: local(dir, "BRAIN.md") });
+	assert.deepEqual(byPath.get(join(brainDir(dir, "alpha"), "BRAIN.md")), { key: ALPHA, effortId: ALPHA, effort: "alpha", current: false, orphaned: false, leftover: false, legacy: true, path: join(brainDir(dir, "alpha"), "BRAIN.md") });
+	assert.deepEqual(byPath.get(join(brainDir(dir, "beta"), "BRAIN.md")), { key: "beta", effortId: BETA, effort: "beta", current: false, orphaned: false, leftover: true, legacy: false, path: join(brainDir(dir, "beta"), "BRAIN.md") });
+	assert.deepEqual(byPath.get(join(brainDir(dir, "gone"), "BRAIN.md")), { key: "gone", effortId: null, effort: null, current: false, orphaned: true, leftover: false, legacy: false, path: join(brainDir(dir, "gone"), "BRAIN.md") });
+	assert.ok(existsSync(join(brainDir(dir, "alpha"), "BRAIN.md")), "the name folder stays");
+	assert.equal(existsSync(brainDir(dir, ALPHA)), false, "nothing moved to the id");
+	assert.equal(readFileSync(local(dir, "katy", "brain.json"), "utf8"), marker, "the marker is not rewritten");
+	// A folder a switch moves away between the listing's readdir and its stat is skipped, never an error.
+	const raced = listBrains({ ...hero, local: join(dir, "no-such-dir") }, efforts);
+	assert.deepEqual(raced, []);
+});
+
+test("a leftover name folder stays a leftover once its effort's id brain is the live one: never listed under the id, never moved onto it", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const BETA = "01a26000-0000-7000-8000-00000000000b";
+	const efforts = [{ id: BETA, name: "beta" }];
+	const main = { key: "main", name: "main" };
+	const beta = brainRef("beta", efforts);
+	writeBrain(dir, "main mode's brain\n");
+	mkdirSync(local(dir, "katy"), { recursive: true });
+	writeFileSync(local(dir, "katy", "brain.json"), JSON.stringify({ effort: "main" }));
+	park(dir, BETA, "beta's, by id\n");
+	park(dir, "beta", "beta's, by name, older\n");
+	const row = (key: string) => listBrains(hero, efforts).filter((one) => !one.current && one.key === key).map(({ key, effort, leftover, legacy }) => ({ key, effort, leftover, legacy }));
+	assert.deepEqual(row("beta"), [{ key: "beta", effort: "beta", leftover: true, legacy: false }]);
+	// Into beta (as a switch does it): its id folder becomes the live BRAIN.md and goes.
+	assert.deepEqual(migrateBrains(hero, efforts, "main"), []);
+	await switchBrain(hero, main, beta);
+	assert.equal(brainOf(dir), "beta's, by id\n");
+	assert.equal(existsSync(brainDir(dir, BETA)), false);
+	assert.deepEqual(row("beta"), [{ key: "beta", effort: "beta", leftover: true, legacy: false }], "still a leftover, by its own name");
+	assert.deepEqual(row(BETA), [], "nothing listed under the live brain's id");
+	const stateNow = new Map([["katy/efforts/beta/BRAIN.md", "beta's, by name, older\n"]]);
+	assert.deepEqual(migrateBrainPaths(stateNow, efforts, [BETA]), stateNow, "a save leaves the state's name path too");
+	// Back to main: the name folder is not moved onto the id, so parking the live brain there loses nothing.
+	assert.deepEqual(migrateBrains(hero, efforts, "beta"), []);
+	await switchBrain(hero, beta, main);
+	assert.equal(readFileSync(join(brainDir(dir, "beta"), "BRAIN.md"), "utf8"), "beta's, by name, older\n");
+	assert.equal(readFileSync(join(brainDir(dir, BETA), "BRAIN.md"), "utf8"), "beta's, by id\n");
+	assert.equal(brainOf(dir), "main mode's brain\n");
+});
+
+test("a name-keyed brain migrates to its effort's id (on a switch or a save); an unmatched folder is kept and listed as orphaned", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const BETA = "01a26000-0000-7000-8000-00000000000b";
+	const efforts = [{ id: ALPHA, name: "alpha" }, { id: BETA, name: "beta" }];
+	writeBrain(dir, "beta's live brain\n");
+	park(dir, "alpha", "alpha's, by name\n");
+	park(dir, "gone", "a retired effort's\n");
+	park(dir, BETA, "beta's, by id\n");
+	park(dir, "beta", "beta's, by name, older\n");
+	// An older katy's marker names the effort.
+	mkdirSync(local(dir, "katy"), { recursive: true });
+	writeFileSync(local(dir, "katy", "brain.json"), JSON.stringify({ effort: "beta" }));
+	assert.deepEqual(migrateBrains(hero, efforts), [{ from: "alpha", to: ALPHA }]);
+	assert.equal(readFileSync(join(brainDir(dir, ALPHA), "BRAIN.md"), "utf8"), "alpha's, by name\n");
+	assert.equal(existsSync(brainDir(dir, "alpha")), false);
+	assert.equal(currentBrainEffort(hero), BETA, "the marker moves to the id");
+	const list = listBrains(hero, efforts);
+	assert.equal(list[0]!.key, BETA);
+	assert.equal(list[0]!.current, true);
+	const byKey = new Map(list.slice(1).map((one) => [one.key, one]));
+	assert.deepEqual([...byKey.keys()].sort(), [ALPHA, BETA, "beta", "gone"].sort());
+	assert.deepEqual([byKey.get("gone")!.orphaned, byKey.get("gone")!.leftover, byKey.get("gone")!.effort, byKey.get("gone")!.effortId], [true, false, null, null]);
+	assert.deepEqual([byKey.get("beta")!.orphaned, byKey.get("beta")!.leftover, byKey.get("beta")!.effort], [false, true, "beta"], "a name whose id has a brain already stays, never merged: a leftover, not an orphan");
+	assert.equal(byKey.get(ALPHA)!.legacy, false, "moved: no longer legacy");
+	assert.equal(existsSync(join(brainDir(dir, "gone"), "BRAIN.md")), true, "kept");
+	assert.deepEqual(list.slice(1).map((one) => one.changedAt), list.slice(1).map((one) => one.changedAt).sort().reverse(), "newest first after the live one");
+	for (const one of list) assert.equal(one.bytes, readFileSync(one.path).length);
+	// The state's paths move the same way; a name whose id's copy differs stays.
+	const moved = migrateBrainPaths(new Map([["katy/efforts/alpha/BRAIN.md", "a"], ["katy/efforts/beta/BRAIN.md", "b-old"], [`katy/efforts/${BETA}/BRAIN.md`, "b"], ["katy/efforts/gone/BRAIN.md", "g"]]), efforts);
+	assert.deepEqual([...moved.keys()].sort(), [`katy/efforts/${ALPHA}/BRAIN.md`, `katy/efforts/${BETA}/BRAIN.md`, "katy/efforts/beta/BRAIN.md", "katy/efforts/gone/BRAIN.md"].sort());
+});
+
+test("a save moves a name-keyed brain on the state ref to the effort's id, one another machine's older katy saved too", async () => {
+	const { remote, a, b, on } = machines();
+	// Machine b, before the effort's doc reached it, saved a brain by the effort's name.
+	park(b, "alpha", "alpha's brain\n");
+	await on.b("state", { step: "save" });
+	assert.ok(files(remote).includes("katy/efforts/alpha/BRAIN.md"));
+	// Machine a has the effort's doc.
+	const path = `efforts/alpha/${ALPHA}.md`;
+	mkdirSync(join(a, "efforts", "alpha"), { recursive: true });
+	writeFileSync(join(a, path), effortDoc({ id: ALPHA, name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", gist: "Alpha" }));
+	writeFileSync(join(a, ".nosedive", "config.yaml"), addRootsLine(readFileSync(join(a, ".nosedive", "config.yaml"), "utf8"), path));
+	sh(a, "add", "-A");
+	sh(a, "commit", "-qm", "alpha");
+	await on.a("state", { step: "save" });
+	assert.deepEqual(files(remote).filter((p) => p.startsWith("katy/efforts/")), [`katy/efforts/${ALPHA}/BRAIN.md`]);
+	assert.equal(show(remote, `katy/efforts/${ALPHA}/BRAIN.md`), "alpha's brain");
+	assert.equal(readFileSync(join(brainDir(a, ALPHA), "BRAIN.md"), "utf8"), "alpha's brain\n");
+	assert.equal(existsSync(brainDir(a, "alpha")), false);
+});
+
+test("a save keeps a leftover name path on the state ref while its effort's id brain is live, and after it is parked again", async () => {
+	const { remote, a, on } = machines();
+	const BETA = "01a26000-0000-7000-8000-00000000000b";
+	const path = `efforts/beta/${BETA}.md`;
+	mkdirSync(join(a, "efforts", "beta"), { recursive: true });
+	writeFileSync(join(a, path), effortDoc({ id: BETA, name: "beta", pilot: "test-pilot", branch: "nosedive/effort/beta", gist: "Beta" }));
+	writeFileSync(join(a, ".nosedive", "config.yaml"), addRootsLine(readFileSync(join(a, ".nosedive", "config.yaml"), "utf8"), path));
+	sh(a, "add", "-A");
+	sh(a, "commit", "-qm", "beta");
+	const hero = findHero(a, { NOSEDIVE_HERO: "" });
+	const efforts = [{ id: BETA, name: "beta" }];
+	const main = { key: "main", name: "main" };
+	const beta = brainRef("beta", efforts);
+	const recheck = () => rmSync(local(a, "katy", "brain-keys.json"), { force: true });
+	writeBrain(a, "main mode's brain\n");
+	mkdirSync(local(a, "katy"), { recursive: true });
+	writeFileSync(local(a, "katy", "brain.json"), JSON.stringify({ effort: "main" }));
+	park(a, BETA, "beta's, by id\n");
+	park(a, "beta", "beta's, by name, older\n");
+	await on.a("state", { step: "save" });
+	// Into beta and back, each switch saving after it, as katy:effort does.
+	for (const [from, to] of [[main, beta], [beta, main]]) {
+		migrateBrains(hero, efforts, from!.key);
+		await switchBrain(hero, from!, to!);
+		recheck();
+		await on.a("state", { step: "save" });
+		assert.equal(show(remote, "katy/efforts/beta/BRAIN.md"), "beta's, by name, older", `the leftover is on the state after the switch to ${to!.name}`);
+	}
+	assert.equal(show(remote, `katy/efforts/${BETA}/BRAIN.md`), "beta's, by id");
+	assert.equal(readFileSync(join(brainDir(a, "beta"), "BRAIN.md"), "utf8"), "beta's, by name, older\n");
+	assert.equal(readFileSync(join(brainDir(a, BETA), "BRAIN.md"), "utf8"), "beta's, by id\n");
+});
+
+test("a save reads the efforts for a name-keyed brain once: an orphan it left is recorded, and the next saves skip it for a day", async () => {
+	const { a, on } = machines();
+	const hero = findHero(a, { NOSEDIVE_HERO: "" });
+	const checked = local(a, "katy", "brain-keys.json");
+	// No name-like folder: nothing is read or recorded.
+	writeBrain(a, "main's brain\n");
+	await on.a("state", { step: "save" });
+	assert.equal(existsSync(checked), false);
+	// An orphan (matches no effort): the first save checks it and records it.
+	park(a, "gone", "a retired effort's\n");
+	await on.a("state", { step: "save" });
+	assert.deepEqual(checkedBrainKeys(hero), new Set(["gone"]));
+	const first = readFileSync(checked, "utf8");
+	// The next save finds only keys it checked: it neither reads the efforts nor records again.
+	writeBrain(a, "main's brain, edited\n");
+	await on.a("state", { step: "save" });
+	assert.equal(readFileSync(checked, "utf8"), first, "not checked again");
+	// A new name-like folder is checked (and the orphan is still recorded with it).
+	park(a, "gone2", "another\n");
+	await on.a("state", { step: "save" });
+	assert.deepEqual(checkedBrainKeys(hero), new Set(["gone", "gone2"]));
+	// After a day, the record lapses, so an effort doc that arrives late is still matched.
+	recordCheckedBrainKeys(hero, ["gone", "gone2"], Date.now() - 25 * 60 * 60 * 1000);
+	assert.deepEqual(checkedBrainKeys(hero), new Set());
 });
 
 test("the three-way merge and the tree edit, as functions", async () => {
