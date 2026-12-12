@@ -184,6 +184,8 @@ export type KatyEvent =
 	| ({ kind: "setup"; id: string; session: string } & SetupConfirm)
 	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
 	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string }
+	/** A thread's feat, a kb doc id (null: none), set or cleared by katy; `name` is the doc's name when it was set. */
+	| { kind: "feat"; id: string; at: string; thread: string; feat: string | null; name?: string; by: "katy"; session: string }
 	/** Katy filed these items (a chat message and the replies that answer it) into `thread`; a `title` names a thread it starts. */
 	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string };
 
@@ -209,7 +211,9 @@ export type KatyItem =
  * 1.18.0), until when the pilot snoozed it (`snoozed`, an ISO time, or null), and New.
  */
 /** `titleDerived`: katy made the title up from the first sentence of what started it (katy-thread-titles); an app may prefer that text. */
-export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: string };
+/** `feat`: the kb doc the thread is about, by id, with the name it had when katy set it (an app reads `katy:thread`'s, current). */
+export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat };
+export type ThreadFeat = { id: string; name?: string };
 
 /**
  * The pilot's ✓ on a thread (goal brij-thread-ack, katy-rpc 1.22.0: one click takes the thread off the pilot's screen,
@@ -399,11 +403,15 @@ function fold(events: readonly KatyEvent[]): Folded {
 	};
 
 	const tags = new Map<string, string | null>();
-	const feats = new Map<string, string>();
+	const feats = new Map<string, ThreadFeat | null>();
 	for (const event of events) {
 		if (event.kind === "tag") {
 			tags.set(event.thread, event.effort);
-			if (event.feat) feats.set(event.thread, event.feat);
+			if (event.feat) feats.set(event.thread, { id: event.feat });
+			continue;
+		}
+		if (event.kind === "feat") {
+			feats.set(event.thread, event.feat ? { id: event.feat, ...(event.name ? { name: event.name } : {}) } : null);
 			continue;
 		}
 		if (event.kind === "assign") {
@@ -649,7 +657,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 	}
 	for (const [id, feat] of feats) {
 		const thread = threads.get(id);
-		if (thread) thread.feat = feat;
+		if (thread && feat) thread.feat = feat;
 	}
 	// The unsorted chat thread is listed only while something is in it.
 	if (threads.has(UNSORTED_THREAD) && !items.some((item) => "thread" in item && item.thread === UNSORTED_THREAD)) threads.delete(UNSORTED_THREAD);
@@ -866,7 +874,7 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
 		}
 		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
 		if (event.kind === "assign") return event.thread === thread;
-		if (event.kind === "thread" || event.kind === "tag") return event.thread === thread;
+		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat") return event.thread === thread;
 		if (event.kind === "withdraw") return ids.has(event.id);
 		return false;
 	};
@@ -1291,7 +1299,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				events.push({ kind: "message", id, at, from: "katy", text: plan.text, session, ...plan.named, followUp });
 			}
 			// Always tagged, main included: a thread's first effort is always recorded, so katy's first reply there can't move it.
-			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat } : {}) });
+			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat.id } : {}) });
 			opened.push({ thread: id, title: plan.named.title, kind: plan.options ? "decide" : "conversation", ...(plan.from ? { from: plan.from } : {}) });
 			byTitle.set(plan.key, id);
 			if (plan.from) byFrom.set(plan.from, id);
@@ -1496,6 +1504,29 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const event: KatyEvent = { kind: "tag", id: mint(), at: iso(), thread: name, effort, by: o.by, ...(o.session ? { session: o.session } : {}), ...(o.feat ? { feat: o.feat } : {}) };
 				await appendNow(event);
 				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };
+			});
+		},
+		/** A thread's tag when something tagged it (its effort; null: main), else null: an untagged thread, or none. */
+		async tagOf(thread: string): Promise<{ effort: string | null } | null> {
+			const folded = fold(await events());
+			const found = folded.threads.get(thread);
+			return found && folded.tagged.has(thread) ? { effort: found.effort } : null;
+		},
+		/**
+		 * Sets a thread's feat (a kb doc the caller resolved; null clears it), as katy's `session` only: idempotent, a `feat`
+		 * event only when the id changes. A closed thread may be re-tagged; a deleted one is refused.
+		 */
+		async setFeat(thread: unknown, feat: { id: string; name: string } | null, session: string) {
+			const name = cleanId(thread, "A thread");
+			await holder(session);
+			return locked(async () => {
+				const found = fold(await events()).threads.get(name);
+				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
+				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				const was = found.feat?.id ?? null;
+				if (was === (feat?.id ?? null)) return { thread: name, feat: was, changed: false };
+				await appendNow({ kind: "feat", id: mint(), at: iso(), thread: name, feat: feat?.id ?? null, ...(feat ? { name: feat.name } : {}), by: "katy", session });
+				return { thread: name, feat: feat?.id ?? null, changed: true };
 			});
 		},
 		/**
