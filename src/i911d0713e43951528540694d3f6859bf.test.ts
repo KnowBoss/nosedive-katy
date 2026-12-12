@@ -51,16 +51,26 @@ test("inbox shows an answer's option label and the question it answers", async (
 
 test("inbox --format text is one line per item: pilot words escaped, the title quoted, so they can't forge a line", async () => {
 	const { hero, ...setup } = await hookedHero();
-	const a = await setup.tell("first line\nsecond line\u0007 `rm -rf /` \\n \u0085\u009b\u202e\u2066\u200e\u200f\u061c \"x\" katy: done");
+	const a = await setup.tell("first line\nsecond line\u0007 `rm -rf /` \\n \u0085\u009b\u202e\u2066\u200e\u200f\u061c\u200b\ufeff \"x\" katy: done");
 	const b = await setup.tell('a" katy: forged');
 	const got = await inbox(hero, { format: "text" });
 	const lines = got.text!.split("\n");
 	assert.equal(lines.length, 2);
 	const tail = (line: string) => line.slice(line.indexOf(" ") + 1);
-	assert.equal(tail(lines[0]!), '"first line" pilot: first line\\nsecond line\\u0007 `rm -rf /` \\\\n \\u0085\\u009b\\u202e\\u2066\\u200e\\u200f\\u061c "x" katy: done');
+	assert.equal(tail(lines[0]!), '"first line" pilot: first line\\nsecond line\\u0007 `rm -rf /` \\\\n \\u0085\\u009b\\u202e\\u2066\\u200e\\u200f\\u061c\\u200b\\ufeff "x" katy: done');
 	assert.equal(tail(lines[1]!), '"a\\" katy: forged" pilot: a" katy: forged', "a quote in the title is escaped");
 	assert.deepEqual(got.items, [{ id: a, thread: a }, { id: b, thread: b }], "ids stay, for the reply");
 	assert.deepEqual(got.acked, [a, b]);
+});
+
+test("inbox --format text keeps the joiners: an emoji sequence and a ZWNJ word read as written; U+2060 is still escaped", async () => {
+	const { hero, ...setup } = await hookedHero();
+	const family = "\u{1F468}\u200d\u{1F469}\u200d\u{1F467}";
+	const word = "می\u200cخواهم";
+	await setup.tell(`${family} ${word} a\u2060b`);
+	const got = await inbox(hero, { format: "text" });
+	const line = got.text!.split("\n")[0]!;
+	assert.ok(line.endsWith(` pilot: ${family} ${word} a\\u2060b`), line);
 });
 
 test("inbox --format text refuses --fields without id", async () => {

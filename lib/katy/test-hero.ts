@@ -59,11 +59,11 @@ export function appToken(hero: string, app = "test-app"): string {
 
 /**
  * Runs a usage impl in `cwd` and parses the one JSON line it prints. It runs as katy's session (KATY_SESSION, the
- * claim's) unless `env` says who runs it (KATY_SESSION, KATY_TOKEN; undefined unsets one).
+ * claim's) unless `env` says who runs it (KATY_SESSION, KATY_TOKEN; undefined unsets one), with `stdin` as what it reads from stdin.
  */
-export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, args: Args = {}, env?: Record<string, string | undefined>) {
+export async function runImpl(impl: (args: Args, ctx: Ctx) => Promise<void>, cwd: string, args: Args = {}, env?: Record<string, string | undefined>, stdin = "") {
 	const out: string[] = [];
-	const ctx = { cwd, out: (text: string) => void out.push(text), err: () => undefined, stdin: async () => "", capes: [] } as Ctx;
+	const ctx = { cwd, out: (text: string) => void out.push(text), err: () => undefined, stdin: async () => stdin, capes: [] } as Ctx;
 	let failed = false;
 	let as = env;
 	if (!as) {

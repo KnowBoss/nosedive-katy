@@ -16,7 +16,7 @@ test("hook session-start", async () => {
 	assert.deepEqual(await runHook(sessionStart, hero, input("s1")), []);
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 	const out = (await runHook(sessionStart, hero, input("s1"))).join("\n");
-	assert.match(out, /^Your context was just compacted\. You are katy[^\n]*session s1[^\n]*`nosedive katy:onboard --session s1`/);
+	assert.match(out, /^Your context was just compacted\. You are katy[^\n]*session s1[^\n]*`KATY_SESSION=s1 nosedive katy:onboard --session s1`/, "as katy's own session, so onboard lists its handoffs");
 	assert.match(out, /## Open with these\n\n- ask about the deploy/);
 	// Only the claimed session, and only after a compaction.
 	assert.deepEqual(await runHook(sessionStart, hero, input("s2")), []);
