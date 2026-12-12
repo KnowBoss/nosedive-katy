@@ -106,7 +106,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   each item it returns heard in the same step (katy-rpc 1.26.8), so the app never shows one you have
   in hand as "not heard yet". \`--no-ack\` only looks: nothing is marked, and the items come again. Run it so a
   message wakes you (\`harness.wait\`: in Claude Code a background command whose exit notifies you; elsewhere in the
-  foreground, again at once when it comes back empty). Never watch an app's output instead.
+  foreground, again at once when it comes back empty). A long \`--timeout\` (such as 3300) is for a background wait
+  only, which no shell limit cuts short; a foreground wait keeps the 110 s default. Never watch an app's output instead.
 - \`katy:say <session> <text>\` sends a message (markdown); \`--thread <id>\` answers inside the thread a message started;
   \`--reply-to <id>\` answers a pilot's message or an app's request in its thread and acks it. \`katy:ask\` and
   \`katy:propose\` take \`--reply-to\` too: pass it whenever what you send answers what the pilot said. An app nests your
