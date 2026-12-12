@@ -27,7 +27,7 @@ function origin() {
 	return { remote, a };
 }
 function machine(dir: string) {
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "  state-pilot: test-pilot\n");
 	writeFileSync(join(dir, "KATY.md"), "- **Tone**: be friendly.\n");
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(dir, ".nosedive", "local", "KATY.md"), "- **Tone**: dry.\n");
@@ -99,7 +99,7 @@ test("two machines append to one chain without losing each other's sign-offs", a
 	const b = tempDir("katy-sigs-b-");
 	sh(b, "clone", "-q", remote, b);
 	mkdirSync(join(b, ".nosedive", "local"), { recursive: true });
-	writeFileSync(join(b, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-stone]\n");
+	writeFileSync(join(b, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-stone]\n");
 	machine(b);
 	const one = await sign(a, "sa");
 	const two = await sign(b, "sb");

@@ -42,7 +42,7 @@ const PILOT = `# My rules
 function hero(files: { hero?: string; pilot?: string }) {
 	const dir = makeHero();
 	// A named pilot: their sign-offs go on their signatures ref (local, no origin), which the next start's review reads.
-	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n");
+	appendFileSync(join(dir, ".nosedive", "local", "config.yaml"), "  state-pilot: test-pilot\n");
 	if (files.hero !== undefined) writeFileSync(join(dir, "KATY.md"), files.hero);
 	if (files.pilot !== undefined) {
 		mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });

@@ -15,7 +15,7 @@ const sub = (event: string, agent: string, extra: Record<string, unknown> = {}) 
 
 test("hook agent-stop", async () => {
 	const h = rosterHero();
-	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
 	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
 	await runHook(agentStart, h.dir, pre("t1"));

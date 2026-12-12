@@ -20,7 +20,7 @@ const out = async (hero: string, input: string) => {
 
 test("hook agent-start", async () => {
 	const hero = makeHero();
-	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart]\n");
+	roster(hero, "katy:\n  subagents: [ada-voss, milo-hart]\n");
 	assert.equal(await out(hero, call("t0")), null, "no katy claim: nothing");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
@@ -53,7 +53,7 @@ test("hook agent-start", async () => {
 	assert.match(full.permissionDecisionReason, /^katy: roster full: ada-voss \(task t1\), milo-hart \(task t2\)/);
 	assert.match(full.permissionDecisionReason, /`katy:agent <name> --done` frees it/);
 	// A soft limit warns and lets it run unnamed.
-	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart]\n  subagents-limit: soft\n");
+	roster(hero, "katy:\n  subagents: [ada-voss, milo-hart]\n  subagents-limit: soft\n");
 	const soft = await out(hero, call("t4"));
 	assert.equal(soft.permissionDecision, undefined);
 	assert.match(soft.additionalContext, /roster full: .*limit is soft/);
@@ -78,6 +78,18 @@ test("hook agent-start denies while the pilot is stopped", async () => {
 	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0);
 });
 
+test("hook agent-start denies with what to fix when katy can't be sure it reads the local config, never a hook error", async () => {
+	const hero = makeHero();
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const bad = "katy :\n  subagents: [ada-voss]\n";
+	roster(hero, bad);
+	const denied = await out(hero, call("t1"));
+	assert.equal(denied.permissionDecision, "deny");
+	assert.match(denied.permissionDecisionReason, /^katy: no roster name for this subagent: Katy can't be sure how to read .*line 1 \(katy :\) looks like the katy: key/);
+	assert.equal(started(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).length, 0, "no name held");
+	assert.equal(readFileSync(join(hero, ".nosedive", "local", "config.yaml"), "utf8"), bad, "the config is untouched");
+});
+
 test("hook agent-start denies on an untested setup until the pilot's yes", async () => {
 	const hero = makeHero();
 	await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, { cwd: hero });
@@ -91,7 +103,7 @@ test("hook agent-start denies on an untested setup until the pilot's yes", async
 
 test("hook agent-start: parallel hook processes never take the same name", () => {
 	const hero = makeHero();
-	roster(hero, "orchestrator:\n  subagents: [ada-voss, milo-hart, iris-quill, otto-marsh, nell-keane, felix-lund]\n");
+	roster(hero, "katy:\n  subagents: [ada-voss, milo-hart, iris-quill, otto-marsh, nell-keane, felix-lund]\n");
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	const roster_ts = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "katy", "roster.ts");
 	// Each process takes the first name nobody holds, under the lock, as agent-start does.
