@@ -45,7 +45,7 @@ export const MAX_OPTIONS = 8;
 export const MAX_LABEL = 80;
 export const MAX_HINT = 200;
 export const MAX_IMAGES = 8;
-/** How many threads one close may open for the pilot's input (katy-rpc 1.26.19). */
+/** How many threads one close may open for the pilot's input (katy-rpc 1.26.12). */
 export const MAX_FOLLOW_UPS = 8;
 export const SESSION = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 export const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -104,7 +104,7 @@ export const UNSORTED_THREAD = "00000000-0000-4000-8000-000000000c4a";
 export const UNSORTED_TITLE = "Chat (unsorted)";
 export type KatyOption = { id: string; label: string; hint?: string };
 /**
- * Where a thread a close opened came from (katy-rpc 1.26.19): the thread katy closed, and the item in it (`from`, a question
+ * Where a thread a close opened came from (katy-rpc 1.26.12): the thread katy closed, and the item in it (`from`, a question
  * or a message) that still needed the pilot, so a later close never opens it again while that thread is open.
  */
 export type FollowUpMark = { thread: string; from?: string };
@@ -221,7 +221,7 @@ const SNOOZE_MAX = 30 * 24 * 3_600_000;
 export type HelpAbout = "message" | "question" | "thread";
 /** One line of a thread's history, as a help request hands it to katy. */
 /**
- * A line of a thread's history, handed to katy with a request: `id`, the item it is (katy-rpc 1.26.19, so a Wrap up's
+ * A line of a thread's history, handed to katy with a request: `id`, the item it is (katy-rpc 1.26.12, so a Wrap up's
  * follow-ups can name it as `from`), and `open` on a question still waiting for the pilot's pick.
  */
 export type HelpLine = { from: "pilot" | "katy"; at: string; text: string; id?: string; open?: true };
@@ -478,7 +478,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				};
 				items.push(item);
 				byId.set(event.id, item);
-				// A close carried an item into a thread of its own (katy-rpc 1.26.19): a question it came from is spent.
+				// A close carried an item into a thread of its own (katy-rpc 1.26.12): a question it came from is spent.
 				if (event.followUp?.from) {
 					const carried = questions.get(event.followUp.from);
 					if (carried && !carried.answer) carried.expired = true;
@@ -502,7 +502,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				if (thread.carried?.state === "going") thread.carried = null;
 			}
 			const item: KatyItem = { kind: "question", id: event.id, at: event.at, text: event.text, options: event.options, ...(event.recommended ? { recommended: event.recommended } : {}), ...(event.thread ? { thread: event.thread } : {}), ...(event.title ? { title: event.title } : {}), ...(event.titleDerived ? { titleDerived: true as const } : {}), ...(event.replyTo ? { replyTo: event.replyTo } : {}), ...(event.attention ? { attention: event.attention } : {}), ...(event.followUp ? { followUp: event.followUp } : {}) };
-			// A close carried an open question into a Decide of its own (katy-rpc 1.26.19): the old one's buttons are spent, so
+			// A close carried an open question into a Decide of its own (katy-rpc 1.26.12): the old one's buttons are spent, so
 			// the pilot answers it once, in the new thread.
 			if (event.followUp?.from) {
 				const carried = questions.get(event.followUp.from);
@@ -1177,7 +1177,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	/**
-	 * The threads a close opens for each outstanding item it leaves that needs the pilot (katy-rpc 1.26.19), as events for
+	 * The threads a close opens for each outstanding item it leaves that needs the pilot (katy-rpc 1.26.12), as events for
 	 * the caller to append with its finding and close in one write: a Decide (a question with buttons, `attention: decide`)
 	 * when the item has clear choices or is a question, else a conversation (a titled katy message), each marked
 	 * `followUp` with the closing thread and its item, and tagged with the closing thread's effort (main too). An item is not opened

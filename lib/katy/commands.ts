@@ -214,7 +214,7 @@ function hints(params: Params, options: readonly string[]): string[] {
 }
 
 /**
- * A close's follow-ups (katy-rpc 1.26.19): from the CLI's `--follow-up:<n> <json>` (bound under `followUp:`, in order of
+ * A close's follow-ups (katy-rpc 1.26.12): from the CLI's `--follow-up:<n> <json>` (bound under `followUp:`, in order of
  * n), or from rpc as `followUps`, a list of objects or their JSON.
  */
 function followUps(params: Params): unknown[] {
