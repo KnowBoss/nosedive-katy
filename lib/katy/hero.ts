@@ -35,6 +35,12 @@ export function frontMatter(text: string, key: string): string | null {
 	return line.replace(/^"(.*)"$/, "$1").replace(/^'(.*)'$/, "$1");
 }
 
+/** A doc's id and name (`name:`, else its id) from its text, when it is one: front matter naming that id. */
+export function docOfText(text: string | null, id: string): { id: string; name: string } | null {
+	if (text === null || frontMatter(text, "id")?.toLowerCase() !== id) return null;
+	return { id, name: frontMatter(text, "name") || id };
+}
+
 /** Where katy starts looking for the hero: NOSEDIVE_HERO when it names a directory that exists, else `cwd`. */
 export function heroStart(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
 	return env.NOSEDIVE_HERO && existsSync(env.NOSEDIVE_HERO) ? env.NOSEDIVE_HERO : cwd;

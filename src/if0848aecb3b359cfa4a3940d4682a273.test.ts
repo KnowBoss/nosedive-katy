@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
-import { i593b05d433fe51e6930e030cdabb32ee as say } from "./i593b05d433fe51e6930e030cdabb32ee.ts";
+import { if0848aecb3b359cfa4a3940d4682a273 as say } from "./if0848aecb3b359cfa4a3940d4682a273.ts";
 import { i46ef5f981c2b5f1e82f2c88ba4739227 as thread } from "./i46ef5f981c2b5f1e82f2c88ba4739227.ts";
 
-test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan]", async () => {
+test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]", async () => {
 	const hero = makeHero();
 	assert.equal((await runImpl(say, hero, { session: "s1", text: "hi" })).json.code, "not-connected");
 	await runImpl(connect, hero, { session: "s1" });
@@ -15,6 +15,8 @@ test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [
 	assert.equal(items.at(-1).from, "katy");
 	assert.equal(items.at(-1).text, "Good morning");
 	assert.equal((await runImpl(say, hero, { session: "s1", text: "x", thread: "nope" })).json.code, "invalid");
+	assert.equal((await runImpl(say, hero, { session: "s1", text: "x", feat: "01a25000-0000-7000-8000-00000000dead" })).json.code, "no-feat", "a feat names a doc the hero holds");
+	assert.deepEqual((await runImpl(say, hero, { session: "s1", text: "About the hero.", feat: "01a25325-0000-7000-8000-000000000001" })).json.feat, { id: "01a25325-0000-7000-8000-000000000001", name: "testhero" });
 	// A plan answers the pilot's ✓ (a carry-on): with no --reply-to, or replying to anything else, it is refused.
 	assert.equal((await runImpl(say, hero, { session: "s1", text: "plan", thread: said.json.thread, plan: true })).json.code, "invalid");
 });
