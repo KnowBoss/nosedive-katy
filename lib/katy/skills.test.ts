@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BY_NAME } from "./commands.ts";
-import { harnessNotes } from "./harness.ts";
+import { harnessNotes, KNOWN_HARNESSES } from "./harness.ts";
 import { frontMatter } from "./hero.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
@@ -56,9 +56,14 @@ test("onboard gives harness notes, generic for a harness it does not know", () =
 	assert.equal(claude.name, "claude-code");
 	assert.equal(claude.known, true);
 	assert.match(claude.wait, /background/);
+	// An idle background wait should outlast many 110 s rounds but end inside the one-hour prompt cache.
+	assert.match(claude.wait, /`katy:wait <session> --timeout 3300` as a background/);
+	assert.match(claude.wait, /again at once when it comes back empty/);
 	const other = harnessNotes("some-new-agent");
 	assert.equal(other.known, false);
 	assert.match(other.wait, /110 s/);
+	assert.doesNotMatch(other.wait, /--timeout/);
+	for (const name of KNOWN_HARNESSES.filter((name) => name !== "claude-code")) assert.equal(harnessNotes(name).wait, other.wait, `${name} keeps the generic wait`);
 });
 
 test("the skill's commands, end to end in a scratch hero: status, onboard, then onboard's next", () => {
