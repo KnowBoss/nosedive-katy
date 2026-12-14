@@ -1,0 +1,38 @@
+# katy hero-mode 5f14f59 in a throwaway hero
+$ nosedive katy:effort alpha
+{"ok":true,"id":"65b59008-9791-4284-bcb9-8cd7d70fcbb7","at":"2026-12-14T18:03:23.351Z","thread":"65b59008-9791-4284-bcb9-8cd7d70fcbb7","state":"ready","to":"alpha","from":"hero","branch":"alpha","heroPr":null,"config":{"nosedive.hero":"01a275b9-05a0-7b7e-a0e3-e31bff876c24","branch.alpha.remote":"origin","branch.alpha.merge":"refs/heads/nosedive/effort/alpha","core.hooksPath":"<hero>/.git/nosedive-hooks","extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Set `nosedive.hero` to this hero's id.","Fetched `main` and `nosedive/effort/alpha` from origin.","Switched the main checkout to `alpha`.","BRAIN.md is alpha's now (a fresh one); the hero's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"alpha","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+# an older katy parked the no-effort brain under katy/efforts/main/ (hero has none):
+$ ls .nosedive/local/katy/efforts/
+main
+
+$ nosedive katy:status
+{"ok":true,"hero":{"id":"01a275b9-05a0-7b7e-a0e3-e31bff876c24","name":"hero-live","title":"What hero-live holds","dir":"<hero>","branch":"alpha","dirty":false},"katy":{"state":"disconnected"},"apps":[],"queue":{"unread":2,"openQuestions":0},"worktrees":[],"docks":[],"builds":[],"due":[],"brains":[{"key":"01a275b9-16f1-7bac-87b8-4b1d39c7ccda","effortId":"01a275b9-16f1-7bac-87b8-4b1d39c7ccda","effort":"alpha","current":true,"orphaned":false,"leftover":false,"legacy":false,"path":"<hero>/.nosedive/local/BRAIN.md","changedAt":"2026-12-14T18:03:23.591Z","bytes":54},{"key":"hero","effortId":null,"effort":"hero","current":false,"orphaned":false,"leftover":false,"legacy":true,"path":"<hero>/.nosedive/local/katy/efforts/main/BRAIN.md","changedAt":"2026-12-14T18:03:24.329Z","bytes":85}],"effort":"alpha","at":"01a275b9-16f1-7bac-87b8-4b1d39c7ccda","presence":{"presence":"here","since":null,"by":null,"from":null,"rules":"The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come."},"takeover":{"on":false},"breaktime":{"on":true,"afterMs":28800000,"everyMs":1800000,"dayStart":"2026-12-14T18:03:23.351Z","activeMs":0,"thread":null,"done":false},"newByEffort":{},"signoff":null}
+
+$ ls .nosedive/local/katy/efforts/   # a read moves nothing
+main
+
+$ nosedive katy:brain main
+{"ok":true,"key":"hero","effort":"hero","text":"2026-12-01: an older katy parked this brain for main mode.\n\n- the old main mode note\n"}
+
+$ nosedive katy:effort main
+{"ok":true,"id":"79377f61-1bcc-49e1-8bc3-703765543857","at":"2026-12-14T18:03:26.456Z","thread":"79377f61-1bcc-49e1-8bc3-703765543857","state":"ready","to":"hero","from":"alpha","branch":"main","heroPr":null,"config":{"nosedive.hero":"01a275b9-05a0-7b7e-a0e3-e31bff876c24","branch.main.remote":"origin","branch.main.merge":"refs/heads/main","core.hooksPath":"<hero>/.git/nosedive-hooks","extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` from origin.","Switched the main checkout to `main`.","BRAIN.md is the hero's now (this machine's copy); alpha's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":null,"heroPr":null,"stage":null,"mode":"hero","categories":[{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"}]}}
+
+$ cat .nosedive/local/BRAIN.md   # the switch took the old main brain
+2026-12-01: an older katy parked this brain for main mode.
+
+- the old main mode note
+
+$ ls .nosedive/local/katy/efforts/
+01a275b9-16f1-7bac-87b8-4b1d39c7ccda
+
+$ cat .nosedive/local/katy/brain.json
+{
+  "effort": "hero",
+  "name": "hero",
+  "at": "2026-12-14T18:03:26.661Z"
+}
+
+$ nosedive katy:find-work-categories --effort main
+{"ok":true,"effort":null,"heroPr":null,"stage":null,"mode":"hero","categories":[{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"}]}
+
