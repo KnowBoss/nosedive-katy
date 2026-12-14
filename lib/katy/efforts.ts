@@ -152,38 +152,78 @@ export function parseEffort(text: string, path: string): Effort | null {
 }
 
 /**
- * Words that say nothing about what an effort is for: common English, and the placeholder gist `effort --new` writes
- * ("The <name> effort: say what it is for").
+ * Words that say nothing about what an effort is for: common English, common verbs of work, and the placeholder gist
+ * `effort --new` writes ("The <name> effort: say what it is for").
  */
-const FILLER = new Set(["the", "and", "for", "with", "from", "into", "onto", "that", "this", "these", "those", "what", "which", "when", "where", "who", "how", "why", "about", "our", "your", "their", "its", "are", "was", "were", "has", "have", "had", "can", "should", "would", "could", "will", "make", "new", "want", "need", "lets", "let", "some", "more", "all", "any", "out", "get", "effort", "efforts", "say", "work", "focus", "something"]);
+const FILLER = new Set(["the", "and", "for", "with", "from", "into", "onto", "that", "this", "these", "those", "what", "which", "when", "where", "who", "how", "why", "about", "our", "your", "their", "its", "are", "was", "were", "has", "have", "had", "can", "should", "would", "could", "will", "make", "new", "want", "need", "lets", "let", "some", "more", "all", "any", "out", "get", "effort", "efforts", "say", "work", "focus", "something", "fix", "add", "update", "improve", "use", "support", "you", "not", "also", "just"]);
 
-/** The words of `text` that can tell efforts apart: lowercase, 3 letters or more, no filler, a plural's final s dropped. */
-export function matchWords(text: string): Set<string> {
+/** A word's singular, the same rule for the pilot's words and an effort's: policies → policy, boxes → box, reports → report (status, analysis and class stay). */
+function singular(w: string): string {
+	if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+	if (w.length > 4 && /(?:s|x|z|ch|sh)es$/.test(w)) return w.slice(0, -2);
+	if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") && !(w.length > 4 && /(?:us|is)$/.test(w))) return w.slice(0, -1);
+	return w;
+}
+
+/**
+ * The words of `text` that can tell efforts apart: lowercase, singular, no filler, 3 letters or more; a 2-letter one
+ * (ui, ci, db, qa) only when `short` holds it (an effort name's own 2-letter segments).
+ */
+export function matchWords(text: string, short: ReadonlySet<string> = new Set()): Set<string> {
 	const words = new Set<string>();
 	for (const raw of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
-		if (raw.length < 3 || FILLER.has(raw)) continue;
-		words.add(raw.length > 3 && raw.endsWith("s") && !raw.endsWith("ss") ? raw.slice(0, -1) : raw);
+		if (FILLER.has(raw)) continue;
+		if (raw.length === 2 ? short.has(raw) : raw.length > 2) words.add(raw.length === 2 ? raw : singular(raw));
 	}
 	return words;
 }
 
-export type EffortMatch = { name: string; score: number; words: string[] };
+/** The 2-letter segments of an effort's name (`ci-gates`: ci), which match the pilot's words though short. */
+const shortSegments = (name: string) => new Set(name.split("-").filter((seg) => seg.length === 2));
+
+/**
+ * A match: `weak` when it rests on one word of the gist alone (score 1), worth a mention, not a recommendation.
+ */
+export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean };
 
 /**
  * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: each word
  * shared counts 1, 2 more when the effort's name holds it. Ties go by name. Efforts sharing no word are left out.
  */
 export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
-	const want = matchWords(text);
 	const out: EffortMatch[] = [];
 	for (const e of efforts) {
-		const named = matchWords(e.name.replace(/-/g, " "));
+		const short = shortSegments(e.name);
+		const want = matchWords(text, short);
+		const named = matchWords(e.name.replace(/-/g, " "), short);
 		const told = matchWords(e.gist);
 		const words = [...want].filter((w) => named.has(w) || told.has(w));
 		if (!words.length) continue;
-		out.push({ name: e.name, score: words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0), words });
+		const score = words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0);
+		out.push({ name: e.name, score, words, weak: score < 2 });
 	}
 	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+
+/**
+ * Why an effort root is retired or stale, so `efforts --match` never recommends it, or null when it is live. Mechanical,
+ * as brij's Focus list reads it, from the effort's branch on origin (else the local branch of that name):
+ * - `branch-gone`: origin is there, but neither origin nor a local branch has the effort's branch (retire deletes it);
+ * - `root-gone`: the branch's tip no longer holds the root (it was removed there, as `--retire --into` does);
+ * - `merged`: the branch is merged into the trunk on origin and the root is not on the trunk (what `--retire` leaves
+ *   before the branch is deleted).
+ * An effort whose branch is the trunk, and the current effort, are never retired.
+ */
+export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch" | "path">, trunk: string, current: string | null): Promise<"branch-gone" | "root-gone" | "merged" | null> {
+	if (e.branch === trunk || e.name === current) return null;
+	const has = async (ref: string) => Boolean(await out1(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]));
+	const origin = (await git(main, ["remote", "get-url", "origin"])).code === 0;
+	const ref = (await has(`refs/remotes/origin/${e.branch}`)) ? `refs/remotes/origin/${e.branch}` : (await has(`refs/heads/${e.branch}`)) ? `refs/heads/${e.branch}` : null;
+	if (!ref) return origin ? "branch-gone" : null;
+	if ((await git(main, ["cat-file", "-e", `${ref}:${e.path}`])).code !== 0) return "root-gone";
+	const trunkRef = (await has(`refs/remotes/origin/${trunk}`)) ? `refs/remotes/origin/${trunk}` : null;
+	if (trunkRef && (await git(main, ["merge-base", "--is-ancestor", ref, trunkRef])).code === 0 && (await git(main, ["cat-file", "-e", `${trunkRef}:${e.path}`])).code !== 0) return "merged";
+	return null;
 }
 
 /** The entries of a config's `roots:`, block (`  - <path>`) or flow (`roots: [a, b]`) style. */

@@ -397,11 +397,14 @@ heads-down and for how long. Reply to every message, even if only "on it".
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
 - **An effort that exists comes before a new one.** Before you recommend or propose a new effort (the pilot's Focus on
   something new, a \`message\` with \`command: new-effort\`, or work you'd start one for), run
-  \`katy:efforts --match "<what the pilot wants, in their words>"\`: it reads every effort root, on the trunk and on
-  every effort and pilot branch, and answers \`matches\`, best first. If one of the pilot's own fits, recommend focusing
-  on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its branch and
-  gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`); another pilot's that fits, name
-  it and ask. Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
+  \`katy:efforts --match "<what the pilot wants, in their words>"\`: it reads the effort roots on the trunk, the local
+  branches, every effort branch on origin and your pilot's own pilot branches, leaves retired ones out (\`retired\`, with
+  why), and answers \`matches\`, best first. If a strong match (not \`weak\`) of the pilot's own fits, recommend
+  focusing on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its
+  branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (one
+  word of its gist) is a mention in your proposal, never the recommendation. Another pilot's that fits: name it and its
+  pilot, and ask whether to start a new one anyway or coordinate with them (\`katy:effort\` refuses another pilot's).
+  Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
   threads there. Run the commands either prints, under the pilot's prompts.

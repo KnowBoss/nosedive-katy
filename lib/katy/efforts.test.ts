@@ -476,7 +476,18 @@ test("matchEfforts: an effort's name and gist against the pilot's words, best fi
 		{ name: "dashboards", gist: "Ops dashboards" },
 		{ name: "onboarding", gist: "The onboarding effort: say what it is for" },
 	];
-	assert.deepEqual(matchEfforts(efforts, "finance dashboards"), [{ name: "dashboards", score: 3, words: ["dashboard"] }, { name: "reports", score: 2, words: ["finance", "dashboard"] }]);
+	assert.deepEqual(matchEfforts(efforts, "finance dashboards"), [{ name: "dashboards", score: 3, words: ["dashboard"], weak: false }, { name: "reports", score: 2, words: ["finance", "dashboard"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "say what the effort is for"), [], "the placeholder gist's words are filler");
-	assert.deepEqual(matchEfforts(efforts, "Billing"), [{ name: "billing-api", score: 3, words: ["billing"] }]);
+	assert.deepEqual(matchEfforts(efforts, "Billing"), [{ name: "billing-api", score: 3, words: ["billing"], weak: false }]);
+});
+
+test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-letter name segments match, a lone gist word is weak", () => {
+	assert.deepEqual([...matchWords("fix, add, update, improve, use, support: you just also not")], [], "verbs of work and fillers drop out");
+	assert.deepEqual(["policies", "boxes", "branches", "reports", "classes", "issues", "status", "analysis"].map((w) => [...matchWords(w)][0]), ["policy", "box", "branch", "report", "class", "issue", "status", "analysis"]);
+	assert.deepEqual([...matchWords("ui and ci in db")], [], "2-letter words drop without a name segment");
+	assert.deepEqual([...matchWords("ui and ci in db", new Set(["ci"]))], ["ci"]);
+	const efforts = [{ name: "ci-gates", gist: "Gates that guard every land" }, { name: "privacy", gist: "Cookie policy pages" }, { name: "reports", gist: "Monthly finance pages" }];
+	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false }]);
+	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false }]);
+	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
 });

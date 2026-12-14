@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -81,16 +81,28 @@ const fail = (e: unknown, code = "refused", status = 409): never => {
  */
 export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const { o } = await context(t);
-	const asked = p.match === undefined || p.match === null || p.match === false ? null : String(p.match).trim();
-	if (asked !== null && !matchWords(asked).size) throw new KatyError("Say in words what the effort would be for: --match <words> (filler such as \"the\" or \"effort\" doesn't count).", 400, "invalid");
+	const given = p.match !== undefined && p.match !== null && p.match !== false;
+	// A bare --match (core passes true) or anything but words is refused, never searched for as "true".
+	const asked = given && typeof p.match === "string" ? p.match.trim() : null;
+	if (given && (asked === null || !matchWords(asked, new Set(asked.toLowerCase().match(/\b[a-z0-9]{2}\b/g) ?? [])).size)) throw new KatyError("Say in words what the effort would be for: --match <words> (filler such as \"the\", \"effort\" or \"fix\" doesn't count).", 400, "invalid");
 	const l = await listEfforts(o);
+	// Retired or stale roots (retiredWhy) are never matched: listed apart, with why.
+	const current = l.mode.mode === "effort" ? l.mode.effort.name : null;
+	const retired = new Map<string, string>();
+	if (asked !== null) for (const e of l.efforts) {
+		const why = await retiredWhy(o.main, e, l.trunk, current);
+		if (why) retired.set(e.name, why);
+	}
 	return {
-		// Every root on HEAD, the trunk and the effort and pilot branches, best first: recommend focusing on one of these
-		// before minting another effort.
-		...(asked !== null ? { matches: matchEfforts(l.efforts, asked).map((m) => {
-			const e = l.efforts.find((x) => x.name === m.name)!;
-			return { ...m, gist: e.gist, branch: e.branch, pilot: e.pilot, mine: e.mine, current: e.current };
-		}) } : {}),
+		// Every root on HEAD, the trunk, the local branches, the effort branches on origin and this pilot's own pilot
+		// branches, best first: recommend focusing on a strong one (weak: a mention) before minting another effort.
+		...(asked !== null ? {
+			matches: matchEfforts(l.efforts.filter((e) => !retired.has(e.name)), asked).map((m) => {
+				const e = l.efforts.find((x) => x.name === m.name)!;
+				return { ...m, gist: e.gist, branch: e.branch, pilot: e.pilot, mine: e.mine, current: e.current };
+			}),
+			retired: [...retired].map(([name, why]) => ({ name, why })),
+		} : {}),
 		mode: l.mode.mode,
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
 		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.
