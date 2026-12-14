@@ -1,0 +1,108 @@
+Proof for katy:hook install --automode (run against the branch's code, a throwaway hero and a temp CLAUDE_CONFIG_DIR; the real ~/.claude/settings.json is never touched; the value of the file's other keys is withheld).
+
+$ doctor item (read only), before
+{
+  "status": "missing",
+  "file": "<scratch>/config/settings.json",
+  "detail": "<scratch>/config/settings.json has no autoMode"
+}
+
+$ katy:hook install --automode --dry-run
+{
+  "file": "<scratch>/config/settings.json",
+  "changed": true,
+  "dryRun": true,
+  "keys": {
+    "added": [
+      "environment",
+      "allow",
+      "soft_deny",
+      "hard_deny"
+    ],
+    "changed": [],
+    "removed": [],
+    "unchanged": []
+  },
+  "backup": null,
+  "restart": false,
+  "note": "dry run: nothing written"
+}
+
+$ katy:hook install --automode
+{
+  "file": "<scratch>/config/settings.json",
+  "changed": true,
+  "dryRun": false,
+  "keys": {
+    "added": [
+      "environment",
+      "allow",
+      "soft_deny",
+      "hard_deny"
+    ],
+    "changed": [],
+    "removed": [],
+    "unchanged": []
+  },
+  "backup": "<scratch>/config/settings.json.bak-20261214T221433Z",
+  "restart": true,
+  "note": "restart Claude Code (a running session keeps the settings it started with) to use the new autoMode"
+}
+
+$ ls config; the settings file keys (autoMode shown, values of other keys withheld)
+settings.json
+settings.json.bak-20261214T221433Z
+[ 'apiKeyHelper', 'model', 'permissions', 'autoMode' ]
+{"environment":["$defaults","Our repos are trusted"],"allow":["$defaults","Run the repo's tests"],"soft_deny":["$defaults"],"hard_deny":["Deleting cloud resources"]}
+
+$ again: idempotent
+{
+  "file": "<scratch>/config/settings.json",
+  "changed": false,
+  "dryRun": false,
+  "keys": {
+    "added": [],
+    "changed": [],
+    "removed": [],
+    "unchanged": [
+      "environment",
+      "allow",
+      "soft_deny",
+      "hard_deny"
+    ]
+  },
+  "backup": null,
+  "restart": false,
+  "note": "autoMode was already the hero's: nothing written, no backup"
+}
+settings.json
+settings.json.bak-20261214T221433Z
+
+$ doctor item, after
+{
+  "status": "ok",
+  "file": "<scratch>/config/settings.json",
+  "detail": "<scratch>/config/settings.json holds the hero's .claude/automode.json"
+}
+
+$ the hero edits its source; doctor says outdated
+{
+  "status": "outdated",
+  "file": "<scratch>/config/settings.json",
+  "detail": "the autoMode in <scratch>/config/settings.json differs from the hero's .claude/automode.json"
+}
+
+$ settings file made invalid JSON by hand; install refuses and leaves it
+REFUSED invalid-settings: <scratch>/config/settings.json isn't valid JSON: Unexpected end of JSON input. Fix it by hand; katy changed nothing.
+file after:
+{ "model": "opus",
+  "autoMode": 
+settings.json
+settings.json.bak-20261214T221433Z
+
+$ doctor item on invalid settings
+{
+  "status": "unknown",
+  "file": "<scratch>/config/settings.json",
+  "detail": "<scratch>/config/settings.json isn't valid JSON: Unexpected end of JSON input"
+}
