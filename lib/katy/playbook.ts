@@ -402,7 +402,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   why), and answers \`matches\`, best first. If a strong match (not \`weak\`) of the pilot's own fits, recommend
   focusing on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its
   branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (one
-  word of its gist) is a mention in your proposal, never the recommendation. Another pilot's that fits: name it and its
+  word of its gist, or typos alone) is a mention in your proposal, never the recommendation; for each of its
+  \`fuzzy\` pairs (\`martixc→matrix\`), ask "did you mean matrix?". Another pilot's that fits: name it and its
   pilot, and ask whether to start a new one anyway or coordinate with them (\`katy:effort\` refuses another pilot's).
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was

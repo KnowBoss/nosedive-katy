@@ -34,6 +34,20 @@ test("efforts --match <words>: the roots whose name matches, best first, an effo
 	}
 });
 
+test("efforts --match \"dive martixc\": a typo of a name's word is a weak match, marked fuzzy", async () => {
+	const t = team(1);
+	try {
+		const a = t.machines[0]!;
+		await createEffort(a, "device-matrix");
+		await createEffort(a, "billing-api");
+		const r = await runImpl(impl, a.main, { match: "dive martixc" });
+		assert.equal(r.json.ok, true);
+		assert.deepEqual(r.json.matches.map((m: { name: string; words: string[]; weak: boolean; fuzzy: string[] }) => [m.name, m.words, m.weak, m.fuzzy]), [["device-matrix", ["matrix"], true, ["martixc→matrix"]]]);
+	} finally {
+		t.done();
+	}
+});
+
 test("efforts --match leaves retired roots out and lists them apart: merged with the root gone from the trunk, or the branch gone from origin with only a stale local branch", async () => {
 	const t = team(1);
 	try {
@@ -102,6 +116,6 @@ test("the playbook: an existing effort comes before a new one; a weak match is a
 	const { playbookFor } = await import("../lib/katy/playbook.ts");
 	const text = playbookFor(null).replace(/\s+/g, " ");
 	assert.match(text, /An effort that exists comes before a new one\.\*\* .*katy:efforts --match/);
-	assert.match(text, /A `weak` match \(one word of its gist\) is a mention in your proposal, never the recommendation/);
+	assert.match(text, /A `weak` match \(one word of its gist, or typos alone\) is a mention in your proposal, never the recommendation; for each of its `fuzzy` pairs \(`martixc→matrix`\), ask "did you mean matrix\?"/);
 	assert.match(text, /name it and its pilot, and ask whether to start a new one anyway or coordinate with them/);
 });

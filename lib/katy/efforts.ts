@@ -182,13 +182,47 @@ export function matchWords(text: string, short: ReadonlySet<string> = new Set())
 const shortSegments = (name: string) => new Set(name.split("-").filter((seg) => seg.length === 2));
 
 /**
- * A match: `weak` when it rests on one word of the gist alone (score 1), worth a mention, not a recommendation.
+ * The Damerau-Levenshtein distance from `a` to `b` (insert, delete, substitute, or swap two neighbours, each 1; the
+ * optimal string alignment form), or `max + 1` as soon as it must exceed `max`.
  */
-export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean };
+export function editDistance(a: string, b: string, max: number): number {
+	if (Math.abs(a.length - b.length) > max) return max + 1;
+	let back: number[] = [];
+	let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+	for (let i = 1; i <= a.length; i++) {
+		const row = [i];
+		let least = i;
+		for (let j = 1; j <= b.length; j++) {
+			let d = Math.min(prev[j]! + 1, row[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, back[j - 2]! + 1);
+			row.push(d);
+			if (d < least) least = d;
+		}
+		// Every later row is at least this row's least: past max, no alignment comes back under it.
+		if (least > max) return max + 1;
+		back = prev;
+		prev = row;
+	}
+	return Math.min(prev[b.length]!, max + 1);
+}
 
 /**
- * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: each word
- * shared counts 1, 2 more when the effort's name holds it. Ties go by name. Efforts sharing no word are left out.
+ * The typos a pilot's word may carry and still match: none under 5 letters, 1 edit from 5, 2 from 7 ("martixc" is a
+ * swap and a stray letter from "matrix").
+ */
+export const typoBudget = (word: string) => (word.length >= 7 ? 2 : word.length >= 5 ? 1 : 0);
+
+/**
+ * A match: `weak` when it rests on one word of the gist alone (score 1), or on typos alone (no word shared exactly):
+ * worth a mention, not a recommendation. `fuzzy`: the typo matches, `<pilot's word>→<effort's word>`.
+ */
+export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean; fuzzy: string[] };
+
+/**
+ * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: strong before
+ * weak, then each word shared counts 1, 2 more when the effort's name holds it. Ties go by name. A pilot's word no
+ * effort word equals matches the nearest within its `typoBudget` (the name's words first, then alphabetical), counted
+ * the same and listed in `fuzzy`. Efforts sharing no word are left out.
  */
 export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
 	const out: EffortMatch[] = [];
@@ -197,12 +231,26 @@ export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], 
 		const want = matchWords(text, short);
 		const named = matchWords(e.name.replace(/-/g, " "), short);
 		const told = matchWords(e.gist);
-		const words = [...want].filter((w) => named.has(w) || told.has(w));
+		const exact = [...want].filter((w) => named.has(w) || told.has(w));
+		const candidates = [...named, ...[...told].filter((v) => !named.has(v)).sort()];
+		const fuzzy: [string, string][] = [];
+		for (const w of want) {
+			const budget = typoBudget(w);
+			if (!budget || named.has(w) || told.has(w)) continue;
+			let best: string | null = null;
+			let bestD = budget + 1;
+			for (const v of candidates) {
+				const d = editDistance(w, v, bestD - 1);
+				if (d < bestD) { best = v; bestD = d; }
+			}
+			if (best !== null) fuzzy.push([w, best]);
+		}
+		const words = [...exact, ...fuzzy.map(([, v]) => v).filter((v) => !exact.includes(v))].filter((v, i, a) => a.indexOf(v) === i);
 		if (!words.length) continue;
 		const score = words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0);
-		out.push({ name: e.name, score, words, weak: score < 2 });
+		out.push({ name: e.name, score, words, weak: score < 2 || !exact.length, fuzzy: fuzzy.map(([w, v]) => `${w}→${v}`) });
 	}
-	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+	return out.sort((a, b) => Number(a.weak) - Number(b.weak) || b.score - a.score || a.name.localeCompare(b.name));
 }
 
 /** What `retiredWhy` reads once for every effort: whether origin is there, and the trunk's ref on origin (or null). */

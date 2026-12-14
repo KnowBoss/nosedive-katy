@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, editDistance, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
@@ -476,9 +476,9 @@ test("matchEfforts: an effort's name and gist against the pilot's words, best fi
 		{ name: "dashboards", gist: "Ops dashboards" },
 		{ name: "onboarding", gist: "The onboarding effort: say what it is for" },
 	];
-	assert.deepEqual(matchEfforts(efforts, "finance dashboards"), [{ name: "dashboards", score: 3, words: ["dashboard"], weak: false }, { name: "reports", score: 2, words: ["finance", "dashboard"], weak: false }]);
+	assert.deepEqual(matchEfforts(efforts, "finance dashboards"), [{ name: "dashboards", score: 3, words: ["dashboard"], weak: false, fuzzy: [] }, { name: "reports", score: 2, words: ["finance", "dashboard"], weak: false, fuzzy: [] }]);
 	assert.deepEqual(matchEfforts(efforts, "say what the effort is for"), [], "the placeholder gist's words are filler");
-	assert.deepEqual(matchEfforts(efforts, "Billing"), [{ name: "billing-api", score: 3, words: ["billing"], weak: false }]);
+	assert.deepEqual(matchEfforts(efforts, "Billing"), [{ name: "billing-api", score: 3, words: ["billing"], weak: false, fuzzy: [] }]);
 });
 
 test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-letter name segments match, a lone gist word is weak", () => {
@@ -487,7 +487,30 @@ test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-le
 	assert.deepEqual([...matchWords("ui and ci in db")], [], "2-letter words drop without a name segment");
 	assert.deepEqual([...matchWords("ui and ci in db", new Set(["ci"]))], ["ci"]);
 	const efforts = [{ name: "ci-gates", gist: "Gates that guard every land" }, { name: "privacy", gist: "Cookie policy pages" }, { name: "reports", gist: "Monthly finance pages" }];
-	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false }]);
-	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false }]);
-	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
+	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false, fuzzy: [] }]);
+	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false, fuzzy: [] }]);
+	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true, fuzzy: [] }, { name: "reports", score: 1, words: ["page"], weak: true, fuzzy: [] }], "one gist word alone is weak");
+});
+
+test("editDistance: a swap of neighbours is one edit, as are an insert, a delete and a substitution; past max it stops at max + 1", () => {
+	assert.deepEqual(["matirx", "matrx", "matrixx", "mutrix"].map((w) => editDistance(w, "matrix", 2)), [1, 1, 1, 1], "distance 1");
+	assert.deepEqual([["martixc", "matrix"], ["mtarx", "matrix"], ["imvoicse", "invoice"]].map(([a, b]) => editDistance(a!, b!, 2)), [2, 2, 2], "distance 2");
+	assert.equal(editDistance("matrix", "matrix", 0), 0);
+	assert.equal(editDistance("abcdef", "uvwxyz", 1), 2, "far apart: max + 1, not 6");
+	assert.equal(editDistance("matrix", "matrixes", 1), 2, "lengths 2 apart: max + 1 at once");
+});
+
+test("matchEfforts: a word of 5+ letters matches within 1 edit, 7+ within 2; shorter words and filler match exactly; a typo alone is weak and marked fuzzy", () => {
+	assert.deepEqual(["gide", "matrx", "mtarix", "martixc", "imvoicse"].map(typoBudget), [0, 1, 1, 2, 2], "the length thresholds");
+	const efforts = [{ name: "device-matrix", gist: "Device coverage for each release" }, { name: "billing", gist: "Invoices and payments" }, { name: "docs", gist: "Guides for the release" }];
+	const fuzzyOnly = (name: string, word: string, typo: string, score: number) => ({ name, score, words: [word], weak: true, fuzzy: [`${typo}→${word}`] });
+	assert.deepEqual(matchEfforts(efforts, "dive martixc"), [fuzzyOnly("device-matrix", "matrix", "martixc", 3)], "dive martixc: matrix, by a swap and a stray letter");
+	assert.deepEqual(matchEfforts(efforts, "matrx"), [fuzzyOnly("device-matrix", "matrix", "matrx", 3)], "5 letters, 1 edit");
+	assert.deepEqual(matchEfforts(efforts, "mtarx"), [], "5 letters, 2 edits: no match");
+	assert.deepEqual(matchEfforts(efforts, "mtarix"), [fuzzyOnly("device-matrix", "matrix", "mtarix", 3)], "6 letters, a swap");
+	assert.deepEqual(matchEfforts(efforts, "imvoicse"), [fuzzyOnly("billing", "invoice", "imvoicse", 1)], "8 letters, 2 edits, a gist word");
+	assert.deepEqual(matchEfforts(efforts, "gide dcos"), [], "4 letters match exactly or not at all");
+	assert.deepEqual(matchEfforts([{ name: "web", gist: "Update the onboarding pages" }], "updte the onboarding"), [{ name: "web", score: 1, words: ["onboarding"], weak: true, fuzzy: [] }], "a typo of filler matches nothing");
+	assert.deepEqual(matchEfforts(efforts, "device martixc"), [{ name: "device-matrix", score: 6, words: ["device", "matrix"], weak: false, fuzzy: ["martixc→matrix"] }], "a typo beside an exact word is strong");
+	assert.deepEqual(matchEfforts([{ name: "billing", gist: "Invoices" }, { name: "invoice-pdf", gist: "PDFs" }], "pdf biling").map((m) => [m.name, m.score, m.weak]), [["invoice-pdf", 3, false], ["billing", 3, true]], "a strong match before a weak one of the same score");
 });
