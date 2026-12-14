@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEffort, retireEffort, retiredCtx, retiredWhy } from "../lib/katy/efforts.ts";
+import { HERO_MODE } from "../lib/katy/hero-mode.ts";
 import { runImpl } from "../lib/katy/test-hero.ts";
 import { sh, team } from "../lib/katy/test-team.ts";
 import { icada35ad8f32513c86536feccb63a758 as impl } from "./icada35ad8f32513c86536feccb63a758.ts";
@@ -20,7 +21,7 @@ test("efforts --match <words>: the roots whose name matches, best first, an effo
 		const top = r.json.matches[0];
 		assert.deepEqual([top.branch, top.mine, top.current, typeof top.gist], ["nosedive/effort/billing-dashboards", true, false, "string"]);
 		// The usual answer is all there too.
-		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name)], ["main", ["billing-api", "billing-dashboards", "onboarding"]]);
+		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name)], [HERO_MODE, ["billing-api", "billing-dashboards", "onboarding"]]);
 		const none = await runImpl(impl, b.main, { match: "telemetry" });
 		assert.deepEqual(none.json.matches, []);
 		const filler = await runImpl(impl, b.main, { match: "fix a new effort for the" });
