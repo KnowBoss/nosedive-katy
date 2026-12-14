@@ -383,8 +383,8 @@ on the trunk, which no local process can get around. Keep both.
   that the pid in `serve.json` is the process listening on brij's port.
 - **Signed decisions, bound to the card the hook made.** brij's rpc makes an Ed25519 key in memory; its public half goes
   in its slot with that hello. `approval-decide` (only over brij's rpc) first computes the card's digest again from the
-  tool, cwd and command it shows and refuses a mismatch (`changed`: nothing is signed, so the pilot only ever signs what
-  they see), then signs the card's id, the outcome, its expiry and that digest. The waiting hook verifies the signature
+  tool, cwd and command it shows and refuses a mismatch (`changed`: nothing is signed; the digest covers the tool, cwd and
+  command, not the card's summary, asker or hint, which are labels: read the command), then signs the card's id, the outcome, its expiry and that digest. The waiting hook verifies the signature
   with the key it read from the slot when it made the card, over its own card id, its own expiry and the digest it
   computed from its own stdin, never the file's. A card file edited to say `allow`, a decided card copied over a new one,
   a decision copied from another card, or a card changed before or after signing is no answer. `approval-wait` does the
@@ -402,8 +402,9 @@ on the trunk, which no local process can get around. Keep both.
       - **Auto-allow low after**: 2m  a card every grader graded low allows itself after that long (default off)
 
   The grade is advisory: read-only tools low; a Bash command low only when it is one plain command with no shell syntax at
-  all (no `;`, `|`, `&`, redirection, substitution, quote, escape, glob or variable) whose name and arguments only read;
-  a short list (`sudo`, `curl`, `rm -r`, `git push`, `gh pr merge`, `az`, ...) high; everything else mid. Katy doesn't parse
+  all (no `;`, `|`, `&`, redirection, substitution, quote, escape, glob or variable) whose name and arguments only read
+  (a git read's or `tree`'s flags are allow-listed, so one katy doesn't know, such as `git grep -O`, `git fetch
+  --upload-pack`, `git log --output` or `tree -o`, leaves it mid); a short list (`sudo`, `curl`, `rm -r`, `git push`, `gh pr merge`, `az`, ...) high; everything else mid. Katy doesn't parse
   shell. With a grader, the riskiest of the two; a grader that fails, or whose whole output isn't one grade, counts as
   high. A card auto-allows only when every grader said low **and no `ask` rule matched**: katy reads the project's and the
   user's `permissions.ask` loosely (a rule for the tool with no specifier, any specifier on another tool than Bash, or a

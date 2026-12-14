@@ -26,6 +26,33 @@ test("gradeCall: reads low, edits mid, a plain command its own grade, any shell 
 	assert.equal(g("rm -rf build"), "high");
 });
 
+test("gradeCall: a read's flags are allow-listed, so one that runs a command or writes a file is never low", () => {
+	const g = (command: string) => gradeCall("Bash", { command });
+	const escapes = [
+		// git grep runs a pager over the matching files.
+		"git grep -Ovim x", "git grep -O x", "git grep --open-files-in-pager=vim x", "git grep --open-files-in-pager x",
+		// git fetch runs another upload-pack, or reaches a URL or transport, or writes a branch.
+		"git fetch --upload-pack=touch_x origin", "git fetch --upload-pack touch_x origin", "git fetch --receive-pack=x origin", "git fetch --exec=x origin", "git fetch -u origin",
+		"git fetch ext::sh_-c_x", "git fetch https://example.com/r.git", "git fetch origin main:main",
+		// git config on the command line (a pager, an alias, a hook path), and drivers that run commands.
+		"git -c core.pager=x log", "git --config-env=core.pager=X log", "git log --ext-diff", "git diff --ext-diff", "git show --textconv HEAD", "git grep --textconv x", "git cat-file --textconv HEAD:f", "git cat-file --filters HEAD:f",
+		// log, diff and show write their output to a file.
+		"git log --output=x", "git diff --output=x", "git show --output=x", "git log --output x", "git shortlog --output=x", "git whatchanged --output=x",
+		// tree writes its listing to a file, or HTML into each directory.
+		"tree -o x", "tree -ao x", "tree -R -H . -o x", "tree -H .",
+		// others that run a command or write a file.
+		"rg --pre=sh x", "rg --pre sh x", "rg --hostname-bin=x y", "sort --compress-program=x f", "file -C -m x", "less -o x f", "git help -w log",
+	];
+	for (const command of escapes) assert.equal(g(command), "mid", command);
+	const reads = [
+		"git grep -n x", "git grep -in --cached x", "git grep -e x -- lib", "git fetch", "git fetch origin", "git fetch --prune --all", "git fetch -p origin",
+		"git log --oneline -5", "git log --format=%h -n3 main", "git diff --stat main", "git diff --cached --name-only", "git show --stat HEAD", "git show HEAD:f", "git log -p --follow f",
+		"git status --short --branch", "git status -sb", "git rev-parse --abbrev-ref HEAD", "git ls-files -o --exclude-standard", "git cat-file -p HEAD", "git merge-base --is-ancestor a b", "git help log", "git version",
+		"tree", "tree -L 2", "tree -a -I node_modules", "tree --gitignore -d", "rg -n x", "sort -u f", "file f",
+	];
+	for (const command of reads) assert.equal(g(command), "low", command);
+});
+
 test("parseApproveConfig: the pilot's KATY.md, off by default", () => {
 	assert.deepEqual(parseApproveConfig(""), { waitMs: 300_000, grade: false, grader: null, autoLowMs: null });
 	assert.deepEqual(parseApproveConfig("- **Approve wait**: 2m\n- **Risk grade**: on\n- **Auto-allow low after**: 90s\n"), { waitMs: 120_000, grade: true, grader: null, autoLowMs: 90_000 });
@@ -310,14 +337,19 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	assert.equal(ok!.ok, true, JSON.stringify(ok));
 	assert.equal((await waitApproval(dir, held(first, q!.pub)))?.state, "allow", "the rpc's own signature verifies against the slot's key");
 	assert.ok(await app.until((l) => l.event === "approvals" && l.approvals.length === 1 && l.approvals[0].id === second.id));
-	// The last page closes: the slot says so, and the card still waiting falls back now.
+	// The last page closes: the slot says so, the card still waiting falls back now, and brij is told its list is empty,
+	// so a page opening again doesn't show the ended card.
+	const closing = app.lines.length;
 	app.input.write(`${JSON.stringify({ id: 3, method: "hello", params: { version: "1.26.28", approvals: false } })}\n`);
 	assert.ok(await app.until((l) => l.id === 3));
 	assert.equal(qualifiedApp(local, dir), null, "no page open: the hook holds no prompt for it");
 	assert.equal(JSON.parse(readFileSync(join(dir, "approvals", `${second.id}.json`), "utf8")).by, "page-closed");
+	assert.ok(await app.until((l) => app.lines.indexOf(l) >= closing && l.event === "approvals" && Array.isArray(l.approvals) && l.approvals.length === 0), "an empty list once the page closed");
 	// A card made while the page is open again, then brij's rpc ends: that card goes too.
+	const reopening = app.lines.length;
 	app.input.write(`${JSON.stringify({ id: 4, method: "hello", params: { version: "1.26.28", approvals: true } })}\n`);
 	assert.ok(await app.until((l) => l.id === 4));
+	assert.deepEqual((await app.until((l) => app.lines.indexOf(l) >= reopening && l.event === "approvals"))!.approvals, [], "the ended card isn't sent again");
 	const third = requestApproval(dir, fields({ command: "date", appKey: q!.pub }), { waitMs: 60_000 });
 	app.input.end();
 	await app.done;

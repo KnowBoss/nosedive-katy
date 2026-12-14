@@ -209,18 +209,55 @@ export function askRuleFor(tool: string, input: Record<string, unknown>, rules: 
 // ---- the risk grade: katy's own rules, and an independent grader on top
 
 const READ_ONLY_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch", "TodoWrite", "TaskList", "TaskGet", "ToolSearch"]);
-const LOW_COMMANDS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "rg", "egrep", "fgrep", "echo", "printf", "pwd", "which", "type", "file", "stat", "du", "df", "diff", "cut", "tr", "jq", "true", "false", "whoami", "id", "uname", "basename", "dirname", "realpath", "readlink", "test", "less", "more", "tree", "column", "nl", "seq", "sleep", "cmp", "comm", "md5sum", "sha256sum"]);
-const GIT_READS = new Set(["status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "blame", "describe", "shortlog", "cat-file", "merge-base", "grep", "rev-list", "name-rev", "for-each-ref", "show-ref", "symbolic-ref", "check-ignore", "count-objects", "var", "help", "version", "whatchanged", "fetch"]);
+const LOW_COMMANDS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "echo", "printf", "pwd", "which", "type", "stat", "du", "df", "diff", "cut", "tr", "jq", "true", "false", "whoami", "id", "uname", "basename", "dirname", "realpath", "readlink", "test", "more", "column", "nl", "seq", "sleep", "cmp", "comm", "md5sum", "sha256sum"]);
 const HIGH_COMMANDS = new Set(["sudo", "doas", "dd", "mkfs", "shutdown", "reboot", "kill", "pkill", "killall", "chown", "chmod", "curl", "wget", "ssh", "scp", "rsync", "kubectl", "helm", "terraform", "docker", "podman", "az"]);
 /** Anything the shell reads past one plain command: separators, pipes, redirections, substitutions, quotes, escapes, globs, variables, comments. */
 const SHELL_SYNTAX = /[;&|<>`$(){}\\'"*?[\]~!#\n\r]/;
+
+/** `--name` or `--name=value` for one of `names`. */
+const longFlags = (names: string) => new RegExp(`^--(${names})(=.*)?$`);
+/**
+ * The flags each git read is low with: an allow-list, so a flag katy doesn't know (one that writes a file, runs a pager,
+ * a diff or textconv driver, or another upload-pack) leaves the call mid. A flag's value in the next word reads as a
+ * positional, which these reads take freely (revisions, paths, patterns), except `fetch`.
+ */
+const GIT_LOG_FLAGS = [
+	/^-([pusznMCBDRabwWlctm]|\d+|n\d*|U\d+|[SGL].+)$/,
+	longFlags("oneline|graph|decorate|no-decorate|all|branches|tags|remotes|stat|shortstat|numstat|name-only|name-status|summary|compact-summary|dirstat|patch|no-patch|raw|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|date|relative-date|since|after|until|before|author|committer|grep|invert-grep|all-match|regexp-ignore-case|extended-regexp|fixed-strings|perl-regexp|max-count|skip|merges|no-merges|first-parent|reverse|follow|source|left-right|cherry-pick|cherry-mark|cherry|boundary|ancestry-path|topo-order|date-order|author-date-order|full-history|simplify-merges|color|no-color|color-words|color-moved|word-diff|word-diff-regex|ignore-all-space|ignore-space-change|ignore-blank-lines|ignore-space-at-eol|unified|function-context|diff-filter|find-renames|find-copies|no-renames|relative|no-relative|cached|staged|merge-base|exit-code|quiet|check|no-ext-diff|no-textconv|full-index|binary|minimal|patience|histogram|diff-algorithm|no-prefix|notes|no-notes|use-mailmap|parents|children|walk-reflogs|cc|numbered|email|group|no-index"),
+];
+const GIT_GREP_FLAGS = [
+	/^-([iIvwnlLcEFGPhHoqazpW]+|[ABCm]\d+|\d+|e|f)$/,
+	longFlags("cached|untracked|no-index|exclude-standard|no-exclude-standard|recurse-submodules|text|ignore-case|word-regexp|invert-match|line-number|column|files-with-matches|name-only|files-without-match|count|null|heading|break|show-function|function-context|context|after-context|before-context|extended-regexp|basic-regexp|fixed-strings|perl-regexp|max-depth|threads|all-match|and|or|not|quiet|color|no-color|full-name|only-matching|max-count"),
+];
+const GIT_FETCH_FLAGS = [/^-[ptPnvq]+$/, longFlags("all|prune|prune-tags|tags|no-tags|dry-run|verbose|quiet|depth|deepen|unshallow|shallow-since|shallow-exclude|multiple|jobs|progress|no-progress|no-recurse-submodules")];
+const GIT_OTHER_FLAGS = [
+	/^-[a-zA-Z]+$/,
+	longFlags("short|long|porcelain|branch|show-stash|ahead-behind|no-ahead-behind|untracked-files|ignored|ignore-submodules|verbose|abbrev-ref|show-toplevel|show-prefix|show-cdup|git-dir|git-common-dir|absolute-git-dir|is-inside-work-tree|is-inside-git-dir|is-bare-repository|verify|quiet|symbolic|symbolic-full-name|abbrev|tags|all|always|dirty|exact-match|contains|match|exclude|first-parent|others|cached|modified|deleted|killed|unmerged|exclude-standard|stage|full-name|full-tree|name-only|recursive|is-ancestor|independent|octopus|fork-point|format|sort|count|points-at|merged|no-merged|heads|max-count|since|until|reverse|objects|left-right|date|root|show-email|line-porcelain|incremental|batch|batch-check|human-readable|null"),
+];
+/** The git reads, each with its allowed flags (null: none at all). */
+const GIT_READS = new Map<string, RegExp[] | null>([
+	...["log", "diff", "show", "shortlog", "whatchanged"].map((sub) => [sub, GIT_LOG_FLAGS] as const),
+	["grep", GIT_GREP_FLAGS],
+	["fetch", GIT_FETCH_FLAGS],
+	...["status", "rev-parse", "ls-files", "ls-tree", "blame", "describe", "cat-file", "merge-base", "rev-list", "name-rev", "for-each-ref", "show-ref", "symbolic-ref", "check-ignore", "count-objects", "var"].map((sub) => [sub, GIT_OTHER_FLAGS] as const),
+	["help", null],
+	["version", null],
+]);
+/** `tree`'s flags that only print (not `-o` to a file, nor `-R`/`-H`, which write HTML into each directory). */
+const TREE_FLAGS = [/^-[adlfxiqNQpugshDFvtcUrnCJXPIL]+$/, longFlags("gitignore|noreport|dirsfirst|filesfirst|si|du|inodes|device|charset|prune|matchdirs|ignore-case|sort|filelimit|version|help")];
+const allowed = (flags: string[], allow: RegExp[] | null) => flags.every((w) => w === "--" || (allow ?? []).some((re) => re.test(w)));
 
 /** `git <sub> <args>` is a read only for a short list of forms; everything else writes (a stash, a reflog expiry, a new branch). */
 function gitGrade(args: string[]): Grade {
 	const sub = args[0];
 	if (!sub || sub.startsWith("-")) return "mid";
-	if (GIT_READS.has(sub)) return "low";
 	const after = args.slice(1);
+	if (GIT_READS.has(sub)) {
+		if (!allowed(after.filter((w) => w.startsWith("-")), GIT_READS.get(sub)!)) return "mid";
+		// fetch: a remote's name or a path, never a URL, a transport (`ext::`) or a refspec that writes a branch.
+		if (sub === "fetch" && !after.every((w) => w.startsWith("-") || /^[A-Za-z0-9._/-]+$/.test(w))) return "mid";
+		return "low";
+	}
 	const flags = after.filter((w) => w.startsWith("-"));
 	const positional = after.filter((w) => !w.startsWith("-"));
 	if (sub === "branch" || sub === "tag") return !positional.length && flags.every((w) => /^(--list|-l|-v|-vv|-a|-r|--all|--remotes|--contains|--merged|--no-merged|--show-current)$/.test(w)) ? "low" : "mid";
@@ -249,7 +286,11 @@ export function gradeCall(tool: string, input: Record<string, unknown>): Grade {
 	if (SHELL_SYNTAX.test(input.command) || name.includes("=") || name.includes("/")) return "mid";
 	const args = words.slice(1);
 	if (LOW_COMMANDS.has(name)) return "low";
-	if (name === "sort") return args.some((w) => w === "-o" || w.startsWith("--output") || /^-[a-zA-Z]*o/.test(w)) ? "mid" : "low";
+	if (name === "sort") return args.some((w) => w === "-o" || w.startsWith("--output") || /^-[a-zA-Z]*o/.test(w) || w.startsWith("--compress-program")) ? "mid" : "low";
+	if (name === "tree") return allowed(args.filter((w) => w.startsWith("-")), TREE_FLAGS) ? "low" : "mid";
+	// rg runs a preprocessor (`--pre`) or a hostname command; file compiles a magic file (`-C`).
+	if (name === "rg") return args.some((w) => /^--(pre|hostname-bin)(=|$)/.test(w)) ? "mid" : "low";
+	if (name === "file") return args.some((w) => /^-[a-zA-Z]*C/.test(w) || w === "--compile") ? "mid" : "low";
 	if (name === "uniq") return args.filter((w) => !w.startsWith("-")).length > 1 ? "mid" : "low";
 	if (name === "find") return args.some((w) => w === "-delete" || w.startsWith("-exec") || w.startsWith("-ok") || w.startsWith("-fprint") || w === "-fls") ? "mid" : "low";
 	if (name === "git") return gitGrade(args);

@@ -178,6 +178,9 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const checkCards = () => {
 		const q = approver ? qualifiedApp(hero.local, channel.dir) : null;
 		if (!q || q.pub !== signer?.publicKey) {
+			// brij stopped qualifying (its last page closed): the cards it holds ended, so say so with an empty list, or
+			// brij would show them again when a page opens.
+			if (lastCards !== null && lastCards !== "[]") write({ event: "approvals", approvals: [] });
 			lastCards = null;
 			return;
 		}
@@ -317,9 +320,10 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 						if (held.pid === process.pid) {
 							writeFileSync(lock, JSON.stringify({ ...held, approvals: params.approvals, approvalsKey: signer.publicKey }), { mode: 0o600 });
 							approvals = params.approvals;
-							lastCards = null;
-							// No page shows cards any more: the ones waiting fall back to the terminal now, not at their expiry.
-							if (!params.approvals) expireApprovals(channel.dir, mine, "page-closed");
+							// A page opened: send it the cards again. None shows them any more: the ones waiting fall back to the
+							// terminal now, not at their expiry, and checkCards tells brij its list is empty.
+							if (params.approvals) lastCards = null;
+							else expireApprovals(channel.dir, mine, "page-closed");
 							checkCards();
 						}
 					} catch { /* the slot is gone: nothing to record */ }
