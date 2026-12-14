@@ -246,6 +246,8 @@ export const STATE_TIMEOUT_MS = 15_000;
 /** How many scope PRs' states are asked at once, and at most in all: the rest go as links alone. */
 export const STATE_CONCURRENCY = 6;
 export const STATE_LOOKUPS = 40;
+/** How long all the scope PRs' states may take together: any still unknown then goes as a link alone. */
+export const STATE_DEADLINE_MS = 30_000;
 /** A URL the description links as it is: https, and nothing that would end or break a markdown link. */
 const SAFE_URL = /^https:\/\/[^\s()[\]<>]+$/;
 
@@ -289,9 +291,39 @@ export function scopePrs(front: string): { key: string; prs: string[] }[] {
 /** The HTML blocks a cut must not leave open. */
 const BLOCK_TAGS = /<(\/?)(details|summary|table|div|pre|ul|ol|blockquote)\b[^>]*>/gi;
 
+/** A line's indent in columns, a tab to the next multiple of 4. */
+const indentOf = (l: string) => {
+	let col = 0;
+	for (const c of l) {
+		if (c === " ") col++;
+		else if (c === "\t") col += 4 - (col % 4);
+		else break;
+	}
+	return col;
+};
+
+/**
+ * Whether line `i` is indented as a fence may be: at most 3 columns past the content of the list item it sits in (the
+ * nearest line above that starts a list item at or left of it), else past the margin. Deeper, it is indented code.
+ */
+function fenceIndent(lines: string[], i: number): boolean {
+	const at = indentOf(lines[i]!);
+	if (at <= 3) return true;
+	for (let j = i - 1; j >= 0; j--) {
+		const l = lines[j]!;
+		if (!l.trim()) continue;
+		const item = l.match(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?=\S)/);
+		const from = indentOf(l);
+		if (item && from <= at) return at - (from + item[0].trimStart().length) <= 3;
+		if (from === 0) return false;
+	}
+	return false;
+}
+
 /**
  * The first `n` lines, cut back further, before its opener, wherever that leaves a ``` or ~~~ fence or an HTML block
- * (`<details>`, `<table>` and the like) open, so the rest of the description never renders inside it.
+ * (`<details>`, `<table>` and the like) open, so the rest of the description never renders inside it. A fence indented
+ * 4 or more columns (past its list item's content) is indented code, never a fence.
  */
 export function closedCut(lines: string[], n: number): string {
 	let kept = lines.slice(0, Math.max(0, n));
@@ -300,7 +332,8 @@ export function closedCut(lines: string[], n: number): string {
 		let fence = null as { at: number; mark: string } | null;
 		const open: { tag: string; at: number }[] = [];
 		kept.forEach((l, i) => {
-			const m = l.match(/^\s*(`{3,}|~{3,})(.*)$/);
+			const f = l.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+			const m = f && fenceIndent(kept, i) ? f : null;
 			if (fence) {
 				if (m && m[1]![0] === fence.mark[0] && m[1]!.length >= fence.mark.length && !m[2]!.trim()) fence = null;
 			} else if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) fence = { at: i, mark: m[1]! };
@@ -331,12 +364,14 @@ export function goalsOf(doc: string, root: string, link: (path: string) => strin
 	const body = doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, "");
 	const text = (section(body, "Goals") ?? section(body, "What we want"))?.trim();
 	if (!text) return null;
-	const linked = text.replace(/<!--/g, "&lt;!--").replace(/\]\((?![a-z][\w+.-]*:|#|\/)([^)\s]+)\)/gi, (all, rel: string) => {
+	// A link's text may hold one level of brackets (an image in a link); an image's own relative link is left as written,
+	// since the doc's page URL would not render as an image.
+	const linked = text.replace(/<!--/g, "&lt;!--").replace(/(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\((?![a-z][\w+.-]*:|#|\/)([^)\s]+)\)/gi, (all, bang: string, label: string, rel: string) => {
 		const m = rel.match(/^([^?#]*)(?:\?[^#]*)?(#.*)?$/);
-		if (!m?.[1]) return all;
+		if (bang || !m?.[1]) return all;
 		const path = posix.normalize(posix.join(posix.dirname(root), m[1]));
 		const to = path.startsWith("..") ? null : link(path);
-		return to ? `](${to}${m[2] ?? ""})` : all;
+		return to ? `[${label}](${to}${m[2] ?? ""})` : all;
 	});
 	return clipLines(linked, GOALS_MAX);
 }
@@ -379,14 +414,17 @@ export async function prStateOf(url: string, run: Runner, ms = STATE_TIMEOUT_MS)
 
 /**
  * The states of the first `STATE_LOOKUPS` distinct URLs, `STATE_CONCURRENCY` asked at a time, each given up after `ms`
- * (the runner kills its CLI then, and a runner that ignores that is given up on all the same). The rest: no state.
+ * (the runner kills its CLI then, and a runner that ignores that is given up on all the same), and all of them after
+ * `deadline` (no lookup starts after it, and none runs past it). The rest: no state, the link alone.
  */
-export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_MS): Promise<Map<string, ScopePr["state"]>> {
+export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_MS, deadline = STATE_DEADLINE_MS): Promise<Map<string, ScopePr["state"]>> {
+	const end = Date.now() + deadline;
 	const one = (url: string) =>
 		new Promise<ScopePr["state"]>((done) => {
-			const timer = setTimeout(() => done(undefined), ms);
+			const left = Math.max(1, Math.min(ms, end - Date.now()));
+			const timer = setTimeout(() => done(undefined), left);
 			timer.unref?.();
-			void prStateOf(url, run, ms).then((s) => {
+			void prStateOf(url, run, left).then((s) => {
 				clearTimeout(timer);
 				done(s);
 			});
@@ -395,13 +433,20 @@ export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_M
 	const out = new Map<string, ScopePr["state"]>();
 	let next = 0;
 	const worker = async () => {
-		while (next < asked.length) {
+		while (next < asked.length && Date.now() < end) {
 			const url = asked[next++]!;
-			out.set(url, await one(url));
+			const s = await one(url);
+			if (Date.now() <= end) out.set(url, s);
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(STATE_CONCURRENCY, asked.length) }, worker));
-	return out;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const over = new Promise<void>((done) => {
+		timer = setTimeout(done, deadline);
+		timer.unref?.();
+	});
+	await Promise.race([Promise.all(Array.from({ length: Math.min(STATE_CONCURRENCY, asked.length) }, worker)), over]);
+	clearTimeout(timer);
+	return new Map(out);
 }
 
 /**
@@ -425,7 +470,9 @@ export async function effortAbout(main: string, rev: string, root: string, link:
 			return { repo: name ?? s.key, links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) };
 		}),
 	);
-	const gist = front.match(/^gist:\s*(.+)$/m)?.[1]?.trim().replace(/^"(.*)"$/, "$1").replace(/\\"/g, '"');
+	// A YAML scalar: double-quoted (`\"` inside), single-quoted (`''` inside) or plain.
+	const raw = front.match(/^gist:\s*(.+)$/m)?.[1]?.trim();
+	const gist = raw && (/^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\"/g, '"') : /^'.*'$/.test(raw) ? raw.slice(1, -1).replace(/''/g, "'") : raw);
 	return { root, doc: link(root), ...(gist ? { gist: clip(gist, 300) } : {}), ...(goals ? { goals } : {}), prs };
 }
 
@@ -499,10 +546,10 @@ function trimNote(t: Trimmed, feats: number, limit = ADO_LIMIT): string | null {
  * headings along its parent chain (`## dev-workflow`, `### bridge`, `#### orchestrate`; deeper, bold lead-ins on
  * bullets). Under each feat: its doc's gist, a bullet per commit of its own, its doc's `## Diagram` (mermaid on GitHub;
  * an uploaded image, from `images`, on Azure DevOps, which renders no mermaid) and its `## Proof` images. Commits under
- * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. When the effort
- * root's part (`about`) leaves the changes no room, it gives way first: its PR states, then its PRs from the end, then
- * its goals. Over the cap it trims, in order: commit lines, then gists (from the end), then each diagram
- * and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
+ * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. Over the cap, the
+ * effort root's part (`about`) gives way first, before any change is trimmed: its PR states, then its PRs from the end,
+ * then its goals' lines, then its goals, down to its gist. Then it trims: commit lines, then gists (from the end), then
+ * each diagram and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
  * the end (`truncated`). Never the overview: an overview that leaves no room is an `overflow`, with why. Never says
  * "draft": the pilot publishes the PR as it is.
  */
@@ -581,13 +628,14 @@ export function compose(o: {
 		const note = trimNote(trimmed, cut, limit);
 		return [...top, ...head, ...items.map((i) => i.text), ...(note ? [note, ""] : []), ...tail].join("\n");
 	};
-	// The effort's part gives way first when it leaves the changes no room: states, then PRs, then goals (`shrink`).
-	if (o.about && join([]).length + 80 > max)
+	let items = render(entries, d);
+	// The changes are the PR's core: over the cap, the effort's part gives way before any of them is trimmed, in its own
+	// order (`shrink`: states, then PRs, then goals lines, then goals), down to its gist if need be.
+	if (o.about && join(items).length > max)
 		for (const a of shrink(o.about)) {
 			top = [...ov, ...aboutLines(a)];
-			if (join([]).length + 80 <= max) break;
+			if (join(items).length <= max) break;
 		}
-	let items = render(entries, d);
 	let body = join(items);
 	let truncated = 0;
 	if (body.length > max) {

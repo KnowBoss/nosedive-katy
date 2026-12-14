@@ -77,9 +77,11 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 	const calls: string[][] = [];
 	const flag = (args: string[], f: string) => (args.includes(f) ? args[args.indexOf(f) + 1]! : "");
 	const run: Runner = async (cmd, args, opts) => {
-		// gh takes a PR body on stdin (`--body-file -`), as the real runner passes it.
-		const bodyOf = (gh: boolean) => (gh ? (flag(args, "--body-file") === "-" ? (opts?.input ?? "") : flag(args, "--body")) : flag(args, "--description"));
+		// gh takes a PR body on stdin (`--body-file -`), as the real runner passes it: never `--body`, on argv.
+		const bodyOf = (gh: boolean) => (gh ? (opts?.input ?? "") : flag(args, "--description"));
 		calls.push([cmd, ...args]);
+		if (cmd === "gh" && (args.includes("--body") || ((args[1] === "create" || args[1] === "edit") && flag(args, "--body-file") !== "-")))
+			return { code: 1, stdout: "", stderr: "fake gh: a PR body goes on stdin (--body-file -), never on argv" };
 		const verb = cmd === "az" ? (args[0] === "account" ? "token" : args[2]!) : args[1]!;
 		if (fail[verb] === "ENOENT" || fail[cmd] === "ENOENT") return { code: "ENOENT", stdout: "", stderr: "" };
 		if (fail[verb]) return { code: 1, stdout: "", stderr: fail[verb]! };
