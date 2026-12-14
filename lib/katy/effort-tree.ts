@@ -44,6 +44,8 @@ export function parseTreeDoc(text: string, path: string): TreeDoc | null {
 export type DiveState = "planned" | "on deck" | "packed" | "open" | "landed" | "bailed";
 const OPEN: readonly DiveState[] = ["planned", "on deck", "packed", "open"];
 const REL_STATE: Record<string, DiveState> = { planned: "planned", jumped: "on deck", packed: "packed", landed: "landed", bailed: "bailed" };
+/** The state rels, strongest first. */
+const REL_RANK = ["landed", "bailed", "packed", "jumped", "planned"];
 /** A dive's state from its own meta, as nosedive-work keeps it: `meta.outcome` (landed, bailed), else on deck while a `meta.diver` holds it, else packed when a `meta.packer` put it down, else open. */
 const metaState = (d: TreeDoc | undefined): DiveState =>
 	d?.meta.outcome === "landed" ? "landed" : d?.meta.outcome === "bailed" ? "bailed" : d?.meta.diver ? "on deck" : d?.meta.packer ? "packed" : "open";
@@ -142,10 +144,16 @@ export async function readEffortTree(main: string, effort: Effort, opts: { next?
 		const d = docs.get(id);
 		dives.set(id, { id, name: d?.name || id, path: d?.path ?? null, feat, state, owner: (d?.meta.diver || d?.meta.packer)?.split("#")[0] || null });
 	};
+	// A dive a feat links under several state rels keeps the strongest (landed > bailed > packed > jumped > planned), as
+	// the work cape reads it, whatever the links' order.
+	const byRel = new Map<string, { feat: string; rel: string }>();
 	for (const f of feats.values()) for (const l of docs.get(f.id)?.links ?? []) {
-		const state = REL_STATE[l.rel.replace(/\.dive$/, "")];
-		if (l.rel.endsWith(".dive") && state) dive(l.id, f.id, state);
+		const rel = l.rel.replace(/\.dive$/, "");
+		if (!l.rel.endsWith(".dive") || !REL_STATE[rel]) continue;
+		const had = byRel.get(l.id);
+		if (!had || REL_RANK.indexOf(rel) < REL_RANK.indexOf(had.rel)) byRel.set(l.id, { feat: f.id, rel });
 	}
+	for (const [id, { feat, rel }] of byRel) dive(id, feat, REL_STATE[rel]!);
 	// A dive the feat links only by `dives.feat` (nosedive-work's), or that names the feat in its own `meta.feat`, says its
 	// state in its own meta.
 	for (const f of feats.values()) for (const l of docs.get(f.id)?.links ?? []) if (l.rel === "dives.feat" && !dives.has(l.id)) dive(l.id, f.id, metaState(docs.get(l.id)));
@@ -195,7 +203,7 @@ const MARKER_LINE = /^<!-- katy:tree (\S+) stage:(\S+)((?: [fd]:\S+)*)[ \t]*-->[
 /** Every snapshot line, with its newline: a brain keeps only the one its tree section ends with. */
 const MARKER_LINES = /^<!-- katy:tree [^\n]*-->[ \t]*(?:\n|$)/gm;
 /** Katy's tree section: its heading (a summary's or a since's) down to its snapshot line, and the blank line after. */
-const TREE_SECTION = /^## (?:[^\n]*: what katy read on the switch|Since you were last here) \([^\n]*\)\n(?:(?!## |<!-- katy:tree )[^\n]*\n)*<!-- katy:tree [^\n]*-->[ \t]*(?:\n|$)\n?/gm;
+export const TREE_SECTION = /^## (?:[^\n]*: what katy read on the switch|Since you were last here) \([^\n]*\)\n(?:(?!## |<!-- katy:tree )[^\n]*\n)*<!-- katy:tree [^\n]*-->[ \t]*(?:\n|$)\n?/gm;
 
 type Snapshot = { at: string; stage: string; feats: Set<string>; dives: Map<string, DiveState> };
 

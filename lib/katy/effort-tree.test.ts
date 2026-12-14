@@ -272,6 +272,26 @@ test("a fresh brain that replaced one opens with the effort's summary, then link
 	assert.match(fresh, /Carried from the hero's brain[^\n]*\n\n- pick a cache TTL\n$/);
 });
 
+test("a dive a feat links under several state rels keeps the strongest, whatever the links' order", async () => {
+	const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const main = mkdtempSync(join(tmpdir(), "katy-tree-"));
+	try {
+		const ROOT = "01a26000-0000-7000-8000-000000000005";
+		const [A, B, C] = ["da", "db", "dc"].map((n) => `01a26000-0000-7000-8000-0000000000${n}`);
+		mkdirSync(join(main, "kb"));
+		const put = (id: string, text: string) => writeFileSync(join(main, "kb", `${id}.md`), text);
+		put(ROOT, doc("katy:effort", ROOT, "zeta", "Zeta", `meta:\n  pilot: test-pilot\n  branch: nosedive/effort/zeta\n  stage: build\n${links([GOAL, "goals.feat"])}`));
+		put(GOAL, doc("goal", GOAL, "widget-speed", "Widgets load fast", links([A!, "landed.dive"], [A!, "jumped.dive"], [B!, "planned.dive"], [B!, "packed.dive"], [B!, "jumped.dive"], [C!, "packed.dive"], [C!, "bailed.dive"])));
+		for (const [id, n] of [[A!, "da"], [B!, "db"], [C!, "dc"]]) put(id, doc("dive", id, `${n}.widget-speed`, n));
+		const effort = { name: "zeta", id: ROOT, path: `kb/${ROOT}.md`, kind: "katy:effort", pilot: "test-pilot", branch: "nosedive/effort/zeta", heroPr: null, stage: "build", findWork: [], goals: [`${GOAL}.md`] } as unknown as Parameters<typeof readEffortTree>[1];
+		const tree = await readEffortTree(main, effort, { next: async () => null });
+		assert.deepEqual(Object.fromEntries(tree.dives.map((d) => [d.name, d.state])), { "da.widget-speed": "landed", "db.widget-speed": "packed", "dc.widget-speed": "bailed" });
+	} finally {
+		rmSync(main, { recursive: true, force: true });
+	}
+});
+
 test("a dive nosedive-work links by dives.feat, or that names its feat only in meta.feat, reads its state from its own meta", async () => {
 	const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
 	const { tmpdir } = await import("node:os");

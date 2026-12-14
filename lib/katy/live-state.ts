@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError, SESSION } from "./channel.ts";
-import { type EffortTree, treeSummary, withTree } from "./effort-tree.ts";
+import { type EffortTree, TREE_SECTION, treeSummary, withTree } from "./effort-tree.ts";
 import { git, gitBytes } from "./state.ts";
 import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
@@ -759,14 +759,14 @@ export function freshBrain(toRef: string | BrainRef, replaced: { ref: BrainRef; 
 /**
  * Whether `text` is still just the fresh brain a switch from `replacedBy` to `brain` started (`freshBrain`, on the day its
  * started line names): with the link to `replacedBy`'s brain (`replacedText`, its waiting list carried) or with none,
- * below the effort's summary when katy read its tree.
+ * below the effort's summary when katy read its tree, and nothing else above it.
  */
 function isFreshBrain(whole: string, brain: BrainRef, replacedBy: BrainRef, replacedText: string | null): boolean {
 	const line = /^(\d{4}-\d{2}-\d{2}): katy started this brain for /m.exec(whole);
 	const day = line?.[1];
 	if (!line || !day) return false;
-	// Above the started line only katy's own tree section may sit (its snapshot marker opens it).
-	if (line.index > 0 && !/^<!-- katy:tree /m.test(whole.slice(0, line.index))) return false;
+	// Above the started line only katy's own tree section may sit: anything else there (the pilot's text) keeps the brain.
+	if (whole.slice(0, line.index).replace(TREE_SECTION, "") !== "") return false;
 	const text = whole.slice(line.index);
 	const at = new Date(`${day}T00:00:00.000Z`);
 	if (Number.isNaN(at.getTime())) return false;

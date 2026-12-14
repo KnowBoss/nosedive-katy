@@ -9,6 +9,7 @@ import { findHero, heroChannel } from "./hero.ts";
 import { reminder } from "./hooks.ts";
 import { BRAIN, brainRef, checkedBrainKeys, currentBrainEffort, recordCheckedBrainKeys, editTree, freshBrain, listBrains, machineLocal, mergeFiles, migrateBrainPaths, migrateBrains, parseClaim, scrubText, switchBrain, waitingOnPilot } from "./live-state.ts";
 import { addRootsLine, effortDoc } from "./efforts.ts";
+import type { EffortTree } from "./effort-tree.ts";
 import { compactState, saveState, stateConfig } from "./state.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -361,6 +362,29 @@ test("a failed switch putting the brain back parks nothing new: the fresh brain 
 	await switchBrain(hero, main, alpha, { link: false });
 	assert.match(readFileSync(join(brainDir(dir, "hero"), "BRAIN.md"), "utf8"), /a note from main mode/);
 	assert.equal(brainOf(dir), alphaText);
+});
+
+test("a failed switch drops the fresh brain it started under the effort's tree summary, but keeps one with the pilot's text above it", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const alpha = { key: ALPHA, name: "alpha" };
+	const home = { key: "hero", name: "hero" };
+	const tree: EffortTree = { at: "2026-12-11T10:00:00.000Z", root: { id: ALPHA, name: "alpha", path: `kb/${ALPHA}.md`, gist: "Alpha", stage: "design", branch: "nosedive/effort/alpha", heroPr: null }, feats: [], dives: [], questions: [], next: null, names: new Map() };
+	const heroText = "2026-12-10: katy, in the hero.\n\n## Waiting on the pilot\n\n- Merge #12?\n";
+	writeBrain(dir, heroText);
+	// The switch to alpha starts a fresh brain: the tree summary on top, then the link to the hero's; it fails and is put back.
+	const out = await switchBrain(hero, home, alpha, { tree: async () => tree });
+	assert.deepEqual([out.source, out.replaced, out.tree], ["new", "hero", "summary"]);
+	assert.match(brainOf(dir), /^## alpha: what katy read on the switch[^]*<!-- katy:tree [^]*katy started this brain for effort alpha\.\n\nReplaced the hero's brain/);
+	await switchBrain(hero, alpha, home, { link: false });
+	assert.equal(brainOf(dir), heroText, "the hero's brain is back");
+	assert.equal(existsSync(brainDir(dir, ALPHA)), false, "alpha's untouched fresh brain, summary and all, is dropped");
+	// The pilot's text above the started line (here above the summary) makes it theirs: kept.
+	await switchBrain(hero, home, alpha, { tree: async () => tree });
+	writeBrain(dir, `A note the pilot put on top.\n\n${brainOf(dir)}`);
+	await switchBrain(hero, alpha, home, { link: false });
+	assert.match(readFileSync(join(brainDir(dir, ALPHA), "BRAIN.md"), "utf8"), /^A note the pilot put on top\.\n\n## alpha: what katy read on the switch/);
+	assert.equal(brainOf(dir), heroText);
 });
 
 test("listing brains is read only: a name-keyed folder is listed under its effort's id, a leftover and an orphan named, nothing moved", async () => {

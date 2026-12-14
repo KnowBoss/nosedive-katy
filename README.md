@@ -566,9 +566,10 @@ effort BRAIN.md holds is `.nosedive/local/katy/brain.json`.
 On a switch to an effort (never to the hero mode), katy also reads the effort (`lib/katy/effort-tree.ts`): its root doc,
 the feats its `goals.feat` links name and every doc under them by `parent.feat` or a feat's `child.feat` (memos,
 questions, gates and dives aside), their dives (by the feats' `planned`, `jumped` (on deck), `packed`, `landed` and
-`bailed` `.dive` links and their `dives.feat` links, a dive's own `meta.feat` and `meta.outcome`, and a worktree on its
-dive branch; a dive linked only by `dives.feat` takes its state from its own meta: `meta.outcome`, else packed with a
-`meta.packer`, else on deck with a `meta.diver`; its owner is `meta.diver`, else `meta.packer`), the open questions (no
+`bailed` `.dive` links (a dive linked under several keeps the strongest: landed, bailed, packed, jumped, planned) and
+their `dives.feat` links, a dive's own `meta.feat`, and a worktree on its dive branch; a dive found by `dives.feat` or
+its `meta.feat` takes its state from its own meta: `meta.outcome` (landed, bailed), else on deck while `meta.diver`
+holds it, else packed when `meta.packer` put it down, else open; its owner is `meta.diver`, else `meta.packer`), the open questions (no
 `meta.chosen`) linked to or from any of them, and
 `npx -y nosedive@dev --at <root id> next` (only the lines naming the tree's docs: `--at` doesn't narrow it; a hero behind
 its trunk still gets the list, marked "behind trunk"; `next` may fetch origin, so offline it can take up to its 20 s
