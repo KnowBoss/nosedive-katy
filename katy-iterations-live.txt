@@ -1,0 +1,151 @@
+# katy efforts in iterations, live in a throwaway hero (katy 105b971, the PR head; katy-rpc 1.26.25)
+# The hero's origin is a local bare repo. Each `nosedive katy:<cmd>` line ran as `node lib/katy/cli-main.ts <cmd> <json params>` from the PR head's checkout;
+# `katy(old):` ran from katy main before this change (178703e), to make an effort the way an older katy did.
+
+## 1. An effort an older katy made: one branch, no meta.iteration
+$ katy(old): nosedive katy:effort --new legacy
+{"ok":true,"created":{"effort":"legacy","branch":"nosedive/effort/legacy","local":"legacy","base":"8fffb74a6948eb7a434db1049d1cef3851e810a8","split":false,"pushed":true,"commit":"aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa","path":"efforts/legacy/01a2762a-3615-7778-9fd9-bbff097d6ede.md","pilot":"test-pilot"}}
+
+$ git ls-remote origin
+8fffb74a6948eb7a434db1049d1cef3851e810a8	HEAD
+8fffb74a6948eb7a434db1049d1cef3851e810a8	refs/heads/main
+aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa	refs/heads/nosedive/effort/legacy
+
+## 2. A new effort starts on <branch>.1
+$ nosedive katy:effort --new alpha
+{"ok":true,"created":{"effort":"alpha","branch":"nosedive/effort/alpha","iteration":1,"iterationBranch":"nosedive/effort/alpha.1","local":"alpha","base":"8fffb74a6948eb7a434db1049d1cef3851e810a8","split":false,"pushed":true,"commit":"7740d848e37b54fb65113d44d28fcd95fa5188d7","path":"efforts/alpha/01a2762a-37a6-7b5c-87be-f06af3479b6f.md","pilot":"test-pilot"}}
+
+$ git ls-remote origin
+8fffb74a6948eb7a434db1049d1cef3851e810a8	HEAD
+8fffb74a6948eb7a434db1049d1cef3851e810a8	refs/heads/main
+7740d848e37b54fb65113d44d28fcd95fa5188d7	refs/heads/nosedive/effort/alpha
+7740d848e37b54fb65113d44d28fcd95fa5188d7	refs/heads/nosedive/effort/alpha.1
+aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa	refs/heads/nosedive/effort/legacy
+
+## 3. Focus on alpha: on the local branch alpha, tracking nosedive/effort/alpha.1
+$ nosedive katy:effort alpha
+{"ok":true,"id":"bf97c49d-630c-4607-b554-c3f2a5035444","at":"2026-12-14T20:06:58.343Z","thread":"bf97c49d-630c-4607-b554-c3f2a5035444","state":"ready","to":"alpha","from":"hero","branch":"alpha","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.alpha.remote":"origin","branch.alpha.merge":"refs/heads/nosedive/effort/alpha.1","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Set `nosedive.hero` to this hero's id.","Fetched `main` and `nosedive/effort/alpha` and `nosedive/effort/alpha.1` from origin.","Switched the main checkout to `alpha`.","BRAIN.md is alpha's now (a fresh one); the hero's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"alpha","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+alpha
+origin/nosedive/effort/alpha.1
+
+$ nosedive katy:efforts 
+{"ok":true,"mode":"effort","effort":"alpha","at":"01a2762a-37a6-7b5c-87be-f06af3479b6f","iteration":1,"iterationBranch":"nosedive/effort/alpha.1","branch":"alpha","trunk":"main","efforts":[{"name":"alpha","path":"efforts/alpha/01a2762a-37a6-7b5c-87be-f06af3479b6f.md","pilot":"test-pilot","branch":"nosedive/effort/alpha","heroPr":null,"stage":"design","iteration":1,"iterationBranch":"nosedive/effort/alpha.1","current":true,"local":"alpha","split":false,"worktrees":0,"mine":true},{"name":"legacy","path":"efforts/legacy/01a2762a-3615-7778-9fd9-bbff097d6ede.md","pilot":"test-pilot","branch":"nosedive/effort/legacy","heroPr":null,"stage":"design","iteration":null,"iterationBranch":null,"current":false,"local":"legacy","split":false,"worktrees":0,"mine":true}],"findWork":{"effort":"alpha","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]},"markdown":"# Efforts\n\n- hero: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (`katy:effort hero`; `main` still works)\n- **alpha** (current): stage design, pilot test-pilot (you), branch nosedive/effort/alpha, iteration 1 (nosedive/effort/alpha.1), no PR, local alpha, 0 worktrees\n- legacy: stage design, pilot test-pilot (you), branch nosedive/effort/legacy, no PR, local legacy, 0 worktrees","switching":null}
+
+$ printf "alpha brain: iteration notes survive\n" > .nosedive/local/BRAIN.md
+
+(screenshot 1-focus-alpha-on-iteration-1.png: brij main's Focus chip reads alpha while the checkout is on alpha tracking nosedive/effort/alpha.1)
+
+## 4. Commit and push: the work lands on nosedive/effort/alpha.1 (the checkout's push path)
+$ printf "threads\n" > chat.txt; git add chat.txt; git commit -m "feat(chat): threads"
+$ printf "threads\nesc undoes\n" > chat.txt; git commit -am "feat(chat): Esc undoes"
+$ printf "ref\n" > state.txt; git add state.txt; git commit -m "feat(state): the ref"
+
+$ git push
+To <origin>
+   7740d84..f3c6d3d  alpha -> nosedive/effort/alpha.1
+
+$ git ls-remote origin
+8fffb74a6948eb7a434db1049d1cef3851e810a8	HEAD
+8fffb74a6948eb7a434db1049d1cef3851e810a8	refs/heads/main
+7740d848e37b54fb65113d44d28fcd95fa5188d7	refs/heads/nosedive/effort/alpha
+f3c6d3d54e2b92c1a81d2ff483ef1f317365a841	refs/heads/nosedive/effort/alpha.1
+aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa	refs/heads/nosedive/effort/legacy
+0f9ba37ccc48d23d676571bcf9ef2c05f9f32bca	refs/nosedive/pilot/test-pilot/state
+
+## 5. katy:push never force pushes an iterating effort's review branch
+$ nosedive katy:push 
+{"ok":false,"error":"push refused: alpha works in iterations, so nosedive/effort/alpha, its hero PR's branch, is never force pushed. katy:iterate ends iteration 1: it compacts nosedive/effort/alpha.1 onto nosedive/effort/alpha with a plain fast-forward push and starts iteration 2","code":"iterating","status":409,"details":{"iteration":1,"iterationBranch":"nosedive/effort/alpha.1"}}
+
+## 6. End the iteration
+$ nosedive katy:iterate --dry-run
+{"ok":true,"effort":"alpha","branch":"nosedive/effort/alpha","ended":{"iteration":1,"branch":"nosedive/effort/alpha.1","tip":"f3c6d3d54e2b92c1a81d2ff483ef1f317365a841","kept":true},"iteration":2,"iterationBranch":"nosedive/effort/alpha.2","from":"7740d848e37b54fb65113d44d28fcd95fa5188d7","feats":[{"feat":"chat","commits":2,"records":0,"subjects":["feat(chat): threads","feat(chat): Esc undoes"],"files":1,"message":"feat(chat): threads (and 1 more)\n\n- threads\n- Esc undoes\n\nCompacted-From: 2 commits on nosedive/effort/alpha.1 at f3c6d3d54e2b\n","sha":"dc1566a19ae4f57140e9243166f81e17d40a0ee6"},{"feat":"state","commits":1,"records":0,"subjects":["feat(state): the ref"],"files":1,"message":"feat(state): the ref\n\n- the ref\n\nCompacted-From: 1 commit on nosedive/effort/alpha.1 at f3c6d3d54e2b\n","sha":"76e9b45426bf5ce7644b1c39e429112bc2e811dd"}],"how":"by-commits","tip":null,"dryRun":true,"pushed":false,"moved":[],"command":"git push --atomic origin <tip>:refs/heads/nosedive/effort/alpha <tip>:refs/heads/nosedive/effort/alpha.2","then":"katy:iterate again without --dry-run to end the iteration"}
+
+$ git ls-remote origin
+8fffb74a6948eb7a434db1049d1cef3851e810a8	HEAD
+8fffb74a6948eb7a434db1049d1cef3851e810a8	refs/heads/main
+7740d848e37b54fb65113d44d28fcd95fa5188d7	refs/heads/nosedive/effort/alpha
+f3c6d3d54e2b92c1a81d2ff483ef1f317365a841	refs/heads/nosedive/effort/alpha.1
+aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa	refs/heads/nosedive/effort/legacy
+0f9ba37ccc48d23d676571bcf9ef2c05f9f32bca	refs/nosedive/pilot/test-pilot/state
+
+$ nosedive katy:iterate 
+{"ok":true,"effort":"alpha","branch":"nosedive/effort/alpha","ended":{"iteration":1,"branch":"nosedive/effort/alpha.1","tip":"f3c6d3d54e2b92c1a81d2ff483ef1f317365a841","kept":true},"iteration":2,"iterationBranch":"nosedive/effort/alpha.2","from":"7740d848e37b54fb65113d44d28fcd95fa5188d7","feats":[{"feat":"chat","commits":2,"records":0,"subjects":["feat(chat): threads","feat(chat): Esc undoes"],"files":1,"message":"feat(chat): threads (and 1 more)\n\n- threads\n- Esc undoes\n\nCompacted-From: 2 commits on nosedive/effort/alpha.1 at f3c6d3d54e2b\n","sha":"90a902c5caa49ac283f4d4915b3bd04ba722c456"},{"feat":"state","commits":1,"records":0,"subjects":["feat(state): the ref"],"files":1,"message":"feat(state): the ref\n\n- the ref\n\nCompacted-From: 1 commit on nosedive/effort/alpha.1 at f3c6d3d54e2b\n","sha":"88237fe7ee3d7367834b98c9af04519544e8f413"}],"how":"by-commits","tip":"a3554a8e615883b97b0ff00a3796621d3cbeef9b","dryRun":false,"pushed":true,"moved":[{"branch":"alpha","path":"<hero>","result":"reset","from":"f3c6d3d54e2b92c1a81d2ff483ef1f317365a841","upstream":"nosedive/effort/alpha.2"}],"command":"git push --atomic origin a3554a8e615883b97b0ff00a3796621d3cbeef9b:refs/heads/nosedive/effort/alpha a3554a8e615883b97b0ff00a3796621d3cbeef9b:refs/heads/nosedive/effort/alpha.2","then":"katy:pr --ensure: nosedive/effort/alpha heads the PR and holds iteration 1's work now"}
+
+$ git ls-remote origin
+8fffb74a6948eb7a434db1049d1cef3851e810a8	HEAD
+8fffb74a6948eb7a434db1049d1cef3851e810a8	refs/heads/main
+a3554a8e615883b97b0ff00a3796621d3cbeef9b	refs/heads/nosedive/effort/alpha
+f3c6d3d54e2b92c1a81d2ff483ef1f317365a841	refs/heads/nosedive/effort/alpha.1
+a3554a8e615883b97b0ff00a3796621d3cbeef9b	refs/heads/nosedive/effort/alpha.2
+aa280d6f10a1138d6a0d30ebaddc5f2a7f8d5caa	refs/heads/nosedive/effort/legacy
+0f9ba37ccc48d23d676571bcf9ef2c05f9f32bca	refs/nosedive/pilot/test-pilot/state
+
+$ git merge-base --is-ancestor 7740d848 origin/nosedive/effort/alpha && echo "fast-forward: the old review tip is in the new one"
+fast-forward: the old review tip is in the new one
+
+$ git log --format=%h %s main..origin/nosedive/effort/alpha
+a3554a8 feat(alpha): iteration 2: work lands on nosedive/effort/alpha.2
+88237fe feat(state): the ref
+90a902c feat(chat): threads (and 1 more)
+7740d84 feat(alpha): mint the alpha effort
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+alpha
+origin/nosedive/effort/alpha.2
+
+$ git status --short --branch
+## alpha...origin/nosedive/effort/alpha.2
+
+## 7. Switch away and back: on alpha tracking nosedive/effort/alpha.2, the brain intact
+$ nosedive katy:effort hero
+{"ok":true,"id":"ed50395b-4348-4a26-ba4f-28bb8bb70770","at":"2026-12-14T20:08:32.694Z","thread":"ed50395b-4348-4a26-ba4f-28bb8bb70770","state":"ready","to":"hero","from":"alpha","branch":"main","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.main.remote":"origin","branch.main.merge":"refs/heads/main","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` from origin.","Switched the main checkout to `main`.","BRAIN.md is the hero's now (a fresh one, linking alpha's); alpha's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":null,"heroPr":null,"stage":null,"mode":"hero","categories":[{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"}]}}
+
+$ git rev-parse --abbrev-ref HEAD
+main
+
+$ nosedive katy:effort alpha
+{"ok":true,"id":"fff310b4-c91d-4e24-8629-aee2cb265f05","at":"2026-12-14T20:08:33.619Z","thread":"fff310b4-c91d-4e24-8629-aee2cb265f05","state":"ready","to":"alpha","from":"hero","branch":"alpha","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.alpha.remote":"origin","branch.alpha.merge":"refs/heads/nosedive/effort/alpha.2","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/alpha` and `nosedive/effort/alpha.2` from origin.","Switched the main checkout to `alpha`.","BRAIN.md is alpha's now (this machine's copy); the hero's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"alpha","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+alpha
+origin/nosedive/effort/alpha.2
+
+$ cat .nosedive/local/BRAIN.md
+alpha brain: iteration notes survive
+
+$ nosedive katy:status 
+{"ok":true,"hero":{"id":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","name":"hero-iterations","title":"A throwaway hero for the iterations proof","dir":"<hero>","branch":"alpha","dirty":false},"katy":{"state":"disconnected"},"apps":[{"name":"brij","pid":3666544,"port":47913,"since":"2026-12-14T20:07:08.440Z","url":"http://127.0.0.1:47913/"}],"queue":{"unread":6,"openQuestions":0},"worktrees":[],"docks":[],"builds":[],"due":[],"brains":[{"key":"01a2762a-37a6-7b5c-87be-f06af3479b6f","effortId":"01a2762a-37a6-7b5c-87be-f06af3479b6f","effort":"alpha","current":true,"orphaned":false,"leftover":false,"legacy":false,"path":"<hero>/.nosedive/local/BRAIN.md","changedAt":"2026-12-14T20:08:33.942Z","bytes":37},{"key":"hero","effortId":null,"effort":"hero","current":false,"orphaned":false,"leftover":false,"legacy":false,"path":"<hero>/.nosedive/local/katy/efforts/hero/BRAIN.md","changedAt":"2026-12-14T20:08:33.942Z","bytes":298}],"effort":"alpha","at":"01a2762a-37a6-7b5c-87be-f06af3479b6f","iteration":2,"iterationBranch":"nosedive/effort/alpha.2","presence":{"presence":"here","since":null,"by":null,"from":null,"rules":"The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come."},"takeover":{"on":false},"breaktime":{"on":true,"afterMs":28800000,"everyMs":1800000,"dayStart":"2026-12-14T20:06:58.343Z","activeMs":95276,"thread":null,"done":false},"newByEffort":{},"signoff":null}
+
+## 8. The older effort, with no meta.iteration, works as before: one branch, katy:push compacts it
+$ nosedive katy:effort legacy
+{"ok":true,"id":"5d0973a1-f8fd-43ed-bc8b-66c8dee56252","at":"2026-12-14T20:09:07.185Z","thread":"5d0973a1-f8fd-43ed-bc8b-66c8dee56252","state":"ready","to":"legacy","from":"alpha","branch":"legacy","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.legacy.remote":"origin","branch.legacy.merge":"refs/heads/nosedive/effort/legacy","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/legacy` from origin.","Switched the main checkout to `legacy`.","BRAIN.md is legacy's now (a fresh one, linking alpha's); alpha's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"legacy","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+legacy
+origin/nosedive/effort/legacy
+
+$ printf "x\n" > legacy.txt; git add legacy.txt; git commit -m "feat(legacy-work): a change"
+
+$ git push
+To <origin>
+   aa280d6..ebf46e9  legacy -> nosedive/effort/legacy
+
+$ git ls-remote origin refs/heads/nosedive/effort/legacy*
+ebf46e9d38673fdfb1d39fb7cfdd9de0d9602a49	refs/heads/nosedive/effort/legacy
+
+$ nosedive katy:push --dry-run
+{"ok":true,"step":"push","dryRun":true,"command":"git -C <hero> push --force-with-lease=nosedive/effort/legacy:ebf46e9d38673fdfb1d39fb7cfdd9de0d9602a49 origin 45beecb24309bb9751c2aa0791b38a0ffda16cbe:refs/heads/nosedive/effort/legacy","steps":[{"step":"check","ok":true,"refusals":[]},{"step":"condense","ok":true,"landed":[],"packed":[]},{"step":"compact","ok":true,"effort":"legacy","branch":"nosedive/effort/legacy","trunk":"main","commits":2,"records":0,"into":2,"feats":[{"feat":"legacy","commits":1,"records":0,"files":2,"subject":"feat(legacy): mint the legacy effort","subjects":["feat(legacy): mint the legacy effort"]},{"feat":"legacy-work","commits":1,"records":0,"files":1,"subject":"feat(legacy-work): a change","subjects":["feat(legacy-work): a change"]}],"how":"by-commits","notes":[],"tree":{"rebased":"960b15dbb6d7f8b3f32b1acbf3143c11de05f6e0","compacted":"960b15dbb6d7f8b3f32b1acbf3143c11de05f6e0","equal":true,"branch":"960b15dbb6d7f8b3f32b1acbf3143c11de05f6e0"},"refusals":[]}],"then":"katy:push again once pushed: ensure the PR, then realign"}
+
+$ nosedive katy:iterate 
+{"ok":false,"error":"iterate refused: legacy has no meta.iteration: it works on its one branch, nosedive/effort/legacy (katy:push compacts it); katy:iterate --start moves it to iteration 1","code":"not-iterating","status":409,"details":{}}
+
+## 9. Back on alpha, for the running brij
+$ nosedive katy:effort alpha
+{"ok":true,"id":"9b37ffcb-3588-4036-82c8-b27b71c5b2a5","at":"2026-12-14T20:09:09.071Z","thread":"9b37ffcb-3588-4036-82c8-b27b71c5b2a5","state":"ready","to":"alpha","from":"legacy","branch":"alpha","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.alpha.remote":"origin","branch.alpha.merge":"refs/heads/nosedive/effort/alpha.2","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/alpha` and `nosedive/effort/alpha.2` from origin.","Switched the main checkout to `alpha`.","BRAIN.md is alpha's now (this machine's copy); legacy's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"alpha","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+alpha
+origin/nosedive/effort/alpha.2
+
