@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -90,7 +90,8 @@ export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 		findWork: findWorkFor(l.mode),
 		markdown: renderEfforts(l),
 		// A switch in flight: the mode and branch above are where it started, until katy marks it ready.
-		switching: ((s) => (s ? { to: s.to, since: s.since, ...(s.thread ? { thread: s.thread } : {}) } : null))(readSwitching(o.main)),
+		// A save's brain migration holds the same lock for a moment: no switch, so none shown.
+		switching: ((s) => (s && s.to !== BRAIN_MIGRATION ? { to: s.to, since: s.since, ...(s.thread ? { thread: s.thread } : {}) } : null))(readSwitching(o.main)),
 	};
 }
 

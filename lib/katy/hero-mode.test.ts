@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, createEffort, effortDoc, effortName, markerFile, readMarker, switchingFile } from "./efforts.ts";
+import { spawnSync } from "node:child_process";
+import { addRootsLine, BRAIN_MIGRATION, createEffort, effortDoc, effortName, markerFile, readMarker, switchingFile, takeSwitching } from "./efforts.ts";
+import { reapSwitch } from "./switchover.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateBrains, migrateHeroBrain } from "./live-state.ts";
@@ -305,4 +307,41 @@ test("a save migrates the brains only under the switch lock: while a switch hold
 	await runCommand("state", { step: "save" }, { cwd: a, env });
 	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null]);
 	assert.equal(existsSync(switchingFile(a)), false, "the lock is released");
+});
+
+/** A pid no process has any more: a child that has exited. */
+const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
+
+test("a save leaves a dead switch's record to reapSwitch and migrates nothing; a dead save's own record is reaped as no switch", async () => {
+	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	sh(remote, "init", "-q", "--bare", "-b", "main");
+	const a = makeHero();
+	sh(a, "remote", "add", "origin", remote);
+	sh(a, "push", "-q", "origin", "main");
+	sh(a, "config", "user.email", "pilot@example.com");
+	sh(a, "config", "user.name", "Pilot");
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: mkdtempSync(join(tmpdir(), "katy-home-")) };
+	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
+	brainMarker(a, "alpha");
+	park(a, "main", "main mode's brain\n");
+	// A switch whose process died mid-way: its record is reapSwitch's (its thread told, the checkout put back), never a save's.
+	const dead = JSON.stringify({ pid: deadPid(), to: "alpha", since: new Date().toISOString(), thread: "t1", fromBranch: "main" });
+	writeFileSync(switchingFile(a), dead);
+	await runCommand("state", { step: "save" }, { cwd: a, env });
+	assert.equal(readFileSync(switchingFile(a), "utf8"), dead, "the dead switch's record survives the save");
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], [null, "main mode's brain\n"], "and the save migrated nothing");
+	// A save's own record whose process died: reapSwitch says nothing and moves nothing; the next taker clears it.
+	const hero = findHero(a, { NOSEDIVE_HERO: "" });
+	const lost = JSON.stringify({ pid: deadPid(), to: BRAIN_MIGRATION, since: new Date().toISOString() });
+	writeFileSync(switchingFile(a), lost);
+	const before = (await threads(a)).items.length;
+	assert.equal(await reapSwitch(hero, heroChannel(hero)), null);
+	assert.equal(readFileSync(switchingFile(a), "utf8"), lost, "left for the next taker");
+	assert.equal((await threads(a)).items.length, before, "nothing said in the conversation");
+	const next = takeSwitching(a, "alpha");
+	assert.equal(JSON.parse(readFileSync(switchingFile(a), "utf8")).to, "alpha", "the next taker cleared it as stale");
+	next.release();
+	// With it gone, a save migrates under the lock again.
+	await runCommand("state", { step: "save" }, { cwd: a, env });
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null]);
 });

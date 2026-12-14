@@ -7,7 +7,9 @@ import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OP
 import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, liveBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
-import { readEfforts, takeSwitching } from "./efforts.ts";
+import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
+
+export { BRAIN_MIGRATION };
 
 /**
  * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts
@@ -766,14 +768,19 @@ export async function readStateFile(hero: Hero, config: StateConfig, path: unkno
 	return { pilot: config.pilot, ref: config.ref, commit: tip, path: name, text: text ?? null };
 }
 
-/** What the switch lock's record names while a save migrates brains under it. */
-export const BRAIN_MIGRATION = "the brains' migration";
 
 /**
  * The switch lock (`takeSwitching`), taken for a save's brain migration: null while a switch, or another save's
- * migration, holds it (that one moves the brains; this save leaves them). Never waits.
+ * migration, holds it (that one moves the brains; this save leaves them). Never waits. A dead switch's record is left
+ * alone too (null): `takeSwitching` would clear it as stale, and only `reapSwitch`, before the next switch, may, after it
+ * tells that switch's thread and puts the checkout back; a dead save's own record (`BRAIN_MIGRATION`) is cleared.
  */
 export function takeBrainLock(main: string): ReturnType<typeof takeSwitching> | null {
+	let held: { to?: unknown } | null = null;
+	try {
+		held = JSON.parse(readFileSync(switchingFile(main), "utf8")) as { to?: unknown };
+	} catch {}
+	if (held && held.to !== BRAIN_MIGRATION && !readSwitching(main)) return null;
 	try {
 		return takeSwitching(main, BRAIN_MIGRATION);
 	} catch (error) {

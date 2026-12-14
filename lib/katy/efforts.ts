@@ -498,6 +498,11 @@ export function overwritten(stderr: string): string[] {
 // ---- the switch in flight (goal katy-effort-switchover)
 
 /** Where a switch in flight is recorded, machine-local: one at a time per hero, and the watcher keeps quiet meanwhile. */
+/** What the switch lock's record names while a state save migrates brains under it (`takeBrainLock`): no switch. */
+export const BRAIN_MIGRATION = "the brains' migration";
+/** Why a switch is refused while the lock is held: a switch under way, or a save's brain migration for a moment. */
+export const heldText = (held: Pick<Switching, "to" | "since">) => (held.to === BRAIN_MIGRATION ? `a state save is moving brains (since ${held.since}): ask again in a moment` : `a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`);
+
 export const switchingFile = (main: string) => join(main, ".nosedive", "local", "katy", "switching.json");
 export type Switching = { pid: number; to: string; since: string; thread?: string; fromBranch?: string | null; fromHead?: string | null; fromEffort?: string | null };
 
@@ -551,7 +556,7 @@ export function takeSwitching(main: string, to: string, from: { fromBranch?: str
 	const mine: Switching = { pid: process.pid, to, since: new Date().toISOString(), ...from };
 	const file = switchingFile(main);
 	mkdirSync(dirname(file), { recursive: true });
-	const busy = (held: Switching) => Object.assign(new Error(`a switch to ${held.to} is under way (since ${held.since}): wait for it to finish`), { code: "switching" });
+	const busy = (held: Pick<Switching, "to" | "since">) => Object.assign(new Error(heldText(held)), { code: "switching" });
 	for (let attempt = 0; ; attempt++) {
 		const tmp = staged(file, `${JSON.stringify(mine)}\n`);
 		try {
@@ -565,7 +570,7 @@ export function takeSwitching(main: string, to: string, from: { fromBranch?: str
 		const seen = read(file);
 		const held = liveSwitching(seen);
 		if (held) throw busy(held);
-		if (attempt >= 3) throw busy({ pid: 0, to: "another effort", since: "just now" });
+		if (attempt >= 3) throw busy({ to: "another effort", since: "just now" });
 		// Stale: move it aside, then make sure what moved was that stale record and not one just taken.
 		const aside = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.stale`;
 		try {
@@ -606,7 +611,7 @@ export function takeSwitching(main: string, to: string, from: { fromBranch?: str
 export function assertNotSwitching(main: string, held = false) {
 	if (held) return;
 	const s = readSwitching(main);
-	if (s) throw Object.assign(new Error(`a switch to ${s.to} is under way (since ${s.since}): wait for it to finish`), { code: "switching" });
+	if (s) throw Object.assign(new Error(heldText(s)), { code: "switching" });
 }
 
 /**

@@ -2,12 +2,12 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { type BrainRef, brainRef, currentBrainEffort, migrateBrains, switchBrain } from "./live-state.ts";
-import { BRAIN_MIGRATION, pilotByGitEmail } from "./state.ts";
+import { pilotByGitEmail } from "./state.ts";
 
 // The effort switchover (goal katy-effort-switchover): the effort switcher sends a request to katy, which starts the
 // switchover in a new thread, asking the pilot to stand by while their environment is prepared; katy then sets up the
