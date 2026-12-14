@@ -243,7 +243,7 @@ export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts:
 	if (c.mode === "hero") return { status: "none", action: "hero-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
 	const chosen = await heroProvider(hero, t);
 	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
-	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
+	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, root: c.effort?.path ?? null, ...(t.run ? { run: t.run } : {}), provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
 	if (r.action !== "failed" && r.action !== "refused" && !opts.dryRun) {
 		await lookup(hero, t, c.branch, c.trunk, true).catch(() => undefined);
 		const n = Number(r.id);

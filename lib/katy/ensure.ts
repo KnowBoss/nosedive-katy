@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { basename } from "node:path";
+import { basename, posix } from "node:path";
 import { git, trunkOf, why } from "./gitx.ts";
 import { type DiagramRenderer, mmdcRenderer } from "./diagram.ts";
-import { docUrl, type Pr, type PrProvider } from "./pr.ts";
+import { docUrl, type Pr, type PrProvider, runCmd, type Runner } from "./pr.ts";
 
 // katy:pr --ensure (ported from an earlier bridge cape's --ensure-pr): the current effort's PR into the trunk
 // exists, and its title and description say what the branch holds now: the orchestrator's overview first, kept between
@@ -23,6 +23,8 @@ export type EnsureResult = {
 	/** Feat lines cut from the description to keep it under the cap. */
 	truncated?: number;
 	hint?: string;
+	/** On a dry run, the description it would write. */
+	body?: string;
 };
 export type EnsureOpts = {
 	/** The hero's main checkout. */
@@ -30,6 +32,10 @@ export type EnsureOpts = {
 	/** The branch the PR comes from, and the effort it is (the title names it); absent effort: the branch alone. */
 	branch: string;
 	effort?: string | null;
+	/** The effort root's path: its gist, `## Goals` and scopes' `prs:` (as on the pushed branch) go above the changes. */
+	root?: string | null;
+	/** Runs gh and az for the scope PRs' states (tests pass a fake); else the real CLIs. */
+	run?: Runner;
 	/** The host, gh or az (tests pass a fake runner to one). */
 	provider: PrProvider;
 	/** Looks up and composes, but creates and edits nothing. */
@@ -222,6 +228,147 @@ function render(list: Entry[], d: Draw): Item[] {
 	return items;
 }
 
+/** A PR the effort drives in one of its scopes' repos: its URL, and its state where the host could tell. */
+export type ScopePr = { url: string; state?: "merged" | "open" | "draft" | "closed" };
+/** What the effort root adds above the changes: its gist, its goals section, and its scopes' PRs by repo. */
+export type EffortAbout = { root: string; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[] }[] };
+
+/** How much of the root's goals section the description carries. */
+const GOALS_MAX = 1500;
+/** How long a provider may take to say a scope PR's state before its link goes alone. */
+export const STATE_TIMEOUT_MS = 15_000;
+
+/**
+ * Each scope entry's `prs:` (a front matter line parser: katy has no YAML library), in the order listed: a block list
+ * (`prs:` then `- <url>` lines) or a flow one (`prs: [<url>, <url>]`, in the entry's own `{…}` too). Only http(s) URLs.
+ */
+export function scopePrs(front: string): { key: string; prs: string[] }[] {
+	const lines = (front.replace(/\r\n/g, "\n").match(/^scopes:[ \t]*\n((?:[ \t-].*(?:\n|$))*)/m)?.[1] ?? "").split("\n");
+	const top = Math.min(...lines.filter((l) => /^\s*- /.test(l)).map((l) => l.search(/-/)));
+	const url = (s: string) => s.trim().replace(/^["']|["']$/g, "");
+	const flow = (s: string) => s.split(",").map(url).filter((u) => /^https?:\/\/\S+$/.test(u));
+	const out: { key: string; prs: string[] }[] = [];
+	let at: number | null = null;
+	for (const l of lines) {
+		const indent = l.search(/\S/);
+		if (indent < 0) continue;
+		if (indent === top && l.trimStart().startsWith("- ")) {
+			const m = l.match(/^\s*- ["']?([^\s"':{}]+)["']?:\s*(.*)$/);
+			at = null;
+			if (!m) continue;
+			out.push({ key: m[1]!, prs: flow(m[2]!.match(/\bprs:\s*\[([^\]]*)\]/)?.[1] ?? "") });
+			continue;
+		}
+		const entry = out.at(-1);
+		if (!entry || indent <= top) continue;
+		const p = l.match(/^\s*prs:\s*(.*)$/);
+		if (p) {
+			const f = p[1]!.match(/^\[([^\]]*)\]/);
+			if (f) entry.prs.push(...flow(f[1]!));
+			at = f ? null : indent;
+			continue;
+		}
+		if (at !== null && indent >= at && /^\s*- /.test(l)) entry.prs.push(...flow(l.replace(/^\s*- /, "")));
+		else at = null;
+	}
+	return out.filter((e) => e.prs.length);
+}
+
+/**
+ * The root's goals section, `## Goals`, whether the pilot wrote it or seed did: once a root links a `.feat`, seed
+ * rewrites its body as its title and a `## Goals` tree of the feats it links `goals.feat`, each a link relative to the
+ * root. Relative links become the doc's URL on the branch (`link`), so they open from the PR. Clipped at a line, and an
+ * HTML comment opener shown as text, as everywhere in the description. Null without one, or an empty one.
+ */
+export function goalsOf(doc: string, root: string, link: (path: string) => string | null): string | null {
+	const text = section(doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, ""), "Goals")?.trim();
+	if (!text) return null;
+	const linked = text.replace(/<!--/g, "&lt;!--").replace(/\]\((?![a-z][\w+.-]*:|#|\/)([^)\s]+)\)/gi, (all, rel: string) => {
+		const path = posix.normalize(posix.join(posix.dirname(root), rel.replace(/[?#].*$/, "")));
+		const to = path.startsWith("..") ? null : link(path);
+		return to ? `](${to})` : all;
+	});
+	if (linked.length <= GOALS_MAX) return linked;
+	const cut = linked.slice(0, GOALS_MAX);
+	return `${cut.slice(0, Math.max(cut.lastIndexOf("\n"), 0)) || cut}\n…`;
+}
+
+/**
+ * A PR's state from its host: `gh pr view` for a github.com URL, `az repos pr show` for an Azure DevOps one. Undefined
+ * for another host, a failed or unreadable call: the link then goes alone.
+ */
+export async function prStateOf(url: string, run: Runner): Promise<ScopePr["state"]> {
+	try {
+		if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(url)) {
+			const r = await run("gh", ["pr", "view", url, "--json", "state,isDraft,mergedAt"]);
+			if (r.code !== 0) return undefined;
+			const j = JSON.parse(r.stdout) as { state?: string; isDraft?: boolean; mergedAt?: string | null };
+			return j.mergedAt || j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : j.state === "OPEN" ? (j.isDraft ? "draft" : "open") : undefined;
+		}
+		const ado = url.match(/^https:\/\/dev\.azure\.com\/([^/]+)\/[^/]+\/_git\/[^/]+\/pullrequest\/(\d+)\/?$/i) ?? url.match(/^https:\/\/([^./]+)\.visualstudio\.com\/(?:DefaultCollection\/)?[^/]+\/_git\/[^/]+\/pullrequest\/(\d+)\/?$/i);
+		if (ado) {
+			const r = await run("az", ["repos", "pr", "show", "--organization", `https://dev.azure.com/${ado[1]}`, "--id", ado[2]!, "--query", "{status: status, isDraft: isDraft}", "-o", "json"]);
+			if (r.code !== 0) return undefined;
+			const j = JSON.parse(r.stdout) as { status?: string; isDraft?: boolean };
+			return j.status === "completed" ? "merged" : j.status === "abandoned" ? "closed" : j.status === "active" ? (j.isDraft ? "draft" : "open") : undefined;
+		}
+	} catch {}
+	return undefined;
+}
+
+/** Every URL's state, asked in parallel, each given up after `ms`. */
+export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_MS): Promise<Map<string, ScopePr["state"]>> {
+	const one = (url: string) =>
+		new Promise<ScopePr["state"]>((done) => {
+			const timer = setTimeout(() => done(undefined), ms);
+			timer.unref?.();
+			void prStateOf(url, run).then((s) => {
+				clearTimeout(timer);
+				done(s);
+			});
+		});
+	const unique = [...new Set(urls)];
+	const states = await Promise.all(unique.map(one));
+	return new Map(unique.map((u, i) => [u, states[i]]));
+}
+
+/**
+ * What the effort root at `root` on `rev` adds to the description: its gist, its `## Goals` and its scopes' `prs:`, each
+ * group named by its repo doc's `name` (else the scope's key), each PR with its state where the host tells. Null when
+ * the root has neither goals nor PRs, or can't be read: the description is then as it always was.
+ */
+export async function effortAbout(main: string, rev: string, root: string, link: (path: string) => string | null, run: Runner = runCmd): Promise<EffortAbout | null> {
+	const doc = await git(main, ["show", `${rev}:${root}`]);
+	if (doc.code !== 0) return null;
+	const text = doc.stdout.replace(/\r\n/g, "\n");
+	const front = text.match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+	const goals = goalsOf(text, root, link);
+	const scopes = scopePrs(front);
+	if (!goals && !scopes.length) return null;
+	const states = await prStates(scopes.flatMap((s) => s.prs), run);
+	const prs = await Promise.all(
+		scopes.map(async (s) => {
+			const repo = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s.key) ? await git(main, ["show", `${rev}:.nosedive/repos/${s.key}.md`]) : null;
+			const name = repo?.code === 0 ? repo.stdout.match(/^name:\s*["']?([^\s"']+)/m)?.[1] : undefined;
+			return { repo: name ?? s.key, links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) };
+		}),
+	);
+	const gist = front.match(/^gist:\s*(.+)$/m)?.[1]?.trim().replace(/^"(.*)"$/, "$1").replace(/\\"/g, '"');
+	return { root, ...(gist ? { gist: clip(gist, 300) } : {}), ...(goals ? { goals } : {}), prs };
+}
+
+/** The lines the effort root adds above the changes: its gist, `## Goals`, then `## Pull requests` by repo, each a full link. */
+function aboutLines(a: EffortAbout): string[] {
+	const out: string[] = [];
+	if (a.gist) out.push(a.gist, "");
+	if (a.goals) out.push("## Goals", "", a.goals, "");
+	if (a.prs.length) {
+		out.push("## Pull requests", "");
+		for (const g of a.prs) out.push(`**${g.repo}**`, ...g.links.map((l) => `- [${l.url}](${l.url})${l.state ? ` (${l.state})` : ""}`), "");
+	}
+	return out;
+}
+
 /** What trimming took to keep the description under the cap. */
 export type Trimmed = { lines: number; gists: number; diagrams: number; proofs: number };
 
@@ -263,6 +410,8 @@ export function compose(o: {
 	/** The host: `ado` shows diagrams as the uploaded `images` (by source hash), else links to their docs. */
 	host?: "github" | "ado";
 	images?: Record<string, string>;
+	/** The effort root's gist, goals and scope PRs: above the changes when it has goals or PRs. */
+	about?: EffortAbout | null;
 }): Composed {
 	const groups = new Map<string, string[]>();
 	for (const s of o.subjects) {
@@ -281,7 +430,7 @@ export function compose(o: {
 		: `${who}: ${shown.join(", ") || "changes"}${more > 0 ? ` and ${more} more` : ""}`;
 
 	const overview = (o.overview ?? "").trim();
-	const top = overview ? [OVERVIEW_OPEN, overview, OVERVIEW_CLOSE, ""] : [];
+	const top = [...(overview ? [OVERVIEW_OPEN, overview, OVERVIEW_CLOSE, ""] : []), ...(o.about ? aboutLines(o.about) : [])];
 	const head = [`Changes on \`${o.branch}\` not yet on \`${o.target}\`${o.shortstat.trim() ? ` (${o.shortstat.trim()})` : ""}, by feat:`, ""];
 	if (!groups.size) head.push(`Nothing to merge: \`${o.branch}\` holds no change that \`${o.target}\` lacks.`, "");
 	// Each feat under its parent chain's headings, in the order feats first appear; commits under no feat last, as Other.
@@ -306,7 +455,7 @@ export function compose(o: {
 		.map((l) => l.trim().match(/^([\d.]+%)\s+(.+)$/))
 		.filter((m): m is RegExpMatchArray => !!m);
 	if (where.length) tail.push(`Where: ${where.map((m) => `\`${m[2]}\` ${m[1]}`).join(", ")} of the files changed.`, "");
-	tail.push(`${overview ? "Everything below the overview is updated" : "Updated"} by \`katy:pr --ensure\` whenever \`${o.branch}\` is pushed.`);
+	tail.push(`${overview ? "Everything below the overview is updated" : "Updated"} by \`katy:pr --ensure\` whenever \`${o.branch}\` is pushed.${o.about ? ` The goals and pull requests come from the effort's root, \`${o.about.root}\`: edit them there.` : ""}`);
 
 	const trimmed: Trimmed = { lines: 0, gists: 0, diagrams: 0, proofs: 0 };
 	const join = (items: Item[], cut = 0) => {
@@ -319,7 +468,7 @@ export function compose(o: {
 	if (body.length > BODY_MAX) {
 		const fixed = join([]).length;
 		if (fixed + 80 > BODY_MAX)
-			return { title: title.slice(0, 250), body, truncated: 0, overflow: `the overview is ${overview.length} characters, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most ${Math.max(0, overview.length - (fixed + 80 - BODY_MAX))}` };
+			return { title: title.slice(0, 250), body, truncated: 0, overflow: `the overview is ${overview.length} characters${o.about ? ` and the effort root's gist, goals and pull requests ${aboutLines(o.about).join("\n").length}` : ""}, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most ${Math.max(0, overview.length - (fixed + 80 - BODY_MAX))}` };
 		// Trim by kind, each from the end: prose first (commit lines, then gists), then diagrams and proof become links.
 		const count: Record<string, keyof Trimmed> = { line: "lines", gist: "gists", diagram: "diagrams", proof: "proofs" };
 		const trim = (list: Item[], kind: Item["kind"], fits: () => boolean) => {
@@ -409,6 +558,7 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const pictures = await featPictures(o.main, `origin/${branch}`, paths, subjects);
 	const commits = subjects.length;
 	const ado = p.origin.host === "ado";
+	const about = o.root ? await effortAbout(o.main, `origin/${branch}`, o.root, (path) => docUrl(p.origin, branch, path), o.run ?? runCmd) : null;
 
 	const pr = await p.find(branch, target);
 	// Azure DevOps's PR list cuts a description at 400 characters: read the whole one, for its overview and to compare.
@@ -458,7 +608,7 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	};
 	/** The overview as the host shows it: on Azure DevOps, each mermaid block an uploaded image once there is one. */
 	const shown = (imgs: Record<string, string>) => (ado && given ? mermaidBlocks(given).reduce((t, b) => (imgs[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${imgs[diagramHash(b.source)]})`) : t), given) : given);
-	const describe = (imgs = images) => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images: imgs });
+	const describe = (imgs = images) => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images: imgs, about });
 	if (pr.status === "open") await draw(pr.id);
 	let { title, body, truncated, trimmed, overflow } = describe();
 	const out = (r: Pr, action: EnsureAction, hint?: string): EnsureResult => {
@@ -476,6 +626,7 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 			commits,
 			...(truncated ? { truncated } : {}),
 			...(said ? { hint: said } : {}),
+			...(o.dryRun ? { body } : {}),
 		};
 	};
 	if (pr.status === "unknown") return out(pr, "failed", pr.hint);

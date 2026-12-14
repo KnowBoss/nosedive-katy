@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf } from "./ensure.ts";
+import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
 import { providerFor, type PrProvider, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
@@ -510,4 +510,128 @@ test("the overview is read only from the top of the description: markers in a co
 	} finally {
 		t.done();
 	}
+});
+
+const ROOT = "efforts/devex/01a2675c-0000-7000-8000-000000000001.md";
+const REPO_ID = "01a1eade-0000-7000-8000-000000000002";
+const GH_PR = "https://github.com/o/tool/pull/12";
+const GH_DRAFT = "https://github.com/o/tool/pull/13";
+const ADO_PR = "https://dev.azure.com/example-org/example-project/_git/app/pullrequest/77";
+
+/** An effort root with a gist, and optionally a `## Goals` body and scopes' `prs:` (one block list, one flow). */
+function rootDoc(o: { goals?: boolean; prs?: boolean } = {}) {
+	const scopes = o.prs ? `scopes:\n  - ${REPO_ID}:\n      mode: rw\n      prs:\n        - ${GH_PR}\n        - "${GH_DRAFT}"\n  - other-app: {prs: [${ADO_PR}]}\n  - no-prs-here: {}\n` : "";
+	const goals = o.goals ? "\n## Goals\n\n- [Faster proof](../../kb/01a2-proof.md): proof in one step\n  - [Preview](../../kb/01a2-preview.md): a preview per PR\n- Fewer prompts <!-- not hidden -->\n" : "";
+	return `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\n${scopes}meta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n---\n\n# Devex\n${goals}`;
+}
+
+/** A fake gh and az for scope PR states: GitHub answers, Azure DevOps fails as a logged-out az does. */
+const states: Runner = async (cmd, args) => {
+	if (cmd === "gh" && args[2] === GH_PR) return { code: 0, stdout: JSON.stringify({ state: "MERGED", isDraft: false, mergedAt: "2026-12-01T00:00:00Z" }), stderr: "" };
+	if (cmd === "gh" && args[2] === GH_DRAFT) return { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: true, mergedAt: null }), stderr: "" };
+	return { code: 1, stdout: "", stderr: "ERROR: Please run 'az login' to setup account." };
+};
+
+test("scopePrs reads each scope entry's prs:, block or flow, and skips entries with none", () => {
+	const front = rootDoc({ prs: true }).split("---\n")[1]!;
+	assert.deepEqual(scopePrs(front), [
+		{ key: REPO_ID, prs: [GH_PR, GH_DRAFT] },
+		{ key: "other-app", prs: [ADO_PR] },
+	]);
+	assert.deepEqual(scopePrs("kind: x\nscopes:\n- a:\n    prs: [https://x.test/1, not-a-url]\nmeta: {}\n"), [{ key: "a", prs: ["https://x.test/1"] }], "a list at column 0, a flow list, URLs only");
+	assert.deepEqual(scopePrs("kind: x\nmeta: {}\n"), []);
+});
+
+test("goalsOf reads ## Goals, seed's tree or the pilot's own, links made full URLs on the branch", () => {
+	const g = goalsOf(rootDoc({ goals: true }), ROOT, (p) => `https://example.test/blob/b/${p}`)!;
+	assert.equal(g, "- [Faster proof](https://example.test/blob/b/kb/01a2-proof.md): proof in one step\n  - [Preview](https://example.test/blob/b/kb/01a2-preview.md): a preview per PR\n- Fewer prompts &lt;!-- not hidden -->");
+	assert.equal(goalsOf(rootDoc(), ROOT, () => null), null);
+	assert.ok(goalsOf(`# X\n\n## Goals\n\n${"- a goal said at some length\n".repeat(200)}`, ROOT, () => null)!.endsWith("\n…"), "clipped at a line");
+});
+
+test("prStates asks every host in parallel and gives up after the timeout: the link goes alone", async () => {
+	const hang: Runner = (cmd, args) => (args[2] === GH_DRAFT ? new Promise(() => {}) : states(cmd, args));
+	const s = await prStates([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"], hang, 50);
+	assert.deepEqual([...s.entries()], [[GH_PR, "merged"], [GH_DRAFT, undefined], [ADO_PR, undefined], ["https://example.test/pr/1", undefined]]);
+	const asked: string[][] = [];
+	await prStateOf(ADO_PR, async (cmd, args) => (asked.push([cmd, ...args]), { code: 0, stdout: '{"status":"active","isDraft":false}', stderr: "" }));
+	assert.deepEqual(asked[0]!.slice(0, 8), ["az", "repos", "pr", "show", "--organization", "https://dev.azure.com/example-org", "--id", "77"]);
+	assert.equal(await prStateOf(ADO_PR, async () => ({ code: 0, stdout: '{"status":"completed"}', stderr: "" })), "merged");
+	assert.equal(await prStateOf(GH_PR, async () => assert.fail("never asked") as never).catch(() => "threw"), undefined, "a runner that throws is a plain link");
+});
+
+/** Commits the effort root (and its scope's repo doc) to the hero branch and pushes it. */
+function withRoot(a: { main: string }, doc: string) {
+	sh(a.main, "switch", "-q", "bridge");
+	mkdirSync(join(a.main, "efforts", "devex"), { recursive: true });
+	mkdirSync(join(a.main, ".nosedive", "repos"), { recursive: true });
+	writeFileSync(join(a.main, ROOT), doc);
+	writeFileSync(join(a.main, ".nosedive", "repos", `${REPO_ID}.md`), `---\nkind: repo\nid: ${REPO_ID}\nname: tool\n---\n`);
+	sh(a.main, "add", ".");
+	sh(a.main, "commit", "-q", "-m", "feat(devex): its root");
+	sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+}
+
+test("katy:pr --ensure puts the effort's gist, goals and its scopes' PRs, state-marked, above the changes", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, rootDoc({ goals: true, prs: true }));
+		const host = fakeHost();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run), dryRun: true });
+		assert.equal(r.action, "would-create");
+		const body = r.body!;
+		const blob = `https://github.com/o/hero/blob/${BRANCH}`;
+		assert.ok(
+			body.startsWith(
+				[
+					"Smoother day-to-day work",
+					"",
+					"## Goals",
+					"",
+					`- [Faster proof](${blob}/kb/01a2-proof.md): proof in one step`,
+					`  - [Preview](${blob}/kb/01a2-preview.md): a preview per PR`,
+					"- Fewer prompts &lt;!-- not hidden -->",
+					"",
+					"## Pull requests",
+					"",
+					"**tool**",
+					`- [${GH_PR}](${GH_PR}) (merged)`,
+					`- [${GH_DRAFT}](${GH_DRAFT}) (draft)`,
+					"",
+					"**other-app**",
+					`- [${ADO_PR}](${ADO_PR})`,
+					"",
+					`Changes on \`${BRANCH}\` not yet on \`main\``,
+				].join("\n"),
+			),
+			body,
+		);
+		assert.ok(!/\b[\w-]+\/[\w-]+#\d+/.test(body), "never owner/repo#n shorthand");
+		assert.match(body, new RegExp(`whenever \`${BRANCH}\` is pushed\\. The goals and pull requests come from the effort's root, \`${ROOT}\`: edit them there\\.$`));
+		assert.ok(!host.calls.some((c) => c.includes("create")), "a dry run creates nothing");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure renders as before for a root with no goals or scopes' PRs, or none at all", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, rootDoc());
+		const plain = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", provider: prov(GH, fakeHost().run), dryRun: true });
+		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: async () => assert.fail("no PR to ask about"), provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(bare.body, plain.body);
+		assert.match(bare.body!, /^Changes on /);
+		const gone = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: "efforts/devex/missing.md", provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(gone.body, plain.body, "a root that can't be read adds nothing");
+	} finally {
+		t.done();
+	}
+});
+
+test("compose with an effort root's about puts it below the overview and above the changes", () => {
+	const about = { root: ROOT, gist: "The gist", prs: [{ repo: "tool", links: [{ url: GH_PR, state: "open" as const }] }] };
+	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", overview: "Read me first.", about });
+	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
+	assert.equal(overviewOf(c.body), "Read me first.", "the overview is still read back");
 });
