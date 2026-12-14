@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -75,11 +75,22 @@ const fail = (e: unknown, code = "refused", status = 409): never => {
 
 // ---- efforts
 
-/** `katy:efforts`: the picker's rows (effort roots only) and the hero mode, the current one, its Find work, and markdown. */
-export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
+/**
+ * `katy:efforts`: the picker's rows (effort roots only) and the hero mode, the current one, its Find work, and markdown.
+ * With `match` (what the pilot wants to focus on), also `matches`: the efforts whose name or gist share words with it.
+ */
+export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const { o } = await context(t);
+	const asked = p.match === undefined || p.match === null || p.match === false ? null : String(p.match).trim();
+	if (asked !== null && !matchWords(asked).size) throw new KatyError("Say in words what the effort would be for: --match <words> (filler such as \"the\" or \"effort\" doesn't count).", 400, "invalid");
 	const l = await listEfforts(o);
 	return {
+		// Every root on HEAD, the trunk and the effort and pilot branches, best first: recommend focusing on one of these
+		// before minting another effort.
+		...(asked !== null ? { matches: matchEfforts(l.efforts, asked).map((m) => {
+			const e = l.efforts.find((x) => x.name === m.name)!;
+			return { ...m, gist: e.gist, branch: e.branch, pilot: e.pilot, mine: e.mine, current: e.current };
+		}) } : {}),
 		mode: l.mode.mode,
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
 		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.

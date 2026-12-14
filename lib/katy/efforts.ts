@@ -103,7 +103,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 /** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
-export type Effort = { name: string; id: string; path: string; kind: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
+export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
 
 /**
  * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
@@ -148,7 +148,42 @@ export function parseEffort(text: string, path: string): Effort | null {
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+}
+
+/**
+ * Words that say nothing about what an effort is for: common English, and the placeholder gist `effort --new` writes
+ * ("The <name> effort: say what it is for").
+ */
+const FILLER = new Set(["the", "and", "for", "with", "from", "into", "onto", "that", "this", "these", "those", "what", "which", "when", "where", "who", "how", "why", "about", "our", "your", "their", "its", "are", "was", "were", "has", "have", "had", "can", "should", "would", "could", "will", "make", "new", "want", "need", "lets", "let", "some", "more", "all", "any", "out", "get", "effort", "efforts", "say", "work", "focus", "something"]);
+
+/** The words of `text` that can tell efforts apart: lowercase, 3 letters or more, no filler, a plural's final s dropped. */
+export function matchWords(text: string): Set<string> {
+	const words = new Set<string>();
+	for (const raw of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+		if (raw.length < 3 || FILLER.has(raw)) continue;
+		words.add(raw.length > 3 && raw.endsWith("s") && !raw.endsWith("ss") ? raw.slice(0, -1) : raw);
+	}
+	return words;
+}
+
+export type EffortMatch = { name: string; score: number; words: string[] };
+
+/**
+ * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: each word
+ * shared counts 1, 2 more when the effort's name holds it. Ties go by name. Efforts sharing no word are left out.
+ */
+export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
+	const want = matchWords(text);
+	const out: EffortMatch[] = [];
+	for (const e of efforts) {
+		const named = matchWords(e.name.replace(/-/g, " "));
+		const told = matchWords(e.gist);
+		const words = [...want].filter((w) => named.has(w) || told.has(w));
+		if (!words.length) continue;
+		out.push({ name: e.name, score: words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0), words });
+	}
+	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 }
 
 /** The entries of a config's `roots:`, block (`  - <path>`) or flow (`roots: [a, b]`) style. */

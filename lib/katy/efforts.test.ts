@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
@@ -246,7 +246,7 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 });
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
-	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [] });
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [] });
 	const own = [{ key: "a", label: "A", hint: "h" }];
 	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
@@ -464,4 +464,19 @@ test("katy declares the effort kind: pilot and branch required, hero-pr, stage a
 	assert.match(fm, /stage:\n\s+type: string\n\s+enum:\n\s+- design\n\s+- implement\n\s+- verify\n\s+- evaluate\n\s+default: design\n/);
 	assert.match(doc, /^## Drop when$/m);
 	assert.ok(readFileSync(join(capeDir, "kb", "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1.md"), "utf8").includes(`.nosedive/kinds/${f}:\n      rel: kinds.feat`));
+});
+
+test("matchEfforts: an effort's name and gist against the pilot's words, best first; filler and the placeholder gist never match", () => {
+	assert.equal(parseEffort(legacy, "p")!.gist, "g", "an effort's gist is read");
+	assert.equal(parseEffort(effortDoc({ id: "i", name: "x", pilot: "p", branch: "b", gist: 'Say "hi" to it' }), "p")!.gist, 'Say "hi" to it', "a quoted gist reads back");
+	assert.deepEqual([...matchWords("The new Dashboards for an effort, and APIs")], ["dashboard", "api"]);
+	const efforts = [
+		{ name: "billing-api", gist: "The billing-api effort: say what it is for" },
+		{ name: "reports", gist: "Monthly dashboards for the finance team" },
+		{ name: "dashboards", gist: "Ops dashboards" },
+		{ name: "onboarding", gist: "The onboarding effort: say what it is for" },
+	];
+	assert.deepEqual(matchEfforts(efforts, "finance dashboards"), [{ name: "dashboards", score: 3, words: ["dashboard"] }, { name: "reports", score: 2, words: ["finance", "dashboard"] }]);
+	assert.deepEqual(matchEfforts(efforts, "say what the effort is for"), [], "the placeholder gist's words are filler");
+	assert.deepEqual(matchEfforts(efforts, "Billing"), [{ name: "billing-api", score: 3, words: ["billing"] }]);
 });
