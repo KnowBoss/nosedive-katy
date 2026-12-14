@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameS
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError, SESSION } from "./channel.ts";
+import { type EffortTree, treeSummary, withTree } from "./effort-tree.ts";
 import { git, gitBytes } from "./state.ts";
 import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
@@ -739,26 +740,34 @@ export function waitingOnPilot(text: string): string | null {
 const brainLabel = (ref: BrainRef) => (ref.key === HERO_BRAIN_KEY ? "the hero" : `effort ${ref.name}`);
 
 /**
- * A fresh brain for `to`: a dated line naming it; when a brain was replaced, a line linking it (its effort's name and
- * where it is parked) and its `## Waiting on the pilot`, marked as carried.
+ * A fresh brain for `to`: the effort's summary on top when katy read its tree (`treeSummary`), then a dated line naming
+ * it; when a brain was replaced, a line linking it (its effort's name and where it is parked) and its
+ * `## Waiting on the pilot`, marked as carried. A plain string is both key and name.
  */
-export function freshBrain(to: BrainRef, replaced: { ref: BrainRef; text: string } | null, at = new Date()): string {
+export function freshBrain(toRef: string | BrainRef, replaced: { ref: BrainRef; text: string } | null = null, at = new Date(), tree: EffortTree | null = null): string {
+	const to = asRef(toRef);
 	const parts = [`${at.toISOString().slice(0, 10)}: katy started this brain for ${brainLabel(to)}.`];
 	if (replaced) {
 		parts.push(`Replaced ${brainLabel(replaced.ref)}'s brain, parked at \`${brainPath(replaced.ref.key)}\` (\`.nosedive/local/${brainPath(replaced.ref.key)}\` here; \`katy:brain ${replaced.ref.key}\` reads it).`);
 		const waiting = waitingOnPilot(replaced.text);
 		if (waiting) parts.push(`## Waiting on the pilot\n\nCarried from ${brainLabel(replaced.ref)}'s brain: still open there until settled.\n\n${waiting}`);
 	}
-	return `${parts.join("\n\n")}\n`;
+	const started = `${parts.join("\n\n")}\n`;
+	return tree ? `${treeSummary(tree)}\n${started}` : started;
 }
 
 /**
  * Whether `text` is still just the fresh brain a switch from `replacedBy` to `brain` started (`freshBrain`, on the day its
- * first line names): with the link to `replacedBy`'s brain (`replacedText`, its waiting list carried) or with none.
+ * started line names): with the link to `replacedBy`'s brain (`replacedText`, its waiting list carried) or with none,
+ * below the effort's summary when katy read its tree.
  */
-function isFreshBrain(text: string, brain: BrainRef, replacedBy: BrainRef, replacedText: string | null): boolean {
-	const day = /^(\d{4}-\d{2}-\d{2}): katy started this brain for /.exec(text)?.[1];
-	if (!day) return false;
+function isFreshBrain(whole: string, brain: BrainRef, replacedBy: BrainRef, replacedText: string | null): boolean {
+	const line = /^(\d{4}-\d{2}-\d{2}): katy started this brain for /m.exec(whole);
+	const day = line?.[1];
+	if (!line || !day) return false;
+	// Above the started line only katy's own tree section may sit (its snapshot marker opens it).
+	if (line.index > 0 && !/^<!-- katy:tree /m.test(whole.slice(0, line.index))) return false;
+	const text = whole.slice(line.index);
 	const at = new Date(`${day}T00:00:00.000Z`);
 	if (Number.isNaN(at.getTime())) return false;
 	return text === freshBrain(brain, null, at) || (replacedText !== null && text === freshBrain(brain, { ref: replacedBy, text: replacedText }, at));
@@ -802,9 +811,11 @@ const asRef = (value: string | BrainRef): BrainRef => (typeof value !== "string"
  * BRAIN.md, or a fresh one (`freshBrain`) linking the brain it replaced and carrying its waiting list. `link: false` is a
  * failed switch putting the brain back: it links nothing, and parks nothing new: a BRAIN.md that is still just the fresh
  * one the switch started (its link line and carried waiting list) is dropped rather than kept as `from`'s brain. A plain
- * string is both key and name.
+ * string is both key and name. For an effort, `tree` reads its feat tree: a fresh brain opens with its summary, a kept
+ * one with what changed since it was parked in place of katy's previous tree section (`withTree`; nothing changed leaves
+ * it as it was); a tree that can't be read leaves the brain as it was. The hero mode reads none.
  */
-export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef: string | BrainRef, options: { save?: () => Promise<unknown>; incoming?: (to: BrainRef) => Promise<string | null>; link?: boolean } = {}): Promise<{ from: string; to: string; swapped: boolean; source: "local" | "state" | "new"; replaced?: string }> {
+export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef: string | BrainRef, options: { save?: () => Promise<unknown>; incoming?: (to: BrainRef) => Promise<string | null>; link?: boolean; tree?: () => Promise<EffortTree | null> } = {}): Promise<{ from: string; to: string; swapped: boolean; source: "local" | "state" | "new"; replaced?: string; tree?: "summary" | "since" | "unchanged" }> {
 	const from = asRef(fromRef);
 	const to = asRef(toRef);
 	for (const key of [from.key, to.key]) if (!NAME.test(key)) throw new Error(`${JSON.stringify(key)} is not a brain key`);
@@ -819,10 +830,14 @@ export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef:
 	const kept = read(effortBrainFile(hero, to.key));
 	const fromState = kept === null ? await options.incoming?.(to) ?? null : null;
 	const replaced = kept === null && fromState === null && current !== null && options.link !== false;
-	const text = kept ?? fromState ?? freshBrain(to, replaced && current !== null ? { ref: from, text: current } : null);
+	const tree = to.key !== HERO_BRAIN_KEY && options.tree ? await options.tree().catch(() => null) : null;
+	const prior = kept ?? fromState;
+	const opened = prior !== null && tree ? withTree(prior, tree) : null;
+	const text = prior === null ? freshBrain(to, replaced && current !== null ? { ref: from, text: current } : null, new Date(), tree) : opened ? opened.text : prior;
 	mkdirSync(dirname(brainFile(hero)), { recursive: true });
 	writeFileSync(brainFile(hero), text);
 	if (kept !== null) rmSync(dirname(effortBrainFile(hero, to.key)), { recursive: true, force: true });
 	writeMarker(hero, to);
-	return { from: from.key, to: to.key, swapped: true, source: kept !== null ? "local" : fromState !== null ? "state" : "new", ...(replaced ? { replaced: from.key } : {}) };
+	const how = !tree ? null : opened ? opened.how : "summary";
+	return { from: from.key, to: to.key, swapped: true, source: kept !== null ? "local" : fromState !== null ? "state" : "new", ...(replaced ? { replaced: from.key } : {}), ...(how ? { tree: how } : {}) };
 }
