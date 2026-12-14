@@ -158,7 +158,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
   WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
   \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
-  thread, so say so in this one; never stash on your own),
+  thread, so say so in this one; never stash on your own. "Focus on the hero" is the hero mode, \`<to>\` \`hero\`: no
+  effort and no PR in context, the main checkout on the trunk, kb cleanup only; \`main\` is its old name and still works,
+  but say and write \`hero\`),
   \`approval\` (follow up a deny), the pilot's quick actions on a thread, each with the thread's \`title\` and \`history\`:
   \`status\` ("Where's this at?": reply with a short recap: what it's about, what's done, what's in flight, what waits on
   whom, and the next step), \`proceed\` ("Go with your recommendation": the pilot's answer is already recorded, \`via:
@@ -171,7 +173,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   would do; what's safe and reversible, and what isn't; your recommendation and why. If it was a question still \`open\`,
   re-offer its choices as buttons with \`katy:ask --thread <thread> --recommended <label>\`, which replaces the old ones) and
   \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing it chose, and ask in the
-  thread if you need their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: main): work in that
+  thread if you need their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: the hero, no effort): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). A wait
   acks what it returns, so there is nothing to ack after it; \`katy:ack <session> <ids>...\` is for items a \`--no-ack\`
@@ -314,7 +316,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   scatters the doc into the primary root. \`--at\` stays explicit on every such command: with none, crud mints in the
   hero's primary root, the default, never somewhere hidden. Edits to existing docs need no \`--at\`: crud finds a doc
   wherever it lives. Core's doc kinds (not kind or repo) and the hero's own kinds mint there; a cape's kind (such as
-  \`katy:assessment\`) mints without \`--at\`, since an effort root wears only its own capes. In main mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
+  \`katy:assessment\`) mints without \`--at\`, since an effort root wears only its own capes. In the hero mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
   effort is current names that \`--at\` (katy's agent hook adds the line too).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
   that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
@@ -387,7 +389,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
 - Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.
-- Find work: \`katy:find-work-categories\` gives the current effort's categories (main mode: tidy only). On a
+- Find work: \`katy:find-work-categories\` gives the current effort's categories (the hero mode: tidy only). On a
   \`find-work\` request, or the pilot asking for work for an idle agent, look in that category and propose one concrete
   task in its thread (\`katy:propose\`; in chat mode, in your reply). A request with \`agents\` (the idle slots, names
   comma-joined) instead of \`agent\` asks work for each agent listed: propose one task per agent, all of them in one
@@ -461,7 +463,7 @@ carrying on with the work", never "I've taken over".
   inbound on that question; the clock marks them away \`by: wrap-up\`, whose presence rules carry the steps): start
   nothing new, find no work. First say in that thread what's left (the pilot is gone: a prompt later would stall you);
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
-  push only what needs no ask (the pilot branch, or what \`katy:push\` prints), nothing in main mode or with no
+  push only what needs no ask (the pilot branch, or what \`katy:push\` prints), nothing in the hero mode or with no
   pilot-branch convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
@@ -599,7 +601,7 @@ reaches 80% full. The CLI queues the request. You write the handoff and report c
 - Tell the pilot where the brain is (the path onboard and braindump give as \`brain.path\`). For a queued request in hook mode, reply with
   \`katy:say --thread\` using the request's ID, and keep the loop running after you reply.
 - Each effort has its own brain. An effort switch parks the outgoing BRAIN.md under its effort's id,
-  \`.nosedive/local/katy/efforts/<effort id>/BRAIN.md\` (main mode's under \`main\`; on the state ref,
+  \`.nosedive/local/katy/efforts/<effort id>/BRAIN.md\` (the hero mode's under \`hero\`, \`main\` before; on the state ref,
   \`katy/efforts/<key>/BRAIN.md\`), so renaming an effort keeps its brain. An effort with no brain yet starts a fresh one
   whose first lines link the brain it replaced and carry that brain's \`## Waiting on the pilot\`, marked as carried:
   settle those items in either brain, then drop them from the other. Asked "where did my brain go?", answer from
@@ -651,7 +653,7 @@ When the pilot says stop, goodnight or similar, finish or park what is running, 
 
 /**
  * The playbook onboard serves: while an effort is current, it ends with the `--at` new docs are minted with (the
- * effort's root, by quid); in main mode, or with no effort, it is the playbook as it is.
+ * effort's root, by quid); in the hero mode, or with no effort, it is the playbook as it is.
  */
 export function playbookFor(effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null): string {
 	return effort ? `${PLAYBOOK}\n## The current effort\n\n${effortAtText(effort)}\n` : PLAYBOOK;

@@ -4,14 +4,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
+import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of the effort kind (`katy:effort`; the bridge cape's `bridge:effort` reads the same), wherever it
 // lives. Its meta.branch is the branch its hero PR comes from, meta.hero-pr that PR, meta.stage where it is (design,
 // implement, verify, evaluate). The current effort is the one whose branch the main checkout's HEAD records to; on the
-// trunk there is none: main mode (no PR in context, kb cleanup only). Branches only find roots (a root rides its own
+// trunk there is none: hero mode ("Focus on the hero": no PR in context, kb cleanup only; `main` before katy-rpc 1.26.22).
+// Branches only find roots (a root rides its own
 // branch until it lands); a branch with no root is never an effort: the effort picker is
-// based on effort roots, not plain branches; no effort (main), or a root pointing to an effort kind.
+// based on effort roots, not plain branches; no effort (hero), or a root pointing to an effort kind.
 
 const read = (file: string): string | null => {
 	try {
@@ -116,10 +118,13 @@ export function effortAtText(e: Pick<Effort, "name" | "id" | "path" | "branch">)
 	return `While the ${e.name} effort is current, mint every new doc in its root: put \`--at ${at}\` first on nosedive's line (\`NOSEDIVE_HERO=<your own checkout> npx -y nosedive@dev --at ${at} crud <kind> <gist>...\`), so the doc lands in ${dir}/; with no \`--at\` it lands in the hero's primary root. The effort's root and its roots: line exist only on its branch, ${e.branch}, so \`--at ${at}\` resolves only in a checkout on that branch: the main checkout while the effort is current, or a worktree cut from \`origin/${e.branch}\`. Cut work for the effort from that branch, and a delegate runs nosedive with \`NOSEDIVE_HERO=<its own worktree>\`, never the main checkout. If core answers that the \`--at\` is none, cut the worktree from ${e.branch} (or ask); never drop \`--at\` silently, which scatters the doc into the primary root. Core's doc kinds (not kind or repo) and the hero's own kinds mint there; a cape's kind (\`<cape>:<kind>\`) mints without \`--at\`, since an effort root wears only its own capes. Edits to existing docs need no \`--at\`: crud finds a doc wherever it lives.`;
 }
 
-/** Why an effort name is refused, or null: lowercase kebab, never `state` or `main`, a feat id's or a dive branch's shape. */
+/** What katy says of an effort that took a name katy now reserves (`hero`): a switch by that name is refused while it exists. */
+export const reservedEffort = (name: string) => `An effort is named ${name}, a name katy now reserves for the hero mode (no effort, on the trunk), so katy:effort ${name} is refused while it exists. Retire that effort, or mint one under another name and move its work there; meanwhile katy:effort ${name === HERO_MODE ? "main" : HERO_MODE} focuses on the hero.`;
+
+/** Why an effort name is refused, or null: lowercase kebab, never `state`, `hero` (the mode with no effort) or its old name `main`, a feat id's or a dive branch's shape. */
 export function effortName(name: string): string | null {
 	if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name)) return `"${name}" isn't an effort name: lowercase kebab, 1 to 40 letters, digits and dashes, starting with a letter or digit`;
-	if (name === "state" || name === "main") return `"${name}" can't be an effort name`;
+	if (name === "state" || isHeroMode(name)) return `"${name}" can't be an effort name${name === "state" ? "" : ": it names the hero mode (no effort, on the trunk)"}`;
 	if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(name)) return `"${name}" is a feat id's shape: feat branches are named so; pick a word`;
 	if (/^nosedive-[0-9a-f]{12}(-|$)/.test(name)) return `"${name}" is a dive branch's shape (nosedive-<token>-<dive id>); pick another name`;
 	return null;
@@ -212,10 +217,10 @@ export async function localBranchOf(main: string, e: Effort): Promise<string | n
 }
 
 /**
- * Where the main checkout is: an effort (its HEAD records to the effort's branch), main mode (HEAD is the trunk: no
+ * Where the main checkout is: an effort (its HEAD records to the effort's branch), hero mode (HEAD is the trunk: no
  * effort, no PR in context), or neither (some other branch, which no effort claims).
  */
-export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
+export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
 export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	// While a switch is in flight HEAD may already be on the target: until the marker says ready, what apps read (efforts,
 	// the PR, find work) stays where the switch started.
@@ -227,11 +232,11 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	const trunk = await trunkOf(o.main);
 	const onTrunk = branch === trunk || target === trunk;
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
-	// would put everyone on the trunk in their effort, a switch to main included.
+	// would put everyone on the trunk in their effort, a switch to hero mode included.
 	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
 	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
 	if (e) return { mode: "effort", effort: e, branch };
-	if (onTrunk) return { mode: "main", branch };
+	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
 }
 
@@ -239,11 +244,11 @@ export type FindWork = { effort: string | null; heroPr: number | null; stage: St
 
 /**
  * The Find work categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has
- * none), only the tidy category in main mode (kb cleanup, no effort or PR in context), the default six on a branch no
+ * none), only the tidy category in hero mode (kb cleanup, no effort or PR in context), the default six on a branch no
  * effort claims.
  */
 export function findWorkFor(mode: Mode): FindWork {
-	if (mode.mode === "main") return { effort: null, heroPr: null, stage: null, mode: "main", categories: FIND_WORK.filter((c) => c.key === "tidy") };
+	if (mode.mode === "hero") return { effort: null, heroPr: null, stage: null, mode: "hero", categories: FIND_WORK.filter((c) => c.key === "tidy") };
 	if (mode.mode === "effort") {
 		const own = mode.effort.findWork;
 		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
@@ -276,12 +281,13 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 
 /** The efforts as markdown. */
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
-	const lines = ["# Efforts", "", `- ${l.mode.mode === "main" ? "**" : ""}main${l.mode.mode === "main" ? "** (current)" : ""}: main mode, no effort and no PR in context; kb cleanup only (\`katy:effort main\`)`];
+	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
 		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
+	for (const e of l.efforts) if (isHeroMode(e.name)) lines.push("", reservedEffort(e.name));
 	return lines.join("\n");
 }
 
@@ -452,13 +458,14 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 
 // ---- switching
 
-/** Where katy records the effort it last switched to, machine-local: apps and the rpc's `effort` event read it. */
+/** Where katy records the effort it last switched to (null for the hero mode), machine-local: apps and the rpc's `effort` event read it. */
 export const markerFile = (main: string) => join(main, ".nosedive", "local", "katy", "effort.json");
 export type Marker = { effort: string | null; branch: string | null; at: string };
 export function readMarker(main: string): Marker | null {
 	try {
 		const v = JSON.parse(read(markerFile(main)) ?? "") as Partial<Marker>;
-		return v && typeof v === "object" && "effort" in v ? { effort: typeof v.effort === "string" ? v.effort : null, branch: typeof v.branch === "string" ? v.branch : null, at: String(v.at ?? "") } : null;
+		// The hero mode is null; an older app or katy may have written `main` (or `hero`) for it.
+		return v && typeof v === "object" && "effort" in v ? { effort: typeof v.effort === "string" && !isHeroMode(v.effort) ? v.effort : null, branch: typeof v.branch === "string" ? v.branch : null, at: String(v.at ?? "") } : null;
 	} catch {
 		return null;
 	}
@@ -603,7 +610,7 @@ export function assertNotSwitching(main: string, held = false) {
 }
 
 /**
- * Switches the main checkout to an effort's branch, or with `main` to the trunk (main mode): refuses, naming why, when
+ * Switches the main checkout to an effort's branch, or with `hero` (or its old name `main`) to the trunk (hero mode): refuses, naming why, when
  * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort isn't
  * this pilot's, or is unknown, or when the local branch named like the effort records elsewhere and holds commits its
  * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
@@ -615,8 +622,8 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
 	const efforts = await readEfforts(o);
-	const effort = name === "main" ? null : efforts.find((e) => e.name === name);
-	if (name !== "main") {
+	const effort = isHeroMode(name) ? null : efforts.find((e) => e.name === name);
+	if (!isHeroMode(name)) {
 		const bad = effortName(name);
 		if (bad) throw new Error(bad);
 		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
@@ -896,7 +903,7 @@ async function holdersOf(main: string, branch: string, tip: string, into: string
  */
 export async function retireEffortInto(o: EffortOpts, name: string, into: string, dryRun = false): Promise<RetiredInto> {
 	const remote = o.remote ?? "origin";
-	if (into === "main" || into === name) throw new KatyError(`--into names ${into === "main" ? "main, which isn't an effort" : `${name} itself`}: name the effort ${name}'s branch was brought into`, 400, "invalid");
+	if (isHeroMode(into) || into === name) throw new KatyError(`--into names ${isHeroMode(into) ? `${into}, the hero mode, which isn't an effort` : `${name} itself`}: name the effort ${name}'s branch was brought into`, 400, "invalid");
 	const efforts = await readEfforts(o);
 	const e = efforts.find((x) => x.name === name);
 	if (!e) throw new KatyError(`no effort named ${name}`, 404, "missing");
@@ -905,7 +912,7 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
 	// One branch for both: deleting the retiring one would delete the target's.
 	if (e.branch === t.branch) throw new KatyError(`${name} and ${into} are both on ${e.branch}: retiring ${name} into it would delete ${into}'s own branch. Drop ${name}'s root from it by hand (one commit), or give one of them its own branch`, 400, "invalid");
 	const mode = await modeOf(o, efforts);
-	if (mode.mode === "effort" && mode.effort.name === name) throw new KatyError(`${name} is the current effort (the main checkout is on ${mode.branch}): switch to ${into} or main first`, 409, "current");
+	if (mode.mode === "effort" && mode.effort.name === name) throw new KatyError(`${name} is the current effort (the main checkout is on ${mode.branch}): switch to ${into} or the hero first`, 409, "current");
 	// A branch's tip on origin, null when origin has no such branch; origin out of reach is its own refusal.
 	const tipOf = async (branch: string) => {
 		const ls = await git(o.main, ["ls-remote", "--exit-code", remote, `refs/heads/${branch}`]);

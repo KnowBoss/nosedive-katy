@@ -127,8 +127,8 @@ test("the picker lists effort roots and main only: a root of another kind, or a 
 		assert.deepEqual(rows.map((r) => r.name), ["omega"]);
 		const j = await runCommand("efforts", {}, { cwd: o.main });
 		assert.deepEqual((j.efforts as { name: string }[]).map((r) => r.name), ["omega"]);
-		assert.equal(j.mode, "main");
-		assert.match(String(j.markdown), /\*\*main\*\* \(current\)/);
+		assert.equal(j.mode, "hero");
+		assert.match(String(j.markdown), /\*\*hero\*\* \(current\)/);
 		assert.doesNotMatch(String(j.markdown), /ghost|not-an-effort/);
 	} finally {
 		t.done();
@@ -141,7 +141,7 @@ test("the current effort follows the branch; main mode has no effort; a switch r
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		await createEffort(o, "gamma");
-		assert.equal((await modeOf(o)).mode, "main", "on the trunk: main mode");
+		assert.equal((await modeOf(o)).mode, "hero", "on the trunk: main mode");
 		const seen: { effort: string | null; via: string }[] = [];
 		const stop = watchEffort(o.main, (e) => seen.push(e), 50);
 		await new Promise((r) => setTimeout(r, 120));
@@ -158,7 +158,7 @@ test("the current effort follows the branch; main mode has no effort; a switch r
 		assert.equal(g.from, "alpha");
 		const main = await switchEffort(o, "main");
 		assert.deepEqual([main.from, main.to, main.branch], ["gamma", null, "main"]);
-		assert.equal((await modeOf(o)).mode, "main");
+		assert.equal((await modeOf(o)).mode, "hero");
 		assert.equal(readMarker(o.main)?.effort, null);
 		await assert.rejects(switchEffort(o, "nope"), /no effort named nope/);
 		writeFileSync(join(o.main, "kb", "x.md"), "dirty\n");
@@ -224,19 +224,19 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		const config = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
 		commit(o.main, "an effort another pilot works on the trunk", { "efforts/their-spike/1.md": doc("their-spike", "other-pilot"), ".nosedive/config.yaml": addRootsLine(config, "efforts/their-spike/1.md") });
 		const mode = await modeOf(o);
-		assert.equal(mode.mode, "main", JSON.stringify(mode));
+		assert.equal(mode.mode, "hero", JSON.stringify(mode));
 		const listed = await listEfforts(o);
-		assert.equal(listed.mode.mode, "main");
+		assert.equal(listed.mode.mode, "hero");
 		assert.deepEqual(listed.efforts.filter((e) => e.current).map((e) => e.name), [], "no effort is current");
 		// Find work and a new thread's effort read it the same way: main mode (tidy only), no effort, for this pilot.
 		const cats = await runCommand("find-work-categories", {}, { cwd: o.main, env: { ...process.env, NOSEDIVE_HERO: o.main } });
-		assert.deepEqual([cats.mode, cats.effort, (cats.categories as { key: string }[]).map((c) => c.key)], ["main", null, ["tidy"]], JSON.stringify(cats));
+		assert.deepEqual([cats.mode, cats.effort, (cats.categories as { key: string }[]).map((c) => c.key)], ["hero", null, ["tidy"]], JSON.stringify(cats));
 		assert.equal(findWorkIn({ dir: o.main }, undefined, "other-pilot")?.effort, "their-spike", "its own pilot's find work is the effort's");
 		assert.equal(await currentEffortName(o.main, o.pilot), null);
 		assert.equal(await currentEffortName(o.main, "other-pilot"), "their-spike", "with no marker, its own pilot is in it");
 		const sw = await switchEffort(o, "main");
 		assert.equal(sw.branch, "main");
-		assert.equal((await modeOf(o)).mode, "main", "after a switch to main, still main mode");
+		assert.equal((await modeOf(o)).mode, "hero", "after a switch to main, still main mode");
 		// The pilot whose effort it is works it on the trunk: for them it is current.
 		const theirs = await modeOf({ ...o, pilot: "other-pilot" });
 		assert.equal(theirs.mode === "effort" && theirs.effort.name, "their-spike");
@@ -255,7 +255,7 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 	assert.deepEqual(keys("verify"), ["live-checks", "review", "gates", "pick"]);
 	assert.deepEqual(keys("evaluate"), ["friction", "defects", "tidy", "pick"]);
 	for (const s of STAGES) for (const c of findWorkFor({ mode: "effort", effort: e([], s), branch: "b" }).categories) assert.ok(/^[a-z][a-z0-9-]*$/.test(c.key) && c.label && c.hint, `${s}: ${c.key}`);
-	assert.deepEqual(findWorkFor({ mode: "main", branch: "main" }).categories.map((c) => c.key), ["tidy"]);
+	assert.deepEqual(findWorkFor({ mode: "hero", branch: "main" }).categories.map((c) => c.key), ["tidy"]);
 	assert.equal(findWorkFor({ mode: "none", branch: "x" }).categories.length, 6);
 });
 
@@ -316,7 +316,7 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 		// alpha starts at bravo's tip, as trial-effort started at example-effort's.
 		await createEffort(o, "alpha", { from: "bravo" });
 		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/bravo").split(/\s/)[0];
-		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, which isn't an effort/);
+		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, the hero mode, which isn't an effort/);
 		await code(retireEffortInto(o, "alpha", "alpha"), "invalid", /alpha itself/);
 		await code(retireEffortInto(o, "nope", "bravo"), "missing", /no effort named nope/);
 		await code(retireEffortInto(o, "alpha", "nope"), "missing", /no effort named nope to retire alpha into/);

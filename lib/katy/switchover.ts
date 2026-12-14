@@ -2,9 +2,10 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { canMove, type Effort, type EffortOpts, effortName, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
+import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { type BrainRef, brainRef, currentBrainEffort, migrateBrains, switchBrain } from "./live-state.ts";
 import { pilotByGitEmail } from "./state.ts";
 
@@ -23,21 +24,26 @@ export const HERO_KEY = "nosedive.hero";
 export type SwitchPlan = { o: EffortOpts; to: string; effort: Effort | null; from: string | null };
 
 /**
- * Checks a switch before anything is written: `to` is `main` or an effort root of this pilot's. Throws a KatyError
- * (`invalid`, `missing`, `refused`) naming why.
+ * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or an effort root of this pilot's. Throws a KatyError
+ * (`invalid`, `missing`, `refused`, `reserved`) naming why.
  */
 export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan> {
-	const name = to.trim();
-	if (name !== "main") {
-		const bad = effortName(name);
+	const given = to.trim();
+	const hero = isHeroMode(given);
+	if (!hero) {
+		const bad = effortName(given);
 		if (bad) throw new KatyError(bad, 400, "invalid");
 	}
 	const efforts = await readEfforts(o);
-	const effort = name === "main" ? null : (efforts.find((e) => e.name === name) ?? null);
-	if (name !== "main" && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
+	// `hero` is reserved: an effort that took the name first is never switched to by it, nor mistaken for the hero mode.
+	if (hero && efforts.some((e) => e.name === given)) throw new KatyError(reservedEffort(given), 409, "reserved");
+	// The hero mode is `hero` from here on, whichever name was given: the switch's thread, events and outcome say so.
+	const name = hero ? HERO_MODE : given;
+	const effort = hero ? null : (efforts.find((e) => e.name === name) ?? null);
+	if (!hero && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
 	if (effort && effort.pilot !== o.pilot) throw new KatyError(`${name} is ${effort.pilot}'s this week, not ${o.pilot}'s (a handover changes the effort's pilot).`, 409, "refused");
 	const mode = await modeOf(o, efforts);
-	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "main" ? "main" : null };
+	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null };
 }
 
 export type Worktree = { path: string; branch: string; context: string | null };
@@ -60,7 +66,7 @@ export type Outcome = {
 	text: string;
 };
 
-const label = (to: string) => (to === "main" ? "main (main mode: no effort and no PR in context)" : `the ${to} effort`);
+const label = (to: string) => (isHeroMode(to) ? "the hero (no effort and no PR in context, on the trunk)" : `the ${to} effort`);
 
 /** Katy's first message in the switchover's thread. */
 export const standBy = (to: string) => `Please stand by while your environment is prepared for ${label(to)}. I'll say here when it's ready.`;
@@ -112,7 +118,7 @@ async function worktreesOf(main: string, branch: string): Promise<Worktree[]> {
 export type PrepareOptions = {
 	/** Saves the pilot's state (claim, brains, contexts); its failure is reported, never fatal. */
 	save?: (reason: string) => Promise<{ pushed?: boolean; error?: string } | unknown>;
-	/** The incoming brain (its key, an effort's id or `main`, and its effort's name) from the pilot's state, when this machine has no copy. */
+	/** The incoming brain (its key, an effort's id or `hero`, and its effort's name) from the pilot's state, when this machine has no copy. */
 	incoming?: (brain: BrainRef) => Promise<string | null>;
 	/** The remote (origin unless a test names one). */
 	remote?: string;
@@ -234,17 +240,17 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		if (!hooks || !wantHooks || resolve(isAbsolute(hooks) ? hooks : join(main, hooks)) !== resolve(wantHooks) || !existsSync(join(wantHooks, "pre-push"))) fix.push("nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.");
 		if ((await out1(main, ["config", "--bool", "--get", "extensions.worktreeConfig"])) !== "true") fix.push("`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo.");
 		// 6. The brain and the state.
-		// Brains are keyed by effort id (main mode by `main`): an older katy's, by name, move to the id first.
+		// Brains are keyed by effort id (the hero mode by `hero`; an older katy's `main` moves there): an older katy's, by name, move to the id first.
 		try {
 			const efforts = await readEfforts(o).catch(() => [] as Effort[]);
 			// The outgoing brain's key (the marker's, else the mode's) is taken: no name folder moves onto it.
-			migrateBrains(hero, efforts, from ?? "main");
-			const brainFrom = brainRef(currentBrainEffort(hero) ?? from ?? "main", efforts);
-			const brainTo = effort ? brainRef(effort.id || effort.name, [effort, ...efforts]) : brainRef("main", efforts);
+			migrateBrains(hero, efforts, from ?? HERO_MODE);
+			const brainFrom = brainRef(currentBrainEffort(hero) ?? from ?? HERO_MODE, efforts);
+			const brainTo = effort ? brainRef(effort.id || effort.name, [effort, ...efforts]) : brainRef(HERO_MODE, efforts);
 			const b = await switchBrain(hero, brainFrom, brainTo, { incoming: (ref) => (opts.incoming ? net(() => opts.incoming!(ref)) : Promise.resolve(null)) });
 			if (b.swapped) {
 				brainSwap = { from: brainFrom, to: brainTo };
-				const mine = (ref: BrainRef) => (ref.key === "main" ? "main mode's" : `${ref.name}'s`);
+				const mine = (ref: BrainRef) => (ref.key === HERO_MODE ? "the hero's" : `${ref.name}'s`);
 				did.push(`BRAIN.md is ${mine(brainTo)} now (${b.source === "new" ? b.replaced ? `a fresh one, linking ${mine(brainFrom)}` : "a fresh one" : b.source === "state" ? "from your state" : "this machine's copy"}); ${mine(brainFrom)} is kept.`);
 			}
 		} catch (error) {
@@ -303,7 +309,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
 function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[]): string {
-	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**main** (main mode, no effort or PR in context), on \`${branch}\``;
+	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
 	const block = ["```", ...Object.entries(config).map(([k, v]) => `${k} ${v ?? "(unset)"}`), "```"].join("\n");
 	const parts = [`Ready: you're on ${where}.`, bullets(did), `The main checkout's git config:\n${block}`];
 	if (worktrees.length) parts.push(`This effort's worktrees:\n${bullets(worktrees.map((w) => `\`${w.path}\` (\`${w.branch}\`)${w.context ? `: ${w.context}` : ""}`))}`);
@@ -313,9 +319,9 @@ function readyText(to: string, branch: string | null, effort: Effort | null, con
 
 function failedText(to: string, from: string | null, f: Failed, moved: boolean, back: string | null, where: string, did: string[], fix: string[]): string {
 	const stay = !moved
-		? /moved since the switch began, not by me/.test(fix.join("\n")) ? `I moved nothing: HEAD is on ${where}, where you put it.` : `Nothing moved: you're still on ${from === "main" ? "main" : from ?? where}.`
+		? /moved since the switch began, not by me/.test(fix.join("\n")) ? `I moved nothing: HEAD is on ${where}, where you put it.` : `Nothing moved: you're still on ${isHeroMode(from) ? "the hero" : from ?? where}.`
 		: back
-			? `The checkout had moved; I switched it back to ${back}, so you're still on ${from === "main" ? "main" : from ?? back} and the app stays there.`
+			? `The checkout had moved; I switched it back to ${back}, so you're still on ${isHeroMode(from) ? "the hero" : from ?? back} and the app stays there.`
 			: f.code === "taken-over"
 				? `Another switch took over; I left the checkout to it: HEAD is on ${where}.`
 				: `The checkout moved and I couldn't switch it back: HEAD is on ${where}. I haven't marked the switch done.`;
@@ -440,26 +446,26 @@ async function reap(hero: Hero, channel: KatyChannel, rec: Switching): Promise<{
 	const head = await headBranch(main);
 	let back = false;
 	let line: string;
-	if (marked) line = `The switch had finished (the effort marker says ${marker!.effort ?? "main"}); only its last word was lost. HEAD is on ${await whereHead(main)}.`;
+	if (marked) line = `The switch had finished (the effort marker says ${marker!.effort ?? HERO_MODE}); only its last word was lost. HEAD is on ${await whereHead(main)}.`;
 	else if (rec.fromBranch !== undefined && head !== rec.fromBranch && (rec.fromBranch || rec.fromHead)) {
 		// Back only from where the dead switch was going, and only soon after: HEAD anywhere else (or a record from long
 		// ago) is the pilot's own doing since, never undone.
 		const efforts = await readEfforts({ main, pilot: "" }).catch(() => []);
 		const e = efforts.find((x) => x.name === rec.to);
-		const target = rec.to === "main" ? await trunkOf(main) : e ? await localBranchOf(main, e) : null;
+		const target = isHeroMode(rec.to) ? await trunkOf(main) : e ? await localBranchOf(main, e) : null;
 		const recent = Date.now() - Date.parse(rec.since) < SWITCH_MAX_MS;
 		const blocked = !target || head !== target ? `HEAD is on ${await whereHead(main)}, not the switch's \`${target ?? rec.to}\`: moved since, so I leave it` : !recent ? `the switch began at ${rec.since}, too long ago to undo` : await canMove(main);
 		const r = blocked ? null : rec.fromBranch ? await git(main, ["switch", "-q", rec.fromBranch]) : await git(main, ["switch", "-q", "--detach", rec.fromHead!]);
 		back = r?.code === 0;
 		const toRef = brainRef(rec.to, efforts);
-		const fromRef = brainRef(rec.fromEffort ?? "main", efforts);
+		const fromRef = brainRef(rec.fromEffort ?? HERO_MODE, efforts);
 		const marked = currentBrainEffort(hero);
 		if (back && marked !== null && brainRef(marked, efforts).key === toRef.key && toRef.key !== fromRef.key) await switchBrain(hero, toRef, fromRef, { link: false }).catch(() => undefined);
 		line = back
 			? `The checkout had moved; I switched it back to ${rec.fromBranch ? `\`${rec.fromBranch}\`` : `the detached ${rec.fromHead!.slice(0, 7)}`}, where it started.`
 			: `I didn't switch the checkout back (${blocked ?? (r ? why(r) : "?")}): HEAD is on ${await whereHead(main)}.`;
 	} else line = `Nothing had moved: HEAD is on ${await whereHead(main)}.`;
-	const text = `I stopped before the switch to ${rec.to === "main" ? "main" : `the ${rec.to} effort`} finished: katy:rpc ended mid-switch (brij stopped, or the process was killed). ${line} Ask again when you're ready.`;
+	const text = `I stopped before the switch to ${isHeroMode(rec.to) ? "the hero" : `the ${rec.to} effort`} finished: katy:rpc ended mid-switch (brij stopped, or the process was killed). ${line} Ask again when you're ready.`;
 	if (rec.thread) {
 		try {
 			await channel.note(text, rec.thread);

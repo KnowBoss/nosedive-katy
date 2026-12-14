@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * The pilot asks katy to switch to another effort, or main
+ * The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works)
  *
  * Runs katy's effort-switch command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *

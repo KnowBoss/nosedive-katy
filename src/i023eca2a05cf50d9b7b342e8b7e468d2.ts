@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent
+ * Katy moves a thread to an effort (or the hero, no effort), or to its feat's effort once the feat is clear; idempotent
  *
  * Runs katy's retag command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *

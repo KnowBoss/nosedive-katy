@@ -15,7 +15,7 @@ test("effort <name>", async () => {
 		assert.deepEqual([r.json.ok, r.json.state, r.json.to, r.json.branch, r.json.findWork.stage], [true, "ready", "alpha", "alpha", "design"]);
 		assert.ok(r.json.thread);
 		const back = await runImpl(impl, o.main, { name: "main" });
-		assert.deepEqual([back.json.from, back.json.to], ["alpha", "main"]);
+		assert.deepEqual([back.json.from, back.json.to], ["alpha", "hero"]);
 		const bad = await runImpl(impl, o.main, { name: "nope" });
 		assert.deepEqual([bad.failed, bad.json.code], [true, "missing"]);
 	} finally {

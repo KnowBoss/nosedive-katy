@@ -503,7 +503,7 @@ const read = (file: string) => {
 
 /**
  * What a subagent is told its name is, how it registers its worktree, and a pointer to the playbook's Public tool PRs
- * rule; while an effort is current, the `--at` it mints new docs with (nothing in main mode).
+ * rule; while an effort is current, the `--at` it mints new docs with (nothing in the hero mode).
  */
 export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
 	return `${agentBriefBase(name, session, description)}${effort ? ` ${effortAtText(effort)}` : ""}`;

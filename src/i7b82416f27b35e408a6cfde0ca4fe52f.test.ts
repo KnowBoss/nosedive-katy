@@ -8,7 +8,7 @@ test("pr --upload <file>", async () => {
 	const t = team(1);
 	try {
 		const r = await runImpl(impl, t.machines[0]!.main, { upload: "flow.png" });
-		assert.deepEqual([r.failed, r.json.code], [true, "main-mode"]);
+		assert.deepEqual([r.failed, r.json.code], [true, "hero-mode"]);
 	} finally {
 		t.done();
 	}

@@ -140,7 +140,7 @@ test("Snooze 1 h waits an hour; Not today and I'm done end it for the day; Wrap 
 	assert.match(st.presence.rules, /wind down and start nothing new/, "away by wrap-up is no cue to carry on");
 	assert.match(st.presence.rules, /First, say in the End of day thread what's left/);
 	assert.match(st.presence.rules, /Tell each running subagent to stop at a safe point/);
-	assert.match(st.presence.rules, /In main mode, or with no pilot-branch convention, push nothing/);
+	assert.match(st.presence.rules, /In the hero mode, or with no pilot-branch convention, push nothing/);
 	assert.match(st.presence.rules, /katy:state save --reason wrap-up/);
 	assert.equal((await c.tick()).step, "idle", "away: no more reminders");
 });

@@ -6,6 +6,7 @@ import { assignEfforts, bookkeepingCommit, createEffort, type Effort, effortAt, 
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
+import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
 import { ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
 import { verdict } from "./ready.ts";
@@ -74,14 +75,14 @@ const fail = (e: unknown, code = "refused", status = 409): never => {
 
 // ---- efforts
 
-/** `katy:efforts`: the picker's rows (effort roots only) and main mode, the current one, its Find work, and markdown. */
+/** `katy:efforts`: the picker's rows (effort roots only) and the hero mode, the current one, its Find work, and markdown. */
 export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
 	const { o } = await context(t);
 	const l = await listEfforts(o);
 	return {
 		mode: l.mode.mode,
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
-		// The `--at` new docs are minted with while that effort is current (its root's quid); null in main mode.
+		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.
 		at: l.mode.mode === "effort" ? effortAt(l.mode.effort).at : null,
 		branch: l.mode.branch,
 		trunk: l.trunk,
@@ -138,7 +139,7 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 		return { verdict: v };
 	}
 	const name = text(p, "name");
-	if (!name) throw new KatyError("Give an effort's <name>, or main.", 400, "invalid");
+	if (!name) throw new KatyError("Give an effort's <name>, or hero.", 400, "invalid");
 	if (!switchover) throw new KatyError("katy:effort <name> switches only through the switchover (katy:effort-switch).", 500, "internal");
 	const r = await switchover(name, o.pilot);
 	if (r.state === "failed") throw new KatyRefusal(`can't switch to ${name}: ${String(r.error ?? "the switchover failed")} (its thread says what to do)`, { thread: r.thread, to: r.to, from: r.from, ...(r.branch ? { branch: r.branch } : {}), fix: r.fix }, typeof r.code === "string" ? r.code : "failed");
@@ -151,13 +152,13 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 const prCache = (main: string) => join(main, ".nosedive", "local", "katy", "pr.json");
 export const PR_TTL = 5 * 60_000;
 
-type CurrentPr = { mode: "main"; trunk: string } | { mode: "effort" | "none"; effort: Effort | null; branch: string; trunk: string };
+type CurrentPr = { mode: "hero"; trunk: string } | { mode: "effort" | "none"; effort: Effort | null; branch: string; trunk: string };
 
-/** The PR in context: the current effort's branch, else the branch the checkout records to; none in main mode. */
+/** The PR in context: the current effort's branch, else the branch the checkout records to; none in the hero mode. */
 async function current(o: EffortOpts): Promise<CurrentPr> {
 	const mode = await modeOf(o);
 	const trunk = await trunkOf(o.main);
-	if (mode.mode === "main") return { mode: "main", trunk };
+	if (mode.mode === "hero") return { mode: "hero", trunk };
 	if (mode.mode === "effort") return { mode: "effort", effort: mode.effort, branch: mode.effort.branch, trunk };
 	if (!mode.branch) throw new KatyError("the main checkout's HEAD is detached: no effort and no PR in context", 409, "no-effort");
 	const target = (await out1(o.main, ["rev-parse", "--abbrev-ref", `${mode.branch}@{upstream}`]))?.replace(/^[^/]+\//, "") ?? mode.branch;
@@ -213,7 +214,7 @@ export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ w
 /** Ensures the PR in context: creates or describes it, and records its number on the effort. */
 export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts: { dryRun?: boolean; overview?: string } = {}): Promise<EnsureResult & { heroPr?: { written: boolean; commit?: string; hint?: string } }> {
 	const c = await current(o);
-	if (c.mode === "main") return { status: "none", action: "main-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
+	if (c.mode === "hero") return { status: "none", action: "hero-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
 	const chosen = await heroProvider(hero, t);
 	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
 	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
@@ -291,7 +292,7 @@ async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
 		const c = await current(o);
 		const named = text(p, "effort");
 		const e = named ? (await readEfforts(o)).find((x) => x.name === named) : c.mode === "effort" ? c.effort : null;
-		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>, or give a PR", named ? 404 : 409, named ? "missing" : "main-mode");
+		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>, or give a PR", named ? 404 : 409, named ? "missing" : "hero-mode");
 		const chosen = await heroProvider(h, t);
 		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
 		const pr = await chosen.provider.find(e.branch, c.trunk);
@@ -319,7 +320,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 	}
 	const c = await current(o);
 	if (flag(p, "list")) {
-		const hero_ = c.mode === "main" ? null : { kind: "hero", effort: c.effort?.name ?? null, ...(await lookup(hero, t, c.branch, c.trunk, true)) };
+		const hero_ = c.mode === "hero" ? null : { kind: "hero", effort: c.effort?.name ?? null, ...(await lookup(hero, t, c.branch, c.trunk, true)) };
 		return { mode: c.mode, prs: [...(hero_ ? [hero_] : []), ...(await featPrs(hero, t))] };
 	}
 	const attach = text(p, "attach");
@@ -338,7 +339,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 	}
 	const upload = text(p, "upload");
 	if (upload) {
-		if (c.mode === "main") throw new KatyError("main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) first", 409, "main-mode");
+		if (c.mode === "hero") throw new KatyError("hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) first", 409, "hero-mode");
 		const chosen = await heroProvider(hero, t);
 		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
 		const pr = await chosen.provider.find(c.branch, c.trunk);
@@ -351,7 +352,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 			throw new KatyError((e as Error).message, 409, "refused");
 		}
 	}
-	if (c.mode === "main") return { mode: "main", effort: null, pr: null, hint: "main mode: no effort and no PR in context" };
+	if (c.mode === "hero") return { mode: "hero", effort: null, pr: null, hint: "hero mode: no effort and no PR in context" };
 	return { mode: c.mode, effort: c.effort?.name ?? null, heroPr: c.effort?.heroPr ?? null, pr: await lookup(hero, t, c.branch, c.trunk, flag(p, "refresh")) };
 }
 
@@ -366,7 +367,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const dryRun = flag(p, "dry-run");
 	const mode = await modeOf(o);
 	if (mode.mode !== "effort") {
-		const why = mode.mode === "main" ? "main mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
+		const why = mode.mode === "hero" ? "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] });
 	}
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
@@ -422,7 +423,7 @@ export async function currentEffortName(heroDir: string, pilot = ""): Promise<st
 	}
 }
 
-/** The effort `currentEffortName` names, whole (HEAD's root first): null in main mode, with none, or when its root can't be read. */
+/** The effort `currentEffortName` names, whole (HEAD's root first): null in the hero mode, with none, or when its root can't be read. */
 export async function currentEffort(heroDir: string, pilot = ""): Promise<Effort | null> {
 	try {
 		const name = await currentEffortName(heroDir, pilot);
@@ -432,11 +433,11 @@ export async function currentEffort(heroDir: string, pilot = ""): Promise<Effort
 	}
 }
 
-/** An `--effort` param as a thread's effort: `main` is null (team-level); absent is undefined. */
+/** An `--effort` param as a thread's effort: `hero` (or its old name `main`) is null (team-level); absent is undefined. */
 export function effortParam(p: Record<string, unknown>): string | null | undefined {
 	const v = text(p, "effort");
 	if (v === null) return undefined;
-	return v === "main" ? null : v;
+	return isHeroMode(v) ? null : v;
 }
 
 /** The effort a feat belongs to (its effort root links it, or an ancestor, `goals.feat`), else null. */
@@ -465,10 +466,10 @@ export async function featDoc(heroDir: string, id: unknown): Promise<{ id: strin
 	throw new KatyError(`${JSON.stringify(typeof id === "string" ? id : String(id))} isn't a doc in this hero (a feat is a kb doc's id).`, 404, "no-feat");
 }
 
-/** New open threads per effort (`main` for untagged), for an app's effort badges: a closed (resolved) or deleted thread
+/** New open threads per effort (`hero` for untagged; `main` before katy-rpc 1.26.22), for an app's effort badges: a closed (resolved) or deleted thread
  * isn't counted, even with unread items, so the counts match the open threads an app shows. */
 export function newByEffort(threads: readonly { new: boolean; state: string; effort: string | null }[]): Record<string, number> {
 	const out: Record<string, number> = {};
-	for (const t of threads) if (t.new && t.state === "open") out[t.effort ?? "main"] = (out[t.effort ?? "main"] ?? 0) + 1;
+	for (const t of threads) if (t.new && t.state === "open") out[t.effort ?? HERO_MODE] = (out[t.effort ?? HERO_MODE] ?? 0) + 1;
 	return out;
 }
