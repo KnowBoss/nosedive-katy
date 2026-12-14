@@ -514,3 +514,12 @@ test("matchEfforts: a word of 5+ letters matches within 1 edit, 7+ within 2; sho
 	assert.deepEqual(matchEfforts(efforts, "device martixc"), [{ name: "device-matrix", score: 6, words: ["device", "matrix"], weak: false, fuzzy: ["martixc→matrix"] }], "a typo beside an exact word is strong");
 	assert.deepEqual(matchEfforts([{ name: "billing", gist: "Invoices" }, { name: "invoice-pdf", gist: "PDFs" }], "pdf biling").map((m) => [m.name, m.score, m.weak]), [["invoice-pdf", 3, false], ["billing", 3, true]], "a strong match before a weak one of the same score");
 });
+
+test("matchEfforts: a word some effort holds exactly is never a typo, exact before typo at the same score, numbers never typo-match, an effort word matched exactly takes no typo", () => {
+	assert.deepEqual(matchEfforts([{ name: "border-api", gist: "" }, { name: "orders-api", gist: "" }], "order api"), [{ name: "orders-api", score: 6, words: ["order", "api"], weak: false, fuzzy: [] }, { name: "border-api", score: 3, words: ["api"], weak: false, fuzzy: [] }], "order is orders-api's, not a typo of border");
+	assert.deepEqual(matchEfforts([{ name: "hosting-api", gist: "" }, { name: "posting-api", gist: "" }], "posting api"), [{ name: "posting-api", score: 6, words: ["posting", "api"], weak: false, fuzzy: [] }, { name: "hosting-api", score: 3, words: ["api"], weak: false, fuzzy: [] }], "posting is posting-api's, not a typo of hosting");
+	assert.deepEqual(matchEfforts([{ name: "api-payment", gist: "" }, { name: "invoice-api", gist: "" }], "api invoice paymnt").map((m) => [m.name, m.score, m.fuzzy]), [["invoice-api", 6, []], ["api-payment", 6, ["paymnt→payment"]]], "at the same score, exact words before a typo");
+	assert.deepEqual([typoBudget("238644"), typoBudget("release2")], [0, 0], "a word with a digit gets no typos");
+	assert.deepEqual(matchEfforts([{ name: "billing", gist: "Work item 238645" }], "work item 238644"), [{ name: "billing", score: 1, words: ["item"], weak: true, fuzzy: [] }], "238644 is not 238645");
+	assert.deepEqual(matchEfforts([{ name: "device-matrix", gist: "" }], "matrix martixc"), [{ name: "device-matrix", score: 3, words: ["matrix"], weak: false, fuzzy: [] }], "matrix is matched exactly: no martixc→matrix");
+});
