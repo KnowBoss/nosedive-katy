@@ -10,7 +10,7 @@ import { KatyError } from "./channel.ts";
  * secrets (an `apiKeyHelper`, say), so none is parsed into an answer, a message or a log line.
  */
 export const AUTOMODE_KEYS = ["environment", "allow", "soft_deny", "hard_deny"] as const;
-export type AutoMode = Record<(typeof AUTOMODE_KEYS)[number], string[]>;
+export type AutoMode = Partial<Record<(typeof AUTOMODE_KEYS)[number], string[]>>;
 
 export const AUTOMODE_SOURCE = join(".claude", "automode.json");
 
@@ -25,17 +25,30 @@ export function claudeSettingsFile(env: NodeJS.ProcessEnv = process.env, home?: 
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Why a value is no autoMode source, or null: an object of exactly the four keys, each an array of strings. */
+const isAutoModeKey = (key: string): boolean => (AUTOMODE_KEYS as readonly string[]).includes(key);
+
+/** The source's keys in AUTOMODE_KEYS' order. */
+const keysOf = (source: AutoMode): string[] => AUTOMODE_KEYS.filter((key) => Object.hasOwn(source, key));
+
+/** Why a value is no autoMode source, or null: an object whose only keys are the four, each an array of strings. */
 export function autoModeProblem(value: unknown): string | null {
 	if (!isObject(value)) return "it isn't a JSON object";
-	const extra = Object.keys(value).filter((key) => !(AUTOMODE_KEYS as readonly string[]).includes(key));
+	const extra = Object.keys(value).filter((key) => !isAutoModeKey(key));
 	if (extra.length) return `it has keys other than ${AUTOMODE_KEYS.join(", ")}: ${extra.join(", ")}`;
-	for (const key of AUTOMODE_KEYS) {
-		if (!(key in value)) return `it lacks ${key}`;
-		const entries = value[key];
+	for (const [key, entries] of Object.entries(value)) {
 		if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== "string")) return `${key} isn't an array of strings`;
 	}
 	return null;
+}
+
+/**
+ * A JSON.parse error, told without the file's text. V8 quotes the text around some errors (`Unexpected token 'x', "{"apiKeyHelper": …" is
+ * not valid JSON`), and a settings file may hold secrets, so only a message that quotes none of it is kept as it is.
+ */
+export function parseErrorOf(error: unknown): string {
+	const message = error instanceof Error ? error.message : String(error);
+	if (/^[^"]* in JSON at position \d+( \(line \d+ column \d+\))?$/.test(message) || message === "Unexpected end of JSON input") return message;
+	return "an unexpected token (its text isn't shown: the file may hold secrets)";
 }
 
 /** The hero's autoMode source, validated; `missing` when the hero commits none, `invalid` when it isn't an autoMode. */
@@ -58,8 +71,8 @@ const sameList = (a: unknown, b: unknown): boolean => Array.isArray(a) && Array.
 /** Whether the settings' autoMode is the source's: the same keys, the same lists in the same order (`$defaults` where it sits). */
 export function sameAutoMode(have: unknown, source: AutoMode): boolean {
 	if (!isObject(have)) return false;
-	const keys = Object.keys(have);
-	return keys.length === AUTOMODE_KEYS.length && AUTOMODE_KEYS.every((key) => sameList(have[key], source[key]));
+	const keys = keysOf(source);
+	return Object.keys(have).length === keys.length && keys.every((key) => Object.hasOwn(have, key) && sameList(have[key], source[key as keyof AutoMode]));
 }
 
 type Settings = { state: "absent" } | { state: "invalid"; error: string } | { state: "ok"; value: Record<string, unknown>; text: string };
@@ -71,7 +84,7 @@ function readSettings(file: string): Settings {
 		const value: unknown = JSON.parse(text);
 		return isObject(value) ? { state: "ok", value, text } : { state: "invalid", error: "it isn't a JSON object" };
 	} catch (error) {
-		return { state: "invalid", error: (error as Error).message };
+		return { state: "invalid", error: parseErrorOf(error) };
 	}
 }
 
@@ -100,8 +113,9 @@ export type AutoModeKeys = { added: string[]; changed: string[]; removed: string
 
 function diffKeys(have: unknown, source: AutoMode): AutoModeKeys {
 	const was = isObject(have) ? have : {};
-	const keys: AutoModeKeys = { added: [], changed: [], removed: Object.keys(was).filter((key) => !(AUTOMODE_KEYS as readonly string[]).includes(key)), unchanged: [] };
-	for (const key of AUTOMODE_KEYS) (!(key in was) ? keys.added : sameList(was[key], source[key]) ? keys.unchanged : keys.changed).push(key);
+	const wanted = keysOf(source);
+	const keys: AutoModeKeys = { added: [], changed: [], removed: Object.keys(was).filter((key) => !wanted.includes(key)), unchanged: [] };
+	for (const key of wanted) (!Object.hasOwn(was, key) ? keys.added : sameList(was[key], source[key as keyof AutoMode]) ? keys.unchanged : keys.changed).push(key);
 	return keys;
 }
 
@@ -140,7 +154,8 @@ function backupOf(file: string, now: Date): string {
  * Sets the user's `autoMode` to the hero's source, touching no other key. Refuses (`invalid`) a source that isn't an
  * autoMode and (`invalid-settings`) a settings file that doesn't parse, naming the parse error, leaving it as it is. Backs
  * the file up beside it first, writes a temp file in the same directory and renames it over, then reads it back: a file
- * that fails the check is replaced by the backup. Idempotent: nothing to change means no write and no backup.
+ * that fails the check is replaced by the backup. A file another writer changed since it was read is left alone (`changed`).
+ * Idempotent: nothing to change means no write and no backup.
  */
 export function installAutoMode(heroDir: string, options: { env?: NodeJS.ProcessEnv; home?: string; dryRun?: boolean; io?: AutoModeIo } = {}): AutoModeInstall {
 	const dryRun = options.dryRun === true;
@@ -152,7 +167,7 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 	if (settings.state === "invalid") throw new KatyError(`${file} isn't valid JSON: ${settings.error}. Fix it by hand; katy changed nothing.`, 400, "invalid-settings");
 	const existing = settings.state === "ok" ? settings.value : {};
 	const keys = diffKeys(existing.autoMode, source);
-	const changed = !("autoMode" in existing) || keys.added.length + keys.changed.length + keys.removed.length > 0;
+	const changed = !sameAutoMode(existing.autoMode, source);
 	const done = (backup: string | null): AutoModeInstall => ({
 		file, changed, dryRun, keys, backup, restart: changed && !dryRun,
 		note: !changed ? "autoMode was already the hero's: nothing written, no backup" : dryRun ? "dry run: nothing written" : "restart Claude Code (a running session keeps the settings it started with) to use the new autoMode",
@@ -172,9 +187,9 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 	mkdirSync(dirname(file), { recursive: true });
 	const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${now.getTime()}`);
 	try {
-		// The new file keeps the old one's mode (settings may hold secrets), else owner only.
+		// The new file keeps the old one's mode (settings may hold secrets), else owner only; `wx` never follows a planted file.
 		const mode = original === null ? 0o600 : statSync(file).mode & 0o777;
-		writeFileSync(tmp, `${JSON.stringify(next, null, indent)}\n`, { mode });
+		writeFileSync(tmp, `${JSON.stringify(next, null, indent)}\n`, { mode, flag: "wx" });
 		chmodSync(tmp, mode);
 		const fd = openSync(tmp, "r");
 		try {
@@ -182,6 +197,19 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 		} finally {
 			closeSync(fd);
 		}
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		if (backup) rmSync(backup, { force: true });
+		throw new KatyError(`Writing ${file} failed (${(error as Error).message}); it is as it was.`, 500, "write-failed");
+	}
+	// Another writer (Claude Code itself, say) changed the file since it was read: renaming over it would lose that change.
+	const current = existsSync(file) ? readFileSync(file, "utf8") : null;
+	if (current !== original) {
+		rmSync(tmp, { force: true });
+		if (backup) rmSync(backup, { force: true });
+		throw new KatyError(`${file} changed while katy was installing the autoMode; katy left it as it is. Run it again.`, 409, "changed");
+	}
+	try {
 		(options.io?.rename ?? renameSync)(tmp, file);
 	} catch (error) {
 		rmSync(tmp, { force: true });

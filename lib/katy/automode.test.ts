@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { autoModeDrift, claudeSettingsFile, installAutoMode } from "./automode.ts";
+import { autoModeDrift, claudeSettingsFile, installAutoMode, parseErrorOf } from "./automode.ts";
 import { tempDir } from "./test-hero.ts";
 
 const SOURCE = { environment: ["$defaults", "Our repo: the team's tooling"], allow: ["Read the repo", "$defaults"], soft_deny: ["$defaults", "Force pushes"], hard_deny: ["Deleting cloud resources"] };
@@ -80,8 +80,57 @@ test("invalid existing JSON is refused with the parse error and left untouched",
 	assert.equal(readFileSync(t.file, "utf8"), "[1]");
 });
 
-test("a source that isn't an object of the four keys with string arrays is invalid, and nothing is touched", () => {
-	for (const source of ["{ nope", "[]", { environment: [], allow: [], soft_deny: [] }, { environment: [], allow: [], soft_deny: [], hard_deny: [1] }, { environment: [], allow: [], soft_deny: [], hard_deny: "x" }, { ...SOURCE, other: [] }]) {
+test("a parse error never shows the settings' text, in the refusal or the drift check", () => {
+	const t = setup();
+	for (const bad of ['{"apiKeyHelper": sk-SECRET-VALUE}', '{"apiKeyHelper": "sk-SECRET-VALUE" x}', '{"apiKeyHelper": "sk-SECRET-VALUE"', "sk-SECRET-VALUE"]) {
+		writeFileSync(t.file, bad);
+		assert.throws(() => installAutoMode(t.hero, { env: t.env }), (error: Error & { code?: string }) => error.code === "invalid-settings" && !error.message.includes("SECRET") && !error.message.includes("sk-"), bad);
+		const drift = autoModeDrift(t.hero, t.env);
+		assert.equal(drift.status, "unknown");
+		assert.equal(JSON.stringify(drift).includes("SECRET"), false, bad);
+		assert.equal(readFileSync(t.file, "utf8"), bad);
+	}
+	assert.equal(parseErrorOf(new SyntaxError("Expected ',' or '}' after property value in JSON at position 26 (line 1 column 27)")), "Expected ',' or '}' after property value in JSON at position 26 (line 1 column 27)", "a position-only error is named as it is");
+});
+
+test("a source may hold some of the four keys: the settings' autoMode becomes exactly it", () => {
+	const t = setup({ allow: ["$defaults", "Read the repo"] });
+	writeFileSync(t.file, JSON.stringify({ autoMode: SOURCE }));
+	const r = installAutoMode(t.hero, { env: t.env });
+	assert.deepEqual(r.keys, { added: [], changed: ["allow"], removed: ["environment", "soft_deny", "hard_deny"], unchanged: [] });
+	assert.deepEqual(JSON.parse(readFileSync(t.file, "utf8")), { autoMode: { allow: ["$defaults", "Read the repo"] } });
+	assert.equal(installAutoMode(t.hero, { env: t.env }).changed, false);
+	const empty = setup({});
+	writeFileSync(empty.file, JSON.stringify({ autoMode: "not an object" }));
+	assert.equal(installAutoMode(empty.hero, { env: empty.env }).changed, true, "an empty source still replaces an autoMode that isn't one");
+	assert.deepEqual(JSON.parse(readFileSync(empty.file, "utf8")), { autoMode: {} });
+});
+
+test("a file another writer changes mid-install is left as that writer left it, with no backup", () => {
+	const t = setup();
+	writeFileSync(t.file, '{"model":"opus"}');
+	const theirs = '{"model":"sonnet"}';
+	const r = () => installAutoMode(t.hero, { env: t.env, io: { now: () => (writeFileSync(t.file, theirs), new Date()) } });
+	assert.throws(r, (error: Error & { code?: string }) => error.code === "changed");
+	assert.equal(readFileSync(t.file, "utf8"), theirs);
+	assert.deepEqual(readdirSync(t.config), ["settings.json"], "no backup, no temp file");
+});
+
+test("a file planted at the temp path is never written through", () => {
+	const t = setup();
+	writeFileSync(t.file, '{"model":"opus"}');
+	const at = new Date("2026-12-14T22:05:09.123Z");
+	const outside = join(tempDir("katy-automode-outside-"), "target");
+	writeFileSync(outside, "untouched");
+	symlinkSync(outside, join(t.config, `.settings.json.tmp-${process.pid}-${at.getTime()}`));
+	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { now: () => at } }), (error: Error & { code?: string }) => error.code === "write-failed");
+	assert.equal(readFileSync(outside, "utf8"), "untouched");
+	assert.equal(readFileSync(t.file, "utf8"), '{"model":"opus"}');
+	assert.deepEqual(t.backups(), []);
+});
+
+test("a source that isn't an object of only the four keys, each a string array, is invalid, and nothing is touched", () => {
+	for (const source of ["{ nope", "[]", "null", { allow: [null] }, { environment: [], allow: [], soft_deny: [], hard_deny: [1] }, { environment: [], allow: [], soft_deny: [], hard_deny: "x" }, { ...SOURCE, other: [] }]) {
 		const t = setup(source);
 		writeFileSync(t.file, '{"model":"opus"}');
 		assert.throws(() => installAutoMode(t.hero, { env: t.env }), (error: Error & { code?: string }) => error.code === "invalid", JSON.stringify(source));
@@ -145,6 +194,12 @@ test("a file that doesn't read back right is replaced by the backup", () => {
 	writeFileSync(t.file, before);
 	const torn = () => writeFileSync(t.file, '{"model":"opus", "autoM');
 	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { rename: torn } }), (error: Error & { code?: string }) => error.code === "verify-failed");
+	assert.equal(readFileSync(t.file, "utf8"), before);
+	const otherKeyLost = () => writeFileSync(t.file, JSON.stringify({ autoMode: SOURCE }));
+	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { rename: otherKeyLost } }), (error: Error & { code?: string }) => error.code === "verify-failed", "the right autoMode but another key lost");
+	assert.equal(readFileSync(t.file, "utf8"), before);
+	const wrongAutoMode = () => writeFileSync(t.file, JSON.stringify({ model: "opus", autoMode: { ...SOURCE, allow: [] } }));
+	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { rename: wrongAutoMode } }), (error: Error & { code?: string }) => error.code === "verify-failed", "another key kept but the wrong autoMode");
 	assert.equal(readFileSync(t.file, "utf8"), before);
 });
 
