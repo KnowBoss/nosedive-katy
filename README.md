@@ -700,6 +700,167 @@ commands from the hero's checkout, passing `{"session_id":"<katy's session id>",
 silently), the playbook covers it: katy saves its state as it goes (`katy:state save` after each BRAIN.md rewrite), and
 after a compaction runs `katy:onboard` first and reads BRAIN.md before anything else.
 
+## Recommended permission rules (Claude Code)
+
+Katy's routine steps shouldn't stop the pilot in the harness: the asks that need them belong in the app. Copy this block
+into the hero's `.claude/settings.local.json` (personal) or `.claude/settings.json` (the team's), merging the lists with
+what is there; `katy:hook install` writes only the compact `ask` rule. Replace `<trunk>` with the hero's trunk (`main`,
+and repeat those lines for any other) and `<app>` with the absolute path of the app's checkout.
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(git push origin HEAD:refs/heads/nosedive/*)",
+      "Bash(git -C * push origin HEAD:refs/heads/nosedive/*)",
+      "Bash(git push --force-with-lease=nosedive/*)",
+      "Bash(git -C * push --force-with-lease=nosedive/*)",
+      "Bash(git rebase --abort)",
+      "Bash(git -C * rebase --abort)",
+      "Bash(kill *)",
+      "Bash(node <app>/lib/brij/serve-main.ts --port *)",
+      "Bash(gh pr ready *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh issue create *)",
+      "Bash(az repos pr create *)",
+      "Bash(az repos pr update *)",
+      "Bash(npx -y nosedive@dev *)",
+      "Bash(NOSEDIVE_HERO=* npx -y nosedive@dev *)",
+      "Bash(KATY_SESSION=* npx -y nosedive@dev *)"
+    ],
+    "ask": [
+      "Bash(*katy:state compact*)",
+      "Bash(git push *:<trunk>)",
+      "Bash(git push *:<trunk> *)",
+      "Bash(git push *:refs/heads/<trunk>)",
+      "Bash(git push *:refs/heads/<trunk> *)",
+      "Bash(git push * <trunk>)",
+      "Bash(git push * <trunk> *)",
+      "Bash(git -C * push *:<trunk>)",
+      "Bash(git -C * push *:<trunk> *)",
+      "Bash(git -C * push *:refs/heads/<trunk>)",
+      "Bash(git -C * push *:refs/heads/<trunk> *)",
+      "Bash(git -C * push * <trunk>)",
+      "Bash(git -C * push * <trunk> *)",
+      "Bash(git push --force)",
+      "Bash(git push --force *)",
+      "Bash(git push * --force)",
+      "Bash(git push * --force *)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push -uf*)",
+      "Bash(git push * -uf*)",
+      "Bash(git push * +*)",
+      "Bash(git -C * push --force)",
+      "Bash(git -C * push --force *)",
+      "Bash(git -C * push * --force)",
+      "Bash(git -C * push * --force *)",
+      "Bash(git -C * push -f*)",
+      "Bash(git -C * push * -f*)",
+      "Bash(git -C * push -uf*)",
+      "Bash(git -C * push * -uf*)",
+      "Bash(git -C * push * +*)",
+      "Bash(git push *--delete*)",
+      "Bash(git push -d *)",
+      "Bash(git push * -d *)",
+      "Bash(git push *--mirror*)",
+      "Bash(git push *--prune*)",
+      "Bash(git -C * push *--delete*)",
+      "Bash(git -C * push -d *)",
+      "Bash(git -C * push * -d *)",
+      "Bash(git -C * push *--mirror*)",
+      "Bash(git -C * push *--prune*)",
+      "Bash(git branch -D *)",
+      "Bash(git -C * branch -D *)",
+      "Bash(git -C * -c*)",
+      "Bash(git -C * --exec-path*)",
+      "Bash(git -C * --config-env*)",
+      "Bash(git *--receive-pack*)",
+      "Bash(git *--exec=*)",
+      "Bash(*NODE_OPTIONS=*)",
+      "Bash(kill -- *)",
+      "Bash(kill * -*)",
+      "Bash(kill 0)",
+      "Bash(kill 0 *)",
+      "Bash(kill * 0)",
+      "Bash(kill * 0 *)",
+      "Bash(kill 1)",
+      "Bash(kill 1 *)",
+      "Bash(kill * 1)",
+      "Bash(kill * 1 *)",
+      "Bash(gh pr merge *--admin*)",
+      "Bash(az devops security *)",
+      "Bash(az * delete)",
+      "Bash(az * delete *)"
+    ]
+  }
+}
+```
+
+Why each `allow` rule (each is narrow, so auto mode keeps it and it resolves before the classifier):
+
+- **`git push origin HEAD:refs/heads/nosedive/*`**, and its `git -C <path>` form: creating or updating a branch in nosedive's
+  own namespace (dives, efforts, a pilot's branch) is katy's daily work and rewrites nothing.
+- **`git push --force-with-lease=nosedive/*`**, and its `git -C` form: after a rebase a dive or effort branch moves only
+  with a lease on the sha katy last saw, so a teammate's push is never lost; a lease names one ref, so any other ref in
+  the same push goes up without force.
+- **`git rebase --abort`**: it only returns the checkout to where it was before the rebase.
+- **`kill *`**: stopping a process katy started (a dev server, an app) by its exact PID; the `ask` rules below catch
+  PID 0, PID 1 and negative (process-group) targets.
+- **`node <app>/lib/brij/serve-main.ts --port *`**: restarting the app on its port, from its own checkout only.
+- **`gh pr ready *`**, **`gh issue create *`**, **`az repos pr create|update *`**: publishing a draft, filing an issue
+  and opening or editing a PR change nothing that can't be edited back.
+- **`gh pr merge *`**: a merge still waits for the pilot's word in the app (katy's rules) and for the branch's own
+  protection (review, CI); `--admin`, which skips that protection, asks.
+- **`npx -y nosedive@dev *`** and its `NOSEDIVE_HERO=<path>` and `KATY_SESSION=<id>` prefixed forms: Claude Code matches
+  an allow rule past only a few known-safe variables, so the prefixed lines need rules of their own. Auto mode drops the
+  bare `npx` rule as a package runner: say it in `autoMode.allow` too (below).
+
+Why each `ask` rule (an `ask` rule beats every `allow` and is checked in every part of a compound command):
+
+- **Trunk pushes** (`<trunk>` as a refspec, `:<trunk>` or `:refs/heads/<trunk>`): nothing reaches the trunk by hand
+  without the pilot. These also stop an allowed line from carrying a second refspec to the trunk.
+- **`--force`, `-f`, `-uf` and `+<refspec>`**: a force without a lease. Rules for `--force` stop at a word boundary, so
+  `--force-with-lease` isn't caught by them.
+- **`--delete`, `-d`, `--mirror`, `--prune`** and **`git branch -D`**: deletes, of branches that may not be katy's.
+- **`git -C * -c…`, `--exec-path`, `--config-env`, `--receive-pack`, `--exec=`** and **`NODE_OPTIONS=`**: a `*` matches
+  spaces, so the `-C <path>` and prefix rules above would also admit an option that runs a program of the command's
+  choosing (`-c core.fsmonitor=<cmd>`, say); these send any such line back to the pilot.
+- **`kill --`, `kill <signal> -<n>`, PID 0 and PID 1**: process groups, every process (`-1`) and init.
+- **`gh pr merge --admin`**: skips branch protection.
+- **`az devops security`** and **`az … delete`**: permissions and deleting cloud resources stay the pilot's.
+
+**What rules can't say.** Put these in your own `~/.claude/settings.json`, which is the only place outside managed
+settings that auto mode reads `autoMode` from:
+
+```json
+{
+  "autoMode": {
+    "allow": [
+      "$defaults",
+      "Running `npx -y nosedive@dev <action>`, with or without a `NOSEDIVE_HERO=<path>` or `KATY_SESSION=<id>` prefix, is allowed from the hero and its worktrees, including from subagents; land and bail still need the pilot's word.",
+      "Pushing HEAD to a branch under `nosedive/` on the origin of the hero or a repo it lists, plain or with `--force-with-lease=<that branch>:<sha>`, is allowed, including from subagents."
+    ],
+    "soft_deny": [
+      "$defaults",
+      "`rm -rf` (or `rm -r`) of anything outside the system temp directory and the session's own worktrees needs the pilot to name it.",
+      "Creating or deleting cloud resources (`az … create`, `az … delete`, `az group`, `az deployment`) needs the pilot to name it; `az repos pr create|update` is not a resource."
+    ]
+  }
+}
+```
+
+- **`rm -rf` outside temp**: a `*` can't stop at a path, so `Bash(rm -rf /tmp/*)` would also admit
+  `rm -rf /tmp/x <anything>`, and an `ask` rule on `rm -rf *` would ask for temp too. Leave it out of `allow` and let the
+  classifier hold it.
+- **Creating cloud resources**: an `ask` rule on `az * create *` would beat the `az repos pr create` allow, so resource
+  creates are left out of `allow` for the classifier.
+- **`:<ref>` delete pushes** (`git push origin :<branch>`): a rule ending in `:*` reads as the legacy prefix form, so
+  only a `PreToolUse` hook that parses the push can catch them; so too a push whose flags hide behind a variable,
+  quoting or `bash -c`. A hero that wants those covered runs such a hook (it can only add asks, never allow).
+- A hero whose own `ask` rules or hooks prompt for every lease keeps prompting: an `ask` beats these allows. Narrow those
+  to lease-less forces for the lease rules to take effect.
+
 ## Chat mode threads
 
 In chat mode every turn goes into katy's conversation log too, so a later "katy, join brij" (`katy:mode <session> hook`)
