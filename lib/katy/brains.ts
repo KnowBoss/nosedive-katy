@@ -2,14 +2,13 @@ import { KatyError } from "./channel.ts";
 import { type Effort, modeOf, readEfforts } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { isHeroMode } from "./hero-mode.ts";
-import { type BrainEntry, HERO_BRAIN_KEY, listBrains, migrateHeroBrain, read, scrubText } from "./live-state.ts";
+import { type BrainEntry, HERO_BRAIN_KEY, listBrains, read, scrubText } from "./live-state.ts";
 import { secretsOf } from "./state.ts";
 import { pilotOf } from "./team.ts";
 
 // The pilot's brains, keyed by effort id (issue: brains by effort id): the live BRAIN.md and every parked one, as
-// `katy:status` lists them (`brains`) and `katy:brain <brain>` reads one. Both only read (but for the hero mode's brain an
-// older katy parked under `main`, moved to `hero` on the first read: `migrateHeroBrain`): an older katy's name-keyed
-// folder is resolved in memory, and moved only by a switch or a save, under their lock.
+// `katy:status` lists them (`brains`) and `katy:brain <brain>` reads one. Both only read: an older katy's name-keyed
+// folder, and the hero mode's under its old key `main`, is resolved in memory, and moved only by a switch or a save, under their lock.
 
 /** The efforts a brain is matched by, and the live brain's key when no switch recorded one (the mode's effort, else the hero's). */
 async function effortsOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<{ efforts: Effort[]; fallback: string }> {
@@ -19,11 +18,9 @@ async function effortsOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<{ efforts:
 	return { efforts, fallback: mode?.mode === "effort" ? mode.effort.id || mode.effort.name : HERO_BRAIN_KEY };
 }
 
-/** Every brain on this machine: the live one first, then the parked ones newest first. Read only, but for the hero brain's move from `main`. */
+/** Every brain on this machine: the live one first, then the parked ones newest first. Read only. */
 export async function brainsOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<BrainEntry[]> {
 	const { efforts, fallback } = await effortsOf(hero, env);
-	// The hero mode's brain an older katy parked under `main` moves to `hero` on this first read (nothing lost: a differing copy stays as a leftover).
-	migrateHeroBrain(hero, fallback);
 	return listBrains(hero, efforts, fallback);
 }
 

@@ -11,7 +11,7 @@ import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } fr
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
-import { HERO_MODE, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
+import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { playbookFor } from "./playbook.ts";
@@ -957,7 +957,8 @@ export const COMMANDS: Command[] = [
 		gist: "The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own",
 		async run(params, env) {
 			const { hero, channel } = open(env);
-			const effort = str(params, "effort", false);
+			// An older app's `main` is the hero mode: the request, its thread title and the categories say `hero`.
+			const effort = heroModeName(str(params, "effort", false));
 			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: the hero mode there).
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			// The roster's word: each agent is on it and idle; the category is one of the effort's (the hero mode: tidy only).
@@ -974,7 +975,7 @@ export const COMMANDS: Command[] = [
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "hero" ? " (hero mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
 				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined } };
 			};
-			const extra = { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") };
+			const extra = { hint: param(params, "hint"), effort: typeof param(params, "effort") === "string" ? heroModeName(param(params, "effort") as string) : param(params, "effort"), heroPr: param(params, "hero-pr") };
 			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.
 			const agents = param(params, "agents");
 			if (agents !== undefined && agents !== null && agents !== false) {

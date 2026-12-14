@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError, SESSION } from "./channel.ts";
@@ -575,11 +575,13 @@ export type HeroBrainMigration = { moved: boolean; dropped: boolean; kept: boole
 
 /**
  * The hero mode's brain moved from its old key (katy-rpc 1.26.22): the brain marker saying `main` says `hero`, and the
- * parked `katy/efforts/main/` moves to `katy/efforts/hero/`, on the first read of the brains (`katy:status`,
- * `katy:brain`), a switch or a save. Nothing is lost: when the hero already has a brain (a parked `hero` folder, or the
- * live BRAIN.md is the hero's: the marker's, else `fallback`), `main` is dropped only when it holds the same text, else
- * it stays (`kept`), listed as a `leftover` of the hero's. With no marker and no `fallback`, the live brain's owner is
- * unknown: the folder stays until a read or switch that knows it.
+ * parked `katy/efforts/main/` moves to `katy/efforts/hero/`: only under a lock, on an effort switch or a state save
+ * (`migrateBrains`), as the name-to-id move is; a read (`katy:status`, `katy:brain`) moves nothing: `listBrains`
+ * resolves `main` to the hero in memory. Nothing is lost: when the hero already has a brain (a parked `hero` folder, or
+ * the live BRAIN.md is the hero's: the marker's, else `fallback`), `main` is dropped only when it holds the same text,
+ * else it stays (`kept`), listed as a `leftover` of the hero's. A `hero` folder with no BRAIN.md in it takes `main`'s
+ * file. With no marker and no `fallback`, the live brain's owner is unknown: the folder stays until a switch or save that
+ * knows it. A folder another process moved away mid-move is no error: nothing is left to move.
  */
 export function migrateHeroBrain(hero: Hero, fallback?: string): HeroBrainMigration {
 	const out: HeroBrainMigration = { moved: false, dropped: false, kept: false, marker: false };
@@ -595,7 +597,17 @@ export function migrateHeroBrain(hero: Hero, fallback?: string): HeroBrainMigrat
 	const there = read(effortBrainFile(hero, HERO_BRAIN_KEY)) ?? (liveIsHero ? read(brainFile(hero)) : null);
 	const from = dirname(effortBrainFile(hero, OLD_HERO_MODE));
 	if (there === null) {
-		renameSync(from, dirname(effortBrainFile(hero, HERO_BRAIN_KEY)));
+		const to = dirname(effortBrainFile(hero, HERO_BRAIN_KEY));
+		try {
+			// A `hero` folder with no BRAIN.md (left by a failed write) can't be renamed onto: `main`'s file moves into it.
+			if (existsSync(to)) {
+				renameSync(effortBrainFile(hero, OLD_HERO_MODE), effortBrainFile(hero, HERO_BRAIN_KEY));
+				rmSync(from, { recursive: true, force: true });
+			} else renameSync(from, to);
+		} catch (error) {
+			if (missing(error)) return out;
+			throw error;
+		}
 		out.moved = true;
 	} else if (there === old) {
 		rmSync(from, { recursive: true, force: true });
@@ -666,7 +678,7 @@ export type BrainEntry = { key: string; effortId: string | null; effort: string 
  * parked one by when it last changed, newest first. Read only: it moves and writes nothing (a switch or a save, under
  * their lock, does the moving), so a name-keyed folder is resolved here in memory: listed under its effort's id
  * (`legacy`), or by its own name as a `leftover` when the id has a brain too; the hero mode's old `main` folder the same,
- * under `hero` (a read through `katy:status` or `katy:brain` moves it first: `migrateHeroBrain`). A key matching no
+ * under `hero` (moved there only by a switch or a save: `migrateHeroBrain`). A key matching no
  * effort (and not `hero`) is
  * `orphaned`: kept, named, never dropped. A folder a concurrent switch moves away mid-read is skipped, never an error.
  */

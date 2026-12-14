@@ -7,7 +7,7 @@ import { runCommand } from "./commands.ts";
 import { addRootsLine, createEffort, effortDoc, effortName, markerFile, readMarker } from "./efforts.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
-import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateHeroBrain } from "./live-state.ts";
+import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateBrains, migrateHeroBrain } from "./live-state.ts";
 import { newByEffort } from "./team.ts";
 import { makeHero } from "./test-hero.ts";
 import { commit, PILOT, sh, team } from "./test-team.ts";
@@ -142,8 +142,9 @@ test("hero is a reserved effort name: never minted, and an effort that took it f
 	}
 });
 
-test("an older katy's main brain and marker move to hero on the first read; both kept when they differ", async () => {
-	// Moved: no hero brain yet.
+test("a read resolves an older katy's main brain and marker to hero in memory, moving nothing; a switch or save moves them; both kept when they differ", async () => {
+	const env = { ...process.env, NOSEDIVE_HERO: "" };
+	// Read only: status and katy:brain list and read the main folder as the hero's, and move nothing, the marker included.
 	const a = makeHero();
 	const heroA = findHero(a, { NOSEDIVE_HERO: "" });
 	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
@@ -151,12 +152,33 @@ test("an older katy's main brain and marker move to hero on the first read; both
 	park(a, "main", "main mode's brain\n");
 	const listed = listBrains(heroA, [{ id: "alpha", name: "alpha" }], "alpha");
 	assert.deepEqual(listed.filter((one) => !one.current).map(({ key, effort, legacy, leftover, orphaned }) => ({ key, effort, legacy, leftover, orphaned })), [{ key: "hero", effort: "hero", legacy: true, leftover: false, orphaned: false }], "listed in memory as the hero's before it moves");
-	const status = await runCommand("status", {}, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" } });
-	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null], "status's read moved it");
+	const status = await runCommand("status", {}, { cwd: a, env });
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], [null, "main mode's brain\n"], "status moved nothing");
 	const brains = status.brains as { key: string; effort: string; legacy: boolean }[];
-	assert.deepEqual(brains.filter((one) => one.key === "hero").map(({ effort, legacy }) => ({ effort, legacy })), [{ effort: "hero", legacy: false }]);
-	const read = await runCommand("brain", { brain: "main" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "" } });
+	assert.deepEqual(brains.filter((one) => one.key === "hero").map(({ effort, legacy }) => ({ effort, legacy })), [{ effort: "hero", legacy: true }]);
+	const read = await runCommand("brain", { brain: "main" }, { cwd: a, env });
 	assert.deepEqual([read.key, read.effort, read.text], ["hero", "hero", "main mode's brain\n"], "katy:brain main reads the hero's");
+	assert.equal((await runCommand("brain", { brain: "hero" }, { cwd: a, env })).text, "main mode's brain\n");
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], [null, "main mode's brain\n"], "katy:brain moved nothing");
+	const marked = makeHero();
+	writeFileSync(local(marked, "BRAIN.md"), "the hero's brain\n");
+	brainMarker(marked, "main");
+	const before = readFileSync(local(marked, "katy", "brain.json"), "utf8");
+	const live = ((await runCommand("status", {}, { cwd: marked, env })).brains as { key: string; current: boolean }[]).find((one) => one.current)!;
+	assert.equal(live.key, "hero", "a marker saying main reads as the hero's");
+	assert.equal(readFileSync(local(marked, "katy", "brain.json"), "utf8"), before, "the marker is left as it was");
+	// Under the lock (a switch or a save, through migrateBrains), it moves.
+	assert.deepEqual(migrateBrains(heroA, [{ id: "alpha", name: "alpha" }], "alpha"), [{ from: "main", to: "hero" }]);
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null]);
+	assert.deepEqual(migrateBrains(heroA, [{ id: "alpha", name: "alpha" }], "alpha"), [], "nothing left to move");
+	// A hero folder with no BRAIN.md in it (a failed write's leftover) takes main's file.
+	const e = makeHero();
+	const heroE = findHero(e, { NOSEDIVE_HERO: "" });
+	brainMarker(e, "alpha");
+	park(e, "main", "main mode's brain\n");
+	mkdirSync(local(e, "katy", "efforts", "hero", "stray"), { recursive: true });
+	assert.deepEqual(migrateHeroBrain(heroE), { moved: true, dropped: false, kept: false, marker: false });
+	assert.deepEqual([parked(e, "hero"), existsSync(local(e, "katy", "efforts", "main"))], ["main mode's brain\n", false]);
 
 	// A marker saying main: the live brain is the hero's. Its parked main copy with the same text is dropped; the marker says hero.
 	const b = makeHero();
@@ -225,4 +247,22 @@ test("a save moves an older katy's main brain on the state ref to hero", async (
 	assert.deepEqual(files(), ["katy/efforts/hero/BRAIN.md"]);
 	assert.equal(sh(remote, "show", `${ref}:katy/efforts/hero/BRAIN.md`), "main mode's brain");
 	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null]);
+});
+
+test("an older app's find-work with effort main asks in the hero: its request, title and categories say hero", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const env = { cwd: o.main };
+		const roster = (await runCommand("agents", {}, env)) as { roster: { name: string }[] };
+		const [one, two] = roster.roster.map((a) => a.name);
+		const asked = await runCommand("find-work", { agents: [one, two], category: "tidy", effort: "main", pilot: PILOT }, env);
+		const { items, threads: all } = await threads(o.main);
+		assert.equal(all.find((x) => x.id === asked.thread)!.title, "Find work for 2 idle agents (hero)");
+		const request = items.find((x) => x.kind === "request" && (x as { id?: string }).id === asked.thread) as { data?: Record<string, string> } | undefined;
+		assert.equal(request?.data?.effort, "hero");
+		assert.equal(all.find((x) => x.id === asked.thread)!.effort, null, "tagged with the hero (no effort)");
+	} finally {
+		t.done();
+	}
 });
