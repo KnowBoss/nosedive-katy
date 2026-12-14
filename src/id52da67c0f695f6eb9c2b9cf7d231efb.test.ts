@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { pendingApprovals } from "../lib/katy/approvals.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
-import { appToken, makeHero, runHook } from "../lib/katy/test-hero.ts";
+import { cardApp, makeHero, runHook } from "../lib/katy/test-hero.ts";
 import { id52da67c0f695f6eb9c2b9cf7d231efb as permission } from "./id52da67c0f695f6eb9c2b9cf7d231efb.ts";
 
 const call = (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => JSON.stringify({ session_id: "s1", hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, ...extra });
@@ -23,21 +23,23 @@ const answer = (lines: string[]) => (lines.length ? JSON.parse(lines.join("\n"))
 
 test("hook permission", async () => {
 	const hero = makeHero();
-	// No app holding its katy:rpc: nothing, at once (the harness prompts).
+	// No app: nothing, at once (the harness prompts).
 	assert.deepEqual(await runHook(permission, hero, call("Bash", { command: "npm install left-pad" })), []);
 	assert.deepEqual(await runHook(permission, hero, "{ not json"), []);
-	appToken(hero, "brij");
-	// An app that runs but never said it shows cards: nothing, at once.
+	// An app that runs but shows no page: nothing, at once.
+	cardApp(hero, "brij", { approvals: false });
 	assert.deepEqual(await runHook(permission, hero, call("Bash", { command: "npm install left-pad" })), []);
-	const slot = join(katyDir(hero), "rpc", "brij.json");
-	writeFileSync(slot, JSON.stringify({ ...JSON.parse(readFileSync(slot, "utf8")), approvals: true }));
+	// A running app with a page open, whose rpc holds the signing key.
+	const app = cardApp(hero, "brij");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: hero });
+	const rpc = { cwd: hero, writer: { rpc: { app: "brij" } }, approvalSigner: app };
 
 	// Allow in the app: the hook answers allow, and the card is gone.
 	const pending = runHook(permission, hero, call("Bash", { command: "npm install left-pad", description: "Install a package" }, { cwd: hero }));
 	const c = await card(hero);
-	assert.deepEqual([c.tool, c.summary, c.command, c.askerShort, c.floor, c.grade, c.hint], ["Bash", "run `npm install left-pad`", "npm install left-pad", "KATY", null, null, "Install a package"]);
-	await runCommand("approval-decide", { approval: c.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, { cwd: hero });
+	assert.deepEqual([c.tool, c.summary, c.command, c.askerShort, c.floor, c.grade, c.via, c.appKey === app.publicKey], ["Bash", "run `npm install left-pad`", "npm install left-pad", "KATY", null, null, "hook", true]);
+	assert.equal(c.hint, "The agent says: Install a package");
+	await runCommand("approval-decide", { approval: c.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, rpc);
 	assert.deepEqual(answer(await pending), { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
 	assert.deepEqual(pendingApprovals(katyDir(hero)), []);
 
@@ -47,10 +49,18 @@ test("hook permission", async () => {
 	assert.equal(s.summary, "write notes.md");
 	assert.equal(s.askerShort, "a subagent of KATY");
 	assert.match(s.asker, /Explore subagent \(a0b1c2d3\) of KATY/);
-	await runCommand("approval-decide", { approval: s.id, outcome: "deny" }, { cwd: hero });
+	await runCommand("approval-decide", { approval: s.id, outcome: "deny" }, rpc);
 	const denied = answer(await sub);
 	assert.equal(denied.decision.behavior, "deny");
 	assert.match(denied.decision.message, /The pilot denied this in brij at \d\d:\d\d UTC\. Don't retry it/);
+
+	// A card file edited to say allow (no signature) is no answer: the hook keeps waiting, then the harness prompts.
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Approve wait**: 5s\n");
+	const forged = runHook(permission, hero, call("Bash", { command: "rm -rf /srv/data" }, { cwd: hero }));
+	const f0 = await card(hero);
+	const file = join(katyDir(hero), "approvals", `${f0.id}.json`);
+	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "allow", by: "pilot" }));
+	assert.deepEqual(await forged, [], "no answer: nothing printed, the harness prompts");
 
 	// A hard floor is marked, graded high, and never allows itself.
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
@@ -58,7 +68,7 @@ test("hook permission", async () => {
 	const f = await card(hero);
 	assert.deepEqual([f.floor, f.grade, f.autoAt], ["pushes to the trunk (main)", "high", null]);
 	assert.match(f.hint, /^Hard floor: pushes to the trunk \(main\)\. Only you can allow it/);
-	await runCommand("approval-decide", { approval: f.id, outcome: "deny" }, { cwd: hero });
+	await runCommand("approval-decide", { approval: f.id, outcome: "deny" }, rpc);
 	assert.equal(answer(await floor).decision.behavior, "deny");
 
 	// A low-risk card allows itself once the pilot's Auto-allow low after passed, recorded for katy.

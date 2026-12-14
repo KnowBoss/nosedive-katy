@@ -151,7 +151,7 @@ test("the playbook's approvals: the card names the asker, literal paths, a deny 
 	assert.match(PLAYBOOK, /Point the pilot at the card; don't ask again/);
 	assert.match(PLAYBOOK, /literal paths/);
 	assert.match(PLAYBOOK, /never retried: stop/);
-	assert.match(PLAYBOOK, /Never decide a card yourself: only the pilot's app can/);
+	assert.match(PLAYBOOK, /Never decide a card yourself: only the pilot's running app can sign/);
 });
 
 test("hook mode: katy is quiet in the session, replies to each request in its thread, and reads every answer but the wait's", async () => {

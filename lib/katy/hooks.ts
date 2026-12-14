@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, connectedApp, gradeCall, hardFloor, HOOK_TIMEOUT_S, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, expireApproval, gradeCall, hardFloor, HOOK_TIMEOUT_S, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -643,17 +643,22 @@ const clock = (iso: string) => iso.slice(11, 16);
 
 export type PermissionResult = { event: "permission"; decision: "allow" | "deny" | null; printed: string | null; approval?: string; floor?: string | null; grade?: Grade | null; why?: string };
 
+/** Text safe on one card line: no control characters or newlines (a line a caller wrote can't pose as another). */
+const plain = (text: string) => text.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+
 /**
- * Claude Code's PermissionRequest (matcher `*`): the harness is about to prompt the pilot for a call. While an app holds
- * its katy:rpc (brij: `connectedApp`), katy records an approval card for it (who asks by `asker`, what, its hard floor
- * and grade), the app shows it, and the hook waits for the pilot's Allow or Deny there (up to the pilot's `Approve wait`,
- * default 5 min, at most 9) and answers it. A low-risk card the pilot lets allow itself (`Auto-allow low after`) does,
- * never a floor. No app, no presence, any failure or no answer in time: it prints nothing, so the harness prompts.
+ * Claude Code's PermissionRequest (matcher `*`): the harness is about to prompt the pilot for a call. While an app is
+ * running with its katy:rpc and a page open to show cards (`qualifiedApp`), katy records an approval card for it (who asks by
+ * `asker`, what, its hard floor and grade), the app shows it, and the hook waits for the pilot's Allow or Deny there (up
+ * to the pilot's `Approve wait`, default 5 min, at most 500 s) and answers it. Only a decision signed by that app's rpc
+ * counts; a card file edited by anything else is ignored. A low-risk card the pilot lets allow itself (`Auto-allow low
+ * after`) does, in this process, never a floor. No app, no presence, any failure or no answer in time: it prints nothing,
+ * so the harness prompts. When the harness or the terminal answers first (this process is stopped), the card is expired.
  */
-export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: string | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void } = {}): Promise<PermissionResult> {
+export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: { app: string; pub: string } | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void; signals?: boolean } = {}): Promise<PermissionResult> {
 	const silent = (why: string, extra: Partial<PermissionResult> = {}): PermissionResult => ({ event: "permission", decision: null, printed: null, why, ...extra });
 	if (!input.tool) return silent("no-tool");
-	const app = opts.app !== undefined ? opts.app : connectedApp(hero.local, channel.dir);
+	const app = opts.app !== undefined ? opts.app : qualifiedApp(hero.local, channel.dir);
 	if (!app) return silent("no-app");
 	try {
 		await channel.pilotPresence();
@@ -662,28 +667,43 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	}
 	let card: ApprovalCard;
 	try {
-		card = await requestCard(hero, channel, env, input, { ...(opts.config ? { config: opts.config } : {}), ...(opts.now ? { now: opts.now() } : {}) });
+		card = await requestCard(hero, channel, env, input, { ...(opts.config ? { config: opts.config } : {}), ...(opts.now ? { now: opts.now() } : {}), trusted: true, appKey: app.pub });
 	} catch (error) {
 		return silent(`no-card: ${(error as Error).message}`);
 	}
 	opts.onCard?.(card);
-	const done = await waitApproval(channel.dir, card.id, { ...(opts.pollMs ? { pollMs: opts.pollMs } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.sleep ? { sleep: opts.sleep } : {}) }).catch(() => null);
+	// The harness or the terminal answered first (it stops this hook): the card goes at once, not at its expiry.
+	const stop = () => {
+		try {
+			expireApproval(channel.dir, card.id, Date.now(), "harness");
+		} catch { /* the card expires by itself */ }
+		process.exit(0);
+	};
+	if (opts.signals !== false) for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, stop);
+	let done: ApprovalCard | null;
+	try {
+		done = await waitApproval(channel.dir, card.id, { expect: { pub: app.pub, digest: card.digest }, ...(opts.pollMs ? { pollMs: opts.pollMs } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.sleep ? { sleep: opts.sleep } : {}) }).catch(() => null);
+	} finally {
+		if (opts.signals !== false) for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.off(signal, stop);
+	}
 	const base = { approval: card.id, floor: card.floor, grade: card.grade };
 	if (done?.state === "allow") {
 		// A card that allowed itself is recorded for katy here; the pilot's own decision was recorded by their app's approval-decide.
 		if (done.by === "auto-low") await channel.approval(card.id, "allow", card.command).catch(() => undefined);
 		return { event: "permission", decision: "allow", printed: permissionAnswer("allow"), ...base };
 	}
-	if (done?.state === "deny") return { event: "permission", decision: "deny", printed: permissionAnswer("deny", `The pilot denied this in ${app}${done.decidedAt ? ` at ${clock(done.decidedAt)} UTC` : ""}. Don't retry it: stop that work and ask them what they want instead.`), ...base };
+	if (done?.state === "deny") return { event: "permission", decision: "deny", printed: permissionAnswer("deny", `The pilot denied this in ${app.app}${done.decidedAt ? ` at ${clock(done.decidedAt)} UTC` : ""}. Don't retry it: stop that work and ask them what they want instead.`), ...base };
 	return silent(done ? "timeout" : "card-gone", base);
 }
 
 /**
  * Records a pending approval card for a call (`approval-request`, the permission hook): who asks (`asker`, from the
  * session, the subagent's `agent_id` and `agent_type`, and the cwd), what (secrets redacted), its hard floor, and its grade
- * when the pilot grades (`Risk grade`, `Risk grader`; a floor is always high). Answers the card.
+ * when the pilot grades (`Risk grade`, `Risk grader`; a floor is always high). Answers the card. `trusted` is the
+ * harness's own hook: only then is who asks read from the JSON given; a plain command's card says "unverified caller"
+ * and names no agent, feat or dive, whatever session or agent id it was given.
  */
-export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; now?: number } = {}): Promise<ApprovalCard> {
+export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; now?: number; trusted?: boolean; appKey?: string | null } = {}): Promise<ApprovalCard> {
 	const tool = input.tool ?? "unknown";
 	const config = opts.config ?? approveConfig(hero.local);
 	const cwd = input.cwd ?? hero.dir;
@@ -696,21 +716,24 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 		grade = grades.includes("high") ? "high" : grades.includes("mid") ? "mid" : "low";
 	}
 	const who = asker(hero, await channel.presence(), { cwd, ...(input.session ? { session: input.session } : {}), ...(input.agentId ? { agentId: input.agentId } : {}), ...(input.agentType ? { agentType: input.agentType } : {}) });
+	const trusted = opts.trusted === true;
 	const { summary, command } = describeCall(tool, input.input, cwd);
 	const secrets = secretsOf(hero);
-	const description = typeof input.input.description === "string" ? oneLine(input.input.description) : "";
-	const hint = [floor ? `Hard floor: ${floor}. Only you can allow it; it never allows itself.` : "", description ? chatText(clip(description, 200), secrets) : ""].filter(Boolean).join(" ");
+	const description = typeof input.input.description === "string" ? plain(input.input.description) : "";
+	// The agent's own words on what it is doing are shown as its own, after katy's own note: never above it.
+	const hint = [floor ? `Hard floor: ${floor}. Only you can allow it; it never allows itself.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");
 	return requestApproval(channel.dir, {
-		event: input.event, tool, command: chatText(command, secrets), summary: chatText(summary, secrets), label: tool, hint,
-		grade, floor, asker: who.long, askerShort: who.name, askerKind: who.kind, agent: who.agent, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
-		feat: who.feat, dive: who.dive,
+		event: input.event, tool, command: chatText(command, secrets), summary: plain(chatText(summary, secrets)), label: tool, hint,
+		grade, floor, asker: trusted ? who.long : "an unverified caller (katy:approval-request)", askerShort: trusted ? who.name : "an unverified caller", askerKind: trusted ? who.kind : "unverified", agent: trusted ? who.agent : null, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
+		feat: trusted ? who.feat : null, dive: trusted ? who.dive : null, via: trusted ? "hook" : "command", appKey: opts.appKey ?? null,
 	}, { waitMs: config.waitMs, autoLowMs: config.autoLowMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
 }
 
 /**
- * Claude Code's PreToolUse on Bash, narrowed with `if` to the shapes a hard floor takes: a call that hits one is answered
- * `ask`, so the harness's permission flow (and with it the permission hook's card) runs even where an allow rule, the mode
- * or the classifier would have let it through. Anything else: nothing, at once.
+ * Claude Code's PreToolUse on Bash, for every Bash call (no `if` filter: Claude Code's pre-filters match the raw text, so
+ * `g''it push origin main` would skip one, while katy's reader sees it): a call that hits a hard floor is answered `ask`, so
+ * the harness's permission flow (and with it the permission hook's card) runs even where an allow rule or the mode would
+ * have let it through. Anything else: nothing. The cost is one `katy:hook floor` start per Bash call.
  */
 export function floorGate(hero: Hero, input: PermissionHookInput, env: NodeJS.ProcessEnv = process.env): { event: "floor"; floor: string | null; printed: string | null } {
 	if (!input.tool) return { event: "floor", floor: null, printed: null };
@@ -722,8 +745,8 @@ export function floorGate(hero: Hero, input: PermissionHookInput, env: NodeJS.Pr
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
-/** The Bash shapes a hard floor takes, as Claude Code `if` rules: the floor gate runs only for these. */
-export const FLOOR_IFS = ["Bash(*git*push*)", "Bash(*git*branch*)", "Bash(*git*tag*)", "Bash(*update-ref*)", "Bash(*az *)", "Bash(*rm *)"];
+/** What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the rpc slots and the apps' serve.json. */
+export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"];
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
 
@@ -743,17 +766,16 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 	};
 }
 
-/** The floor gate's entry: PreToolUse on Bash, one handler per `if` shape (an `if` holds one rule). */
+/** The floor gate's entry: PreToolUse on every Bash call (katy's reader, not a pattern on the raw text, decides). */
 export function floorEntry(nosedive = DEFAULT_NOSEDIVE) {
-	const command = `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook floor 2>/dev/null || true`;
-	return { matcher: "Bash", hooks: FLOOR_IFS.map((rule) => ({ type: "command", if: rule, command, timeout: 30 })) };
+	return { matcher: "Bash", hooks: [{ type: "command", command: `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook floor 2>/dev/null || true`, timeout: 30 }] };
 }
 
 /** The katy:hook step each Claude Code event runs. */
 export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop", PermissionRequest: "permission" };
 
 type HookEntry = { type?: string; command?: string; if?: string; timeout?: number };
-type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[] } } & Record<string, unknown>;
+type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[]; deny?: string[] } } & Record<string, unknown>;
 
 /**
  * Adds katy's compaction hooks and the compact `ask` rule to a Claude Code settings file (`.claude/settings.json`, or
@@ -784,7 +806,8 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 		if (!added.includes(event)) added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];
-	const next: Settings = { ...settings, permissions: { ...(settings.permissions ?? {}), ask }, hooks };
+	const deny = [...new Set([...(settings.permissions?.deny ?? []), ...APPROVAL_DENY])];
+	const next: Settings = { ...settings, permissions: { ...(settings.permissions ?? {}), ask, deny }, hooks };
 	const changed = JSON.stringify(next) !== before;
 	if (changed) {
 		// The file's own indentation, tabs or spaces, kept.

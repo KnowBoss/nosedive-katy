@@ -13,7 +13,7 @@ import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
-import { approvalsDir, pendingApprovals } from "./approvals.ts";
+import { approvalsDir, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
 import { watch as watchDir } from "node:fs";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
@@ -164,11 +164,18 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
-	// Approval cards (1.26.28): a named rpc sends the pending ones whenever they change, so its app shows and drops them.
-	const pendingNow = () => pendingApprovals(channel.dir);
-	let lastCards = JSON.stringify(pendingNow().map((card) => card.id));
+	// Approval cards (1.26.28): a named rpc sends the pending ones whenever they change, so its app shows and drops them, but
+	// only once its app is qualified (running, this rpc's app pid its serve.json's, and a page open: `hello` with
+	// `approvals: true`): a process that merely runs `katy:rpc --app <name>` is told no card. The rpc signs the decisions
+	// its app makes with a key it keeps in memory (`approval-decide`); the public half goes in its slot with that hello.
+	const signer: Signer | undefined = options.app ? newSigner() : undefined;
+	let lastCards: string | null = null;
 	const checkCards = () => {
-		const cards = pendingNow();
+		if (!options.app || !qualifiedApp(hero.local, channel.dir, options.app)) {
+			lastCards = null;
+			return;
+		}
+		const cards = pendingApprovals(channel.dir);
 		const ids = JSON.stringify(cards.map((card) => card.id));
 		if (ids === lastCards) return;
 		lastCards = ids;
@@ -182,7 +189,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			cardWatch = watchDir(approvalsDir(channel.dir), { persistent: false }, () => checkCards());
 			cardWatch.on("error", () => cardWatch?.close());
 		} catch { /* the poll still notices */ }
-		// A card past its expiry changes no file: poll too.
+		// A card past its expiry changes no file, and the app may qualify later: poll too.
 		cardTick = setInterval(checkCards, 1_000);
 		cardTick.unref();
 	}
@@ -195,7 +202,6 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
 		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: await channel.pilotPresence(),
-		...(options.app ? { approvals: pendingNow() } : {}),
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
 	// The idle takeover's clock (lib/katy/takeover.ts) runs here, in an app's named rpc, not in katy's session: a session
@@ -267,7 +273,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (signalled) process.kill(process.pid, signalled);
 		};
 	};
-	const served: Env = { ...env, emit: (event) => write(event), defer: (job) => {
+	const served: Env = { ...env, ...(signer ? { approvalSigner: signer } : {}), emit: (event) => write(event), defer: (job) => {
 		const unshield = shield();
 		const held: Promise<unknown> = job.catch(() => undefined).finally(() => {
 			pending.delete(held);
@@ -293,19 +299,21 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
 			if (request?.method === "hello") {
 				const why = versionMismatch(params.version);
-				// 1.26.28: a named app that shows approval cards says so (`approvals: true`), recorded in its slot, so katy's
-				// permission hook holds a harness prompt only for an app that will show it.
-				let approvals = false;
-				if (!why && lock && params.approvals === true) {
+				// 1.26.28: a named app says whether a page is open to show approval cards (`approvals: true` or false), recorded in
+				// its slot with this rpc's public key, so katy's permission hook holds a harness prompt only for an app that shows it.
+				let approvals: boolean | undefined;
+				if (!why && lock && signer && typeof params.approvals === "boolean") {
 					try {
 						const held = JSON.parse(readFileSync(lock, "utf8")) as Record<string, unknown>;
 						if (held.pid === process.pid) {
-							writeFileSync(lock, JSON.stringify({ ...held, approvals: true }), { mode: 0o600 });
-							approvals = true;
+							writeFileSync(lock, JSON.stringify({ ...held, approvals: params.approvals, approvalsKey: signer.publicKey }), { mode: 0o600 });
+							approvals = params.approvals;
+							lastCards = null;
+							checkCards();
 						}
 					} catch { /* the slot is gone: nothing to record */ }
 				}
-				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(approvals ? { approvals } : {}) } });
+				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(approvals !== undefined ? { approvals } : {}) } });
 				continue;
 			}
 			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short. Its git

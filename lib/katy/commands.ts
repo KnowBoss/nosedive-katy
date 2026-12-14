@@ -11,7 +11,7 @@ import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } fr
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, floorGate, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
-import { decideApproval, waitApproval } from "./approvals.ts";
+import { decideApproval, qualifiedApp, type Signer, waitApproval } from "./approvals.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -47,7 +47,7 @@ export type Params = Record<string, unknown>;
  * `defer`: runs a command's long work on after its answer (katy:rpc only; the CLI waits for it), as the effort switchover
  * does.
  */
-export type Env = { cwd: string; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
+export type Env = { cwd: string; approvalSigner?: Signer; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
 /**
  * Who runs a command: the session that is katy, the apps the pilot talks through, or either; `session`: any other session
  * in the hero (katy:handoff), never katy itself.
@@ -1129,7 +1129,7 @@ export const COMMANDS: Command[] = [
 				if (!input || typeof input !== "object" || Array.isArray(input)) throw new KatyError("--input is the tool's input as a JSON object.", 400, "invalid");
 			}
 			const opt = (name: string) => str(params, name, false) || null;
-			const card = await requestCard(hero, channel, env.env ?? process.env, { event: "approval-request", session: opt("session"), tool: str(params, "tool"), input: input as Record<string, unknown>, cwd: resolve(env.cwd, str(params, "cwd")), agentId: opt("agent-id"), agentType: opt("agent-type"), mode: null }, env.now ? { now: env.now() } : {});
+			const card = await requestCard(hero, channel, env.env ?? process.env, { event: "approval-request", session: opt("session"), tool: str(params, "tool"), input: input as Record<string, unknown>, cwd: resolve(env.cwd, str(params, "cwd")), agentId: opt("agent-id"), agentType: opt("agent-type"), mode: null }, { trusted: false, appKey: qualifiedApp(hero.local, channel.dir)?.pub ?? null, ...(env.now ? { now: env.now() } : {}) });
 			return { approval: card };
 		},
 	},
@@ -1151,14 +1151,20 @@ export const COMMANDS: Command[] = [
 		gist: "The pilot's Allow or Deny on an approval card, from their app's own katy:rpc only; recorded for katy as approval does",
 		async run(params, env) {
 			const { channel } = open(env);
-			// Only the app the pilot clicked in: its named rpc holding its slot (or katy's own code, in process). Never katy's
-			// session or a token: an agent could otherwise approve its own call.
+			// Only the app's own named rpc decides, and it signs: the rpc holds the private key of its decision (in memory), the
+			// public key is in its slot, and the waiting hook takes a decision only with that signature. Never katy's session, a
+			// token or the CLI: they hold no key. The app must also be running, with its rpc's app pid the pid its serve.json
+			// names, and a page open to show cards (qualifiedApp): a process that merely runs `katy:rpc --app <name>` is not it.
+			const { hero } = open(env);
 			const writer = env.writer;
-			if (writer && !(writer.rpc?.app && holdsRpc(channel.dir, writer.rpc.app, process.pid))) {
-				throw new KatyError("Refused: only the pilot's app decides an approval card, over its own named katy:rpc; nothing was decided.", 403, "not-app");
+			const signer = env.approvalSigner;
+			const app = writer?.rpc?.app;
+			const qualified = app && signer && holdsRpc(channel.dir, app, process.pid) ? qualifiedApp(hero.local, channel.dir, app) : null;
+			if (!signer || !app || !qualified || qualified.pub !== signer.publicKey) {
+				throw new KatyError("Refused: only the pilot's running app, over its own named katy:rpc with a page open to show cards, decides an approval card; nothing was decided.", 403, "not-app");
 			}
 			const who = str(params, "pilot", false);
-			const card = decideApproval(channel.dir, str(params, "approval"), str(params, "outcome"), who || writer?.rpc?.app || null, env.now?.());
+			const card = decideApproval(channel.dir, str(params, "approval"), str(params, "outcome"), who || app, signer, env.now?.());
 			const recorded = await channel.approval(card.id, card.state, card.command, who ? pilot(params) : undefined);
 			return { approval: card, signal: recorded.id };
 		},

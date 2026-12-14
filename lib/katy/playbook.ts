@@ -516,7 +516,8 @@ carrying on with the work", never "I've taken over".
   (\`katy:asker\`: KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive,
   and any hard floor (a push to the trunk, a force push without a lease, deleting a branch or tag, an Azure change,
   \`rm -rf\` outside temp: those always go to the pilot and never allow themselves).
-  Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only the pilot's app can.
+  Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only the pilot's running app can sign a decision. This is no security boundary against a process
+  with the pilot's file access: it keeps agents honest, so never try to get around it.
 - Write pushes and lands with literal paths (\`git -C <worktree> push ...\`, \`NOSEDIVE_HERO=<worktree> nosedive land\`),
   and have every brief say so, so the card names the right worktree.
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop
