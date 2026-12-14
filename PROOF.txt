@@ -1,14 +1,26 @@
-Proof for katy:hook install --automode (run against the branch's code, a throwaway hero and a temp CLAUDE_CONFIG_DIR; the real ~/.claude/settings.json is never touched; the value of the file's other keys is withheld).
+# Proof: katy:hook install --automode and the doctor's autoMode drift item (katy #136)
+# Run live against this PR's head, 5624033 (katy-rpc 1.26.29): each command is `node <katy>/lib/katy/cli-main.ts <command> '<json params>'` from <katy>, a checkout of that commit, in <hero>, a throwaway hero whose committed .claude/automode.json is the source.
+# CLAUDE_CONFIG_DIR=<scratch>/config, a temp dir standing for ~/.claude: the real user settings are never read or written. The apiKeyHelper and secret in it are fakes.
 
-$ doctor item (read only), before
+## 1. The user's settings already hold other keys (the apiKeyHelper is a fake). The doctor, read only, says missing
+
+$ jq -c keys "$CLAUDE_CONFIG_DIR/settings.json"
+["apiKeyHelper","model","permissions"]
+
+$ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq '.doctor.items[] | select(.id == "automode")'
 {
+  "id": "automode",
+  "what": "autoMode drift: the hero's .claude/automode.json in the user's Claude Code settings",
   "status": "missing",
-  "file": "<scratch>/config/settings.json",
-  "detail": "<scratch>/config/settings.json has no autoMode"
+  "detail": "<scratch>/config/settings.json has no autoMode",
+  "fix": "NOSEDIVE_HERO=<hero> npx -y nosedive@dev katy:hook install --automode (then restart Claude Code)"
 }
 
-$ katy:hook install --automode --dry-run
+## 2. A dry run says what would change and writes nothing
+
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true,"dry-run":true}' | jq .
 {
+  "ok": true,
   "file": "<scratch>/config/settings.json",
   "changed": true,
   "dryRun": true,
@@ -28,8 +40,14 @@ $ katy:hook install --automode --dry-run
   "note": "dry run: nothing written"
 }
 
-$ katy:hook install --automode
+$ ls -A "$CLAUDE_CONFIG_DIR"
+settings.json
+
+## 3. The install: a backup first, only autoMode merged, a restart asked for
+
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq .
 {
+  "ok": true,
   "file": "<scratch>/config/settings.json",
   "changed": true,
   "dryRun": false,
@@ -44,65 +62,88 @@ $ katy:hook install --automode
     "removed": [],
     "unchanged": []
   },
-  "backup": "<scratch>/config/settings.json.bak-20261214T221433Z",
+  "backup": "<scratch>/config/settings.json.bak-20261214T223250Z",
   "restart": true,
   "note": "restart Claude Code (a running session keeps the settings it started with) to use the new autoMode"
 }
 
-$ ls config; the settings file keys (autoMode shown, values of other keys withheld)
+$ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T221433Z
-[ 'apiKeyHelper', 'model', 'permissions', 'autoMode' ]
-{"environment":["$defaults","Our repos are trusted"],"allow":["$defaults","Run the repo's tests"],"soft_deny":["$defaults"],"hard_deny":["Deleting cloud resources"]}
+settings.json.bak-20261214T223250Z
 
-$ again: idempotent
+$ jq -c keys "$CLAUDE_CONFIG_DIR/settings.json"
+["apiKeyHelper","autoMode","model","permissions"]
+
+$ jq .autoMode "$CLAUDE_CONFIG_DIR/settings.json"
 {
-  "file": "<scratch>/config/settings.json",
-  "changed": false,
-  "dryRun": false,
-  "keys": {
-    "added": [],
-    "changed": [],
-    "removed": [],
-    "unchanged": [
-      "environment",
-      "allow",
-      "soft_deny",
-      "hard_deny"
-    ]
-  },
-  "backup": null,
-  "restart": false,
-  "note": "autoMode was already the hero's: nothing written, no backup"
+  "environment": [
+    "$defaults",
+    "Trusted repo: the team's own tooling"
+  ],
+  "allow": [
+    "$defaults",
+    "Pushing to the PR's own branch"
+  ],
+  "soft_deny": [
+    "$defaults",
+    "Force pushes"
+  ],
+  "hard_deny": [
+    "Deleting cloud resources"
+  ]
 }
+
+$ cmp <(jq -S "del(.autoMode)" "$CLAUDE_CONFIG_DIR/settings.json") <(jq -S . "$CLAUDE_CONFIG_DIR"/settings.json.bak-*) && echo "every other key: the same value as in the backup"
+every other key: the same value as in the backup
+
+## 4. Idempotent: a second run says unchanged and makes no backup; the doctor says ok
+
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq -c '{ok, changed, backup, restart, note}'
+{"ok":true,"changed":false,"backup":null,"restart":false,"note":"autoMode was already the hero's: nothing written, no backup"}
+
+$ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T221433Z
+settings.json.bak-20261214T223250Z
 
-$ doctor item, after
-{
-  "status": "ok",
-  "file": "<scratch>/config/settings.json",
-  "detail": "<scratch>/config/settings.json holds the hero's .claude/automode.json"
-}
+$ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail}'
+{"status":"ok","detail":"<scratch>/config/settings.json holds the hero's .claude/automode.json"}
 
-$ the hero edits its source; doctor says outdated
-{
-  "status": "outdated",
-  "file": "<scratch>/config/settings.json",
-  "detail": "the autoMode in <scratch>/config/settings.json differs from the hero's .claude/automode.json"
-}
+## 5. The hero's source moves on: the doctor reports the drift (outdated), and the install names the changed key
 
-$ settings file made invalid JSON by hand; install refuses and leaves it
-REFUSED invalid-settings: <scratch>/config/settings.json isn't valid JSON: Unexpected end of JSON input. Fix it by hand; katy changed nothing.
-file after:
-{ "model": "opus",
-  "autoMode": 
+$ jq -c '.allow += ["Opening draft PRs"]' .claude/automode.json > .claude/automode.json.new && mv .claude/automode.json.new .claude/automode.json && git commit -qam 'automode: allow draft PRs' && git log --oneline -1
+997b684 automode: allow draft PRs
+
+$ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail, fix}'
+{"status":"outdated","detail":"the autoMode in <scratch>/config/settings.json differs from the hero's .claude/automode.json","fix":"NOSEDIVE_HERO=<hero> npx -y nosedive@dev katy:hook install --automode (then restart Claude Code)"}
+
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq -c '{ok, changed, keys, backup, restart}'
+{"ok":true,"changed":true,"keys":{"added":[],"changed":["allow"],"removed":[],"unchanged":["environment","soft_deny","hard_deny"]},"backup":"<scratch>/config/settings.json.bak-20261214T223303Z","restart":true}
+
+$ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status}'
+{"status":"ok"}
+
+## 6. Settings that aren't valid JSON, with a fake secret in them: refused, the parse error named without the file's text, the file untouched, no backup
+(settings.json now holds an unquoted value: `{ "apiKeyHelper": sk-FAKE-SECRET-123, "model": "opus" }`, over four lines; set by hand, outside the transcript.)
+
+$ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T221433Z
+settings.json.bak-20261214T223250Z
+settings.json.bak-20261214T223303Z
 
-$ doctor item on invalid settings
-{
-  "status": "unknown",
-  "file": "<scratch>/config/settings.json",
-  "detail": "<scratch>/config/settings.json isn't valid JSON: Unexpected end of JSON input"
-}
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | tee <scratch>/answer.json; echo "exit ${PIPESTATUS[0]}"
+{"ok":false,"error":"<scratch>/config/settings.json isn't valid JSON: an unexpected token (its text isn't shown: the file may hold secrets). Fix it by hand; katy changed nothing.","code":"invalid-settings","status":400}
+exit 1
+
+$ cmp "$CLAUDE_CONFIG_DIR/settings.json" <scratch>/invalid-copy.json && echo 'settings.json: byte for byte as it was'
+settings.json: byte for byte as it was
+
+$ ls -A "$CLAUDE_CONFIG_DIR"
+settings.json
+settings.json.bak-20261214T223250Z
+settings.json.bak-20261214T223303Z
+
+$ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail}' | tee <scratch>/doctor.json
+{"status":"unknown","detail":"<scratch>/config/settings.json isn't valid JSON: an unexpected token (its text isn't shown: the file may hold secrets)"}
+
+$ cat <scratch>/answer.json <scratch>/doctor.json | grep -c FAKE-SECRET
+0
