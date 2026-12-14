@@ -18,7 +18,7 @@ test("find-work --idle <category> <agents>... --pilot <user> [--hint <hint>] [--
 	assert.deepEqual([got!.action, got!.agents, got!.agent, got!.category, got!.thread], ["find-work", "ada-stone,ben-ash", undefined, "tidy", json.thread]);
 	assert.equal(got!.hint, "Stale docs, Drop-when met, overdue todos, old worktrees", "the category's hint by default");
 	const titled = ((await runCommand("thread", {}, { cwd: hero })).threads as { id: string; title: string }[]).find((one) => one.id === json.thread)!;
-	assert.equal(titled.title, "Find work for 2 idle agents (main)", "the count, and main mode where no effort is in context");
+	assert.equal(titled.title, "Find work for 2 idle agents (hero)", "the count, and main mode where no effort is in context");
 });
 
 test("find-work --idle: an effort named titles it; each agent must be on the roster and idle; a refusal writes nothing", async () => {

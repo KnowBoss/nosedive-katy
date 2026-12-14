@@ -8,6 +8,7 @@ import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } f
 import { join } from "node:path";
 import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
+import { isHeroMode } from "./hero-mode.ts";
 
 /** Windows refuses to rename over (or read) a file another process has open for a moment: retry those briefly. */
 const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -182,7 +183,7 @@ export type KatyEvent =
 	| ({ kind: "signoff" } & KatySignoff)
 	/** The pilot said yes to running katy on a setup it hasn't been tested on, for this session (saved to the state ref). */
 	| ({ kind: "setup"; id: string; session: string } & SetupConfirm)
-	/** A thread's effort (null: main, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
+	/** A thread's effort (null: the hero, team-level), from its feat's effort else the one selected when it started; a retag moves it. */
 	| { kind: "tag"; id: string; at: string; thread: string; effort: string | null; by: "pilot" | "katy"; session?: string; feat?: string }
 	/** A thread's feat, a kb doc id (null: none), set or cleared by katy; `name` is the doc's name when it was set. */
 	| { kind: "feat"; id: string; at: string; thread: string; feat: string | null; name?: string; by: "katy"; session: string }
@@ -323,7 +324,7 @@ type Folded = {
 	threads: Map<string, KatyThread>;
 	/** Each item for katy: where it is, on which link it was last delivered, and whether it ever was. */
 	delivery: Map<string, { status: Delivery; link?: string; delivered: boolean }>;
-	/** Threads with a tag event: the rest are untagged (main). */
+	/** Threads with a tag event: the rest are untagged (the hero). */
 	tagged: Set<string>;
 	/**
 	 * Items a wait handed over and marked heard, with their thread and the link they went on, until katy acks one itself
@@ -1298,7 +1299,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			} else {
 				events.push({ kind: "message", id, at, from: "katy", text: plan.text, session, ...plan.named, followUp });
 			}
-			// Always tagged, main included: a thread's first effort is always recorded, so katy's first reply there can't move it.
+			// Always tagged, the hero included: a thread's first effort is always recorded, so katy's first reply there can't move it.
 			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat.id } : {}) });
 			opened.push({ thread: id, title: plan.named.title, kind: plan.options ? "decide" : "conversation", ...(plan.from ? { from: plan.from } : {}) });
 			byTitle.set(plan.key, id);
@@ -1487,13 +1488,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return [...(await readFolded()).threads.values()];
 		},
 		/**
-		 * Tags a thread with its effort (null: main): idempotent, a `tag` event only when it changes. `ifUntagged` tags a
+		 * Tags a thread with its effort (null: the hero): idempotent, a `tag` event only when it changes. `ifUntagged` tags a
 		 * thread only when nothing tagged it yet (a thread's first effort, from the app or katy's current one). Its first
-		 * tag is always written, main included, so a later effort switch can't move an untagged thread out of main.
+		 * tag is always written, the hero included, so a later effort switch can't move an untagged thread out of the hero.
 		 */
-		async tag(thread: unknown, effort: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean }) {
+		async tag(thread: unknown, given: string | null, o: { by: "pilot" | "katy"; session?: string; feat?: string; ifUntagged?: boolean }) {
+			// The hero mode is null, whichever name an app gives it (`hero`, or an older app's `main`).
+			const effort = isHeroMode(given) ? null : given;
 			const name = cleanId(thread, "A thread");
-			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or main).`, 400, "invalid");
+			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or hero).`, 400, "invalid");
 			if (o.session) await holder(o.session);
 			return locked(async () => {
 				const folded = fold(await events());
@@ -1506,7 +1509,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				return { thread: name, effort, changed: true, from: tagged ? found.effort : undefined };
 			});
 		},
-		/** A thread's tag when something tagged it (its effort; null: main), else null: an untagged thread, or none. */
+		/** A thread's tag when something tagged it (its effort; null: the hero), else null: an untagged thread, or none. */
 		async tagOf(thread: string): Promise<{ effort: string | null } | null> {
 			const folded = fold(await events());
 			const found = folded.threads.get(thread);
@@ -2162,7 +2165,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * The pilot asks katy to find work for the idle slots: every agent listed (an array, or names split by commas or
 		 * spaces), each on the roster and idle, in one thread "Find work for <n> idle agents (<effort>)". The request carries
 		 * `agents`, the names comma-joined, instead of `agent`. `check` vets each agent and the category under the key's lock
-		 * and answers the defaults and `scope`, what the title names when no effort is given (`main`, `no effort`).
+		 * and answers the defaults and `scope`, what the title names when no effort is given (`hero`, `no effort`).
 		 */
 		async findWorkIdle(agents: unknown, category: unknown, pilot: Pilot, extra: { hint?: unknown; effort?: unknown; heroPr?: unknown } = {}, check?: (agents: string[], category: string) => Record<string, unknown>) {
 			const raw = (Array.isArray(agents) ? agents : [agents]).flatMap((each) => (typeof each === "string" ? each.split(/[\s,]+/) : [])).filter(Boolean);
@@ -2195,7 +2198,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
-		 * The pilot asks katy to switch effort (or to main). With a `title` it starts its own thread (the switchover's,
+		 * The pilot asks katy to switch effort (or to the hero: `hero`, or an older app's `main`). With a `title` it starts its own thread (the switchover's,
 		 * "Switching to <to>"); `state` says where the switchover is (`preparing`).
 		 */
 		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown; state?: unknown } = {}, title?: string) =>

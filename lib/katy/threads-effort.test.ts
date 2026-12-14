@@ -64,7 +64,7 @@ test("newByEffort counts New open threads only: a closed or deleted thread with 
 		at("open", "alpha"), at("open", "alpha"), at("open", null),
 		at("resolved", "alpha"), at("resolved", null), at("resolved", "beta"),
 		at("deleted", "alpha"), at("open", "alpha", false),
-	]), { alpha: 2, main: 1 });
+	]), { alpha: 2, hero: 1 });
 	assert.deepEqual(newByEffort([at("resolved", "beta"), at("deleted", "beta")]), {}, "an effort with no New open thread has no entry");
 });
 
@@ -89,7 +89,7 @@ test("retag --feat moves a thread to the effort whose root links the feat, or an
 		const asked = await runCommand("ask", { session: "s1", question: "which?", options: ["a", "b"] }, env);
 		const thread = String(asked.thread ?? asked.id);
 		const listed = await runCommand("thread", {}, env);
-		assert.deepEqual(listed.newByEffort, { main: 1 }, "an ask marks its thread New, untagged is main");
+		assert.deepEqual(listed.newByEffort, { hero: 1 }, "an ask marks its thread New, untagged is the hero's");
 		// HEAD is main now, but the effort root is still on alpha's branch: found there.
 		const r = await runCommand("retag", { session: "s1", thread, feat: child }, env);
 		assert.deepEqual([r.effort, r.changed], ["alpha", true]);
@@ -191,7 +191,7 @@ test("a thread the app starts in main while the checkout is in an effort stays i
 		await runCommand("say", { session: "s1", text: "on it", "reply-to": plain }, env);
 		assert.deepEqual([await effortOf(main), await effortOf(plain)], [null, "alpha"]);
 		const { newByEffort } = await runCommand("thread", {}, env);
-		assert.deepEqual(newByEffort, { main: 1 }, "katy's question marks it New in main");
+		assert.deepEqual(newByEffort, { hero: 1 }, "katy's question marks it New in the hero");
 	} finally {
 		t.done();
 	}
@@ -232,7 +232,7 @@ for (const named of [true, false]) {
 			await runCommand("ask", { session: "s1", question: "now or later?", options: ["now", "later"], thread: id }, env);
 			const listed = await runCommand("thread", {}, env);
 			assert.equal((listed.threads as Thread[]).find((x) => x.id === id)!.effort, null);
-			assert.deepEqual(listed.newByEffort, { main: 1 }, "katy's question marks it New in main");
+			assert.deepEqual(listed.newByEffort, { hero: 1 }, "katy's question marks it New in the hero");
 			assert.deepEqual(tagsOf(o.main, id).map((e) => e.effort), [null], "only its first tag, main");
 		} finally {
 			t.done();

@@ -18,7 +18,7 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 	assert.deepEqual(keys("verify"), ["live-checks", "review", "gates", "pick"]);
 	assert.deepEqual(keys("evaluate"), ["friction", "defects", "tidy", "pick"]);
 	for (const s of STAGES) for (const c of findWorkFor({ mode: "effort", effort: e([], s), branch: "b" }).categories) assert.ok(/^[a-z][a-z0-9-]*$/.test(c.key) && c.label && c.hint, `${s}: ${c.key} has a key, label and hint`);
-	assert.deepEqual(findWorkFor({ mode: "main", branch: "main" }), { effort: null, heroPr: null, stage: null, mode: "main", categories: [{ key: "tidy", label: "Tidy the kb", hint: "Stale docs, Drop-when met, overdue todos, old worktrees" }] });
+	assert.deepEqual(findWorkFor({ mode: "hero", branch: "main" }), { effort: null, heroPr: null, stage: null, mode: "hero", categories: [{ key: "tidy", label: "Tidy the kb", hint: "Stale docs, Drop-when met, overdue todos, old worktrees" }] });
 	assert.deepEqual(findWorkFor({ mode: "none", branch: "x" }).categories.map((c) => c.key), ["finish", "bugs", "shape", "tidy", "tests", "pick"]);
 });
 
@@ -36,7 +36,7 @@ test("parseEffort reads an effort root's name, branch, stage (design by default)
 test("the checkout's mode: an effort on its branch (its stage's categories), main mode on the trunk (tidy), none elsewhere (six)", () => {
 	const hero = makeHero();
 	const git = (...args: string[]) => spawnSync("git", ["-C", hero, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
-	assert.equal(modeOf({ dir: hero }).mode, "main");
+	assert.equal(modeOf({ dir: hero }).mode, "hero");
 	assert.deepEqual(findWorkIn({ dir: hero })!.categories.map((c) => c.key), ["tidy"]);
 	git("switch", "-q", "-c", "nosedive/effort/alpha");
 	mkdirSync(join(hero, "efforts", "alpha"), { recursive: true });
@@ -57,6 +57,6 @@ test("the checkout's mode: an effort on its branch (its stage's categories), mai
 	assert.deepEqual(findWorkIn({ dir: hero })!.categories.length, 6);
 	assert.equal(findWorkIn({ dir: hero }, "alpha"), null, "an effort elsewhere's branch is unknown here");
 	git("switch", "-q", "nosedive/effort/alpha");
-	assert.equal(findWorkIn({ dir: hero }, "main")!.mode, "main");
+	assert.equal(findWorkIn({ dir: hero }, "main")!.mode, "hero");
 	assert.equal(findWorkIn({ dir: hero }, "alpha")!.stage, "implement");
 });

@@ -11,6 +11,7 @@ import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } fr
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
+import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { playbookFor } from "./playbook.ts";
@@ -93,14 +94,14 @@ function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> }
 	return { hero, channel: heroChannel(hero, env.now, env.key, env.gate) };
 }
 
-/** The effort current now, whole (null in main mode or with none): its root is the `--at` new docs are minted with. */
+/** The effort current now, whole (null in the hero mode or with none): its root is the `--at` new docs are minted with. */
 async function effortNow(hero: Hero, env: Env) {
 	return currentEffort(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
 }
 
 /**
  * Tags the thread a call started (or wrote in) with its effort, only when nothing tagged it yet: the call's `effort`
- * param (an app's current effort; `main` for none), else its `feat`'s effort (none, main, for a trunk feat), else the
+ * param (an app's current effort; `hero`, or an older app's `main`, for none), else its `feat`'s effort (none, the hero, for a trunk feat), else the
  * effort current now; a thread tagged already keeps its effort, unlooked-up. With a `feat` (katy's say or ask, resolved by
  * featParam before it wrote), the thread carries that feat from now on. A `duplicate` (an app's keyed resend) is left as
  * it is: say and ask aren't keyed, so one never carries a feat.
@@ -372,7 +373,7 @@ export const WRAP_UP_RULES = [
 	"1. First, say in the End of day thread what's left (dives in flight, unpushed work, open Decides): the pilot is gone, so anything that prompts later would stall you, and they still know.",
 	"2. Tell each running subagent to stop at a safe point (commit, no push) and report; wait for them.",
 	"3. For each dive in flight: write its closing turn (npx -y nosedive@dev pass --turn <dive> - --label handoff), then pack it (npx -y nosedive@dev pack, in its worktree).",
-	"4. Push only what needs no ask: the pilot branch (nosedive/pilot/<pilot>, as the checkout records to it) or what katy:push prints for the current effort. In main mode, or with no pilot-branch convention, push nothing: list it as left.",
+	"4. Push only what needs no ask: the pilot branch (nosedive/pilot/<pilot>, as the checkout records to it) or what katy:push prints for the current effort. In the hero mode, or with no pilot-branch convention, push nothing: list it as left.",
 	"5. katy:state save --reason wrap-up, then say in the thread what you did and what's still left. When the pilot comes back to here, carry on as usual.",
 ].join(" ");
 
@@ -745,14 +746,14 @@ export const COMMANDS: Command[] = [
 			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read
 			// only; a brain status can't read fails only `brains` (empty, with `brainsError`), never the status.
 			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
-			// The current effort's root, the `--at` new docs are minted with (null in main mode or with no effort).
+			// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
 			const effort = await effortNow(hero, env);
 			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
 		name: "brain", side: "both", usage: "brain <brain>",
-		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, main, or an orphaned folder's name), scrubbed as the state keeps it",
+		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it",
 		async run(params, env) {
 			const { hero } = open(env);
 			// `<brain>`, not `key` (an rpc's idempotency key); a missing or malformed one is no brain, `no-brain`.
@@ -956,10 +957,11 @@ export const COMMANDS: Command[] = [
 		gist: "The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own",
 		async run(params, env) {
 			const { hero, channel } = open(env);
-			const effort = str(params, "effort", false);
-			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: main mode there).
+			// An older app's `main` is the hero mode: the request, its thread title and the categories say `hero`.
+			const effort = heroModeName(str(params, "effort", false));
+			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: the hero mode there).
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
-			// The roster's word: each agent is on it and idle; the category is one of the effort's (main mode: tidy only).
+			// The roster's word: each agent is on it and idle; the category is one of the effort's (the hero mode: tidy only).
 			const idle = (agent: string) => {
 				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
 				const busy = assignments(hero).find((each) => each.agent === agent);
@@ -970,10 +972,10 @@ export const COMMANDS: Command[] = [
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
 				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
 				const chosen = work.categories.find((each) => each.key === category);
-				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "main" ? " (main mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
+				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "hero" ? " (hero mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
 				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined } };
 			};
-			const extra = { hint: param(params, "hint"), effort: param(params, "effort"), heroPr: param(params, "hero-pr") };
+			const extra = { hint: param(params, "hint"), effort: typeof param(params, "effort") === "string" ? heroModeName(param(params, "effort") as string) : param(params, "effort"), heroPr: param(params, "hero-pr") };
 			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.
 			const agents = param(params, "agents");
 			if (agents !== undefined && agents !== null && agents !== false) {
@@ -981,7 +983,7 @@ export const COMMANDS: Command[] = [
 				const check = (names: string[], category: string) => {
 					for (const name of names) idle(name);
 					const { work, defaults } = categoryOf(category);
-					return { ...defaults, scope: work.mode === "main" ? "main" : "no effort" };
+					return { ...defaults, scope: work.mode === "hero" ? "hero" : "no effort" };
 				};
 				return tagThread(env, params, await channel.findWorkIdle(agents, str(params, "category"), pilot(params), extra, check), "pilot");
 			}
@@ -994,7 +996,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "find-work-categories", side: "both", usage: "find-work-categories [--effort <name>]",
-		gist: "Find work's categories for the current effort (its own list, else its stage's), only tidy in main mode, the default six with no effort",
+		gist: "Find work's categories for the current effort (its own list, else its stage's), only tidy in the hero mode, the default six with no effort",
 		async run(params, env) {
 			const { hero } = open(env);
 			const effort = str(params, "effort", false);
@@ -1015,7 +1017,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
-		gist: "The pilot asks katy to switch to another effort, or main: a Switching thread, a stand-by message, then katy prepares the git environment and says ready or what failed",
+		gist: "The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): a Switching thread, a stand-by message, then katy prepares the git environment and says ready or what failed",
 		run: (params, env) => effortSwitchCommand(params, env),
 	},
 	{
@@ -1194,13 +1196,13 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "retag", side: "katy", usage: "retag <session> <thread> <effort> | retag <session> <thread> --feat <feat>",
-		gist: "Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent",
+		gist: "Katy moves a thread to an effort (or the hero, no effort), or to its feat's effort once the feat is clear; idempotent",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const feat = str(params, "feat", false);
 			const effort = feat ? await effortOfFeatId(hero.dir, feat) : (() => {
 				const name = str(params, "effort");
-				return name === "main" ? null : name;
+				return isHeroMode(name) ? null : name;
 			})();
 			return channel.tag(str(params, "thread"), effort, { by: "katy", session: str(params, "session"), ...(feat ? { feat } : {}) });
 		},
@@ -1227,7 +1229,7 @@ export const COMMANDS: Command[] = [
 			const message = str(params, "message");
 			if (flag(params, "new")) {
 				const result = await channel.assign(session, message, { title: str(params, "title") });
-				// A new thread's effort: its feat's, else the current one; none is main.
+				// A new thread's effort: its feat's, else the current one; none is the hero (no effort).
 				const feat = str(params, "feat", false);
 				const effort = feat ? await effortOfFeatId(hero.dir, feat) : await currentEffortName(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
 				const tag = await channel.tag(result.thread, effort, { by: "katy", session, ...(feat ? { feat } : {}), ...(feat ? {} : { ifUntagged: true }) });
@@ -1238,13 +1240,13 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "efforts", side: "both", usage: "efforts",
-		gist: "The efforts: each effort root with its pilot, branch, PR, stage and local branch, main mode, the current one and its Find work",
+		gist: "The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work",
 		run: (params, env) => effortsCommand(params, env),
 	},
 	{
 		name: "effort", side: "both",
 		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
-		gist: "Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
+		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
 		run: (params, env) =>
@@ -1289,8 +1291,8 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 	try {
 		o = { main: hero.dir, pilot: await pilotOf(hero, vars) };
 	} catch (error) {
-		// Main mode needs no pilot to check against; an effort does.
-		if (to !== "main") throw error;
+		// The hero mode needs no pilot to check against; an effort does.
+		if (!isHeroMode(to)) throw error;
 		o = { main: hero.dir, pilot: "" };
 	}
 	// The switch's own scripted writes (stand-by, ready or failed, the session's outcome): katy's, under the switch's lock,
@@ -1326,14 +1328,14 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		};
 		let state: Awaited<ReturnType<typeof stateOf>>;
 		try {
-			await channel.tag(thread, plan.to === "main" ? null : plan.to, { by: "pilot", ifUntagged: true });
+			await channel.tag(thread, isHeroMode(plan.to) ? null : plan.to, { by: "pilot", ifUntagged: true });
 			await scripted.note(standBy(plan.to), thread);
 			env.emit?.({ event: "effort-switch", ...head, state: "preparing" });
 			state = await stateOf(hero, env);
 		} catch (error) {
 			// The thread is open and katy's session was told: it never hangs at "preparing".
 			const why = (error as Error).message;
-			await say("katy's failed message", () => scripted.note(`I couldn't start preparing your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${why}. Nothing moved. Ask again when you're ready.`, thread));
+			await say("katy's failed message", () => scripted.note(`I couldn't start preparing your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${why}. Nothing moved. Ask again when you're ready.`, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: "", state: "failed", error: why, code: "failed", worktrees: "" }));
 			env.emit?.({ event: "effort-switch", ...head, state: "failed", error: why, code: "failed" });
 			throw error;
@@ -1342,14 +1344,14 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 			gitTimeoutMs: switchGitTimeout({}, vars),
 			lock: held,
 			...(state ? { save: (reason: string) => saveState(hero, scripted, state, reason.slice(0, 80), { env: env.env }), incoming: async (brain: BrainRef) => {
-				// By the effort's id; an older katy's, saved by its name, is read there (the next save moves it to the id).
-				for (const key of brain.key === brain.name ? [brain.key] : [brain.key, brain.name]) {
+				// By the effort's id; an older katy's, saved by its name (the hero's under `main`), is read there (the next save moves it).
+				for (const key of brain.key === HERO_MODE ? [HERO_MODE, OLD_HERO_MODE] : brain.key === brain.name ? [brain.key] : [brain.key, brain.name]) {
 					const text = (await readStateFile(hero, state, brainPath(key)).catch(() => null))?.text ?? null;
 					if (text !== null) return text;
 				}
 				return null;
 			} } : {}),
-		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${plan.to === "main" ? "main" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
+		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
 			held.release();

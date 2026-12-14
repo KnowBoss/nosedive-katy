@@ -66,7 +66,7 @@ test("an untracked file in the fast-forward's way fails the switch before anythi
 		assert.equal(readFileSync(join(a.main, "x.txt"), "utf8"), "mine, untracked\n", "never overwritten");
 		assert.equal(sh(a.main, "rev-parse", "alpha"), alphaBefore, "the branch's ref is back where it was: nothing moved");
 		const text = (await said(a.main, r.thread))[1]!;
-		assert.match(text, /Nothing moved: you're still on main/);
+		assert.match(text, /Nothing moved: you're still on the hero/);
 		assert.match(text, /Untracked files in the way: `x\.txt`/);
 	} finally {
 		t.done();
@@ -84,7 +84,7 @@ test("a failure after the checkout moved switches it back, and the brain with it
 		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: o.main });
 		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 		const text = (await said(o.main, r.thread))[1]!;
-		assert.match(text, /I switched it back to `main`, so you're still on main/);
+		assert.match(text, /I switched it back to `main`, so you're still on the hero/);
 		assert.ok(existsSync(brain), "BRAIN.md is there");
 		assert.doesNotMatch(readFileSync(brain, "utf8"), /effort alpha/, "BRAIN.md is main mode's again");
 	} finally {
@@ -138,7 +138,7 @@ test("while a switch is in flight, katy:efforts answers where it started, and sa
 			},
 		}).finally(() => held.release());
 		assert.equal(outcome.state, "ready");
-		assert.deepEqual([mid.mode, mid.effort, mid.branch, (mid.switching as { to: string }).to], ["main", null, "main", "alpha"]);
+		assert.deepEqual([mid.mode, mid.effort, mid.branch, (mid.switching as { to: string }).to], ["hero", null, "main", "alpha"]);
 		const after = await runCommand("efforts", {}, { cwd: o.main });
 		assert.deepEqual([after.effort, after.switching], ["alpha", null]);
 	} finally {
@@ -418,7 +418,7 @@ test("a dead switch is reaped before the next one plans: its from is where the c
 		sh(o.main, "switch", "-q", "alpha");
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: await deadPid(), to: "alpha", since: new Date().toISOString(), thread, fromBranch: "main", fromEffort: "main" }));
 		const r = await runCommand("effort-switch", { to: "beta", pilot: "test-pilot" }, { cwd: o.main });
-		assert.deepEqual([r.state, r.from], ["ready", "main"]);
+		assert.deepEqual([r.state, r.from], ["ready", "hero"]);
 		const kept = join(o.main, ".nosedive", "local", "katy", "efforts", "alpha", "BRAIN.md");
 		assert.ok(!existsSync(kept) || !/main mode's brain/.test(readFileSync(kept, "utf8")), "main mode's brain isn't filed under alpha");
 	} finally {
@@ -546,7 +546,7 @@ test("a refused switch puts back a local branch it repointed (and its tracking),
 		const second = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: b.main });
 		assert.equal(second.code, "untracked");
 		assert.deepEqual([sh(b.main, "rev-parse", "alpha"), sh(b.main, "config", "--get", "branch.alpha.merge")], before);
-		assert.match((await said(b.main, second.thread)).at(-1)!, /Nothing moved: you're still on main/);
+		assert.match((await said(b.main, second.thread)).at(-1)!, /Nothing moved: you're still on the hero/);
 	} finally {
 		t.done();
 	}

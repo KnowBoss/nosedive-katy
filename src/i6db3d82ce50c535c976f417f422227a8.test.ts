@@ -7,9 +7,9 @@ test("effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--d
 	const { hero, ...setup } = await hookedHero();
 	// From a shell it waits for the switchover: main, in a hero with no origin, is ready with what is local.
 	const done = (await runImpl(impl, hero, { to: "main", from: "main", pilot: "test-pilot" })).json;
-	assert.deepEqual([done.ok, done.state, done.to, done.branch], [true, "ready", "main", "main"]);
+	assert.deepEqual([done.ok, done.state, done.to, done.branch], [true, "ready", "hero", "main"]);
 	const got = await setup.wait();
-	assert.deepEqual(got.map((item) => [item.kind, item.to, item.state, item.thread]), [["effort", "main", "preparing", done.thread], ["effort", "main", "ready", done.thread]]);
+	assert.deepEqual(got.map((item) => [item.kind, item.to, item.state, item.thread]), [["effort", "hero", "preparing", done.thread], ["effort", "hero", "ready", done.thread]]);
 	// An effort katy can't check (no pilot doc names this checkout's email) is refused before any thread opens.
 	const refused = (await runImpl(impl, hero, { to: "brij", pilot: "test-pilot" })).json;
 	assert.deepEqual([refused.ok, refused.code], [false, "no-pilot"]);

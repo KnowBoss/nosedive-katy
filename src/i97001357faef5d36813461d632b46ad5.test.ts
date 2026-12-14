@@ -8,7 +8,7 @@ test("pr --list", async () => {
 	const t = team(1);
 	try {
 		const r = await runImpl(impl, t.machines[0]!.main, { list: true });
-		assert.deepEqual([r.json.ok, r.json.mode, r.json.prs], [true, "main", []]);
+		assert.deepEqual([r.json.ok, r.json.mode, r.json.prs], [true, "hero", []]);
 	} finally {
 		t.done();
 	}

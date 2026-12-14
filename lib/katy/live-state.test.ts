@@ -265,12 +265,12 @@ test("an effort switch keeps the outgoing BRAIN.md as that effort's and puts the
 	assert.match(brainOf(a), /effort bridge-ui/);
 	assert.equal(currentBrainEffort(hero), "bridge-ui");
 	await save();
-	assert.equal(show(remote, "katy/efforts/main/BRAIN.md"), "main's brain");
+	assert.equal(show(remote, "katy/efforts/hero/BRAIN.md"), "main's brain");
 
 	const back = await switchBrain(hero, "bridge-ui", "main", { save });
 	assert.equal(back.source, "local");
 	assert.equal(brainOf(a), "main's brain\n");
-	assert.equal(existsSync(local(a, "katy", "efforts", "main")), false);
+	assert.equal(existsSync(local(a, "katy", "efforts", "hero")), false);
 	await save();
 	assert.deepEqual(files(remote).filter((path) => path.startsWith("katy/")), ["katy/BRAIN.md", "katy/efforts/bridge-ui/BRAIN.md"]);
 
@@ -310,7 +310,7 @@ test("a switch parks and reads brains by effort id, and renaming the effort keep
 	assert.deepEqual([back.source, brainOf(dir)], ["local", "alpha's brain\n"]);
 	assert.deepEqual(listBrains(hero, [{ id: ALPHA, name: "beta" }]).map(({ key, effortId, effort, current, orphaned }) => ({ key, effortId, effort, current, orphaned })), [
 		{ key: ALPHA, effortId: ALPHA, effort: "beta", current: true, orphaned: false },
-		{ key: "main", effortId: null, effort: "main", current: false, orphaned: false },
+		{ key: "hero", effortId: null, effort: "hero", current: false, orphaned: false },
 	]);
 });
 
@@ -321,13 +321,13 @@ test("a new brain links the brain it replaced and carries its Waiting on the pil
 	const out = await switchBrain(hero, { key: ALPHA, name: "alpha" }, "main");
 	assert.deepEqual([out.source, out.replaced], ["new", ALPHA]);
 	const text = brainOf(dir);
-	assert.match(text, /katy started this brain for main mode\./);
+	assert.match(text, /katy started this brain for the hero\./);
 	assert.ok(text.includes(`Replaced effort alpha's brain, parked at \`katy/efforts/${ALPHA}/BRAIN.md\``), text);
 	assert.ok(text.includes(`\`katy:brain ${ALPHA}\` reads it`), text);
 	assert.equal(waitingOnPilot(text), "Carried from effort alpha's brain: still open there until settled.\n\n- Merge #12?\n- Pick a name for the flag.");
 	assert.doesNotMatch(text, /the deploy|## Log/, "only the waiting list is carried");
 	// A brain with no waiting list is still linked; none is carried. A failed switch putting the brain back links nothing.
-	assert.doesNotMatch(freshBrain({ key: "main", name: "main" }, { ref: { key: ALPHA, name: "alpha" }, text: "# no list\n" }), /Waiting on the pilot/);
+	assert.doesNotMatch(freshBrain({ key: "hero", name: "hero" }, { ref: { key: ALPHA, name: "alpha" }, text: "# no list\n" }), /Waiting on the pilot/);
 	await switchBrain(hero, "main", { key: "x1", name: "x1" }, { link: false });
 	assert.doesNotMatch(brainOf(dir), /Replaced/);
 });
@@ -336,7 +336,7 @@ test("a failed switch putting the brain back parks nothing new: the fresh brain 
 	const dir = makeHero();
 	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
 	const alpha = { key: ALPHA, name: "alpha" };
-	const main = { key: "main", name: "main" };
+	const main = { key: "hero", name: "hero" };
 	const alphaText = "2026-12-10: katy, on alpha.\n\n## Waiting on the pilot\n\n- Merge #12?\n";
 	writeBrain(dir, alphaText);
 	// The switch to main starts a fresh brain, linking alpha's and carrying its list; then it fails and is put back.
@@ -345,7 +345,7 @@ test("a failed switch putting the brain back parks nothing new: the fresh brain 
 	assert.match(brainOf(dir), /Replaced effort alpha's brain[^]*Carried from effort alpha's brain/);
 	await switchBrain(hero, main, alpha, { link: false });
 	assert.equal(brainOf(dir), alphaText, "alpha's brain is back");
-	assert.equal(existsSync(brainDir(dir, "main")), false, "no brain parked for main that claims to have replaced alpha's");
+	assert.equal(existsSync(brainDir(dir, "hero")), false, "no brain parked for main that claims to have replaced alpha's");
 	assert.equal(existsSync(brainDir(dir, ALPHA)), false);
 	assert.deepEqual(listBrains(hero, [{ id: ALPHA, name: "alpha" }]).map((one) => one.key), [ALPHA]);
 	// One with no brain to link (the incoming side had none) is dropped the same way.
@@ -353,13 +353,13 @@ test("a failed switch putting the brain back parks nothing new: the fresh brain 
 	await switchBrain(hero, alpha, main);
 	assert.doesNotMatch(brainOf(dir), /Replaced/);
 	await switchBrain(hero, main, alpha, { link: false });
-	assert.equal(existsSync(brainDir(dir, "main")), false);
+	assert.equal(existsSync(brainDir(dir, "hero")), false);
 	// A brain the pilot already wrote in is kept, as always.
 	writeBrain(dir, alphaText);
 	await switchBrain(hero, alpha, main);
 	writeBrain(dir, `${brainOf(dir)}\n- a note from main mode\n`);
 	await switchBrain(hero, main, alpha, { link: false });
-	assert.match(readFileSync(join(brainDir(dir, "main"), "BRAIN.md"), "utf8"), /a note from main mode/);
+	assert.match(readFileSync(join(brainDir(dir, "hero"), "BRAIN.md"), "utf8"), /a note from main mode/);
 	assert.equal(brainOf(dir), alphaText);
 });
 
@@ -397,7 +397,7 @@ test("a leftover name folder stays a leftover once its effort's id brain is the 
 	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
 	const BETA = "01a26000-0000-7000-8000-00000000000b";
 	const efforts = [{ id: BETA, name: "beta" }];
-	const main = { key: "main", name: "main" };
+	const main = { key: "hero", name: "hero" };
 	const beta = brainRef("beta", efforts);
 	writeBrain(dir, "main mode's brain\n");
 	mkdirSync(local(dir, "katy"), { recursive: true });
@@ -487,7 +487,7 @@ test("a save keeps a leftover name path on the state ref while its effort's id b
 	sh(a, "commit", "-qm", "beta");
 	const hero = findHero(a, { NOSEDIVE_HERO: "" });
 	const efforts = [{ id: BETA, name: "beta" }];
-	const main = { key: "main", name: "main" };
+	const main = { key: "hero", name: "hero" };
 	const beta = brainRef("beta", efforts);
 	const recheck = () => rmSync(local(a, "katy", "brain-keys.json"), { force: true });
 	writeBrain(a, "main mode's brain\n");

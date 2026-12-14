@@ -149,15 +149,15 @@ test("katy:pr --attach records an existing PR from the effort's branch, refusing
 	}
 });
 
-test("katy:pr in main mode has no PR in context; --ensure says main-mode and changes nothing", async () => {
+test("katy:pr in the hero mode has no PR in context; --ensure says hero-mode and changes nothing", async () => {
 	const t = team(1, GH);
 	try {
 		const o = t.machines[0]!;
 		const host = fakeHost();
 		const r = await runCommand("pr", {}, { cwd: o.main, run: host.run });
-		assert.deepEqual([r.mode, r.pr], ["main", null]);
+		assert.deepEqual([r.mode, r.pr], ["hero", null]);
 		const e = await runCommand("pr", { ensure: true }, { cwd: o.main, run: host.run });
-		assert.equal((e.pr as { action: string }).action, "main-mode");
+		assert.equal((e.pr as { action: string }).action, "hero-mode");
 		assert.equal(host.calls.length, 0);
 	} finally {
 		t.done();

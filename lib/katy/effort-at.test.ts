@@ -44,7 +44,7 @@ test("the playbook says new docs go in the current effort with an explicit --at,
 	assert.match(PLAYBOOK, /\*\*New docs go in the current effort\.\*\*/);
 	assert.ok(PLAYBOOK.includes("NOSEDIVE_HERO=<your own checkout> npx -y nosedive@dev --at <effort root quid> crud <kind> <gist>..."));
 	assert.match(PLAYBOOK, /Edits to existing docs need no\s+`--at`/);
-	assert.match(PLAYBOOK, /In main mode, or with no effort, mint as before, without `--at`/);
+	assert.match(PLAYBOOK, /In the hero mode, or with no effort, mint as before, without `--at`/);
 	assert.ok(!PLAYBOOK.includes("## The current effort"));
 	assert.equal(playbookFor(null), PLAYBOOK, "main mode: the playbook as it is");
 	assert.ok(playbookFor(ALPHA).endsWith(`## The current effort\n\n${effortAtText(ALPHA)}\n`));

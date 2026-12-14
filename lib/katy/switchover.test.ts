@@ -41,7 +41,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 		await createEffort(o, "alpha");
 		const env = { cwd: o.main };
 		const done = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, env);
-		assert.deepEqual([done.state, done.to, done.from, done.branch], ["ready", "alpha", "main", "alpha"]);
+		assert.deepEqual([done.state, done.to, done.from, done.branch], ["ready", "alpha", "hero", "alpha"]);
 		// The checkout, the config and the marker.
 		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
 		assert.equal(config(o.main, HERO_KEY), HERO_ID);
@@ -87,7 +87,7 @@ test("a dirty tree fails the switch, listing the files; nothing moves, nothing i
 		assert.equal(readFileSync(join(o.main, "kb", `${HERO_ID}.md`), "utf8"), "changed\n");
 		const said = (await items(o.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
 		assert.match(said[1]!, /^I couldn't prepare your environment for the alpha effort: .*uncommitted changes/);
-		assert.match(said[1]!, /Nothing moved: you're still on main/);
+		assert.match(said[1]!, /Nothing moved: you're still on the hero/);
 		assert.match(said[1]!, new RegExp(`\`kb/${HERO_ID}\\.md\``));
 		assert.match(said[1]!, /I never stash on my own/);
 	} finally {
@@ -189,7 +189,7 @@ test("katy:rpc answers at once, then writes effort-switch preparing and ready, a
 		assert.ok(order.indexOf("answer:preparing") >= 0 && order.indexOf("answer:preparing") < order.indexOf("switch:ready"), JSON.stringify(order));
 		assert.equal(order.filter((x) => x.startsWith("effort:")).length, 1, "HEAD moving mid-switch doesn't make an early effort event");
 		const ready = lines.find((l) => l.event === "effort-switch" && l.state === "ready")!;
-		assert.deepEqual([ready.to, ready.from, ready.branch, ready.thread], ["alpha", "main", "alpha", lines.find((l) => l.id === 1)!.result.thread]);
+		assert.deepEqual([ready.to, ready.from, ready.branch, ready.thread], ["alpha", "hero", "alpha", lines.find((l) => l.id === 1)!.result.thread]);
 	} finally {
 		t.done();
 	}
@@ -282,7 +282,7 @@ test("nosedive.hero that can't be set stops the switch before the checkout moves
 		assert.equal(readMarker(o.main), null);
 		const said = (await items(o.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
 		assert.match(said[1]!, /couldn't set nosedive\.hero/);
-		assert.match(said[1]!, /Nothing moved: you're still on main/);
+		assert.match(said[1]!, /Nothing moved: you're still on the hero/);
 	} finally {
 		t.done();
 	}

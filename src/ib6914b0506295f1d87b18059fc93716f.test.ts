@@ -9,7 +9,7 @@ test("push [--dry-run]", async () => {
 	try {
 		const r = await runImpl(impl, t.machines[0]!.main, { dryRun: true });
 		assert.deepEqual([r.failed, r.json.code], [true, "refused"]);
-		assert.match(r.json.details.steps[0].refusals[0].why, /main mode/);
+		assert.match(r.json.details.steps[0].refusals[0].why, /hero mode/);
 	} finally {
 		t.done();
 	}

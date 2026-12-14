@@ -134,7 +134,7 @@ links:
 - [Approval](01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md): An app records the outcome of an approval card, so katy can follow up a deny
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
 - [Assess](01a25c92-eaf5-75e4-bca5-f4161757e43a.md): Assesses the hero's implementation repos on the cadence its KATY.md section opts into, against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the section's target branch
-- [Brain](01a26691-4d9e-7404-9d93-68371b2f92a9.md): Reads one of the pilot's brains, live or parked, by its key (an effort's id, main, or an orphaned folder's name), scrubbed as the state keeps it
+- [Brain](01a26691-4d9e-7404-9d93-68371b2f92a9.md): Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it
 - [Build](01a25ca0-4345-7651-9fa3-7afd5065ea23.md): Katy's build record: the thing the pilot asked katy to build, its feat, dives, PRs with Proof and check, decisions and friction log, kept so a compaction loses nothing, and the ready report
 - [Close](01a25ba1-e796-73aa-b881-38f06f38204f.md): Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears
 - [Close request](01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md): The pilot asks katy to close a thread if it is done; katy hears the request
@@ -142,9 +142,9 @@ links:
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
 - [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing
-- [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or main, makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
-- [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or main: katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
-- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, main mode, the current one and its Find work
+- [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
+- [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
+- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Help request](01a26084-34cb-7eac-b50a-7137ec7f54ed.md): The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request
@@ -163,7 +163,7 @@ links:
 - [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
 - [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
 - [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Same as katy:state restore, kept for apps that call it
-- [Retag](01a25bff-e80c-79da-b664-18c5312299f9.md): Katy moves a thread to an effort (or main), or to its feat's effort once the feat is clear; idempotent
+- [Retag](01a25bff-e80c-79da-b664-18c5312299f9.md): Katy moves a thread to an effort (or the hero, no effort), or to its feat's effort once the feat is clear; idempotent
 - [Rpc](01a25325-d6fb-742e-bc92-814a294064ff.md): Serves every katy command as JSON lines over stdio, with change events, for apps such as helm and the bridge
 - [Rules](01a25cb6-7ccc-7655-8258-990cd5dc2dbd.md): Records the pilot's word on their own rules, and their sign-off once every rule is resolved; it carries to later sessions while the rules stay as signed
 - [Save state](01a25bb5-b522-741d-8c3f-e211bef3d891.md): Same as katy:state save, kept for apps that call it

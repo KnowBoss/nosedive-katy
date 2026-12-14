@@ -230,7 +230,7 @@ test("katy:push refuses in main mode, with the refusal in details", async () => 
 	try {
 		const e = await runCommand("push", { "dry-run": true }, { cwd: t.machines[0]!.main }).catch((x: unknown) => x as { message: string; code: string; details: { steps: { refusals: { why: string }[] }[] } });
 		assert.equal((e as { code: string }).code, "refused");
-		assert.match((e as { details: { steps: { refusals: { why: string }[] }[] } }).details.steps[0]!.refusals[0]!.why, /main mode/);
+		assert.match((e as { details: { steps: { refusals: { why: string }[] }[] } }).details.steps[0]!.refusals[0]!.why, /hero mode/);
 	} finally {
 		t.done();
 	}

@@ -7,7 +7,9 @@ import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OP
 import { gitDeadline, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, liveBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
-import { readEfforts } from "./efforts.ts";
+import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
+
+export { BRAIN_MIGRATION };
 
 /**
  * Katy's state code: the conversation (katy's `log.jsonl`) and, through `live-state.ts`, BRAIN.md, worktree contexts
@@ -438,12 +440,22 @@ export async function saveState(hero: Hero, channel: KatyChannel, config: StateC
 		const checked = checkedBrainKeys(hero);
 		if ([...legacyKeys(tipFiles), ...parkedKeys(hero).filter(legacyBrainKey)].some((key) => !checked.has(key))) {
 			efforts ??= await readEfforts({ main: hero.dir, pilot: config.pilot }).catch(() => []);
-			// An id this machine already holds a brain under (the live BRAIN.md's, the marker's; a folder it had before this
-			// migration) is taken: no name folder or path moves onto it.
-			const moved = new Set(migrateBrains(hero, efforts).map((one) => one.to));
-			const taken = [liveBrainKey(hero, efforts), ...parkedKeys(hero).filter((key) => !moved.has(key))].filter((key): key is string => key !== null);
-			tipBrains = migrateBrainPaths(tipFiles, efforts, taken);
-			recordCheckedBrainKeys(hero, [...legacyKeys(tipBrains), ...parkedKeys(hero).filter(legacyBrainKey)]);
+			// Under the switch's lock (the brains' one writer): while a switch is in flight it holds the lock and has migrated
+			// itself (its own save comes here too), so this save moves nothing and checks again next time. Held only for these
+			// synchronous moves, so a switch asked meanwhile is refused for no longer than that, never waits on git.
+			const lock = takeBrainLock(hero.dir);
+			if (lock) {
+				try {
+					// An id this machine already holds a brain under (the live BRAIN.md's, the marker's; a folder it had before
+					// this migration) is taken: no name folder or path moves onto it.
+					const moved = new Set(migrateBrains(hero, efforts).map((one) => one.to));
+					const taken = [liveBrainKey(hero, efforts), ...parkedKeys(hero).filter((key) => !moved.has(key))].filter((key): key is string => key !== null);
+					tipBrains = migrateBrainPaths(tipFiles, efforts, taken);
+					recordCheckedBrainKeys(hero, [...legacyKeys(tipBrains), ...parkedKeys(hero).filter(legacyBrainKey)]);
+				} finally {
+					lock.release();
+				}
+			}
 		}
 		const localFiles = gather(hero, trees, secrets);
 		for (const [path, text] of tipFiles) if (managed(path) && localFiles.get(path) === text) took.set(path, text);
@@ -754,4 +766,25 @@ export async function readStateFile(hero: Hero, config: StateConfig, path: unkno
 	const { tip } = await fetchTip(hero.dir, config);
 	const text = await readPath(hero.dir, tip, name);
 	return { pilot: config.pilot, ref: config.ref, commit: tip, path: name, text: text ?? null };
+}
+
+
+/**
+ * The switch lock (`takeSwitching`), taken for a save's brain migration: null while a switch, or another save's
+ * migration, holds it (that one moves the brains; this save leaves them). Never waits. A dead switch's record is left
+ * alone too (null): `takeSwitching` would clear it as stale, and only `reapSwitch`, before the next switch, may, after it
+ * tells that switch's thread and puts the checkout back; a dead save's own record (`BRAIN_MIGRATION`) is cleared.
+ */
+export function takeBrainLock(main: string): ReturnType<typeof takeSwitching> | null {
+	let held: { to?: unknown } | null = null;
+	try {
+		held = JSON.parse(readFileSync(switchingFile(main), "utf8")) as { to?: unknown };
+	} catch {}
+	if (held && held.to !== BRAIN_MIGRATION && !readSwitching(main)) return null;
+	try {
+		return takeSwitching(main, BRAIN_MIGRATION);
+	} catch (error) {
+		if ((error as { code?: unknown }).code === "switching") return null;
+		throw error;
+	}
 }

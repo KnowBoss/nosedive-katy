@@ -39,7 +39,7 @@ test("brain <brain>", async () => {
 		// katy:status lists the live brain first, then the parked ones.
 		const listed = await brains();
 		assert.deepEqual(listed.map(({ key, effortId, effort, current, orphaned, leftover, legacy }) => ({ key, effortId, effort, current, orphaned, leftover, legacy })), [
-			{ key: "main", effortId: null, effort: "main", current: true, orphaned: false, leftover: false, legacy: false },
+			{ key: "hero", effortId: null, effort: "hero", current: true, orphaned: false, leftover: false, legacy: false },
 			{ key: id, effortId: id, effort: "alpha", current: false, orphaned: false, leftover: false, legacy: false },
 		]);
 		assert.equal(listed[1]!.path, parked(id));
@@ -74,8 +74,8 @@ test("brain <brain>", async () => {
 		assert.match(readFileSync(brain, "utf8"), /katy, on alpha/, "the renamed effort's brain is alpha's");
 		const after = await brains();
 		assert.deepEqual([after[0]!.key, after[0]!.effort, after[0]!.current], [id, "alpha-renamed", true]);
-		assert.deepEqual(after.map((one) => one.key).sort(), [id, "main"].sort());
-		assert.equal((await runImpl(impl, o.main, { brain: "main" })).json.effort, "main");
+		assert.deepEqual(after.map((one) => one.key).sort(), [id, "hero"].sort());
+		assert.equal((await runImpl(impl, o.main, { brain: "main" })).json.effort, "hero", "main, its old name, reads the hero's brain");
 	} finally {
 		t.done();
 	}

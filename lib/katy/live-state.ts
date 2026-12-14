@@ -1,9 +1,10 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError, SESSION } from "./channel.ts";
 import { git, gitBytes } from "./state.ts";
 import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
+import { HERO_MODE, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 
 /**
  * Katy's live state besides the conversation: BRAIN.md (the main checkout's live state, per effort), each managed
@@ -12,7 +13,8 @@ import { git as gitSync, nosediveHome, type Hero } from "./hero.ts";
  *
  *   katy/BRAIN.md                     <main>/.nosedive/local/BRAIN.md (the current effort's)
  *   katy/efforts/<key>/BRAIN.md       <main>/.nosedive/local/katy/efforts/<key>/BRAIN.md (a parked brain: <key> is the
- *                                     effort's id, `main` for main mode; an older katy's, by effort name, migrates)
+ *                                     effort's id, `hero` for the hero mode; an older katy's, by effort name or
+ *                                     under `main`, the hero mode's old name, migrates)
  *   context/feats/<name>.md           <main>/.nosedive/local/feats/<name>/.nosedive/local/CONTEXT.md
  *   context/worktrees/<name>.md       <main>/.nosedive/local/worktrees/<name>/.nosedive/local/CONTEXT.md
  *   context/adhoc/<name>.md           ~/.nosedive/worktrees/<name>/.nosedive/local/CONTEXT.md
@@ -59,7 +61,7 @@ export const read = (file: string): string | null => {
 };
 const contextOf = (dir: string) => join(dir, ".nosedive", "local", "CONTEXT.md");
 export const brainFile = (hero: Hero) => join(hero.local, "BRAIN.md");
-/** A parked brain's file on this machine, by its key (an effort's id, `main`, or an unmatched folder's name). */
+/** A parked brain's file on this machine, by its key (an effort's id, `hero`, or an unmatched folder's name). */
 export const effortBrainFile = (hero: Hero, key: string) => join(hero.local, "katy", "efforts", key, "BRAIN.md");
 /** A parked brain's path on the state ref. */
 export const brainPath = (key: string) => `katy/efforts/${key}/BRAIN.md`;
@@ -506,9 +508,9 @@ export function foldedIn(files: Map<string, string>): Set<string> {
 
 // ---- efforts' brains (keyed by effort id)
 
-/** Main mode's brain key: fixed, never an effort's. */
-export const MAIN_KEY = "main";
-/** A brain's key and the name it goes by: an effort's id and current name, `main` for main mode, or an unmatched folder's name. */
+/** The hero mode's brain key (`hero`, the mode with no effort): fixed, never an effort's. An older katy parked it under `main` (`migrateHeroBrain`). */
+export const HERO_BRAIN_KEY = HERO_MODE;
+/** A brain's key and the name it goes by: an effort's id and current name, `hero` for the hero mode, or an unmatched folder's name. */
 export type BrainRef = { key: string; name: string };
 /** What a brain is matched by: an effort's id and its current name. */
 export type EffortKey = { id: string; name: string };
@@ -517,15 +519,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** An effort's brain key: its id (a rename needs no move), else its name when its doc has no id. */
 const keyOf = (effort: EffortKey) => (effort.id && NAME.test(effort.id) ? effort.id : effort.name);
 
-/** The brain `value` (`main`, an effort's id or its name) names among `efforts`; an unknown value stands for itself. */
+/** The brain `value` (`hero`, or its old name `main`; an effort's id or its name) names among `efforts`; an unknown value stands for itself. */
 export function brainRef(value: string, efforts: readonly EffortKey[]): BrainRef {
-	if (value === MAIN_KEY) return { key: MAIN_KEY, name: MAIN_KEY };
+	if (isHeroMode(value)) return { key: HERO_BRAIN_KEY, name: HERO_BRAIN_KEY };
 	const effort = efforts.find((e) => e.id && e.id === value) ?? efforts.find((e) => e.name === value);
 	return effort ? { key: keyOf(effort), name: effort.name } : { key: value, name: value };
 }
 
-/** Whether a parked brain's folder may be an older katy's, keyed by an effort's name (neither `main` nor an id). */
-export const legacyBrainKey = (key: string) => key !== MAIN_KEY && !UUID.test(key);
+/** Whether a parked brain's folder may be an older katy's: keyed by an effort's name, or the hero mode's old `main` (neither `hero` nor an id). */
+export const legacyBrainKey = (key: string) => key !== HERO_BRAIN_KEY && !UUID.test(key);
 
 const effortsDir = (hero: Hero) => join(hero.local, "katy", "efforts");
 
@@ -546,15 +548,18 @@ export function parkedKeys(hero: Hero): string[] {
  * moves anything: `listBrains` resolves a name-keyed folder in memory). A name whose id already has a brain stays where
  * it is (never merged, never dropped: `katy:status` lists it as a `leftover`), as does a folder matching no effort. The
  * live BRAIN.md is its key's brain too (`liveBrainKey`, `fallback` when no switch was recorded): a name folder is never
- * moved onto it, or the next switch would park the live brain over it.
+ * moved onto it, or the next switch would park the live brain over it. The hero mode's brain moves from `main` first
+ * (`migrateHeroBrain`).
  */
 export function migrateBrains(hero: Hero, efforts: readonly EffortKey[], fallback?: string): { from: string; to: string }[] {
+	const out: { from: string; to: string }[] = [];
+	if (migrateHeroBrain(hero, fallback).moved) out.push({ from: OLD_HERO_MODE, to: HERO_BRAIN_KEY });
 	const keys = parkedKeys(hero);
 	const live = liveBrainKey(hero, efforts, fallback);
-	const out: { from: string; to: string }[] = [];
 	for (const effort of efforts) {
 		const key = keyOf(effort);
-		if (key === effort.name || !keys.includes(effort.name) || keys.includes(key) || key === live) continue;
+		// An effort an older katy let take a hero-mode name (`hero`, `main`): its name folder is the hero mode's, never moved to its id.
+		if (isHeroMode(effort.name) || key === effort.name || !keys.includes(effort.name) || keys.includes(key) || key === live) continue;
 		renameSync(join(effortsDir(hero), effort.name), join(effortsDir(hero), key));
 		out.push({ from: effort.name, to: key });
 	}
@@ -563,6 +568,52 @@ export function migrateBrains(hero: Hero, efforts: readonly EffortKey[], fallbac
 		const ref = brainRef(marked, efforts);
 		if (ref.key !== marked) writeMarker(hero, ref);
 	}
+	return out;
+}
+
+/** What `migrateHeroBrain` did: the folder `moved` to `hero`, `dropped` (the hero's brain holds the same text), `kept` beside the hero's (its text differs), and whether the brain marker said `main`. */
+export type HeroBrainMigration = { moved: boolean; dropped: boolean; kept: boolean; marker: boolean };
+
+/**
+ * The hero mode's brain moved from its old key (katy-rpc 1.26.22): the brain marker saying `main` says `hero`, and the
+ * parked `katy/efforts/main/` moves to `katy/efforts/hero/`: only under a lock, on an effort switch or a state save
+ * (`migrateBrains`), as the name-to-id move is; a read (`katy:status`, `katy:brain`) moves nothing: `listBrains`
+ * resolves `main` to the hero in memory. Nothing is lost: when the hero already has a brain (a parked `hero` folder, or
+ * the live BRAIN.md is the hero's: the marker's, else `fallback`), `main` is dropped only when it holds the same text,
+ * else it stays (`kept`), listed as a `leftover` of the hero's. A `hero` folder with no BRAIN.md in it takes `main`'s
+ * file. With no marker and no `fallback`, the live brain's owner is unknown: the folder stays until a switch or save that
+ * knows it. A folder another process moved away mid-move is no error: nothing is left to move.
+ */
+export function migrateHeroBrain(hero: Hero, fallback?: string): HeroBrainMigration {
+	const out: HeroBrainMigration = { moved: false, dropped: false, kept: false, marker: false };
+	if (currentBrainEffort(hero) === OLD_HERO_MODE) {
+		writeMarker(hero, { key: HERO_BRAIN_KEY, name: HERO_BRAIN_KEY });
+		out.marker = true;
+	}
+	const old = read(effortBrainFile(hero, OLD_HERO_MODE));
+	if (old === null) return out;
+	const owner = currentBrainEffort(hero) ?? fallback;
+	if (owner === undefined) return { ...out, kept: true };
+	const liveIsHero = isHeroMode(owner);
+	const there = read(effortBrainFile(hero, HERO_BRAIN_KEY)) ?? (liveIsHero ? read(brainFile(hero)) : null);
+	const from = dirname(effortBrainFile(hero, OLD_HERO_MODE));
+	if (there === null) {
+		const to = dirname(effortBrainFile(hero, HERO_BRAIN_KEY));
+		try {
+			// A `hero` folder with no BRAIN.md (left by a failed write) can't be renamed onto: `main`'s file moves into it.
+			if (existsSync(to)) {
+				renameSync(effortBrainFile(hero, OLD_HERO_MODE), effortBrainFile(hero, HERO_BRAIN_KEY));
+				rmSync(from, { recursive: true, force: true });
+			} else renameSync(from, to);
+		} catch (error) {
+			if (missing(error)) return out;
+			throw error;
+		}
+		out.moved = true;
+	} else if (there === old) {
+		rmSync(from, { recursive: true, force: true });
+		out.dropped = true;
+	} else out.kept = true;
 	return out;
 }
 
@@ -592,7 +643,7 @@ export function recordCheckedBrainKeys(hero: Hero, keys: Iterable<string>, now =
 
 /**
  * The state's parked brains moved from an effort's name to its id (`katy/efforts/<name>/BRAIN.md` to `<id>`), as
- * `migrateBrains` moves this machine's: the name's path is dropped when the id's holds the same text or none (then it
+ * `migrateBrains` moves this machine's, and the hero mode's from `main` to `hero`: the name's path is dropped when the id's holds the same text or none (then it
  * takes the name's); when they differ, both stay. `taken`, the keys this machine holds a brain under (its live BRAIN.md's,
  * `liveBrainKey`, and its parked folders'): a state with no path for such an id has not saved it yet (it was the live
  * one), so the name's path stays put rather than take the id's place.
@@ -600,7 +651,9 @@ export function recordCheckedBrainKeys(hero: Hero, keys: Iterable<string>, now =
 export function migrateBrainPaths(files: Map<string, string>, efforts: readonly EffortKey[], taken: Iterable<string> = []): Map<string, string> {
 	const out = new Map(files);
 	const has = new Set(taken);
-	for (const effort of efforts) {
+	// The hero mode's, an older katy's `katy/efforts/main/`, the same way (both stay when they differ); an effort an older katy
+	// let take a hero-mode name never claims the hero mode's path.
+	for (const effort of [{ id: HERO_BRAIN_KEY, name: OLD_HERO_MODE }, ...efforts.filter((e) => !isHeroMode(e.name))]) {
 		const key = keyOf(effort);
 		if (key === effort.name) continue;
 		const old = out.get(brainPath(effort.name));
@@ -626,12 +679,14 @@ export type BrainEntry = { key: string; effortId: string | null; effort: string 
  * Every brain on this machine: the live BRAIN.md (`current`, its key from the marker, else `fallback`) first, then each
  * parked one by when it last changed, newest first. Read only: it moves and writes nothing (a switch or a save, under
  * their lock, does the moving), so a name-keyed folder is resolved here in memory: listed under its effort's id
- * (`legacy`), or by its own name as a `leftover` when the id has a brain too. A key matching no effort (and not `main`) is
+ * (`legacy`), or by its own name as a `leftover` when the id has a brain too; the hero mode's old `main` folder the same,
+ * under `hero` (moved there only by a switch or a save: `migrateHeroBrain`). A key matching no
+ * effort (and not `hero`) is
  * `orphaned`: kept, named, never dropped. A folder a concurrent switch moves away mid-read is skipped, never an error.
  */
-export function listBrains(hero: Hero, efforts: readonly EffortKey[], fallback: string = MAIN_KEY): BrainEntry[] {
+export function listBrains(hero: Hero, efforts: readonly EffortKey[], fallback: string = HERO_BRAIN_KEY): BrainEntry[] {
 	const folders = parkedKeys(hero);
-	const live = liveBrainKey(hero, efforts, fallback) ?? MAIN_KEY;
+	const live = liveBrainKey(hero, efforts, fallback) ?? HERO_BRAIN_KEY;
 	const entry = (folder: string, file: string, current: boolean): BrainEntry | null => {
 		let stat;
 		try {
@@ -644,15 +699,20 @@ export function listBrains(hero: Hero, efforts: readonly EffortKey[], fallback: 
 		let key = folder;
 		let legacy = false;
 		let leftover = false;
-		let effort = folder === MAIN_KEY ? null : efforts.find((e) => keyOf(e) === folder) ?? null;
-		if (folder !== MAIN_KEY && !effort && !current) {
+		let effort = folder === HERO_BRAIN_KEY ? null : efforts.find((e) => keyOf(e) === folder) ?? null;
+		// The hero mode's brain under its old key, `main`: listed as the hero's, or a leftover when the hero has its own.
+		const oldHero = folder === OLD_HERO_MODE && !current;
+		if (oldHero) {
+			if (folders.includes(HERO_BRAIN_KEY) || live === HERO_BRAIN_KEY) leftover = true;
+			else [key, legacy] = [HERO_BRAIN_KEY, true];
+		} else if (folder !== HERO_BRAIN_KEY && !effort && !current) {
 			// An older katy's folder, by an effort's name: listed under the id, or a leftover when the id has its own.
 			effort = efforts.find((e) => e.name === folder && keyOf(e) !== e.name) ?? null;
 			if (effort && (folders.includes(keyOf(effort)) || keyOf(effort) === live)) leftover = true;
 			else if (effort) [key, legacy] = [keyOf(effort), true];
 		}
-		const orphaned = key !== MAIN_KEY && !effort;
-		return { key, effortId: effort && effort.id ? effort.id : null, effort: key === MAIN_KEY ? MAIN_KEY : effort ? effort.name : null, current, orphaned, leftover, legacy, path: file, changedAt: stat.mtime.toISOString(), bytes: stat.size };
+		const orphaned = key !== HERO_BRAIN_KEY && !effort && !oldHero;
+		return { key, effortId: effort && effort.id ? effort.id : null, effort: key === HERO_BRAIN_KEY || oldHero ? HERO_BRAIN_KEY : effort ? effort.name : null, current, orphaned, leftover, legacy, path: file, changedAt: stat.mtime.toISOString(), bytes: stat.size };
 	};
 	const liveEntry = entry(live, brainFile(hero), true);
 	const parked = folders.map((folder) => entry(folder, effortBrainFile(hero, folder), false)).filter((one): one is BrainEntry => one !== null);
@@ -676,7 +736,7 @@ export function waitingOnPilot(text: string): string | null {
 	return out ? out : null;
 }
 
-const brainLabel = (ref: BrainRef) => (ref.key === MAIN_KEY ? "main mode" : `effort ${ref.name}`);
+const brainLabel = (ref: BrainRef) => (ref.key === HERO_BRAIN_KEY ? "the hero" : `effort ${ref.name}`);
 
 /**
  * A fresh brain for `to`: a dated line naming it; when a brain was replaced, a line linking it (its effort's name and
@@ -705,10 +765,10 @@ function isFreshBrain(text: string, brain: BrainRef, replacedBy: BrainRef, repla
 }
 
 // Its own file: katy:effort's marker (`katy/effort.json`, efforts.ts) says where the checkout is, in another shape (null
-// for main), and is written last on a switch; this one says which brain BRAIN.md is (its key, and the effort's name).
+// for the hero mode), and is written last on a switch; this one says which brain BRAIN.md is (its key, and the effort's name).
 const markerFile = (hero: Hero) => join(hero.local, "katy", "brain.json");
 
-/** Which brain BRAIN.md is now: its key (an effort's id, `main` for main mode; an older katy wrote the effort's name), or null when no switch was ever recorded. */
+/** Which brain BRAIN.md is now: its key (an effort's id, `hero` for the hero mode; an older katy wrote the effort's name, or `main`), or null when no switch was ever recorded. */
 export function currentBrainEffort(hero: Hero): string | null {
 	try {
 		const value = JSON.parse(read(markerFile(hero)) ?? "") as { effort?: unknown };
@@ -732,11 +792,12 @@ function writeMarker(hero: Hero, ref: BrainRef) {
 	writeFileSync(markerFile(hero), `${JSON.stringify({ effort: ref.key, name: ref.name, at: new Date().toISOString() }, null, 2)}\n`);
 }
 
-const asRef = (value: string | BrainRef): BrainRef => (typeof value === "string" ? { key: value, name: value } : value);
+// A plain string is both key and name; `main` or `hero` is the hero mode's.
+const asRef = (value: string | BrainRef): BrainRef => (typeof value !== "string" ? value : isHeroMode(value) ? { key: HERO_BRAIN_KEY, name: HERO_BRAIN_KEY } : { key: value, name: value });
 
 /**
- * Puts the incoming brain in place (katy-efforts calls this on a switch; `main` is main mode), each side a key (an
- * effort's id, `main`) and the name it goes by: the outgoing BRAIN.md is parked under its key (`katy/efforts/<key>/BRAIN.md`),
+ * Puts the incoming brain in place (katy-efforts calls this on a switch; `hero` is the hero mode), each side a key (an
+ * effort's id, `hero`) and the name it goes by: the outgoing BRAIN.md is parked under its key (`katy/efforts/<key>/BRAIN.md`),
  * `save` runs (the state then holds it), and the incoming one's copy (this machine's, else the state's `incoming`) becomes
  * BRAIN.md, or a fresh one (`freshBrain`) linking the brain it replaced and carrying its waiting list. `link: false` is a
  * failed switch putting the brain back: it links nothing, and parks nothing new: a BRAIN.md that is still just the fresh

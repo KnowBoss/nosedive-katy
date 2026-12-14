@@ -564,7 +564,7 @@ const ROWS: Row[] = [
 			// The roster's word: on it, idle; the category one of the checkout's (main mode: tidy only), its hint by default.
 			assert.equal((await call("find-work", { agent: "zed-moss", category: "tidy", ...PILOT })).code, "missing", "off the roster");
 			const wrong = await call("find-work", { agent: "ada-stone", category: "pick", ...PILOT });
-			assert.deepEqual([wrong.code, /main mode/.test(wrong.error ?? "")], ["invalid", true]);
+			assert.deepEqual([wrong.code, /hero mode/.test(wrong.error ?? "")], ["invalid", true]);
 			await ok("find-work", { agent: "ada-stone", category: "tidy", ...PILOT });
 			const [plain] = await wait();
 			assert.equal(plain!.hint, "Stale docs, Drop-when met, overdue todos, old worktrees");
@@ -577,7 +577,7 @@ const ROWS: Row[] = [
 			const asked = await ok("find-work", { agents: ["ada-stone", "ben-ash"], category: "tidy", ...PILOT });
 			const [request] = (await wait()).filter((item) => item.action === "find-work");
 			assert.deepEqual([request!.agents, request!.agent, request!.category, request!.thread], ["ada-stone,ben-ash", undefined, "tidy", asked.thread]);
-			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === asked.thread).title, "Find work for 2 idle agents (main)");
+			assert.equal((await ok("thread")).threads.find((one: { id: string }) => one.id === asked.thread).title, "Find work for 2 idle agents (hero)");
 			assert.equal((await call("find-work", { agents: ["ada-stone", "zed-moss"], category: "tidy", ...PILOT })).code, "missing", "off the roster");
 		},
 	},
@@ -613,7 +613,7 @@ const ROWS: Row[] = [
 		async run({ ok, wait }) {
 			await ok("effort-switch", { to: "main", from: "brij", branch: "main", ...PILOT });
 			const [got] = await wait();
-			assert.deepEqual([got!.kind, got!.from, got!.to, got!.branch], ["effort", "brij", "main", "main"]);
+			assert.deepEqual([got!.kind, got!.from, got!.to, got!.branch], ["effort", "brij", "hero", "main"]);
 		},
 	},
 	{

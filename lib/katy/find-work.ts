@@ -93,10 +93,10 @@ export function readEfforts(hero: Pick<Hero, "dir">): Effort[] {
 }
 
 /**
- * Where the main checkout is: an effort (its branch, or the branch it records to, is the effort's), main mode (the trunk:
+ * Where the main checkout is: an effort (its branch, or the branch it records to, is the effort's), hero mode (the trunk:
  * no effort, no PR in context), or neither.
  */
-export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "main"; branch: string } | { mode: "none"; branch: string | null };
+export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
 
 export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(hero), pilot = ""): Mode {
 	const branch = git(hero.dir, "symbolic-ref", "--short", "-q", "HEAD").out || null;
@@ -110,7 +110,7 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	const here = (e: Effort) => !onTrunk || e.pilot === pilot;
 	const effort = efforts.find((e) => e.branch === upstream && here(e)) ?? efforts.find((e) => e.branch === branch && here(e));
 	if (effort) return { mode: "effort", effort, branch };
-	if (onTrunk) return { mode: "main", branch };
+	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
 }
 
@@ -118,10 +118,10 @@ export type FindWork = { effort: string | null; heroPr: number | null; stage: St
 
 /**
  * The categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has none), only
- * tidy in main mode (kb cleanup, no effort or PR in context), the default six on a branch no effort claims.
+ * tidy in hero mode (kb cleanup, no effort or PR in context), the default six on a branch no effort claims.
  */
 export function findWorkFor(mode: Mode): FindWork {
-	if (mode.mode === "main") return { effort: null, heroPr: null, stage: null, mode: "main", categories: FIND_WORK.filter((c) => c.key === "tidy") };
+	if (mode.mode === "hero") return { effort: null, heroPr: null, stage: null, mode: "hero", categories: FIND_WORK.filter((c) => c.key === "tidy") };
 	if (mode.mode === "effort") {
 		const own = mode.effort.findWork;
 		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
@@ -130,12 +130,12 @@ export function findWorkFor(mode: Mode): FindWork {
 }
 
 /**
- * The categories for a named effort (`main` is main mode), else for where the main checkout is, as `pilot` sees it; null
+ * The categories for a named effort (`hero`, or its old name `main`, is hero mode), else for where the main checkout is, as `pilot` sees it; null
  * for an unknown name.
  */
 export function findWorkIn(hero: Pick<Hero, "dir">, effort?: string, pilot = ""): FindWork | null {
 	if (!effort) return findWorkFor(modeOf(hero, readEfforts(hero), pilot));
-	if (effort === "main") return findWorkFor({ mode: "main", branch: trunkOf(hero.dir) });
+	if (effort === "hero" || effort === "main") return findWorkFor({ mode: "hero", branch: trunkOf(hero.dir) });
 	const found = readEfforts(hero).find((e) => e.name === effort);
 	return found ? findWorkFor({ mode: "effort", effort: found, branch: found.branch }) : null;
 }

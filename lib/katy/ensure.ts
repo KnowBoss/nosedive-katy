@@ -8,7 +8,7 @@ import { docUrl, type Pr, type PrProvider } from "./pr.ts";
 // exists, and its title and description say what the branch holds now: the orchestrator's overview first, kept between
 // its markers, then the branch's feats under nested headers along their parent chain, under Azure DevOps's cap.
 
-export type EnsureAction = "created" | "updated" | "unchanged" | "would-create" | "would-update" | "nothing-to-merge" | "main-mode" | "refused" | "failed";
+export type EnsureAction = "created" | "updated" | "unchanged" | "would-create" | "would-update" | "nothing-to-merge" | "hero-mode" | "refused" | "failed";
 export type EnsureResult = {
 	status: Pr["status"];
 	action: EnsureAction;

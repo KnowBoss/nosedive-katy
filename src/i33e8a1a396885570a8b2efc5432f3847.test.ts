@@ -12,7 +12,7 @@ test("efforts", async () => {
 		await createEffort(o, "alpha");
 		const r = await runImpl(impl, o.main, {});
 		assert.equal(r.json.ok, true);
-		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name), r.json.findWork.categories.map((c: { key: string }) => c.key)], ["main", ["alpha"], ["tidy"]]);
+		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name), r.json.findWork.categories.map((c: { key: string }) => c.key)], ["hero", ["alpha"], ["tidy"]]);
 	} finally {
 		t.done();
 	}

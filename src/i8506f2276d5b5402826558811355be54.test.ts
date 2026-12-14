@@ -8,7 +8,7 @@ test("pr [--refresh]", async () => {
 	const t = team(1);
 	try {
 		const r = await runImpl(impl, t.machines[0]!.main, { refresh: true });
-		assert.deepEqual([r.json.ok, r.json.mode, r.json.pr], [true, "main", null]);
+		assert.deepEqual([r.json.ok, r.json.mode, r.json.pr], [true, "hero", null]);
 	} finally {
 		t.done();
 	}
