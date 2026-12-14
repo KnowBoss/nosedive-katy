@@ -1,6 +1,7 @@
 # katy:pr --ensure --dry-run in a throwaway hero (local bare origin behind a github.com URL via url.insteadOf; real gh for scope PR states)
-# katy at 765fc1d
+# katy at 87abe21
 # #127 is an issue, not a PR (gh pr view fails) and the Azure DevOps URL is a made-up one (az fails): both fall back to the plain link.
+# The http:// URL is dropped (https only); the root uses the '## What we want' fallback heading; the #done-when fragment is kept; the repo key's _ and * are escaped.
 
 $ sed -n 1,30p efforts/demo/01a27700-0000-7000-8000-000000000002.md
 ---
@@ -16,10 +17,8 @@ scopes:
         - https://github.com/KnowBoss/nosedive-katy/pull/121
         - https://github.com/KnowBoss/nosedive-katy/pull/126
         - https://github.com/KnowBoss/nosedive-katy/pull/127
-  - some-ado-repo: {prs: [https://dev.azure.com/example-org/example-project/_git/app/pullrequest/1]}
-links:
-  - ../../kb/01a27700-0000-7000-8000-000000000003.md:
-      rel: goals.feat
+        - http://example.test/not-https
+  - some_ado*repo: {prs: [https://dev.azure.com/example-org/example-project/_git/app/pullrequest/1]}
 meta:
   pilot: demo-pilot
   branch: nosedive/effort/demo
@@ -27,9 +26,10 @@ meta:
 
 # Demo
 
-## Goals
+## What we want
 
-- [PR body](../../kb/01a27700-0000-7000-8000-000000000003.md): The hero PR says what the effort is for
+- [PR body](../../kb/01a27700-0000-7000-8000-000000000003.md#done-when): the hero PR says what the effort is for
+- Nothing hand-edited in the PR
 
 $ node <katy>/lib/katy/cli-main.ts pr '{"ensure":true,"dry-run":true}' | jq 'del(.pr.body)'
 {
@@ -42,7 +42,7 @@ $ node <katy>/lib/katy/cli-main.ts pr '{"ensure":true,"dry-run":true}' | jq 'del
     "draft": true,
     "branch": "nosedive/effort/demo",
     "target": "main",
-    "commits": 3
+    "commits": 2
   }
 }
 
@@ -51,7 +51,8 @@ A demo effort: the hero PR says what it is for and tracks the PRs it drives
 
 ## Goals
 
-- [PR body](https://github.com/KnowBoss/nosedive-katy/blob/nosedive/effort/demo/kb/01a27700-0000-7000-8000-000000000003.md): The hero PR says what the effort is for
+- [PR body](https://github.com/KnowBoss/nosedive-katy/blob/nosedive/effort/demo/kb/01a27700-0000-7000-8000-000000000003.md#done-when): the hero PR says what the effort is for
+- Nothing hand-edited in the PR
 
 ## Pull requests
 
@@ -61,15 +62,14 @@ A demo effort: the hero PR says what it is for and tracks the PRs it drives
 - [https://github.com/KnowBoss/nosedive-katy/pull/126](https://github.com/KnowBoss/nosedive-katy/pull/126) (draft)
 - [https://github.com/KnowBoss/nosedive-katy/pull/127](https://github.com/KnowBoss/nosedive-katy/pull/127)
 
-**some-ado-repo**
+**some\_ado\*repo**
 - [https://dev.azure.com/example-org/example-project/_git/app/pullrequest/1](https://dev.azure.com/example-org/example-project/_git/app/pullrequest/1)
 
-Changes on `nosedive/effort/demo` not yet on `main` (5 files changed, 44 insertions(+)), by feat:
+Changes on `nosedive/effort/demo` not yet on `main` (5 files changed, 47 insertions(+)), by feat:
 
 ## pr-body
 The hero PR says what the effort is for
 - a first change
-- track two more PRs
 
 ## Other
 - root(demo): mint the demo effort
