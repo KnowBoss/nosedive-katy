@@ -76,7 +76,9 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 	const prs = [...start];
 	const calls: string[][] = [];
 	const flag = (args: string[], f: string) => (args.includes(f) ? args[args.indexOf(f) + 1]! : "");
-	const run: Runner = async (cmd, args) => {
+	const run: Runner = async (cmd, args, opts) => {
+		// gh takes a PR body on stdin (`--body-file -`), as the real runner passes it.
+		const bodyOf = (gh: boolean) => (gh ? (flag(args, "--body-file") === "-" ? (opts?.input ?? "") : flag(args, "--body")) : flag(args, "--description"));
 		calls.push([cmd, ...args]);
 		const verb = cmd === "az" ? (args[0] === "account" ? "token" : args[2]!) : args[1]!;
 		if (fail[verb] === "ENOENT" || fail[cmd] === "ENOENT") return { code: "ENOENT", stdout: "", stderr: "" };
@@ -99,7 +101,7 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 			return { code: 0, stderr: "", stdout: JSON.stringify(json(p)) };
 		}
 		if (verb === "create") {
-			const p: FakePr = { id: String(41 + prs.length), title: flag(args, "--title"), body: flag(args, gh ? "--body" : "--description"), draft: true, branch: flag(args, gh ? "--head" : "--source-branch"), target: flag(args, gh ? "--base" : "--target-branch"), state: "open" };
+			const p: FakePr = { id: String(41 + prs.length), title: flag(args, "--title"), body: bodyOf(gh), draft: true, branch: flag(args, gh ? "--head" : "--source-branch"), target: flag(args, gh ? "--base" : "--target-branch"), state: "open" };
 			prs.push(p);
 			return { code: 0, stderr: "", stdout: gh ? `https://github.com/o/hero/pull/${p.id}\n` : JSON.stringify({ pullRequestId: Number(p.id) }) };
 		}
@@ -107,7 +109,7 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 			const id = gh ? args[2]! : flag(args, "--id");
 			const p = prs.find((x) => x.id === id)!;
 			p.title = flag(args, "--title");
-			p.body = flag(args, gh ? "--body" : "--description");
+			p.body = bodyOf(gh);
 			return { code: 0, stdout: "{}", stderr: "" };
 		}
 		return { code: 1, stdout: "", stderr: `unexpected ${cmd} ${args.join(" ")}` };

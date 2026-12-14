@@ -296,11 +296,15 @@ const BLOCK_TAGS = /<(\/?)(details|summary|table|div|pre|ul|ol|blockquote)\b[^>]
 export function closedCut(lines: string[], n: number): string {
 	let kept = lines.slice(0, Math.max(0, n));
 	for (;;) {
-		let fence = -1;
+		// A fence closes only on its own character, at least as long as its opener, with nothing after it.
+		let fence = null as { at: number; mark: string } | null;
 		const open: { tag: string; at: number }[] = [];
 		kept.forEach((l, i) => {
-			if (/^\s*(```|~~~)/.test(l)) fence = fence < 0 ? i : -1;
-			else if (fence < 0)
+			const m = l.match(/^\s*(`{3,}|~{3,})(.*)$/);
+			if (fence) {
+				if (m && m[1]![0] === fence.mark[0] && m[1]!.length >= fence.mark.length && !m[2]!.trim()) fence = null;
+			} else if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) fence = { at: i, mark: m[1]! };
+			else
 				for (const m of l.matchAll(BLOCK_TAGS)) {
 					const tag = m[2]!.toLowerCase();
 					if (!m[1]) open.push({ tag, at: i });
@@ -310,7 +314,7 @@ export function closedCut(lines: string[], n: number): string {
 					}
 				}
 		});
-		const at = Math.min(...[fence, ...open.map((o) => o.at)].filter((x) => x >= 0));
+		const at = Math.min(...[fence?.at ?? -1, ...open.map((o) => o.at)].filter((x) => x >= 0));
 		if (!Number.isFinite(at)) return kept.join("\n").trimEnd();
 		kept = kept.slice(0, at);
 	}
@@ -344,7 +348,10 @@ function clipLines(text: string, max: number): string {
 	let n = 0;
 	for (let len = -1; n < lines.length && len + 1 + lines[n]!.length + 2 <= max; n++) len += 1 + lines[n]!.length;
 	const cut = closedCut(lines, n);
-	return cut ? `${cut}\n…` : clip(lines[0]!, max);
+	if (cut) return `${cut}\n…`;
+	// Not even the first line fits: clipped, unless it opens a fence or a block, which would stay open: then an ellipsis.
+	const first = clip(lines[0]!, max);
+	return closedCut([first], 1) ? first : "…";
 }
 
 /**
@@ -461,10 +468,14 @@ function* shrink(a: EffortAbout): Generator<EffortAbout> {
 		yield last;
 	}
 	const { goals, ...none } = last;
-	const lines = (goals ?? "").split("\n");
+	// Goals already clipped end in an ellipsis line: cutting that alone would change nothing.
+	const lines = (goals ?? "").replace(/\n…$/, "").split("\n");
+	let prev = goals;
 	for (let n = lines.length - 1; n > 0; n--) {
 		const cut = closedCut(lines, n);
-		if (cut) yield { ...last, goals: `${cut}\n…` };
+		const next = cut ? `${cut}\n…` : "";
+		if (cut && next !== prev) yield { ...last, goals: next };
+		prev = next;
 	}
 	if (goals) yield none;
 }

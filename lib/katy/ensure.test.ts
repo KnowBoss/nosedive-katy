@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
 import { ADO_LIMIT, BODY_MAX, closedCut, compose, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
-import { providerFor, type PrProvider, type Runner } from "./pr.ts";
+import { providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
@@ -716,4 +716,45 @@ test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to
 	assert.ok(timeouts.every((t) => t === 1234));
 	assert.equal(s.get(urls[0]!), "open");
 	assert.equal(s.get(urls[49]!), undefined, "past the cap: a link alone");
+});
+
+test("closedCut closes a fence only on its own character, at least as long: nested and mixed fences", () => {
+	const nested = ["- a", "````", "```", "inner", "```", "````", "- b"];
+	assert.equal(closedCut(nested, 7), nested.join("\n"), "```` holds ``` inside it");
+	assert.equal(closedCut(nested, 5), "- a", "the inner ``` never closes the ```` opened before it");
+	const mixed = ["- a", "```", "~~~", "still code", "```", "- b"];
+	assert.equal(closedCut(mixed, 6), mixed.join("\n"), "~~~ inside ``` is code");
+	assert.equal(closedCut(mixed, 4), "- a", "~~~ never closes ```");
+	assert.equal(closedCut(["- a", "~~~~", "~~~", "x"], 4), "- a");
+});
+
+test("goalsOf never ends on a lone opener when not even its first line fits: an ellipsis instead", () => {
+	const at = (first: string) => goalsOf(`# X\n\n## Goals\n\n${first}\n${"x".repeat(2000)}\n`, ROOT, () => null);
+	assert.equal(at("<details>"), "…");
+	assert.equal(at("```"), "…");
+	assert.equal(at("~~~~ js"), "…");
+	assert.equal(at(`- ${"y".repeat(1600)}`)!.length, 1500, "a plain first line is clipped");
+});
+
+test("katy:pr --ensure on GitHub hands gh the body on stdin (--body-file -), never on argv", async () => {
+	const { t, a } = hero();
+	try {
+		const inputs: (string | undefined)[] = [];
+		const host = fakeHost();
+		const run: Runner = (cmd, args, opts) => (inputs.push(opts?.input), host.run(cmd, args, opts));
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, run) });
+		assert.equal(r.action, "created");
+		const create = host.calls.find((c) => c[2] === "create")!;
+		assert.deepEqual(create.slice(-3), ["--body-file", "-", "--draft"]);
+		assert.ok(!create.includes(host.prs[0]!.body), "the body is not an argument");
+		assert.ok(inputs.includes(host.prs[0]!.body) && host.prs[0]!.body.length > 0, "it went to stdin");
+	} finally {
+		t.done();
+	}
+});
+
+test("runCmd writes input to the CLI's stdin", async () => {
+	const r = await runCmd(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { input: "a body\nof two lines" });
+	assert.deepEqual([r.code, r.stdout], [0, "a body\nof two lines"]);
+	assert.equal((await runCmd(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"])).stdout, "", "no input: stdin is closed, never left waiting");
 });
