@@ -33,7 +33,8 @@ export async function brainsOf(hero: Hero, env: NodeJS.ProcessEnv): Promise<Brai
 export async function readBrain(hero: Hero, env: NodeJS.ProcessEnv, key: string): Promise<{ key: string; effort: string | null; text: string }> {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const brains = key ? await brainsOf(hero, env) : [];
-		// `main`, the hero mode's old key, reads the hero's brain once it moved (a leftover `main` folder is read by its own key).
+		// `main`, the hero mode's old key: while a leftover `main/` copy is kept (its text differs from the hero's), `brain main`
+		// reads that copy, by its own key; else the hero's brain (`brain hero` always reads the hero's).
 		const brain = brains.find((one) => one.key === key) ?? (isHeroMode(key) ? brains.find((one) => one.key === HERO_BRAIN_KEY) : undefined);
 		if (!brain) break;
 		const text = read(brain.path);

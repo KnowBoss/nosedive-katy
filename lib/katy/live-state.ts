@@ -558,7 +558,8 @@ export function migrateBrains(hero: Hero, efforts: readonly EffortKey[], fallbac
 	const live = liveBrainKey(hero, efforts, fallback);
 	for (const effort of efforts) {
 		const key = keyOf(effort);
-		if (key === effort.name || !keys.includes(effort.name) || keys.includes(key) || key === live) continue;
+		// An effort an older katy let take a hero-mode name (`hero`, `main`): its name folder is the hero mode's, never moved to its id.
+		if (isHeroMode(effort.name) || key === effort.name || !keys.includes(effort.name) || keys.includes(key) || key === live) continue;
 		renameSync(join(effortsDir(hero), effort.name), join(effortsDir(hero), key));
 		out.push({ from: effort.name, to: key });
 	}
@@ -650,8 +651,9 @@ export function recordCheckedBrainKeys(hero: Hero, keys: Iterable<string>, now =
 export function migrateBrainPaths(files: Map<string, string>, efforts: readonly EffortKey[], taken: Iterable<string> = []): Map<string, string> {
 	const out = new Map(files);
 	const has = new Set(taken);
-	// The hero mode's, an older katy's `katy/efforts/main/`, the same way (both stay when they differ).
-	for (const effort of [{ id: HERO_BRAIN_KEY, name: OLD_HERO_MODE }, ...efforts]) {
+	// The hero mode's, an older katy's `katy/efforts/main/`, the same way (both stay when they differ); an effort an older katy
+	// let take a hero-mode name never claims the hero mode's path.
+	for (const effort of [{ id: HERO_BRAIN_KEY, name: OLD_HERO_MODE }, ...efforts.filter((e) => !isHeroMode(e.name))]) {
 		const key = keyOf(effort);
 		if (key === effort.name) continue;
 		const old = out.get(brainPath(effort.name));

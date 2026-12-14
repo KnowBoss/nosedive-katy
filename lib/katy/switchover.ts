@@ -7,7 +7,7 @@ import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, t
 import type { Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { type BrainRef, brainRef, currentBrainEffort, migrateBrains, switchBrain } from "./live-state.ts";
-import { pilotByGitEmail } from "./state.ts";
+import { BRAIN_MIGRATION, pilotByGitEmail } from "./state.ts";
 
 // The effort switchover (goal katy-effort-switchover): the effort switcher sends a request to katy, which starts the
 // switchover in a new thread, asking the pilot to stand by while their environment is prepared; katy then sets up the
@@ -399,6 +399,8 @@ export async function reapSwitch(hero: Hero, channel: KatyChannel, opts: { act?:
 		return null;
 	}
 	if (readSwitching(hero.dir) || typeof rec?.to !== "string") return null;
+	// A save's brain migration that died under the lock: no switch, nothing to say or undo; the next taker clears it as stale.
+	if (rec.to === BRAIN_MIGRATION) return null;
 	// Only report (katy:status): reaping writes in the conversation and may move HEAD, so only a guarded path does it.
 	if (opts.act === false) return { to: rec.to, ...(rec.thread ? { thread: rec.thread } : {}), head: await whereHead(hero.dir), back: false, since: rec.since };
 	// Take it, so only one reaper speaks: moved aside, and only if what moved is the record read above.

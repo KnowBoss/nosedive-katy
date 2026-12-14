@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, createEffort, effortDoc, effortName, markerFile, readMarker } from "./efforts.ts";
+import { addRootsLine, createEffort, effortDoc, effortName, markerFile, readMarker, switchingFile } from "./efforts.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateBrains, migrateHeroBrain } from "./live-state.ts";
@@ -265,4 +265,44 @@ test("an older app's find-work with effort main asks in the hero: its request, t
 	} finally {
 		t.done();
 	}
+});
+
+test("an effort an older katy let take the name hero never takes the hero mode's parked brain, here or on the state ref", () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const ID = "01a26000-0000-7000-8000-0000000000e1";
+	const efforts = [{ id: ID, name: "hero" }];
+	writeFileSync(local(dir, "BRAIN.md"), "alpha's live brain\n");
+	brainMarker(dir, "alpha");
+	park(dir, "hero", "the hero mode's brain\n");
+	assert.deepEqual(migrateBrains(hero, efforts, "alpha"), []);
+	assert.deepEqual([parked(dir, "hero"), parked(dir, ID)], ["the hero mode's brain\n", null], "the hero folder stays the hero mode's");
+	assert.deepEqual(listBrains(hero, efforts, "alpha").filter((one) => !one.current).map(({ key, effort, effortId }) => ({ key, effort, effortId })), [{ key: "hero", effort: "hero", effortId: null }]);
+	const state = new Map([["katy/efforts/hero/BRAIN.md", "h"]]);
+	assert.deepEqual([...migrateBrainPaths(state, efforts).keys()], ["katy/efforts/hero/BRAIN.md"]);
+});
+
+test("a save migrates the brains only under the switch lock: while a switch holds it, the save moves nothing; the lock is released after", async () => {
+	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	sh(remote, "init", "-q", "--bare", "-b", "main");
+	const a = makeHero();
+	sh(a, "remote", "add", "origin", remote);
+	sh(a, "push", "-q", "origin", "main");
+	sh(a, "config", "user.email", "pilot@example.com");
+	sh(a, "config", "user.name", "Pilot");
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: mkdtempSync(join(tmpdir(), "katy-home-")) };
+	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
+	brainMarker(a, "alpha");
+	park(a, "main", "main mode's brain\n");
+	// A switch in flight (a live process holds the lock): the save leaves the brains to it.
+	const held = JSON.stringify({ pid: process.pid, to: "alpha", since: new Date().toISOString() });
+	writeFileSync(switchingFile(a), held);
+	await runCommand("state", { step: "save" }, { cwd: a, env });
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], [null, "main mode's brain\n"], "nothing moved under another's lock");
+	assert.equal(readFileSync(switchingFile(a), "utf8"), held, "the switch's lock untouched");
+	rmSync(switchingFile(a));
+	// No switch: the save takes the lock, moves them, and lets it go.
+	await runCommand("state", { step: "save" }, { cwd: a, env });
+	assert.deepEqual([parked(a, "hero"), parked(a, "main")], ["main mode's brain\n", null]);
+	assert.equal(existsSync(switchingFile(a)), false, "the lock is released");
 });
