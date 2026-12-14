@@ -81,3 +81,30 @@ Ready: you're contributing to **alpha**, led by bo, on `alpha` (recording to `no
 ```
 
 (`nosedive` is `npx -y nosedive@dev` with `NOSEDIVE_HERO` set to the pilot's clone.)
+
+## Review findings addressed (b2d5e6c)
+
+The same setup again, with katy attached at `effort-lead-contributors` b2d5e6c. Ana makes `alpha`; Bo switches to it as a contributor.
+
+```
+<bo>$ nosedive katy:effort alpha | jq -c '{ok,state,lead,contributor}'
+{"ok":true,"state":"ready","lead":"ana","contributor":true}
+
+<bo>$ nosedive katy:push | jq -c '{ok,code,error}'
+{"ok":false,"code":"not-lead","error":"push refused: alpha is led by ana, and you contribute to it. Push your work to its branch plainly and leave compaction and its PR text to ana; only on their word, katy:push --as-lead."}
+
+<bo>$ nosedive katy:push --dry-run | jq -c '{ok,step,dryRun}'
+{"ok":true,"step":"push","dryRun":true}
+
+<ana>$ nosedive katy:effort alpha --lead ghost | jq -c '{ok,code,error}'
+{"ok":false,"code":"missing","error":"There is no pilot named ghost: a kind: pilot doc in the hero's kb names each one."}
+
+<ana>$ nosedive katy:effort alpha --lead '' | jq -c '{ok,code,error}'
+{"ok":false,"code":"invalid","error":"--lead takes a pilot and goes with an effort's name: katy:effort <name> --lead <pilot>"}
+
+<ana>$ nosedive katy:effort --new beta --pilot ghost | jq -c '{ok,code,error}'
+{"ok":false,"code":"missing","error":"There is no pilot named ghost: a kind: pilot doc in the hero's kb names each one."}
+
+<ana>$ nosedive katy:effort alpha --lead bo --dry-run | jq -c '.lead|{from,to,commit}'
+{"from":"ana","to":"bo","commit":null}
+```
