@@ -1246,7 +1246,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort", side: "both",
-		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort <name> --lead <pilot> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
+		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] [--as-lead] | effort <name> --lead <pilot> [--dry-run] [--as-lead] | effort --retire <name> [--dry-run] [--as-lead] | effort --retire <name> --into <effort> [--dry-run] [--as-lead] | effort --check <dive>",
 		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash or sets one's lead (--lead), retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
@@ -1261,7 +1261,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "pr", side: "both",
-		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] [--as-lead] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check",
+		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] [--as-lead] | pr --list | pr --attach <number> [--effort <name>] [--as-lead] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check",
 		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it",
 		run: (params, env) => prCommand(params, env),
 	},

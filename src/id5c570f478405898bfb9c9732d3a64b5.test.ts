@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { createEffort } from "../lib/katy/efforts.ts";
 import { runImpl } from "../lib/katy/test-hero.ts";
 import { team } from "../lib/katy/test-team.ts";
-import { i9fc5a8911f3a59138c6c61dfd02127c4 as impl } from "./i9fc5a8911f3a59138c6c61dfd02127c4.ts";
+import { id5c570f478405898bfb9c9732d3a64b5 as impl } from "./id5c570f478405898bfb9c9732d3a64b5.ts";
 
-test("effort --retire <name> [--dry-run]", async () => {
+test("effort --retire <name> [--dry-run] [--as-lead]", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;

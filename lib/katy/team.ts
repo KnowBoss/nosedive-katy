@@ -122,6 +122,20 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 	};
 }
 
+/** Whether a param was given: present, and neither null nor false. */
+const isGiven = (v: unknown) => v !== undefined && v !== null && v !== false;
+
+/**
+ * The lead's gate: refuses `not-lead` (403) when `pilot` isn't `e`'s lead (its `meta.pilot`), for what changes who leads
+ * the effort, retires it or records its PR: the lead's to say. A dry run looks anyway; `--as-lead` runs it, only on the
+ * lead's word.
+ */
+export function mustLead(e: Pick<Effort, "name" | "pilot">, pilot: string, p: Record<string, unknown>, what: string, retry: string): void {
+	if (e.pilot === pilot || flag(p, "dry-run") || flag(p, "as-lead")) return;
+	const lead = e.pilot || "no one";
+	throw new KatyError(`${what} refused: ${e.name} is led by ${lead}, and you contribute to it. That is its lead's to do: ask them; only on their word, ${retry} --as-lead.`, 403, "not-lead");
+}
+
 /** Runs the effort switchover (katy:effort-switch's) for `name`, as `pilot` asking: what it answers. */
 export type Switchover = (name: string, pilot: string) => Promise<Record<string, unknown>>;
 
@@ -136,15 +150,25 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
 	const made = text(p, "new");
+	const leading = isGiven(p.lead);
+	// --lead is a form of its own: with --new, --assign, --retire (--into) or --check it would be silently ignored.
+	const others = ["new", "assign", "retire", "into", "check"].filter((k) => isGiven(p[k]));
+	if (leading && others.length) throw new KatyError(`--lead goes alone with an effort's name, not with --${others.join(", --")}: katy:effort <name> --lead <pilot>`, 400, "invalid");
 	if (made) {
 		const c = await createEffort(o, made, { branch: text(p, "branch"), pilot: text(p, "pilot"), from: text(p, "from") }).catch(fail);
 		return { created: c };
 	}
 	const dash = text(p, "assign");
-	if (dash) return await assignEfforts(o, dash, dryRun).catch(fail);
+	// Each handover is the lead's of the effort it hands over: refused before any commit is built.
+	if (dash) return await assignEfforts(o, dash, dryRun, (e) => mustLead(e, o.pilot, p, `handing ${e.name} over`, `katy:effort --assign ${dash}`)).catch(fail);
 	const retiring = text(p, "retire");
 	const into = text(p, "into");
 	if (into && !retiring) throw new KatyError("--into goes with --retire <name>: katy:effort --retire <name> --into <effort>", 400, "invalid");
+	// Retiring an effort is its lead's: an unknown name is left to the retire's own refusal.
+	if (retiring) {
+		const e = (await readEfforts(o)).find((x) => x.name === retiring);
+		if (e) mustLead(e, o.pilot, p, `retiring ${retiring}`, `katy:effort --retire ${retiring}${into ? ` --into ${into}` : ""}`);
+	}
 	if (retiring && into) {
 		const r = await retireEffortInto(o, retiring, into, dryRun).catch(fail);
 		// Its threads follow its work into the target: retagged by katy now (katy runs the pushes after), listed only on a dry run.
@@ -167,11 +191,12 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 		return { verdict: v };
 	}
 	const name = text(p, "name");
-	if (p.lead !== undefined && p.lead !== null && p.lead !== false) {
+	if (leading) {
 		// The manual lead override: the effort's meta.pilot, one commit and the plain push for katy to run; nothing switches.
+		// Only its lead hands it on: a contributor making themself lead would slip past katy:push's not-lead gate.
 		const lead = text(p, "lead");
 		if (!lead || !name || isHeroMode(name)) throw new KatyError("--lead takes a pilot and goes with an effort's name: katy:effort <name> --lead <pilot>", 400, "invalid");
-		return { lead: await leadEffort(o, name, lead, dryRun).catch(fail) };
+		return { lead: await leadEffort(o, name, lead, dryRun, (e) => mustLead(e, o.pilot, p, `changing ${e.name}'s lead`, `katy:effort ${e.name} --lead ${lead}`)).catch(fail) };
 	}
 	if (!name) throw new KatyError("Give an effort's <name>, or hero.", 400, "invalid");
 	if (!switchover) throw new KatyError("katy:effort <name> switches only through the switchover (katy:effort-switch).", 500, "internal");
@@ -369,6 +394,8 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const named = text(p, "effort");
 		const e = named ? (await readEfforts(o)).find((x) => x.name === named) : c.mode === "effort" ? c.effort : null;
 		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>", 404, "missing");
+		// It commits meta.hero-pr to the effort's root, as --ensure does: the lead's. (--upload rewrites no text: open to all.)
+		mustLead(e, o.pilot, p, `attaching PR ${n} to ${e.name}`, `katy:pr --attach ${n}${named ? ` --effort ${named}` : ""}`);
 		const chosen = await heroProvider(hero, t);
 		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
 		const got = await chosen.provider.get(String(n));

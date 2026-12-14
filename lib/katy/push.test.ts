@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { createEffort, diverToken, switchEffort } from "./efforts.ts";
+import { createEffort, diverToken, readEfforts, switchEffort } from "./efforts.ts";
 import { type Commit, divesAt, featLabel, featMessage, groupCommits, isRecordCommit, pendingFile, planPush, realign } from "./push.ts";
-import { EMAIL, fakeHost, sh, team } from "./test-team.ts";
+import { commit, EMAIL, fakeHost, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --push tests. Every remote is a temp bare repo: never origin, never a real
 // branch. No test runs the printed force push against anything but that temp remote; gh is a fake.
@@ -249,6 +249,64 @@ test("katy:push and pr --ensure are the lead's: a contributor is refused not-lea
 		assert.equal(host.prs.length, 0, "a dry run makes no PR");
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), before, "nor commits meta.hero-pr");
 		assert.equal(await ensure({ "as-lead": true }), "ok created");
+	} finally {
+		t.done();
+	}
+});
+
+test("--lead, --assign, --retire (--into) and pr --attach are the lead's: a contributor is refused not-lead, may --dry-run, and runs them only with --as-lead", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "theirs", { pilot: "someone-else" });
+		await createEffort(o, "mine");
+		commit(o.main, "dash", { "kb/dash.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000da5h\nname: dash-week-51\nmeta:\n  efforts:\n    theirs: test-pilot\n---\n" });
+		const host = fakeHost([{ id: "41", title: "t", body: "", draft: true, branch: "nosedive/effort/theirs", target: "main", state: "open" }]);
+		const env = { cwd: o.main, run: host.run };
+		const code = (action: string, params: Record<string, unknown>) => runCommand(action, params, env).then(() => "ok", (e: { code?: string; message: string }) => `${e.code}: ${e.message}`);
+		const refs = () => sh(o.main, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+		const before = refs();
+		// --lead: a contributor making themself lead would slip past katy:push's gate.
+		assert.match(await code("effort", { name: "theirs", lead: "test-pilot" }), /^not-lead: changing theirs's lead refused: theirs is led by someone-else, and you contribute to it\..*katy:effort theirs --lead test-pilot --as-lead\.$/);
+		assert.equal(await code("effort", { name: "theirs", lead: "test-pilot", "dry-run": true }), "ok");
+		assert.equal(await code("effort", { name: "theirs", lead: "test-pilot", "as-lead": true }), "ok", "on the lead's word");
+		// --assign: refused before any commit is built when the dash hands over an effort the caller doesn't lead.
+		assert.match(await code("effort", { assign: "kb/dash.md" }), /^not-lead: handing theirs over refused: theirs is led by someone-else/);
+		assert.equal(await code("effort", { assign: "kb/dash.md", "dry-run": true }), "ok");
+		assert.equal(await code("effort", { assign: "kb/dash.md", "as-lead": true }), "ok");
+		// --retire and --retire --into: checked before the PR or the target is (an unmerged PR and a missing target answer otherwise).
+		assert.match(await code("effort", { retire: "theirs" }), /^not-lead: retiring theirs refused: theirs is led by someone-else/);
+		assert.doesNotMatch(await code("effort", { retire: "theirs", "dry-run": true }), /^not-lead/);
+		assert.doesNotMatch(await code("effort", { retire: "theirs", "as-lead": true }), /^not-lead/);
+		assert.match(await code("effort", { retire: "theirs", into: "nope" }), /^not-lead: retiring theirs refused: .*katy:effort --retire theirs --into nope --as-lead\.$/);
+		assert.match(await code("effort", { retire: "theirs", into: "nope", "dry-run": true }), /^missing: /);
+		assert.match(await code("effort", { retire: "theirs", into: "nope", "as-lead": true }), /^missing: /);
+		// pr --attach commits meta.hero-pr to the effort's root, as --ensure does.
+		assert.match(await code("pr", { attach: "41", effort: "theirs" }), /^not-lead: attaching PR 41 to theirs refused: theirs is led by someone-else/);
+		assert.equal(refs(), before, "no branch moved: nothing committed while refused, nor on a dry run");
+		assert.equal(await code("pr", { attach: "41", effort: "theirs", "as-lead": true }), "ok");
+		assert.notEqual(refs(), before, "meta.hero-pr recorded on the lead's word");
+		// The lead needs no --as-lead.
+		assert.equal(await code("effort", { name: "mine", lead: "someone-else" }), "ok");
+		assert.doesNotMatch(await code("effort", { retire: "mine" }), /^not-lead/);
+	} finally {
+		t.done();
+	}
+});
+
+test("--lead goes alone: with --new, --assign, --retire, --into or --check it is invalid, not silently ignored", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const head = sh(o.main, "rev-parse", "HEAD");
+		for (const other of [{ new: "beta" }, { assign: "kb/dash.md" }, { retire: "alpha" }, { retire: "alpha", into: "beta" }, { check: "some-dive" }]) {
+			const e = await runCommand("effort", { name: "alpha", lead: "someone-else", ...other }, { cwd: o.main }).then(() => null, (x: { code?: string; message: string }) => x);
+			assert.equal(e?.code, "invalid", JSON.stringify(other));
+			assert.match(e!.message, /^--lead goes alone with an effort's name, not with --/);
+		}
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), head);
+		assert.equal((await readEfforts(o)).some((x) => x.name === "beta"), false, "--new with --lead made nothing");
 	} finally {
 		t.done();
 	}

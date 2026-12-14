@@ -899,22 +899,22 @@ export type Assigned = { effort: string; branch: string; from: string; to: strin
  * its branch's tip on origin changing only `meta.pilot`, and the plain push (never forced) that publishes it, for katy
  * to run. Pushes nothing itself; `dryRun` builds no commit.
  */
-export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false): Promise<{ dash: string; assigned: Assigned[] }> {
+export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false, guard?: (e: Effort) => void): Promise<{ dash: string; assigned: Assigned[] }> {
 	const doc = findDoc(o.main, dash);
 	if (!doc) throw new Error(`no doc ${dash} in ${o.main}`);
 	const map = dashEfforts(doc.text);
 	if (!map.size) throw new Error(`${doc.path} has no meta.efforts (effort: pilot) to assign`);
 	const efforts = await readEfforts(o);
-	const assigned: Assigned[] = [];
+	const rows: (Assigned | [Effort, string])[] = [];
 	for (const [name, pilot] of map) {
 		const e = efforts.find((x) => x.name === name);
-		if (!e) {
-			assigned.push({ effort: name, branch: "", from: "", to: pilot, commit: null, command: null, skipped: "no effort of that name" });
-			continue;
-		}
-		if (e.pilot === pilot) continue;
-		assigned.push(await handOver(o, e, pilot, dryRun));
+		if (!e) rows.push({ effort: name, branch: "", from: "", to: pilot, commit: null, command: null, skipped: "no effort of that name" });
+		else if (e.pilot !== pilot) rows.push([e, pilot]);
 	}
+	// `guard` (team.ts's lead gate) sees every effort to hand over before any commit is built.
+	for (const r of rows) if (Array.isArray(r)) guard?.(r[0]);
+	const assigned: Assigned[] = [];
+	for (const r of rows) assigned.push(Array.isArray(r) ? await handOver(o, r[0], r[1], dryRun) : r);
 	return { dash: doc.path, assigned };
 }
 
@@ -956,11 +956,13 @@ async function handOver(o: EffortOpts, e: Effort, pilot: string, dryRun: boolean
  * handover does, by one bookkeeping commit on its branch's tip on origin and the plain push for katy to run. Pushes
  * nothing itself; `dryRun` builds no commit. A switch never changes the lead: only this and `--assign` do.
  */
-export async function leadEffort(o: EffortOpts, name: string, pilot: string, dryRun = false): Promise<Assigned> {
+export async function leadEffort(o: EffortOpts, name: string, pilot: string, dryRun = false, guard?: (e: Effort) => void): Promise<Assigned> {
 	const to = pilot.trim();
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(to)) throw new KatyError(`"${pilot}" isn't a pilot's name (a kind: pilot doc's name)`, 400, "invalid");
 	const e = (await readEfforts(o)).find((x) => x.name === name);
 	if (!e) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
+	// `guard` (team.ts's lead gate) sees it before anything is built.
+	guard?.(e);
 	if (!pilotDocExists(o.main, to)) throw noPilot(to);
 	if (e.pilot === to) return { effort: e.name, branch: e.branch, from: e.pilot, to, commit: null, command: null, skipped: `${to} leads ${name} already` };
 	const row = await handOver(o, e, to, dryRun);

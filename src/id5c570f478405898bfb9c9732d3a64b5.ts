@@ -6,10 +6,10 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's effort command (lib/katy/team.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `effort --retire <name> --into <effort> [--dry-run]` matched.
+ * @param args What `effort --retire <name> [--dry-run] [--as-lead]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function i42397aa2b898553e9de71ffa2af13a7c(args: Args, ctx: Ctx): Promise<void> {
+export async function id5c570f478405898bfb9c9732d3a64b5(args: Args, ctx: Ctx): Promise<void> {
 	return cli("effort", args, ctx);
 }

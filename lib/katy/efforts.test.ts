@@ -250,8 +250,11 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		const contributing = await modeOf(o);
 		assert.equal(contributing.mode === "effort" && contributing.effort.name, "their-spike");
 		assert.equal(await currentEffortName(o.main, o.pilot), "their-spike");
+		// Find work reads it as the switch left it (find-work.ts has its own sync modeOf, with the same marker rule).
+		assert.equal(findWorkIn({ dir: o.main }, undefined, o.pilot)?.effort, "their-spike", "find work follows the contributor's switch");
 		await switchEffort(o, "hero");
 		assert.equal((await modeOf(o)).mode, "hero");
+		assert.equal(findWorkIn({ dir: o.main }, undefined, o.pilot)?.mode, "hero");
 		// With a trunk effort of their own too, the one the marker names wins: their own by default, the other's once switched to.
 		const config2 = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
 		commit(o.main, "the pilot's own trunk effort", { "efforts/a-mine/1.md": doc("a-mine", o.pilot), ".nosedive/config.yaml": addRootsLine(config2, "efforts/a-mine/1.md") });
@@ -260,9 +263,11 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		await switchEffort(o, "their-spike");
 		const picked = await modeOf(o);
 		assert.equal(picked.mode === "effort" && picked.effort.name, "their-spike", "the marker's effort, not the pilot's own");
+		assert.equal(findWorkIn({ dir: o.main }, undefined, o.pilot)?.effort, "their-spike", "find work too: the marker's effort wins");
 		await switchEffort(o, "a-mine");
 		const back = await modeOf(o);
 		assert.equal(back.mode === "effort" && back.effort.name, "a-mine");
+		assert.equal(findWorkIn({ dir: o.main }, undefined, o.pilot)?.effort, "a-mine");
 	} finally {
 		t.done();
 	}

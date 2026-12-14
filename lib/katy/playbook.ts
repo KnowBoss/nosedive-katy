@@ -413,6 +413,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   lead; run \`katy:push --as-lead\` (both runs) only on the lead's own word, said to you or your pilot. Mention the lead when what you
   do needs their say. Changing the lead is a handover, only on the pilot's word: \`katy:effort --assign <dash>\`, or
   \`katy:effort <name> --lead <pilot>\` by hand (a pilot with a \`kind: pilot\` doc); run the plain push it prints.
+  The handover, \`katy:effort --retire\` (\`--into\` too) and \`katy:pr --attach\` are the lead's as well: each refuses a
+  contributor (\`not-lead\`); ask the lead, and add \`--as-lead\` only on their word. \`katy:pr --upload\` stays open.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
   threads there. Run the commands either prints, under the pilot's prompts.
