@@ -167,10 +167,10 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 		return { verdict: v };
 	}
 	const name = text(p, "name");
-	const lead = text(p, "lead");
-	if (lead !== null) {
+	if (p.lead !== undefined && p.lead !== null && p.lead !== false) {
 		// The manual lead override: the effort's meta.pilot, one commit and the plain push for katy to run; nothing switches.
-		if (!name || isHeroMode(name)) throw new KatyError("--lead goes with an effort's name: katy:effort <name> --lead <pilot>", 400, "invalid");
+		const lead = text(p, "lead");
+		if (!lead || !name || isHeroMode(name)) throw new KatyError("--lead takes a pilot and goes with an effort's name: katy:effort <name> --lead <pilot>", 400, "invalid");
 		return { lead: await leadEffort(o, name, lead, dryRun).catch(fail) };
 	}
 	if (!name) throw new KatyError("Give an effort's <name>, or hero.", 400, "invalid");
@@ -404,6 +404,9 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const why = mode.mode === "hero" ? "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] });
 	}
+	// The lead's to compact: a push rewrites the effort's branch (a force-with-lease) and its PR text, so a contributor's
+	// katy plans only (--dry-run), unless the lead said so (--as-lead).
+	if (mode.effort.pilot !== o.pilot && !dryRun && !flag(p, "as-lead")) throw new KatyError(`push refused: ${mode.effort.name} is led by ${mode.effort.pilot}, and you contribute to it. Push your work to its branch plainly and leave compaction and its PR text to ${mode.effort.pilot}; only on their word, katy:push --as-lead.`, 403, "not-lead");
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);

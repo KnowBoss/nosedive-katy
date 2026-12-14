@@ -142,7 +142,7 @@ links:
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
 - [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing
-- [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
+- [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash or sets one's lead (--lead), retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
 - [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own

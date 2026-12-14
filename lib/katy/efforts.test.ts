@@ -245,6 +245,13 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		// The pilot whose effort it is works it on the trunk: for them it is current.
 		const theirs = await modeOf({ ...o, pilot: "other-pilot" });
 		assert.equal(theirs.mode === "effort" && theirs.effort.name, "their-spike");
+		// A contributor who switches to it is in it (the marker names it), and back in the hero mode once they switch away.
+		await switchEffort(o, "their-spike");
+		const contributing = await modeOf(o);
+		assert.equal(contributing.mode === "effort" && contributing.effort.name, "their-spike");
+		assert.equal(await currentEffortName(o.main, o.pilot), "their-spike");
+		await switchEffort(o, "hero");
+		assert.equal((await modeOf(o)).mode, "hero");
 	} finally {
 		t.done();
 	}
@@ -306,6 +313,14 @@ test("--lead sets one effort's lead by hand: one commit on its branch changing o
 		assert.equal((await leadEffort(o, "alpha", "test-pilot")).skipped, "test-pilot leads alpha already");
 		await assert.rejects(leadEffort(o, "nope", "someone-else"), (e: { code?: string }) => e.code === "missing");
 		await assert.rejects(leadEffort(o, "alpha", "no such pilot"), (e: { code?: string }) => e.code === "invalid");
+		// A pilot with no kind: pilot doc is no pilot: --lead and --new --pilot refuse it, building nothing.
+		await assert.rejects(leadEffort(o, "alpha", "ghost"), (e: { code?: string; message: string }) => e.code === "missing" && /no pilot named ghost/.test(e.message));
+		await assert.rejects(createEffort(o, "haunted", { pilot: "ghost" }), (e: { code?: string }) => e.code === "missing");
+		assert.equal((await readEfforts(o)).some((e) => e.name === "haunted"), false);
+		// --lead with no pilot is invalid, never a switch.
+		const env = { cwd: o.main };
+		for (const lead of ["", "  ", true]) await assert.rejects(runCommand("effort", { name: "alpha", lead }, env), (e: { code?: string }) => e.code === "invalid", String(lead));
+		assert.equal(sh(o.main, "branch", "--show-current"), "main");
 	} finally {
 		t.done();
 	}

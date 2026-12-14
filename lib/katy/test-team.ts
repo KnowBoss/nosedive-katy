@@ -36,6 +36,8 @@ export function team(machines = 1, origin?: string) {
 	writeFileSync(join(seed, ".nosedive", "config.yaml"), `id: ${HERO_ID}\nroots:\n  - kb/${HERO_ID}.md\n`);
 	writeFileSync(join(seed, "kb", `${HERO_ID}.md`), `---\nkind: hero\nid: ${HERO_ID}\nname: testhero\ngist: "A hero for katy's team tests"\n---\n\n# testhero\n`);
 	writeFileSync(join(seed, "kb", `${PILOT_ID}.md`), `---\nkind: pilot\nid: ${PILOT_ID}\nname: ${PILOT}\ngist: A pilot\nmeta:\n  git-email: ${EMAIL}\n---\n\n# Test pilot\n`);
+	// Two teammates with pilot docs, for handovers and contributors (no machine is theirs).
+	for (const [i, name] of [[2, "someone-else"], [3, "other-pilot"]] as const) writeFileSync(join(seed, "kb", `01a25000-0000-7000-8000-00000000000${i}.md`), `---\nkind: pilot\nid: 01a25000-0000-7000-8000-00000000000${i}\nname: ${name}\ngist: A teammate\nmeta:\n  git-email: ${name}@example.com\n---\n\n# ${name}\n`);
 	sh(seed, "-c", `user.email=${EMAIL}`, "-c", "user.name=Test", "add", ".");
 	sh(seed, "-c", `user.email=${EMAIL}`, "-c", "user.name=Test", "commit", "-qm", "hero");
 	sh(seed, "push", "-q", remote, "main");

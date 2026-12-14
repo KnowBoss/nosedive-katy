@@ -225,6 +225,25 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 	}
 });
 
+test("katy:push is the lead's: a contributor is refused not-lead, plans with --dry-run, and pushes only with --as-lead", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "theirs", { pilot: "someone-else" });
+		await switchEffort(o, "theirs");
+		const env = { cwd: o.main, run: fakeHost().run };
+		const code = (params: Record<string, unknown>) => runCommand("push", params, env).then(() => "ok", (e: { code?: string; message: string }) => `${e.code}: ${e.message}`);
+		const refused = await code({});
+		assert.match(refused, /^not-lead: push refused: theirs is led by someone-else, and you contribute to it\./);
+		assert.ok(!existsSync(pendingFile(o.main)), "nothing planned for a push");
+		assert.equal(await code({ "dry-run": true }), "ok", "a contributor may still plan");
+		assert.equal(await code({ "as-lead": true }), "ok", "on the lead's word");
+		assert.ok(existsSync(pendingFile(o.main)));
+	} finally {
+		t.done();
+	}
+});
+
 test("katy:push refuses in main mode, with the refusal in details", async () => {
 	const t = team(1);
 	try {

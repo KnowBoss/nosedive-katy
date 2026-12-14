@@ -10,8 +10,10 @@ test("effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>
 		const o = t.machines[0]!;
 		const r = await runImpl(impl, o.main, { new: "alpha" });
 		assert.deepEqual([r.json.ok, r.json.created.branch, r.json.created.pushed], [true, "nosedive/effort/alpha", true]);
-		const b = await runImpl(impl, o.main, { new: "beta", branch: "nosedive/effort/b", pilot: "someone", from: "alpha" });
-		assert.deepEqual([b.json.created.branch, b.json.created.pilot, b.json.created.base], ["nosedive/effort/b", "someone", r.json.created.commit]);
+		const b = await runImpl(impl, o.main, { new: "beta", branch: "nosedive/effort/b", pilot: "someone-else", from: "alpha" });
+		assert.deepEqual([b.json.created.branch, b.json.created.pilot, b.json.created.base], ["nosedive/effort/b", "someone-else", r.json.created.commit]);
+		// A pilot with no kind: pilot doc: refused, missing.
+		assert.equal((await runImpl(impl, o.main, { new: "gamma", pilot: "someone" })).json.code, "missing");
 		assert.equal((await runImpl(impl, o.main, { new: "alpha" })).json.code, "refused");
 	} finally {
 		t.done();

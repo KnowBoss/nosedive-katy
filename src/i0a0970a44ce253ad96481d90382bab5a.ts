@@ -6,10 +6,10 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's push command (lib/katy/team.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `push [--dry-run]` matched.
+ * @param args What `push [--dry-run] [--as-lead]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function ib6914b0506295f1d87b18059fc93716f(args: Args, ctx: Ctx): Promise<void> {
+export async function i0a0970a44ce253ad96481d90382bab5a(args: Args, ctx: Ctx): Promise<void> {
 	return cli("push", args, ctx);
 }

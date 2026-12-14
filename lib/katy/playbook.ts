@@ -152,7 +152,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
-  its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
+  its thread with each step or refusal; \`not-lead\` on an effort another pilot leads: say the lead compacts it), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
@@ -407,9 +407,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - **Any effort is the pilot's to focus on.** \`katy:effort <name>\` switches to any effort, theirs or another pilot's,
   and never changes its lead (\`meta.pilot\`). On another pilot's, focus on it as a contributor: the switch answers
-  \`lead\` and \`contributor: true\`, and its ready message says so; work it as you would your pilot's own, and
-  mention its lead when what you do needs their say. Changing the lead is a handover, only on the pilot's word:
-  \`katy:effort --assign <dash>\`, or \`katy:effort <name> --lead <pilot>\` by hand; run the plain push it prints.
+  \`lead\` and \`contributor: true\`, and its ready message says so. As a contributor, push your work to the effort's
+  branch plainly and leave compaction (\`katy:push\`, which refuses a contributor, \`not-lead\`) and its PR text to the
+  lead; run \`katy:push --as-lead\` (both runs) only on the lead's own word, said to you or your pilot. Mention the lead when what you
+  do needs their say. Changing the lead is a handover, only on the pilot's word: \`katy:effort --assign <dash>\`, or
+  \`katy:effort <name> --lead <pilot>\` by hand (a pilot with a \`kind: pilot\` doc); run the plain push it prints.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
   threads there. Run the commands either prints, under the pilot's prompts.

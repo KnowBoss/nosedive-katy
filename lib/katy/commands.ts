@@ -1247,7 +1247,7 @@ export const COMMANDS: Command[] = [
 	{
 		name: "effort", side: "both",
 		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort <name> --lead <pilot> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
-		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
+		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash or sets one's lead (--lead), retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
 		run: (params, env) =>
@@ -1266,7 +1266,7 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => prCommand(params, env),
 	},
 	{
-		name: "push", side: "katy", usage: "push [--dry-run]",
+		name: "push", side: "katy", usage: "push [--dry-run] [--as-lead]",
 		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
 		run: (params, env) => pushCommand(params, env),
 	},

@@ -323,7 +323,9 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	const onTrunk = branch === trunk || target === trunk;
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
 	// would put everyone on the trunk in their effort, a switch to hero mode included.
-	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
+	// A contributor who switched to such an effort (the marker names it, on this branch) is in it too.
+	const marker = onTrunk ? readMarker(o.main) : null;
+	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || (marker?.effort === x.name && marker.branch === branch);
 	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
 	if (e) return { mode: "effort", effort: e, branch };
 	if (onTrunk) return { mode: "hero", branch };
@@ -518,6 +520,7 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
 	const pilot = opts.pilot?.trim() || o.pilot;
+	if (opts.pilot?.trim() && pilot !== o.pilot && !pilotDocExists(o.main, pilot)) throw noPilot(pilot);
 	const remoteBranch = opts.branch?.trim() || `nosedive/effort/${name}`;
 	if (remoteBranch === trunk) throw new Error(`${trunk} is the trunk: an effort's branch is one its PR comes from`);
 	if ((await git(o.main, ["check-ref-format", "--branch", remoteBranch])).code !== 0) throw new Error(`"${remoteBranch}" isn't a branch name`);
@@ -913,6 +916,22 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 	return { dash: doc.path, assigned };
 }
 
+/** Whether the hero's kb (the main checkout's `kb/`) has a `kind: pilot` doc named `name`. */
+export function pilotDocExists(main: string, name: string): boolean {
+	let files: string[] = [];
+	try {
+		files = readdirSync(join(main, "kb")).filter((f) => f.endsWith(".md"));
+	} catch {
+		return false;
+	}
+	return files.some((f) => {
+		const fm = frontOf(read(join(main, "kb", f)));
+		return /^kind:\s*pilot\s*$/m.test(fm) && unq(fm.match(/^name:\s*(.+)$/m)?.[1]?.trim() ?? "") === name;
+	});
+}
+
+const noPilot = (name: string) => new KatyError(`There is no pilot named ${name}: a kind: pilot doc in the hero's kb names each one.`, 404, "missing");
+
 /** One handover: a bookkeeping commit on the effort branch's tip on origin changing only `meta.pilot`, and its plain push. */
 async function handOver(o: EffortOpts, e: Effort, pilot: string, dryRun: boolean): Promise<Assigned> {
 	const remote = o.remote ?? "origin";
@@ -937,6 +956,7 @@ export async function leadEffort(o: EffortOpts, name: string, pilot: string, dry
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(to)) throw new KatyError(`"${pilot}" isn't a pilot's name (a kind: pilot doc's name)`, 400, "invalid");
 	const e = (await readEfforts(o)).find((x) => x.name === name);
 	if (!e) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
+	if (!pilotDocExists(o.main, to)) throw noPilot(to);
 	if (e.pilot === to) return { effort: e.name, branch: e.branch, from: e.pilot, to, commit: null, command: null, skipped: `${to} leads ${name} already` };
 	const row = await handOver(o, e, to, dryRun);
 	if (row.skipped) throw new KatyError(`can't change ${name}'s lead: ${row.skipped}`, 409, "missing");

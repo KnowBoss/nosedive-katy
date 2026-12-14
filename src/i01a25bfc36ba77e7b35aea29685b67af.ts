@@ -1,10 +1,10 @@
 import type { ActionCall } from "nosedive-core";
-import { ib6914b0506295f1d87b18059fc93716f } from "./ib6914b0506295f1d87b18059fc93716f.ts";
+import { i0a0970a44ce253ad96481d90382bab5a } from "./i0a0970a44ce253ad96481d90382bab5a.ts";
 
 export async function i01a25bfc36ba77e7b35aea29685b67af(call: ActionCall): Promise<void> {
 	switch (call.usage) {
-		case "ub6914b0506295f1d87b18059fc93716f": // push [--dry-run]
-			return ib6914b0506295f1d87b18059fc93716f(call.args, call.ctx);
+		case "u0a0970a44ce253ad96481d90382bab5a": // push [--dry-run] [--as-lead]
+			return i0a0970a44ce253ad96481d90382bab5a(call.args, call.ctx);
 		default:
 			throw new Error(`push has no impl for ${call.usage}`);
 	}
