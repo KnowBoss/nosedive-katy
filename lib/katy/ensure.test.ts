@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
+import { ADO_LIMIT, BODY_MAX, closedCut, compose, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
 import { providerFor, type PrProvider, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
@@ -70,7 +70,7 @@ test("compose says when there's nothing to merge, and keeps a long description u
 	assert.equal(empty.title, "nosedive/pilot/p: no changes from main");
 	assert.match(empty.body, /Nothing to merge/);
 	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
-	const big = compose({ branch: "nosedive/pilot/p", target: "main", subjects: many, shortstat: "", dirstat: "" });
+	const big = compose({ branch: "nosedive/pilot/p", target: "main", subjects: many, shortstat: "", dirstat: "", limit: ADO_LIMIT });
 	assert.ok(big.body.length <= BODY_MAX, `${big.body.length} <= ${BODY_MAX}`);
 	assert.equal(big.truncated, 0, "commit lines go first: no feat is cut");
 	assert.ok(big.trimmed!.lines > 0, "commit lines were trimmed");
@@ -361,7 +361,7 @@ test("compose trims over the cap in order: commit lines, then gists, then diagra
 	const gists = Object.fromEntries(names.map((n, i) => [n, `The gist of feat ${i}, which says what it is for in a sentence of moderate length.`]));
 	const big = `flowchart TD\n${Array.from({ length: 10 }, (_, k) => `  n${k}[a box with a label] --> n${k + 1}[another box with a label]`).join("\n")}`;
 	const pictures = Object.fromEntries(names.map((n) => [n, { path: `kb/${n}.md`, diagram: big, proof: ["![proof](https://example.test/a-proof-image-with-a-long-name.png)"] }]));
-	const o = { branch: "b", target: "main", subjects, shortstat: "", dirstat: "", gists, pictures, docUrl: (p: string) => `https://example.test/${p}` };
+	const o = { branch: "b", target: "main", subjects, shortstat: "", dirstat: "", gists, pictures, docUrl: (p: string) => `https://example.test/${p}`, limit: ADO_LIMIT };
 	const c = compose(o);
 	assert.ok(c.body.length <= BODY_MAX, `${c.body.length} <= ${BODY_MAX}`);
 	assert.equal(c.truncated, 0);
@@ -552,7 +552,7 @@ test("goalsOf reads ## Goals, seed's tree or the pilot's own, links made full UR
 test("prStates asks every host in parallel and gives up after the timeout: the link goes alone", async () => {
 	const hang: Runner = (cmd, args) => (args[2] === GH_DRAFT ? new Promise(() => {}) : states(cmd, args));
 	const s = await prStates([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"], hang, 50);
-	assert.deepEqual([...s.entries()], [[GH_PR, "merged"], [GH_DRAFT, undefined], [ADO_PR, undefined], ["https://example.test/pr/1", undefined]]);
+	assert.deepEqual([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"].map((u) => [u, s.has(u), s.get(u)]), [[GH_PR, true, "merged"], [GH_DRAFT, true, undefined], [ADO_PR, true, undefined], ["https://example.test/pr/1", true, undefined]]);
 	const asked: string[][] = [];
 	await prStateOf(ADO_PR, async (cmd, args) => (asked.push([cmd, ...args]), { code: 0, stdout: '{"status":"active","isDraft":false}', stderr: "" }));
 	assert.deepEqual(asked[0]!.slice(0, 8), ["az", "repos", "pr", "show", "--organization", "https://dev.azure.com/example-org", "--id", "77"]);
@@ -634,4 +634,86 @@ test("compose with an effort root's about puts it below the overview and above t
 	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", overview: "Read me first.", about });
 	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
 	assert.equal(overviewOf(c.body), "Read me first.", "the overview is still read back");
+});
+
+test("compose makes the effort's part give way over the cap: states, then PRs from the end, then goals; only the overview fails it", () => {
+	const urls = Array.from({ length: 60 }, (_, i) => `https://github.com/o/tool/pull/${1000 + i}`);
+	const goals = Array.from({ length: 30 }, (_, i) => `- goal ${i}, said at some length so the lines add up`).join("\n");
+	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
+	const about = (n: number, g?: string) => ({ root: ROOT, doc: "https://example.test/root.md", gist: "The gist", ...(g ? { goals: g } : {}), prs: [{ repo: "tool", links: urls.slice(0, n).map((url) => ({ url, state: "open" as const })) }] });
+	// States alone go: every PR stays, as a bare link.
+	const states = compose({ ...base, about: about(45) });
+	assert.equal(states.overflow, undefined);
+	assert.ok(states.body.length <= BODY_MAX, `${states.body.length}`);
+	assert.ok(!states.body.includes("(open)") && urls.slice(0, 45).every((u) => states.body.includes(`- [${u}](${u})\n`)), "no state, every link");
+	// Then PRs from the end, pointing at the root.
+	const cut = compose({ ...base, about: about(60, goals) });
+	assert.equal(cut.overflow, undefined);
+	assert.ok(cut.body.length <= BODY_MAX);
+	const more = Number(cut.body.match(/\n…and (\d+) more, listed in \[the effort's root\]\(https:\/\/example\.test\/root\.md\)\.\n/)?.[1]);
+	assert.ok(more > 0 && more < 60, `${more} cut`);
+	assert.ok(cut.body.includes(urls[0]!) && !cut.body.includes(urls[59]!), "the first kept, the last cut");
+	assert.ok(cut.body.includes(goals), "goals untouched while PRs can go");
+	assert.match(cut.body, /\nChanges on `b`/);
+	// Then goals lines, never inside a fence.
+	const fenced = `${goals}\n\n\`\`\`\n${"code line\n".repeat(200)}\`\`\`\n${goals}`;
+	const g = compose({ ...base, about: about(5, fenced) });
+	assert.equal(g.overflow, undefined);
+	assert.ok(g.body.length <= BODY_MAX);
+	assert.match(g.body, /\n…and 5 more, listed in/);
+	assert.match(g.body, /- goal 29, said at some length so the lines add up\n…\n/, "cut before the fence, which is never left open");
+	assert.ok(!g.body.includes("```"), "no fence left open");
+	// Only an overview that leaves no room fails, and the hint names it alone.
+	const huge = compose({ ...base, overview: "x".repeat(BODY_MAX), about: about(60, goals) });
+	assert.match(huge.overflow!, new RegExp(`^the overview is ${BODY_MAX} characters, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most \\d+$`));
+});
+
+test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its own", () => {
+	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
+	const gh = compose({ branch: "b", target: "main", subjects: many, shortstat: "", dirstat: "" });
+	assert.ok(gh.body.length > BODY_MAX && gh.body.length <= GITHUB_BODY_MAX, `${gh.body.length}`);
+	assert.equal(gh.trimmed, undefined, "nothing trimmed on GitHub");
+	const ado = compose({ branch: "b", target: "main", subjects: many, shortstat: "", dirstat: "", host: "ado" });
+	assert.ok(ado.body.length <= BODY_MAX);
+	assert.match(ado.body, new RegExp(`Trimmed to keep the description under ${ADO_LIMIT} characters`));
+});
+
+test("goalsOf falls back to ## What we want, keeps a link's #fragment and leaves absolute links alone", () => {
+	const doc = "---\nkind: katy:effort\n---\n\n# X\n\n## What we want\n\n- [a](../../kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)\n";
+	assert.equal(goalsOf(doc, ROOT, (p) => `https://example.test/blob/b/${p}`), "- [a](https://example.test/blob/b/kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)");
+	assert.equal(goalsOf("# X\n\n## Goals\n\n- seed's\n\n## What we want\n\n- mine\n", ROOT, () => null), "- seed's", "## Goals first");
+});
+
+test("closedCut never leaves a fence or an HTML block open", () => {
+	const lines = ["- a", "<details><summary>More</summary>", "", "- b", "</details>", "- c", "```", "code", "```", "- d"];
+	assert.equal(closedCut(lines, 10), lines.join("\n"));
+	assert.equal(closedCut(lines, 8), "- a\n<details><summary>More</summary>\n\n- b\n</details>\n- c", "cut before the open fence");
+	assert.equal(closedCut(lines, 4), "- a", "cut before the open details");
+	assert.equal(closedCut(["<table>", "<tr><td>x</td></tr>"], 2), "");
+});
+
+test("scope PRs: https only, nothing that breaks a link; repo names escaped in their label", () => {
+	assert.deepEqual(scopePrs("scopes:\n  - a:\n      prs:\n        - http://example.test/1\n        - https://example.test/2)x\n        - https://example.test/<3>\n        - https://example.test/[4]\n        - https://example.test/5\n"), [{ key: "a", prs: ["https://example.test/5"] }]);
+	const c = compose({ branch: "b", target: "main", subjects: [], shortstat: "", dirstat: "", about: { root: ROOT, prs: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] } });
+	assert.ok(c.body.includes("**a\\_b\\*\\[c\\]\\<d\\>**\n"), c.body);
+});
+
+test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to the CLI", async () => {
+	let now = 0;
+	let peak = 0;
+	const timeouts: (number | undefined)[] = [];
+	const slow: Runner = async (_cmd, _args, opts) => {
+		timeouts.push(opts?.timeoutMs);
+		peak = Math.max(peak, ++now);
+		await new Promise((r) => setTimeout(r, 5));
+		now--;
+		return { code: 0, stdout: '{"state":"OPEN","isDraft":false}', stderr: "" };
+	};
+	const urls = Array.from({ length: 50 }, (_, i) => `https://github.com/o/tool/pull/${i + 1}`);
+	const s = await prStates(urls, slow, 1234);
+	assert.equal(peak, STATE_CONCURRENCY);
+	assert.equal(timeouts.length, STATE_LOOKUPS);
+	assert.ok(timeouts.every((t) => t === 1234));
+	assert.equal(s.get(urls[0]!), "open");
+	assert.equal(s.get(urls[49]!), undefined, "past the cap: a link alone");
 });

@@ -7,12 +7,12 @@ import { git, why } from "./gitx.ts";
 // interface, with gh for a GitHub origin and az repos for an Azure DevOps one, chosen by the origin's URL (overridable).
 // A missing or logged-out CLI is a status with a hint, never a thrown error, so an app keeps working without it.
 
-/** Runs a CLI (tests pass a fake): a missing CLI is code ENOENT, a timeout TIMEOUT. */
-export type Runner = (cmd: string, args: string[]) => Promise<{ code: number | string; stdout: string; stderr: string }>;
+/** Runs a CLI (tests pass a fake): a missing CLI is code ENOENT, a timeout TIMEOUT (`timeoutMs`, else 30 s, kills it). */
+export type Runner = (cmd: string, args: string[], opts?: { timeoutMs?: number }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
 
-export const runCmd: Runner = (cmd, args) =>
+export const runCmd: Runner = (cmd, args, opts) =>
 	new Promise((done) => {
-		execFile(cmd, args, { timeout: 30_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
+		execFile(cmd, args, { timeout: opts?.timeoutMs ?? 30_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
 			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
 			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
 			done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
