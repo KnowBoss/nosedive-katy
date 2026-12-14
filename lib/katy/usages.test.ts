@@ -47,7 +47,7 @@ test("core's parser sends each pr form to its usage", async () => {
 	};
 	assert.equal(at("pr").usage, "pr [--refresh]");
 	assert.equal(at("pr --list").usage, "pr --list");
-	assert.equal(at("pr --ensure --dry-run").usage, "pr --ensure [--dry-run] [--overview <file>]");
+	assert.equal(at("pr --ensure --dry-run").usage, "pr --ensure [--dry-run] [--overview <file>] [--as-lead]");
 	assert.deepEqual(at("pr --ready-check"), { usage: "pr --ready-check [--effort <name>]", args: { readyCheck: true, effort: undefined } });
 	assert.deepEqual(at("pr --ready-check owner/name#80 81"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80", "81"] } });
 	assert.deepEqual(at("pr owner/name#80 --ready-check"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80"] } });

@@ -6,10 +6,10 @@ import { cli } from "../lib/katy/cli.ts";
  *
  * Runs katy's pr command (lib/katy/team.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *
- * @param args What `pr --ensure [--dry-run] [--overview <file>]` matched.
+ * @param args What `pr --ensure [--dry-run] [--overview <file>] [--as-lead]` matched.
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function id0ea61a5763650daa5b9332ae8c9bdc7(args: Args, ctx: Ctx): Promise<void> {
+export async function i3232ef64a549574b938472fa9ed811fc(args: Args, ctx: Ctx): Promise<void> {
 	return cli("pr", args, ctx);
 }

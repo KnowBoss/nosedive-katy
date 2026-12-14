@@ -346,9 +346,14 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (flag(p, "ready-check")) return readyCheck(p, t);
 	const { hero, o } = await context(t);
 	if (flag(p, "ensure")) {
+		// Consolidating the PR (its title and body, and meta.hero-pr) is the lead's, as katy:push is: a contributor's katy
+		// may only look (--dry-run), unless the lead said so (--as-lead).
+		const dry = flag(p, "dry-run");
+		const mode = await modeOf(o);
+		if (mode.mode === "effort" && mode.effort.pilot !== o.pilot && !dry && !flag(p, "as-lead")) throw new KatyError(`PR not ensured: ${mode.effort.name} is led by ${mode.effort.pilot}, and you contribute to it. Its PR (title, body, meta.hero-pr) is ${mode.effort.pilot}'s to consolidate: ask them; only on their word, katy:pr --ensure --as-lead.`, 403, "not-lead");
 		const file = text(p, "overview");
 		const overview = file === null ? undefined : readFileSync(isAbsolute(file) ? file : resolve(t.cwd, file), "utf8").replace(/\r\n/g, "\n").trim();
-		const r = await ensureCurrent(hero, o, t, { dryRun: flag(p, "dry-run"), ...(overview !== undefined ? { overview } : {}) });
+		const r = await ensureCurrent(hero, o, t, { dryRun: dry, ...(overview !== undefined ? { overview } : {}) });
 		if (r.action === "failed" || r.action === "refused") throw new KatyRefusal(`PR not ensured: ${r.hint ?? "unknown"}`, { pr: r }, r.action === "failed" ? "failed" : "refused");
 		return { pr: r };
 	}

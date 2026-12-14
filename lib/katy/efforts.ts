@@ -326,7 +326,9 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	// A contributor who switched to such an effort (the marker names it, on this branch) is in it too.
 	const marker = onTrunk ? readMarker(o.main) : null;
 	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || (marker?.effort === x.name && marker.branch === branch);
-	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
+	// The effort the marker names comes first: a pilot with a trunk effort of their own who switched to another's is in that one.
+	const named = marker?.effort ? list.find((x) => x.name === marker.effort && (x.branch === target || x.branch === branch) && here(x)) : undefined;
+	const e = named ?? list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
 	if (e) return { mode: "effort", effort: e, branch };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
@@ -916,7 +918,10 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 	return { dash: doc.path, assigned };
 }
 
-/** Whether the hero's kb (the main checkout's `kb/`) has a `kind: pilot` doc named `name`. */
+/**
+ * Whether the hero's kb has a `kind: pilot` doc named `name`. It reads only `kb/` in the main checkout (its working tree,
+ * not another root or branch), as `pilotByGitEmail` (state.ts) finds the pilot: a pilot doc elsewhere isn't seen by either.
+ */
 export function pilotDocExists(main: string, name: string): boolean {
 	let files: string[] = [];
 	try {

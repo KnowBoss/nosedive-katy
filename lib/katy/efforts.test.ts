@@ -252,6 +252,17 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		assert.equal(await currentEffortName(o.main, o.pilot), "their-spike");
 		await switchEffort(o, "hero");
 		assert.equal((await modeOf(o)).mode, "hero");
+		// With a trunk effort of their own too, the one the marker names wins: their own by default, the other's once switched to.
+		const config2 = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
+		commit(o.main, "the pilot's own trunk effort", { "efforts/a-mine/1.md": doc("a-mine", o.pilot), ".nosedive/config.yaml": addRootsLine(config2, "efforts/a-mine/1.md") });
+		const own = await modeOf(o);
+		assert.equal(own.mode === "effort" && own.effort.name, "a-mine");
+		await switchEffort(o, "their-spike");
+		const picked = await modeOf(o);
+		assert.equal(picked.mode === "effort" && picked.effort.name, "their-spike", "the marker's effort, not the pilot's own");
+		await switchEffort(o, "a-mine");
+		const back = await modeOf(o);
+		assert.equal(back.mode === "effort" && back.effort.name, "a-mine");
 	} finally {
 		t.done();
 	}

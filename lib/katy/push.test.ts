@@ -225,8 +225,8 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 	}
 });
 
-test("katy:push is the lead's: a contributor is refused not-lead, plans with --dry-run, and pushes only with --as-lead", async () => {
-	const t = team(1);
+test("katy:push and pr --ensure are the lead's: a contributor is refused not-lead, may --dry-run, and runs them only with --as-lead", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "theirs", { pilot: "someone-else" });
@@ -239,6 +239,16 @@ test("katy:push is the lead's: a contributor is refused not-lead, plans with --d
 		assert.equal(await code({ "dry-run": true }), "ok", "a contributor may still plan");
 		assert.equal(await code({ "as-lead": true }), "ok", "on the lead's word");
 		assert.ok(existsSync(pendingFile(o.main)));
+		// pr --ensure (the PR's title, body and meta.hero-pr) is the lead's too: --dry-run looks, --as-lead runs it.
+		const host = fakeHost();
+		const ensure = (params: Record<string, unknown>) => runCommand("pr", { ensure: true, ...params }, { cwd: o.main, run: host.run }).then((r) => `ok ${(r.pr as { action: string }).action}`, (e: { code?: string; message: string }) => `${e.code}: ${e.message}`);
+		const before = sh(o.main, "rev-parse", "HEAD");
+		assert.match(await ensure({}), /^not-lead: PR not ensured: theirs is led by someone-else, and you contribute to it\./);
+		assert.equal(host.calls.length, 0, "no PR call");
+		assert.doesNotMatch(await ensure({ "dry-run": true }), /^not-lead/);
+		assert.equal(host.prs.length, 0, "a dry run makes no PR");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), before, "nor commits meta.hero-pr");
+		assert.equal(await ensure({ "as-lead": true }), "ok created");
 	} finally {
 		t.done();
 	}
