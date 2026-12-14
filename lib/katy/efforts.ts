@@ -348,7 +348,14 @@ export function findWorkFor(mode: Mode): FindWork {
 
 export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean };
 
-/** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it. */
+/** An effort's lead (its `meta.pilot`; null for none, the hero mode) and whether `pilot` (when known) contributes to it: isn't its lead. */
+export const leadOf = (e: Pick<Effort, "pilot"> | null, pilot: string): { lead: string | null; contributor: boolean } => ({ lead: e?.pilot ?? null, contributor: !!e && !!pilot && e.pilot !== pilot });
+
+/**
+ * The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording
+ * to it. Every row is focusable: `pilot` is its lead, and `mine` says whether that is this pilot (else a switch to it
+ * contributes).
+ */
 export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts: Row[]; trunk: string }> {
 	const efforts = await readEfforts(o);
 	const mode = await modeOf(o, efforts);
@@ -373,8 +380,8 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
-		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
+		const bits = [`stage ${e.stage}`, `lead ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
+		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? `** (current${e.mine ? "" : ", you're contributing"})` : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
 	for (const e of l.efforts) if (isHeroMode(e.name)) lines.push("", reservedEffort(e.name));
@@ -706,10 +713,10 @@ export function assertNotSwitching(main: string, held = false) {
 
 /**
  * Switches the main checkout to an effort's branch, or with `hero` (or its old name `main`) to the trunk (hero mode): refuses, naming why, when
- * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort isn't
- * this pilot's, or is unknown, or when the local branch named like the effort records elsewhere and holds commits its
- * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
- * and records the marker (the rpc's `effort` event).
+ * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort is
+ * unknown, or when the local branch named like the effort records elsewhere and holds commits its record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
+ * and records the marker (the rpc's `effort` event). Any pilot may switch to any effort: another pilot's is focused on as
+ * a contributor, and the switch never changes its pilot (its lead).
  */
 export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
 	assertNotSwitching(o.main, opts.held);
@@ -722,7 +729,6 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		const bad = effortName(name);
 		if (bad) throw new Error(bad);
 		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
-		if (effort.pilot !== o.pilot) throw new Error(`can't switch to ${name}: it's ${effort.pilot}'s this week (a handover changes the effort's pilot)`);
 	}
 	const mode = await modeOf(o, efforts);
 	const from = mode.mode === "effort" ? mode.effort.name : null;
@@ -893,7 +899,6 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 	if (!doc) throw new Error(`no doc ${dash} in ${o.main}`);
 	const map = dashEfforts(doc.text);
 	if (!map.size) throw new Error(`${doc.path} has no meta.efforts (effort: pilot) to assign`);
-	const remote = o.remote ?? "origin";
 	const efforts = await readEfforts(o);
 	const assigned: Assigned[] = [];
 	for (const [name, pilot] of map) {
@@ -903,21 +908,39 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 			continue;
 		}
 		if (e.pilot === pilot) continue;
-		const row: Assigned = { effort: name, branch: e.branch, from: e.pilot, to: pilot, commit: null, command: null };
-		if (!dryRun) {
-			const f = await git(o.main, ["fetch", "-q", remote, `+refs/heads/${e.branch}:refs/remotes/origin/${e.branch}`]);
-			const tip = f.code === 0 ? await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${e.branch}^{commit}`]) : null;
-			const text = tip ? await out1(o.main, ["show", `${tip}:${e.path}`]) : null;
-			if (!tip || text === null) {
-				assigned.push({ ...row, skipped: `${e.branch} on ${remote} has no ${e.path}` });
-				continue;
-			}
-			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${setMeta(text, "pilot", pilot).replace(/\n*$/, "")}\n`]]), message: `feat(${name}): hand the ${name} effort to ${pilot}\n` });
-			row.command = `git -C ${o.main} push ${remote} ${row.commit}:refs/heads/${e.branch}`;
-		}
-		assigned.push(row);
+		assigned.push(await handOver(o, e, pilot, dryRun));
 	}
 	return { dash: doc.path, assigned };
+}
+
+/** One handover: a bookkeeping commit on the effort branch's tip on origin changing only `meta.pilot`, and its plain push. */
+async function handOver(o: EffortOpts, e: Effort, pilot: string, dryRun: boolean): Promise<Assigned> {
+	const remote = o.remote ?? "origin";
+	const row: Assigned = { effort: e.name, branch: e.branch, from: e.pilot, to: pilot, commit: null, command: null };
+	if (dryRun) return row;
+	const f = await git(o.main, ["fetch", "-q", remote, `+refs/heads/${e.branch}:refs/remotes/origin/${e.branch}`]);
+	const tip = f.code === 0 ? await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${e.branch}^{commit}`]) : null;
+	const text = tip ? await out1(o.main, ["show", `${tip}:${e.path}`]) : null;
+	if (!tip || text === null) return { ...row, skipped: `${e.branch} on ${remote} has no ${e.path}` };
+	row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${setMeta(text, "pilot", pilot).replace(/\n*$/, "")}\n`]]), message: `feat(${e.name}): hand the ${e.name} effort to ${pilot}\n` });
+	row.command = `git -C ${o.main} push ${remote} ${row.commit}:refs/heads/${e.branch}`;
+	return row;
+}
+
+/**
+ * The manual lead override (`effort <name> --lead <pilot>`): the effort's lead (`meta.pilot`) becomes `pilot`, as a dash's
+ * handover does, by one bookkeeping commit on its branch's tip on origin and the plain push for katy to run. Pushes
+ * nothing itself; `dryRun` builds no commit. A switch never changes the lead: only this and `--assign` do.
+ */
+export async function leadEffort(o: EffortOpts, name: string, pilot: string, dryRun = false): Promise<Assigned> {
+	const to = pilot.trim();
+	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(to)) throw new KatyError(`"${pilot}" isn't a pilot's name (a kind: pilot doc's name)`, 400, "invalid");
+	const e = (await readEfforts(o)).find((x) => x.name === name);
+	if (!e) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
+	if (e.pilot === to) return { effort: e.name, branch: e.branch, from: e.pilot, to, commit: null, command: null, skipped: `${to} leads ${name} already` };
+	const row = await handOver(o, e, to, dryRun);
+	if (row.skipped) throw new KatyError(`can't change ${name}'s lead: ${row.skipped}`, 409, "missing");
+	return row;
 }
 
 export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; commands: string[] };

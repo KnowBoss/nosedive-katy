@@ -98,10 +98,10 @@ test("efforts --match keeps live efforts whose work is only local: a root not pu
 	}
 });
 
-test("the playbook: an existing effort comes before a new one; a weak match is a mention; another pilot's effort means coordinate", async () => {
+test("the playbook: an existing effort comes before a new one; a weak match is a mention; another pilot's effort is one to contribute to", async () => {
 	const { playbookFor } = await import("../lib/katy/playbook.ts");
 	const text = playbookFor(null).replace(/\s+/g, " ");
 	assert.match(text, /An effort that exists comes before a new one\.\*\* .*katy:efforts --match/);
 	assert.match(text, /A `weak` match \(one word of its gist\) is a mention in your proposal, never the recommendation/);
-	assert.match(text, /name it and its pilot, and ask whether to start a new one anyway or coordinate with them/);
+	assert.match(text, /name it and its lead, and ask whether to focus on it as a contributor or start a new one anyway/);
 });

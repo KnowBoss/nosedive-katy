@@ -23,7 +23,7 @@ import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker, docRef, heroWorktreeOf } from "./asker.ts";
-import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
+import { effortAt, type EffortOpts, leadOf, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
@@ -439,7 +439,8 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
 		// A switch (katy:effort <name>) moves the checkout and pushes the pilot's state: never on katy's or a shell's own
 		// say while stopped; the pilot's own Switch in an app (effort-switch over its rpc) stays theirs, as hire and fire do.
-		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || given(param(params, "name")));
+		// --lead (like --assign) only builds a commit for katy to push: not a switch.
+		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || (given(param(params, "name")) && !given(param(params, "lead"))));
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
 		case "agent": return !flag(params, "done");
@@ -748,7 +749,7 @@ export const COMMANDS: Command[] = [
 			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
 			// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
 			const effort = await effortNow(hero, env);
-			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, ...leadOf(effort, await pilotOf(hero, env.env ?? process.env).catch(() => "")), ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -1245,7 +1246,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort", side: "both",
-		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
+		usage: "effort <name> | effort --new <name> [--branch <branch>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort <name> --lead <pilot> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
 		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
@@ -1317,6 +1318,8 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		const thread = asked.thread!;
 		held.record(thread);
 		const head = { thread, to: plan.to, from: plan.from };
+		// Any pilot may focus on any effort: another pilot's as a contributor, its lead (meta.pilot) unchanged.
+		const led = leadOf(plan.effort, o.pilot);
 		// Never silent: a scripted write that fails is logged and listed by katy:status for a day.
 		const say = async (what: string, write: () => Promise<unknown>) => {
 			if (!held.ours()) return logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: "the switch's lock was no longer its own" });
@@ -1351,7 +1354,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 				}
 				return null;
 			} } : {}),
-		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
+		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, ...led, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
 			held.release();
@@ -1362,7 +1365,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		deferred = true;
 		if (env.defer) {
 			env.defer(job);
-			return { ...asked, ...head, state: "preparing" };
+			return { ...asked, ...head, ...led, state: "preparing" };
 		}
 		// From a shell: the outcome, and a failure is ok:false (exit 1), its outcome in `details`.
 		const done = await job;

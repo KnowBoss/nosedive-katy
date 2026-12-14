@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, leadEffort, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
@@ -192,7 +192,7 @@ test("a switch refuses a local branch of the effort's name that records elsewher
 	}
 });
 
-test("an effort of another pilot is refused, naming its pilot; a branch only origin has gets a local branch", async () => {
+test("an effort of another pilot is switched to as a contributor, its pilot unchanged; a branch only origin has gets a local branch", async () => {
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [(typeof t.machines)[0], (typeof t.machines)[0]];
@@ -202,9 +202,14 @@ test("an effort of another pilot is refused, naming its pilot; a branch only ori
 		writeFileSync(join(a.main, root), readFileSync(join(a.main, root), "utf8").replace(`pilot: ${a.pilot}`, "pilot: someone-else"));
 		sh(a.main, "commit", "-qam", "handover");
 		sh(a.main, "push", "-q", t.remote, "alpha:refs/heads/main");
+		sh(a.main, "push", "-q", t.remote, "alpha:refs/heads/nosedive/effort/alpha");
 		sh(b.main, "pull", "-q");
-		await assert.rejects(switchEffort(b, "alpha"), /someone-else's this week/);
-		assert.equal((await listEfforts(b)).efforts[0]!.mine, false);
+		const theirs = await switchEffort(b, "alpha");
+		assert.equal(theirs.to, "alpha");
+		const [row] = (await listEfforts(b)).efforts;
+		assert.deepEqual([row!.pilot, row!.mine, row!.current], ["someone-else", false, true]);
+		assert.equal(sh(b.main, "status", "--porcelain"), "", "the switch wrote nothing to the effort's root");
+		await switchEffort(b, "main");
 		// Back to b's pilot: b has no local branch, only origin's; the switch makes one recording to it.
 		await createEffort(a, "beta");
 		sh(b.main, "fetch", "-q", "origin");
@@ -278,6 +283,29 @@ test("--assign applies a dash's meta.efforts: one commit per effort whose pilot 
 		assert.match(sh(o.main, "show", `${a.commit}:${path}`), /^ {2}pilot: someone-else$/m);
 		assert.deepEqual(sh(o.main, "diff", "--name-only", `${a.commit}^`, a.commit!), path, "only the root changes");
 		await assert.rejects(assignEfforts(o, "kb/none.md"), /no doc/);
+	} finally {
+		t.done();
+	}
+});
+
+test("--lead sets one effort's lead by hand: one commit on its branch changing only meta.pilot, and the plain push for katy to run", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const before = sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0];
+		assert.deepEqual(await leadEffort(o, "alpha", "someone-else", true), { effort: "alpha", branch: "nosedive/effort/alpha", from: "test-pilot", to: "someone-else", commit: null, command: null });
+		const r = await leadEffort(o, "alpha", "someone-else");
+		assert.match(r.command!, new RegExp(`^git -C \\S+ push origin ${r.commit}:refs/heads/nosedive/effort/alpha$`));
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "nothing pushed");
+		const path = (await readEfforts(o)).find((e) => e.name === "alpha")!.path;
+		assert.match(sh(o.main, "show", `${r.commit}:${path}`), /^ {2}pilot: someone-else$/m);
+		assert.deepEqual(sh(o.main, "diff", "--name-only", `${r.commit}^`, r.commit!), path, "only the root changes");
+		assert.equal(sh(o.main, "log", "-1", "--format=%s", r.commit!), "feat(alpha): hand the alpha effort to someone-else");
+		// Already the lead: nothing to commit. Unknown effort, or a name that isn't a pilot's: refused.
+		assert.equal((await leadEffort(o, "alpha", "test-pilot")).skipped, "test-pilot leads alpha already");
+		await assert.rejects(leadEffort(o, "nope", "someone-else"), (e: { code?: string }) => e.code === "missing");
+		await assert.rejects(leadEffort(o, "alpha", "no such pilot"), (e: { code?: string }) => e.code === "invalid");
 	} finally {
 		t.done();
 	}

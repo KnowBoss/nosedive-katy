@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, bookkeepingCommit, BRAIN_MIGRATION, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, leadEffort, leadOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, readEfforts, readSwitching, renderEfforts, retiredCtx, retiredWhy, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -112,6 +112,8 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		branch: l.mode.branch,
 		trunk: l.trunk,
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
+		// The current effort's lead (its meta.pilot), and whether this pilot contributes to it (isn't its lead).
+		...leadOf(l.mode.mode === "effort" ? l.mode.effort : null, o.pilot),
 		findWork: findWorkFor(l.mode),
 		markdown: renderEfforts(l),
 		// A switch in flight: the mode and branch above are where it started, until katy marks it ready.
@@ -165,6 +167,12 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 		return { verdict: v };
 	}
 	const name = text(p, "name");
+	const lead = text(p, "lead");
+	if (lead !== null) {
+		// The manual lead override: the effort's meta.pilot, one commit and the plain push for katy to run; nothing switches.
+		if (!name || isHeroMode(name)) throw new KatyError("--lead goes with an effort's name: katy:effort <name> --lead <pilot>", 400, "invalid");
+		return { lead: await leadEffort(o, name, lead, dryRun).catch(fail) };
+	}
 	if (!name) throw new KatyError("Give an effort's <name>, or hero.", 400, "invalid");
 	if (!switchover) throw new KatyError("katy:effort <name> switches only through the switchover (katy:effort-switch).", 500, "internal");
 	const r = await switchover(name, o.pilot);

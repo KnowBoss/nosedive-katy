@@ -243,3 +243,10 @@ test("the playbook keeps one feat per merge ask, gates merges on a full Checklis
 	assert.match(flat, /\*\*One Decide per thread\.\*\* An app such as brij shows only a thread's newest open question, so an earlier one in the same thread is hidden: put each Decide in its own thread\./);
 	assert.match(flat, /\*\*Delegate whenever possible\.\*\* When you have an idle agent, give it the work before taking it on yourself\./);
 });
+
+test("the playbook: any effort is the pilot's to focus on; another pilot's as a contributor, its lead changed only by a handover", async () => {
+	const { PLAYBOOK } = await import("./playbook.ts");
+	assert.match(PLAYBOOK, /On another pilot's, focus on it as a contributor/);
+	assert.match(PLAYBOOK, /katy:effort <name> --lead <pilot>/);
+	assert.doesNotMatch(PLAYBOOK, /coordinate with them/);
+});
