@@ -181,7 +181,7 @@ test("onboard --model: a tested setup goes on; an untested one, or no model, is 
 	assert.deepEqual([plain.setup.status, plain.setup.pending], ["unknown", false], "a plain onboard shows nothing pending");
 	assert.equal(plain.next[0], 'nosedive katy:connect "$KATY_SESSION"', "no session: a shell variable, not a <placeholder>");
 	for (const line of [...plain.next, plain.hook.connect]) assert.ok(!/[<>]/.test(line), line);
-	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings"]);
+	assert.deepEqual(none.doctor.items.map((each: { id: string }) => each.id), ["node", "nosedive", "skill", "hooks", "user-settings", "automode"]);
 	assert.match(PLAYBOOK, /katy hasn't been tested on <setup>; things may break\. Continue\?/);
 });
 
