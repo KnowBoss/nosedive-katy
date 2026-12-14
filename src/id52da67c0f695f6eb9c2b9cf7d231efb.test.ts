@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pendingApprovals } from "../lib/katy/approvals.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
-import { cardApp, makeHero, runHook } from "../lib/katy/test-hero.ts";
+import { cardApp, makeHero, runHook, tempDir } from "../lib/katy/test-hero.ts";
 import { id52da67c0f695f6eb9c2b9cf7d231efb as permission } from "./id52da67c0f695f6eb9c2b9cf7d231efb.ts";
 
 const call = (tool: string, input: Record<string, unknown>, extra: Record<string, unknown> = {}) => JSON.stringify({ session_id: "s1", hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input, ...extra });
@@ -23,12 +23,19 @@ const answer = (lines: string[]) => (lines.length ? JSON.parse(lines.join("\n"))
 
 test("hook permission", async () => {
 	const hero = makeHero();
+	// The pilot's user settings, for the ask rules a card shows: none here.
+	const userDir = process.env.CLAUDE_CONFIG_DIR;
+	process.env.CLAUDE_CONFIG_DIR = tempDir("katy-user-claude-");
 	// No app: nothing, at once (the harness prompts).
 	assert.deepEqual(await runHook(permission, hero, call("Bash", { command: "npm install left-pad" })), []);
 	assert.deepEqual(await runHook(permission, hero, "{ not json"), []);
 	// An app that runs but shows no page: nothing, at once.
 	cardApp(hero, "brij", { approvals: false });
 	assert.deepEqual(await runHook(permission, hero, call("Bash", { command: "npm install left-pad" })), []);
+	// Any other app, fully set up and named to sort first: nothing, at once. Only brij is the approver.
+	cardApp(hero, "aaa");
+	assert.deepEqual(await runHook(permission, hero, call("Bash", { command: "npm install left-pad" })), []);
+	assert.deepEqual(pendingApprovals(katyDir(hero)), [], "no card for it to show");
 	// A running app with a page open, whose rpc holds the signing key.
 	const app = cardApp(hero, "brij");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: hero });
@@ -37,7 +44,7 @@ test("hook permission", async () => {
 	// Allow in the app: the hook answers allow, and the card is gone.
 	const pending = runHook(permission, hero, call("Bash", { command: "npm install left-pad", description: "Install a package" }, { cwd: hero }));
 	const c = await card(hero);
-	assert.deepEqual([c.tool, c.summary, c.command, c.askerShort, c.floor, c.grade, c.via, c.appKey === app.publicKey], ["Bash", "run `npm install left-pad`", "npm install left-pad", "KATY", null, null, "hook", true]);
+	assert.deepEqual([c.tool, c.summary, c.command, c.askerShort, c.askRule, c.grade, c.via, c.appKey === app.publicKey], ["Bash", "run `npm install left-pad`", "npm install left-pad", "KATY", null, null, "hook", true]);
 	assert.equal(c.hint, "The agent says: Install a package");
 	await runCommand("approval-decide", { approval: c.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, rpc);
 	assert.deepEqual(answer(await pending), { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
@@ -62,14 +69,29 @@ test("hook permission", async () => {
 	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "allow", by: "pilot" }));
 	assert.deepEqual(await forged, [], "no answer: nothing printed, the harness prompts");
 
-	// A hard floor is marked, graded high, and never allows itself.
+	// A call the pilot's ask rule matches says so, and never allows itself, low as it is.
+	mkdirSync(join(hero, ".claude"), { recursive: true });
+	writeFileSync(join(hero, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(git push:*)", "Bash(cat:*)"] } }));
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
-	const floor = runHook(permission, hero, call("Bash", { command: "git push origin main" }, { cwd: hero }));
-	const f = await card(hero);
-	assert.deepEqual([f.floor, f.grade, f.autoAt], ["pushes to the trunk (main)", "high", null]);
-	assert.match(f.hint, /^Hard floor: pushes to the trunk \(main\)\. Only you can allow it/);
-	await runCommand("approval-decide", { approval: f.id, outcome: "deny" }, rpc);
-	assert.equal(answer(await floor).decision.behavior, "deny");
+	const asked = runHook(permission, hero, call("Bash", { command: "cat notes.md" }, { cwd: hero }));
+	const r = await card(hero);
+	assert.deepEqual([r.askRule, r.grade, r.autoAt], ["Bash(cat:*)", "low", null]);
+	assert.match(r.hint, /^Matches your ask rule Bash\(cat:\*\): it never allows itself\./);
+	await runCommand("approval-decide", { approval: r.id, outcome: "deny" }, rpc);
+	assert.equal(answer(await asked).decision.behavior, "deny");
+
+	// brij goes (its last page closes) while a card waits: the hook falls back to the terminal at once.
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Approve wait**: 60s\n");
+	const started = Date.now();
+	const orphan = runHook(permission, hero, call("Bash", { command: "npm ci" }, { cwd: hero }));
+	const o = await card(hero);
+	cardApp(hero, "brij", { approvals: false });
+	assert.deepEqual(await orphan, [], "nothing printed: the harness prompts");
+	assert.ok(Date.now() - started < 20_000, "within seconds, not at its expiry");
+	assert.equal(JSON.parse(readFileSync(join(katyDir(hero), "approvals", `${o.id}.json`), "utf8")).by, "app-gone");
+	const back = cardApp(hero, "brij");
+	rpc.approvalSigner = back;
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
 
 	// A low-risk card allows itself once the pilot's Auto-allow low after passed, recorded for katy.
 	const low = runHook(permission, hero, call("Bash", { command: "ls -la" }, { cwd: hero }));
@@ -79,4 +101,6 @@ test("hook permission", async () => {
 	assert.deepEqual(answer(await low), { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as Record<string, unknown>[];
 	assert.ok(inbound.some((item) => item.kind === "approval" && item.approval === l.id && item.outcome === "allow"));
+	if (userDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+	else process.env.CLAUDE_CONFIG_DIR = userDir;
 });

@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Records an approval card for a tool call the harness would prompt for, for the pilot's app to show: who asks, what, its hard floor and grade
+ * Records an approval card for a tool call the harness would prompt for, for brij to show: who asks (unverified), what, the ask rule it looks like and its grade
  *
  * Runs katy's approval-request command (lib/katy/commands.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *

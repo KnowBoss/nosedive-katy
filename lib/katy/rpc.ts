@@ -13,7 +13,7 @@ import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
-import { approvalsDir, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
+import { APPROVER, approvalsDir, expireApprovals, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
 import { watch as watchDir } from "node:fs";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
@@ -164,26 +164,33 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
-	// Approval cards (1.26.28): a named rpc sends the pending ones whenever they change, so its app shows and drops them, but
-	// only once its app is qualified (running, this rpc's app pid its serve.json's, and a page open: `hello` with
-	// `approvals: true`): a process that merely runs `katy:rpc --app <name>` is told no card. The rpc signs the decisions
-	// its app makes with a key it keeps in memory (`approval-decide`); the public half goes in its slot with that hello.
-	const signer: Signer | undefined = options.app ? newSigner() : undefined;
+	// Approval cards (1.26.28): brij's named rpc (only brij's: `APPROVER`) sends the pending ones whenever they change, so
+	// its page shows and drops them, but only once brij is qualified (running, this rpc's app pid its serve.json's, and a
+	// page open: `hello` with `approvals: true`). The rpc signs the decisions brij makes with a key it keeps in memory
+	// (`approval-decide`); the public half goes in its slot with that hello. Cards made for an earlier rpc's key can never
+	// be answered here: they are ended at once (`stale`), so their hooks fall back to the terminal, and brij is told.
+	const approver = options.app === APPROVER && lock !== undefined;
+	const signer: Signer | undefined = approver ? newSigner() : undefined;
+	const mine = (card: { appKey: string | null }) => Boolean(signer) && card.appKey === signer!.publicKey;
+	const stale = approver ? expireApprovals(channel.dir, (card) => !mine(card), "stale") : [];
+	let staleNote: string | null = stale.length ? `brij restarted: ${stale.length === 1 ? "a waiting prompt" : `${stale.length} waiting prompts`} went back to the terminal; answer ${stale.length === 1 ? "it" : "them"} there, or re-ask.` : null;
 	let lastCards: string | null = null;
 	const checkCards = () => {
-		if (!options.app || !qualifiedApp(hero.local, channel.dir, options.app)) {
+		const q = approver ? qualifiedApp(hero.local, channel.dir) : null;
+		if (!q || q.pub !== signer?.publicKey) {
 			lastCards = null;
 			return;
 		}
 		const cards = pendingApprovals(channel.dir);
 		const ids = JSON.stringify(cards.map((card) => card.id));
-		if (ids === lastCards) return;
+		if (ids === lastCards && !staleNote) return;
 		lastCards = ids;
-		write({ event: "approvals", approvals: cards });
+		write({ event: "approvals", approvals: cards, ...(staleNote ? { note: staleNote, stale: stale.map((card) => ({ id: card.id, summary: card.summary, askerShort: card.askerShort })) } : {}) });
+		staleNote = null;
 	};
 	let cardWatch: ReturnType<typeof watchDir> | undefined;
 	let cardTick: NodeJS.Timeout | undefined;
-	if (options.app) {
+	if (approver) {
 		try {
 			mkdirSync(approvalsDir(channel.dir), { recursive: true });
 			cardWatch = watchDir(approvalsDir(channel.dir), { persistent: false }, () => checkCards());
@@ -198,6 +205,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		unwatchEffort();
 		cardWatch?.close();
 		if (cardTick) clearInterval(cardTick);
+		// This rpc's key goes with it: the cards made for it can't be answered any more, so their hooks fall back now.
+		if (signer) expireApprovals(channel.dir, mine, "app-gone");
 	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
@@ -309,6 +318,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 							writeFileSync(lock, JSON.stringify({ ...held, approvals: params.approvals, approvalsKey: signer.publicKey }), { mode: 0o600 });
 							approvals = params.approvals;
 							lastCards = null;
+							// No page shows cards any more: the ones waiting fall back to the terminal now, not at their expiry.
+							if (!params.approvals) expireApprovals(channel.dir, mine, "page-closed");
 							checkCards();
 						}
 					} catch { /* the slot is gone: nothing to record */ }

@@ -19,8 +19,7 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
 	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] });
-	const floor = "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook floor 2>/dev/null || true";
-	assert.deepEqual(settings.hooks.PreToolUse[2], { matcher: "Bash", hooks: [{ type: "command", command: floor, timeout: 30 }] }, "the floor gate runs on every Bash call: katy's reader decides, not a pattern on the raw text");
+	assert.equal(settings.hooks.PreToolUse.length, 2, "no per-call Bash hook of katy's");
 	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook permission 2>/dev/null || true", timeout: 600 }] }]);
 	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }]);
 	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }]);

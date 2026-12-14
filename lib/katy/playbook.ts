@@ -511,13 +511,12 @@ carrying on with the work", never "I've taken over".
 
 ### Approvals
 
-- With katy's approval hooks installed (\`katy:hook install\`) and an app such as brij running, every permission prompt
-  the harness would show, yours or a subagent's, waits instead on an Allow/Deny card in the app that names who asks
-  (\`katy:asker\`: KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive,
-  and any hard floor (a push to the trunk, a force push without a lease, deleting a branch or tag, an Azure change,
-  \`rm -rf\` outside temp: those always go to the pilot and never allow themselves).
-  Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only the pilot's running app can sign a decision. This is no security boundary against a process
-  with the pilot's file access: it keeps agents honest, so never try to get around it.
+- With katy's permission hook installed (\`katy:hook install\`) and brij open, a permission prompt the harness is about
+  to raise, yours or a subagent's, is routed to an Allow/Deny card on brij's page that names who asks (\`katy:asker\`:
+  KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive, and the pilot's
+  ask rule it matches. Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only
+  brij's rpc can sign a decision. It is a prompt router, not a security boundary: the hard limits are the hero's
+  ask and deny rules and branch protection on the trunk, so never try to get around any of them.
 - Write pushes and lands with literal paths (\`git -C <worktree> push ...\`, \`NOSEDIVE_HERO=<worktree> nosedive land\`),
   and have every brief say so, so the card names the right worktree.
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { newSigner } from "../lib/katy/approvals.ts";
+import { join } from "node:path";
+import { newSigner, pendingApprovals } from "../lib/katy/approvals.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { appToken, cardApp, makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ia51a1870f9b75079ab831c87df30bafd as decide } from "./ia51a1870f9b75079ab831c87df30bafd.ts";
 
 test("approval-decide <approval> <outcome> [--pilot <user>] [--via <app>]", async () => {
 	const hero = makeHero();
-	const app = cardApp(hero, "brij");
+	cardApp(hero, "brij");
 	const token = appToken(hero, "tokened");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: hero });
 	const card = (await runCommand("approval-request", { tool: "Bash", cwd: hero, input: { command: "rm -rf ~" }, session: "s1" }, { cwd: hero })).approval as { id: string; askerShort: string; via: string };
@@ -18,17 +19,16 @@ test("approval-decide <approval> <outcome> [--pilot <user>] [--via <app>]", asyn
 		assert.equal(failed, true);
 		assert.equal(json.code, code);
 	}
-	// A process that only runs `katy:rpc --app evil`: its own key, its own slot, but no running app behind it.
-	const evil = cardApp(hero, "evil", { serve: false });
-	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "evil" } }, approvalSigner: evil }), (e: { code?: string }) => e.code === "not-app" || e.code === "not-katy");
-	// Running, but its rpc's app pid isn't the one serve.json names; or no page open.
-	const odd = cardApp(hero, "odd", { appPid: 1 });
-	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "odd" } }, approvalSigner: odd }), { code: "not-app" });
-	const closed = cardApp(hero, "shut", { approvals: false });
-	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "shut" } }, approvalSigner: closed }), { code: "not-app" });
+	// Any app but brij, even one running with its rpc's app pid right and a page open (named to sort first): refused.
+	const fake = cardApp(hero, "aaa");
+	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "aaa" } }, approvalSigner: fake }), (e: { code?: string }) => e.code === "not-app" || e.code === "not-katy");
+	// brij running, but its rpc's app pid isn't the one serve.json names; or no page open.
+	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "brij" } }, approvalSigner: cardApp(hero, "brij", { appPid: 1 }) }), { code: "not-app" });
+	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "brij" } }, approvalSigner: cardApp(hero, "brij", { approvals: false }) }), { code: "not-app" });
+	const app = cardApp(hero, "brij");
 	// The real app with another key than its slot's.
 	await assert.rejects(runCommand("approval-decide", { approval: card.id, outcome: "allow" }, { cwd: hero, writer: { rpc: { app: "brij" } }, approvalSigner: newSigner() }), { code: "not-app" });
-	assert.equal(((await runCommand("approval-wait", { approval: card.id, timeout: 0 }, { cwd: hero })).approval as { state: string }).state, "pending", "nothing was decided");
+	assert.equal(pendingApprovals(join(hero, ".nosedive", "local", "katy")).some((one) => one.id === card.id), true, "nothing was decided");
 	// The app's own rpc: decided, signed, and recorded for katy.
 	const rpc = { cwd: hero, writer: { rpc: { app: "brij" } }, approvalSigner: app };
 	const decided = await runCommand("approval-decide", { approval: card.id, outcome: "deny", pilot: "test-pilot", via: "brij" }, rpc);

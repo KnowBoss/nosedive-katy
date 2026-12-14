@@ -2,6 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { failure, runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
 import { writerFromEnv } from "./guard.ts";
+import { abandonWaitingCard } from "./hooks.ts";
 
 /**
  * Runs one katy command for `nosedive katy:<name>` and prints its answer as one line of JSON. A failure prints
@@ -26,13 +27,23 @@ export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
  * Runs a compaction hook for its harness: the hook's JSON from stdin, and only what the harness should show (the
  * reminder for katy's session, a saved line) on stdout. Never fails: a hook must not break the harness's compaction.
  */
-export async function hook(step: "pre-compact" | "session-start" | "user-prompt" | "stop" | "agent-start" | "agent-brief" | "agent-stop" | "permission" | "floor", ctx: Ctx): Promise<void> {
+export async function hook(step: "pre-compact" | "session-start" | "user-prompt" | "stop" | "agent-start" | "agent-brief" | "agent-stop" | "permission", ctx: Ctx): Promise<void> {
+	// The permission hook waits on a card: when the harness or the terminal answers first, it stops this process, and the
+	// card goes with it at once (not at its expiry). Here, in the CLI entry, never in the library.
+	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+	const stopped = () => {
+		abandonWaitingCard();
+		process.exit(0);
+	};
+	if (step === "permission") for (const signal of signals) process.once(signal, stopped);
 	try {
 		const input = await ctx.stdin().catch(() => "");
 		const result = await runCommand("hook", { step, input }, { cwd: ctx.cwd });
 		if (typeof result.printed === "string" && result.printed) ctx.out(result.printed.replace(/\n$/, ""));
 	} catch {
 		// Silent: no hero, no katy, no pilot.
+	} finally {
+		if (step === "permission") for (const signal of signals) process.off(signal, stopped);
 	}
 }
 

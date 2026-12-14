@@ -10,8 +10,8 @@ import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-ru
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, floorGate, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
-import { decideApproval, qualifiedApp, type Signer, waitApproval } from "./approvals.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
+import { APPROVER, approvalsDir, decideApproval, keyId, qualifiedApp, type Signer, waitApproval } from "./approvals.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -1115,7 +1115,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "approval-request", side: "both", usage: "approval-request <tool> --cwd <dir> [--input <json>] [--session <id>] [--agent-id <id>] [--agent-type <type>]",
-		gist: "Records an approval card for a tool call the harness would prompt for, for the pilot's app to show: who asks, what, its hard floor and grade",
+		gist: "Records an approval card for a tool call the harness would prompt for, for brij to show: who asks (unverified), what, the ask rule it looks like and its grade",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const raw = param(params, "input");
@@ -1130,41 +1130,50 @@ export const COMMANDS: Command[] = [
 			}
 			const opt = (name: string) => str(params, name, false) || null;
 			const card = await requestCard(hero, channel, env.env ?? process.env, { event: "approval-request", session: opt("session"), tool: str(params, "tool"), input: input as Record<string, unknown>, cwd: resolve(env.cwd, str(params, "cwd")), agentId: opt("agent-id"), agentType: opt("agent-type"), mode: null }, { trusted: false, appKey: qualifiedApp(hero.local, channel.dir)?.pub ?? null, ...(env.now ? { now: env.now() } : {}) });
-			return { approval: card };
+			// What approval-wait must be given back: the card as made here, never read from its file again.
+			return { approval: card, expect: { digest: card.digest, expiresAt: card.expiresAt, keyId: card.appKey ? keyId(card.appKey) : null } };
 		},
 	},
 	{
-		name: "approval-wait", side: "both", usage: "approval-wait <approval> [--timeout <seconds>]",
-		gist: "Waits for the pilot's Allow or Deny on an approval card, up to its expiry; answers the card as it ended",
+		name: "approval-wait", side: "both", usage: "approval-wait <approval> --digest <digest> --expires-at <time> [--key-id <key>] [--timeout <seconds>]",
+		gist: "Waits for the pilot's Allow or Deny on an approval card, checked against what approval-request answered, up to its expiry; answers the card as it ended",
 		async run(params, env) {
 			const { channel } = open(env);
 			const timeout = str(params, "timeout", false);
 			if (timeout && !/^\d+$/.test(timeout)) throw new KatyError(`--timeout takes seconds, not ${JSON.stringify(timeout)}.`, 400, "invalid");
 			const id = str(params, "approval");
-			const card = await waitApproval(channel.dir, id, timeout ? { timeoutMs: Number(timeout) * 1000 } : {});
+			const digest = str(params, "digest");
+			const expiresAt = str(params, "expires-at");
+			if (!/^[0-9a-f]{64}$/.test(digest) || Number.isNaN(Date.parse(expiresAt))) throw new KatyError("--digest and --expires-at are what approval-request answered (its expect).", 400, "invalid");
+			// The key is the card's only when it is the one approval-request answered (`--key-id`, its hash): an edited card's isn't.
+			const wanted = str(params, "key-id", false);
+			let appKey: unknown = null;
+			try {
+				appKey = (JSON.parse(readFileSync(join(approvalsDir(channel.dir), `${id}.json`), "utf8")) as { appKey?: unknown }).appKey;
+			} catch { /* no card: answered missing below */ }
+			const pub = wanted && typeof appKey === "string" && keyId(appKey) === wanted ? appKey : null;
+			const card = await waitApproval(channel.dir, { id, digest, expiresAt, pub }, timeout ? { timeoutMs: Number(timeout) * 1000 } : {});
 			if (!card) throw new KatyError(`There is no approval card ${id}.`, 404, "missing");
 			return { approval: card };
 		},
 	},
 	{
 		name: "approval-decide", side: "app", usage: "approval-decide <approval> <outcome> [--pilot <user>] [--via <app>]",
-		gist: "The pilot's Allow or Deny on an approval card, from their app's own katy:rpc only; recorded for katy as approval does",
+		gist: "The pilot's Allow or Deny on an approval card, from brij's own katy:rpc only; recorded for katy as approval does",
 		async run(params, env) {
-			const { channel } = open(env);
-			// Only the app's own named rpc decides, and it signs: the rpc holds the private key of its decision (in memory), the
-			// public key is in its slot, and the waiting hook takes a decision only with that signature. Never katy's session, a
-			// token or the CLI: they hold no key. The app must also be running, with its rpc's app pid the pid its serve.json
-			// names, and a page open to show cards (qualifiedApp): a process that merely runs `katy:rpc --app <name>` is not it.
-			const { hero } = open(env);
-			const writer = env.writer;
+			const { hero, channel } = open(env);
+			// Only brij's own named rpc decides, and it signs: the rpc holds the private key of its decision (in memory), the
+			// public key is in its slot, and the waiting hook takes only a decision with that signature. Never katy's session,
+			// a token or the CLI: they hold no key. brij must also be running, with its rpc's app pid the pid its serve.json
+			// names, and a page open to show cards (qualifiedApp). Any other app is refused, whatever its name sorts as.
 			const signer = env.approvalSigner;
-			const app = writer?.rpc?.app;
-			const qualified = app && signer && holdsRpc(channel.dir, app, process.pid) ? qualifiedApp(hero.local, channel.dir, app) : null;
-			if (!signer || !app || !qualified || qualified.pub !== signer.publicKey) {
-				throw new KatyError("Refused: only the pilot's running app, over its own named katy:rpc with a page open to show cards, decides an approval card; nothing was decided.", 403, "not-app");
+			const app = env.writer?.rpc?.app;
+			const qualified = app === APPROVER && signer && holdsRpc(channel.dir, app, process.pid) ? qualifiedApp(hero.local, channel.dir) : null;
+			if (!signer || !qualified || qualified.pub !== signer.publicKey) {
+				throw new KatyError("Refused: only brij, running with a page open, over its own named katy:rpc, decides an approval card; nothing was decided.", 403, "not-app");
 			}
 			const who = str(params, "pilot", false);
-			const card = decideApproval(channel.dir, str(params, "approval"), str(params, "outcome"), who || app, signer, env.now?.());
+			const card = decideApproval(channel.dir, str(params, "approval"), str(params, "outcome"), who || APPROVER, signer, env.now?.());
 			const recorded = await channel.approval(card.id, card.state, card.command, who ? pilot(params) : undefined);
 			return { approval: card, signal: recorded.id };
 		},
@@ -1186,8 +1195,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook floor | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission holds a harness prompt for the pilot's Allow or Deny in their app and floor sends a hard floor to them; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -1208,8 +1217,7 @@ export const COMMANDS: Command[] = [
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
-			if (step === "floor") return floorGate(hero, call, env.env ?? process.env);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission, floor or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
