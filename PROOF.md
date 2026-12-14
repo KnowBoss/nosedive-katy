@@ -108,3 +108,21 @@ The same setup again, with katy attached at `effort-lead-contributors` b2d5e6c. 
 <ana>$ nosedive katy:effort alpha --lead bo --dry-run | jq -c '.lead|{from,to,commit}'
 {"from":"ana","to":"bo","commit":null}
 ```
+
+## Review findings addressed (9eba226): pr --ensure is the lead's
+
+Same setup, katy attached at `effort-lead-contributors` 9eba226. Bo contributes to ana's `alpha`. The scratch origin is a local bare repo, so a dry run gets past the gate and stops at the PR provider (no GitHub here), which shows the gate lets it through. The unit test covers a real `--as-lead` create against a fake gh.
+
+```
+<bo>$ nosedive katy:effort alpha | jq -c '{ok,state,lead,contributor}'
+{"ok":true,"state":"ready","lead":"ana","contributor":true}
+
+<bo>$ nosedive katy:pr --ensure | jq -c '{ok,code,error}'
+{"ok":false,"code":"not-lead","error":"PR not ensured: alpha is led by ana, and you contribute to it. Its PR (title, body, meta.hero-pr) is ana's to consolidate: ask them; only on their word, katy:pr --ensure --as-lead."}
+
+<bo>$ nosedive katy:pr --ensure --dry-run | jq -c '{ok,code,error}'
+{"ok":false,"code":"failed","error":"PR not ensured: origin is neither Azure DevOps nor GitHub (set katy: pr-provider: gh|az in .nosedive/local/config.yaml for another host)"}
+
+<bo>$ git log --oneline -1    # nothing committed (no meta.hero-pr)
+98bcb89 feat(alpha): mint the alpha effort
+```
