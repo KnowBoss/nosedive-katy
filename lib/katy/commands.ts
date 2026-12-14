@@ -10,7 +10,8 @@ import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-ru
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, floorGate, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
+import { decideApproval, waitApproval } from "./approvals.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -26,7 +27,7 @@ import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, 
 import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
-import { GUARDED, guardWrite, type Writer } from "./guard.ts";
+import { GUARDED, guardWrite, holdsRpc, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
@@ -1113,6 +1114,56 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "approval-request", side: "both", usage: "approval-request <tool> --cwd <dir> [--input <json>] [--session <id>] [--agent-id <id>] [--agent-type <type>]",
+		gist: "Records an approval card for a tool call the harness would prompt for, for the pilot's app to show: who asks, what, its hard floor and grade",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const raw = param(params, "input");
+			let input: unknown = {};
+			if (raw !== undefined && raw !== null && raw !== "") {
+				try {
+					input = typeof raw === "string" ? JSON.parse(raw) : raw;
+				} catch {
+					input = null;
+				}
+				if (!input || typeof input !== "object" || Array.isArray(input)) throw new KatyError("--input is the tool's input as a JSON object.", 400, "invalid");
+			}
+			const opt = (name: string) => str(params, name, false) || null;
+			const card = await requestCard(hero, channel, env.env ?? process.env, { event: "approval-request", session: opt("session"), tool: str(params, "tool"), input: input as Record<string, unknown>, cwd: resolve(env.cwd, str(params, "cwd")), agentId: opt("agent-id"), agentType: opt("agent-type"), mode: null }, env.now ? { now: env.now() } : {});
+			return { approval: card };
+		},
+	},
+	{
+		name: "approval-wait", side: "both", usage: "approval-wait <approval> [--timeout <seconds>]",
+		gist: "Waits for the pilot's Allow or Deny on an approval card, up to its expiry; answers the card as it ended",
+		async run(params, env) {
+			const { channel } = open(env);
+			const timeout = str(params, "timeout", false);
+			if (timeout && !/^\d+$/.test(timeout)) throw new KatyError(`--timeout takes seconds, not ${JSON.stringify(timeout)}.`, 400, "invalid");
+			const id = str(params, "approval");
+			const card = await waitApproval(channel.dir, id, timeout ? { timeoutMs: Number(timeout) * 1000 } : {});
+			if (!card) throw new KatyError(`There is no approval card ${id}.`, 404, "missing");
+			return { approval: card };
+		},
+	},
+	{
+		name: "approval-decide", side: "app", usage: "approval-decide <approval> <outcome> [--pilot <user>] [--via <app>]",
+		gist: "The pilot's Allow or Deny on an approval card, from their app's own katy:rpc only; recorded for katy as approval does",
+		async run(params, env) {
+			const { channel } = open(env);
+			// Only the app the pilot clicked in: its named rpc holding its slot (or katy's own code, in process). Never katy's
+			// session or a token: an agent could otherwise approve its own call.
+			const writer = env.writer;
+			if (writer && !(writer.rpc?.app && holdsRpc(channel.dir, writer.rpc.app, process.pid))) {
+				throw new KatyError("Refused: only the pilot's app decides an approval card, over its own named katy:rpc; nothing was decided.", 403, "not-app");
+			}
+			const who = str(params, "pilot", false);
+			const card = decideApproval(channel.dir, str(params, "approval"), str(params, "outcome"), who || writer?.rpc?.app || null, env.now?.());
+			const recorded = await channel.approval(card.id, card.state, card.command, who ? pilot(params) : undefined);
+			return { approval: card, signal: recorded.id };
+		},
+	},
+	{
 		name: "state", side: "both", usage: "state save [--reason <reason>] | state restore [--force] | state compact",
 		gist: "Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word",
 		async run(params, env) {
@@ -1129,8 +1180,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook floor | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission holds a harness prompt for the pilot's Allow or Deny in their app and floor sends a hard floor to them; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -1149,7 +1200,10 @@ export const COMMANDS: Command[] = [
 			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env) });
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
+			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
+			if (step === "floor") return floorGate(hero, call, env.env ?? process.env);
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission, floor or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{

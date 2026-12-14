@@ -20,7 +20,7 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
  */
 export const GUARDED = new Set([
 	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "help-request", "thread-request", "unsettle", "find-work",
-	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "import", "presence",
+	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
 ]);
 
 /** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */

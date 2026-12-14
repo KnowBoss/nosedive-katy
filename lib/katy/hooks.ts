@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, connectedApp, gradeCall, hardFloor, HOOK_TIMEOUT_S, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
@@ -593,9 +595,135 @@ export async function agentStop(hero: Hero, _channel: KatyChannel, input: AgentH
 	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
 }
 
+// ---- approvals: the harness's permission prompts, answered by the pilot in their app (goal brij-approve-hook)
+
+/** What a permission hook reads from Claude Code's JSON (PermissionRequest, or PreToolUse for the floor gate). */
+export type PermissionHookInput = { event: string; session: string | null; tool: string | null; input: Record<string, unknown>; cwd: string | null; agentId: string | null; agentType: string | null; mode: string | null };
+
+export function permissionHookInput(text: string): PermissionHookInput {
+	try {
+		const value = JSON.parse(text) as Record<string, unknown>;
+		const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+		return {
+			event: s(value.hook_event_name) ?? "PermissionRequest",
+			session: s(value.session_id) ?? s(value.sessionId) ?? s(value.session),
+			tool: s(value.tool_name),
+			input: value.tool_input && typeof value.tool_input === "object" && !Array.isArray(value.tool_input) ? value.tool_input as Record<string, unknown> : {},
+			cwd: s(value.cwd),
+			agentId: s(value.agent_id),
+			agentType: s(value.agent_type),
+			mode: s(value.permission_mode),
+		};
+	} catch {
+		return { event: "PermissionRequest", session: null, tool: null, input: {}, cwd: null, agentId: null, agentType: null, mode: null };
+	}
+}
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** What a call does, for the card: its line ("run `git push origin main`") and what runs in full (the command, else the input as JSON). */
+export function describeCall(tool: string, input: Record<string, unknown>, cwd: string): { summary: string; command: string } {
+	const str = (name: string) => (typeof input[name] === "string" ? input[name] as string : "");
+	const rel = (path: string) => (path && cwd && path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path);
+	const json = clip(JSON.stringify(input, null, 2), 8000);
+	if (tool === "Bash" && str("command")) return { summary: `run \`${clip(oneLine(str("command")), 160)}\``, command: clip(str("command"), 8000) };
+	if ((tool === "Edit" || tool === "MultiEdit") && str("file_path")) return { summary: `edit ${rel(str("file_path"))}`, command: json };
+	if (tool === "Write" && str("file_path")) return { summary: `write ${rel(str("file_path"))}`, command: json };
+	if (tool === "NotebookEdit" && str("notebook_path")) return { summary: `edit ${rel(str("notebook_path"))}`, command: json };
+	if (tool === "Read" && str("file_path")) return { summary: `read ${rel(str("file_path"))}`, command: json };
+	if (tool === "WebFetch" && str("url")) return { summary: `fetch ${clip(str("url"), 160)}`, command: json };
+	const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
+	if (mcp) return { summary: `use ${mcp[2]} on ${mcp[1]}`, command: json };
+	return { summary: `use ${tool}`, command: json };
+}
+
+const permissionAnswer = (behavior: "allow" | "deny", message?: string) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior, ...(message ? { message } : {}) } } });
+const clock = (iso: string) => iso.slice(11, 16);
+
+export type PermissionResult = { event: "permission"; decision: "allow" | "deny" | null; printed: string | null; approval?: string; floor?: string | null; grade?: Grade | null; why?: string };
+
+/**
+ * Claude Code's PermissionRequest (matcher `*`): the harness is about to prompt the pilot for a call. While an app holds
+ * its katy:rpc (brij: `connectedApp`), katy records an approval card for it (who asks by `asker`, what, its hard floor
+ * and grade), the app shows it, and the hook waits for the pilot's Allow or Deny there (up to the pilot's `Approve wait`,
+ * default 5 min, at most 9) and answers it. A low-risk card the pilot lets allow itself (`Auto-allow low after`) does,
+ * never a floor. No app, no presence, any failure or no answer in time: it prints nothing, so the harness prompts.
+ */
+export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: string | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void } = {}): Promise<PermissionResult> {
+	const silent = (why: string, extra: Partial<PermissionResult> = {}): PermissionResult => ({ event: "permission", decision: null, printed: null, why, ...extra });
+	if (!input.tool) return silent("no-tool");
+	const app = opts.app !== undefined ? opts.app : connectedApp(hero.local, channel.dir);
+	if (!app) return silent("no-app");
+	try {
+		await channel.pilotPresence();
+	} catch {
+		return silent("no-presence");
+	}
+	let card: ApprovalCard;
+	try {
+		card = await requestCard(hero, channel, env, input, { ...(opts.config ? { config: opts.config } : {}), ...(opts.now ? { now: opts.now() } : {}) });
+	} catch (error) {
+		return silent(`no-card: ${(error as Error).message}`);
+	}
+	opts.onCard?.(card);
+	const done = await waitApproval(channel.dir, card.id, { ...(opts.pollMs ? { pollMs: opts.pollMs } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.sleep ? { sleep: opts.sleep } : {}) }).catch(() => null);
+	const base = { approval: card.id, floor: card.floor, grade: card.grade };
+	if (done?.state === "allow") {
+		// A card that allowed itself is recorded for katy here; the pilot's own decision was recorded by their app's approval-decide.
+		if (done.by === "auto-low") await channel.approval(card.id, "allow", card.command).catch(() => undefined);
+		return { event: "permission", decision: "allow", printed: permissionAnswer("allow"), ...base };
+	}
+	if (done?.state === "deny") return { event: "permission", decision: "deny", printed: permissionAnswer("deny", `The pilot denied this in ${app}${done.decidedAt ? ` at ${clock(done.decidedAt)} UTC` : ""}. Don't retry it: stop that work and ask them what they want instead.`), ...base };
+	return silent(done ? "timeout" : "card-gone", base);
+}
+
+/**
+ * Records a pending approval card for a call (`approval-request`, the permission hook): who asks (`asker`, from the
+ * session, the subagent's `agent_id` and `agent_type`, and the cwd), what (secrets redacted), its hard floor, and its grade
+ * when the pilot grades (`Risk grade`, `Risk grader`; a floor is always high). Answers the card.
+ */
+export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; now?: number } = {}): Promise<ApprovalCard> {
+	const tool = input.tool ?? "unknown";
+	const config = opts.config ?? approveConfig(hero.local);
+	const cwd = input.cwd ?? hero.dir;
+	const floor = hardFloor(tool, input.input, cwd, env);
+	let grade: Grade | null = null;
+	if (config.grade || floor) {
+		const grades = [gradeCall(tool, input.input, floor)];
+		// An independent grader that fails counts as high: auto-allow needs every grader's low.
+		if (config.grader && !floor) grades.push(runGrader(config.grader, { tool_name: tool, tool_input: input.input, cwd }, cwd) ?? "high");
+		grade = grades.includes("high") ? "high" : grades.includes("mid") ? "mid" : "low";
+	}
+	const who = asker(hero, await channel.presence(), { cwd, ...(input.session ? { session: input.session } : {}), ...(input.agentId ? { agentId: input.agentId } : {}), ...(input.agentType ? { agentType: input.agentType } : {}) });
+	const { summary, command } = describeCall(tool, input.input, cwd);
+	const secrets = secretsOf(hero);
+	const description = typeof input.input.description === "string" ? oneLine(input.input.description) : "";
+	const hint = [floor ? `Hard floor: ${floor}. Only you can allow it; it never allows itself.` : "", description ? chatText(clip(description, 200), secrets) : ""].filter(Boolean).join(" ");
+	return requestApproval(channel.dir, {
+		event: input.event, tool, command: chatText(command, secrets), summary: chatText(summary, secrets), label: tool, hint,
+		grade, floor, asker: who.long, askerShort: who.name, askerKind: who.kind, agent: who.agent, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
+		feat: who.feat, dive: who.dive,
+	}, { waitMs: config.waitMs, autoLowMs: config.autoLowMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
+}
+
+/**
+ * Claude Code's PreToolUse on Bash, narrowed with `if` to the shapes a hard floor takes: a call that hits one is answered
+ * `ask`, so the harness's permission flow (and with it the permission hook's card) runs even where an allow rule, the mode
+ * or the classifier would have let it through. Anything else: nothing, at once.
+ */
+export function floorGate(hero: Hero, input: PermissionHookInput, env: NodeJS.ProcessEnv = process.env): { event: "floor"; floor: string | null; printed: string | null } {
+	if (!input.tool) return { event: "floor", floor: null, printed: null };
+	const floor = hardFloor(input.tool, input.input, input.cwd ?? hero.dir, env);
+	if (!floor) return { event: "floor", floor: null, printed: null };
+	return { event: "floor", floor, printed: preToolUse({ permissionDecision: "ask", permissionDecisionReason: `katy: a hard floor (${floor}): it always goes to the pilot.` }) };
+}
+
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
+/** The Bash shapes a hard floor takes, as Claude Code `if` rules: the floor gate runs only for these. */
+export const FLOOR_IFS = ["Bash(*git*push*)", "Bash(*git*branch*)", "Bash(*git*tag*)", "Bash(*update-ref*)", "Bash(*az *)", "Bash(*rm *)"];
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
 
@@ -610,13 +738,22 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
 		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
 		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
+		// Not `|| true` alone: a timed-out or failed permission hook prints nothing, and the harness prompts as before.
+		PermissionRequest: { hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] },
 	};
 }
 
-/** The katy:hook step each Claude Code event runs. */
-export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop" };
+/** The floor gate's entry: PreToolUse on Bash, one handler per `if` shape (an `if` holds one rule). */
+export function floorEntry(nosedive = DEFAULT_NOSEDIVE) {
+	const command = `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook floor 2>/dev/null || true`;
+	return { matcher: "Bash", hooks: FLOOR_IFS.map((rule) => ({ type: "command", if: rule, command, timeout: 30 })) };
+}
 
-type Settings = { hooks?: Record<string, { matcher?: string; hooks?: { type?: string; command?: string }[] }[]>; permissions?: { ask?: string[] } } & Record<string, unknown>;
+/** The katy:hook step each Claude Code event runs. */
+export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop", PermissionRequest: "permission" };
+
+type HookEntry = { type?: string; command?: string; if?: string; timeout?: number };
+type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[] } } & Record<string, unknown>;
 
 /**
  * Adds katy's compaction hooks and the compact `ask` rule to a Claude Code settings file (`.claude/settings.json`, or
@@ -637,12 +774,14 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const hooks = { ...(settings.hooks ?? {}) };
 	const added: string[] = [];
 	const others: string[] = [];
-	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive))) {
-		const kind = HOOK_STEPS[event]!;
-		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind}`)));
-		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|CONTEXT\.md/.test(hook.command ?? "")) others.push(`${event}: ${hook.command}`);
+	const entries: [string, string, { matcher?: string; hooks: HookEntry[] }][] = Object.entries(claudeHooks(options.nosedive)).map(([event, entry]) => [event, HOOK_STEPS[event]!, entry]);
+	// The floor gate, a second PreToolUse entry of katy's.
+	entries.push(["PreToolUse", "floor", floorEntry(options.nosedive)]);
+	for (const [event, kind, entry] of entries) {
+		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind} `)));
+		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|bridge --approve-hook|CONTEXT\.md/.test(hook.command ?? "") && !others.includes(`${event}: ${hook.command}`)) others.push(`${event}: ${hook.command}`);
 		hooks[event] = [...list, entry];
-		added.push(event);
+		if (!added.includes(event)) added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];
 	const next: Settings = { ...settings, permissions: { ...(settings.permissions ?? {}), ask }, hooks };

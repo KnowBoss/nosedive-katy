@@ -511,9 +511,12 @@ carrying on with the work", never "I've taken over".
 
 ### Approvals
 
-- An app such as brij may hold an approve hook: a land, a bail or a push off the pilot's branch, from you or a subagent,
-  waits on an Approve/Deny card that names who asks (\`katy:asker\`: KATY, the roster name of the worktree it runs in,
-  else a subagent of KATY) and its feat and dive. Point the pilot at the card; don't ask again in the chat.
+- With katy's approval hooks installed (\`katy:hook install\`) and an app such as brij running, every permission prompt
+  the harness would show, yours or a subagent's, waits instead on an Allow/Deny card in the app that names who asks
+  (\`katy:asker\`: KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive,
+  and any hard floor (a push to the trunk, a force push without a lease, deleting a branch or tag, an Azure change,
+  \`rm -rf\` outside temp: those always go to the pilot and never allow themselves).
+  Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only the pilot's app can.
 - Write pushes and lands with literal paths (\`git -C <worktree> push ...\`, \`NOSEDIVE_HERO=<worktree> nosedive land\`),
   and have every brief say so, so the card names the right worktree.
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop

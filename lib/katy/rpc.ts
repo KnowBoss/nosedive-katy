@@ -13,6 +13,8 @@ import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
+import { approvalsDir, pendingApprovals } from "./approvals.ts";
+import { watch as watchDir } from "node:fs";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
 const docName = (dir: string, id: string): string | null => (/^[0-9a-f-]{36}$/.test(id) ? docRef(id, [dir]).name || null : null);
@@ -26,7 +28,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.29";
+export const RPC_VERSION = "1.26.28";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -162,13 +164,38 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
+	// Approval cards (1.26.28): a named rpc sends the pending ones whenever they change, so its app shows and drops them.
+	const pendingNow = () => pendingApprovals(channel.dir);
+	let lastCards = JSON.stringify(pendingNow().map((card) => card.id));
+	const checkCards = () => {
+		const cards = pendingNow();
+		const ids = JSON.stringify(cards.map((card) => card.id));
+		if (ids === lastCards) return;
+		lastCards = ids;
+		write({ event: "approvals", approvals: cards });
+	};
+	let cardWatch: ReturnType<typeof watchDir> | undefined;
+	let cardTick: NodeJS.Timeout | undefined;
+	if (options.app) {
+		try {
+			mkdirSync(approvalsDir(channel.dir), { recursive: true });
+			cardWatch = watchDir(approvalsDir(channel.dir), { persistent: false }, () => checkCards());
+			cardWatch.on("error", () => cardWatch?.close());
+		} catch { /* the poll still notices */ }
+		// A card past its expiry changes no file: poll too.
+		cardTick = setInterval(checkCards, 1_000);
+		cardTick.unref();
+	}
 	const unwatch = () => {
 		unwatchChannel();
 		unwatchEffort();
+		cardWatch?.close();
+		if (cardTick) clearInterval(cardTick);
 	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
 		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: await channel.pilotPresence(),
+		...(options.app ? { approvals: pendingNow() } : {}),
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
 	// The idle takeover's clock (lib/katy/takeover.ts) runs here, in an app's named rpc, not in katy's session: a session
@@ -266,7 +293,19 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
 			if (request?.method === "hello") {
 				const why = versionMismatch(params.version);
-				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
+				// 1.26.28: a named app that shows approval cards says so (`approvals: true`), recorded in its slot, so katy's
+				// permission hook holds a harness prompt only for an app that will show it.
+				let approvals = false;
+				if (!why && lock && params.approvals === true) {
+					try {
+						const held = JSON.parse(readFileSync(lock, "utf8")) as Record<string, unknown>;
+						if (held.pid === process.pid) {
+							writeFileSync(lock, JSON.stringify({ ...held, approvals: true }), { mode: 0o600 });
+							approvals = true;
+						}
+					} catch { /* the slot is gone: nothing to record */ }
+				}
+				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(approvals ? { approvals } : {}) } });
 				continue;
 			}
 			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short. Its git
