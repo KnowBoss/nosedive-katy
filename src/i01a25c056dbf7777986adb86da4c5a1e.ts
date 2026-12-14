@@ -7,6 +7,7 @@ import { i7f627194e8615bbabdf9ee13e5a3ae00 } from "./i7f627194e8615bbabdf9ee13e5
 import { i98939627a9d3510eaa05d3958a7e159c } from "./i98939627a9d3510eaa05d3958a7e159c.ts";
 import { i4a58b1c47088512db0c025dde9c75953 } from "./i4a58b1c47088512db0c025dde9c75953.ts";
 import { i8403b1577b9759d08b6090986e653347 } from "./i8403b1577b9759d08b6090986e653347.ts";
+import { i7c9097d21a475ad0a07ff678f9977ba5 } from "./i7c9097d21a475ad0a07ff678f9977ba5.ts";
 
 export async function i01a25c056dbf7777986adb86da4c5a1e(call: ActionCall): Promise<void> {
 	switch (call.usage) {
@@ -26,6 +27,8 @@ export async function i01a25c056dbf7777986adb86da4c5a1e(call: ActionCall): Promi
 			return i4a58b1c47088512db0c025dde9c75953(call.args, call.ctx);
 		case "u8403b1577b9759d08b6090986e653347": // hook install [--local] [--nosedive <command>]
 			return i8403b1577b9759d08b6090986e653347(call.args, call.ctx);
+		case "u7c9097d21a475ad0a07ff678f9977ba5": // hook install --automode [--dry-run]
+			return i7c9097d21a475ad0a07ff678f9977ba5(call.args, call.ctx);
 		default:
 			throw new Error(`hook has no impl for ${call.usage}`);
 	}

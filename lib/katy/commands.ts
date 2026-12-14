@@ -9,6 +9,7 @@ import { brainsOf, readBrain } from "./brains.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
+import { installAutoMode } from "./automode.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, preCompact, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
@@ -1128,13 +1129,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook install [--local] [--nosedive <command>]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to the Claude Code settings of the checkout it runs in",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
 			// The checkout it runs for (NOSEDIVE_HERO's, else the cwd's): a worktree's own settings, not the main checkout's.
 			const dir = heroWorktreeOf(hero, heroStart(env.cwd, env.env ?? process.env)) ?? hero.dir;
+			if (step === "install" && flag(params, "automode")) return installAutoMode(dir, { env: env.env ?? process.env, dryRun: flag(params, "dry-run") });
 			if (step === "install") return installClaudeHooks(hero, { dir, local: flag(params, "local"), ...(str(params, "nosedive", false) ? { nosedive: str(params, "nosedive") } : {}) });
 			const raw = param(params, "input");
 			const input = hookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
