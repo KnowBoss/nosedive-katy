@@ -395,6 +395,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   comma-joined) instead of \`agent\` asks work for each agent listed: propose one task per agent, all of them in one
   proposal if you like, naming which agent does which. Start nothing before \`find-work-approve\` or the
   pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
+- **Any effort is the pilot's to focus on.** \`katy:effort <name>\` switches to any effort, theirs or another pilot's,
+  and never changes its lead (\`meta.pilot\`). On another pilot's, focus on it as a contributor: the switch answers
+  \`lead\` and \`contributor: true\`, and its ready message says so; work it as you would your pilot's own, and
+  mention its lead when what you do needs their say. Changing the lead is a handover, only on the pilot's word:
+  \`katy:effort --assign <dash>\`, or \`katy:effort <name> --lead <pilot>\` by hand; run the plain push it prints.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
   threads there. Run the commands either prints, under the pilot's prompts.

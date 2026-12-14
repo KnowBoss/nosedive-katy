@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, leadOf, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
@@ -24,8 +24,9 @@ export const HERO_KEY = "nosedive.hero";
 export type SwitchPlan = { o: EffortOpts; to: string; effort: Effort | null; from: string | null };
 
 /**
- * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or an effort root of this pilot's. Throws a KatyError
- * (`invalid`, `missing`, `refused`, `reserved`) naming why.
+ * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or any effort root, this pilot's or
+ * another's (focused on as a contributor; the switch never changes its pilot). Throws a KatyError (`invalid`, `missing`,
+ * `reserved`) naming why.
  */
 export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan> {
 	const given = to.trim();
@@ -41,7 +42,6 @@ export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan>
 	const name = hero ? HERO_MODE : given;
 	const effort = hero ? null : (efforts.find((e) => e.name === name) ?? null);
 	if (!hero && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
-	if (effort && effort.pilot !== o.pilot) throw new KatyError(`${name} is ${effort.pilot}'s this week, not ${o.pilot}'s (a handover changes the effort's pilot).`, 409, "refused");
 	const mode = await modeOf(o, efforts);
 	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null };
 }
@@ -51,6 +51,10 @@ export type Outcome = {
 	state: "ready" | "failed";
 	to: string;
 	from: string | null;
+	/** The effort's lead (its meta.pilot, which a switch never changes); null for the hero. */
+	lead: string | null;
+	/** Whether the pilot switching isn't the lead: they focus on it as a contributor. */
+	contributor: boolean;
 	branch?: string;
 	heroPr?: number | null;
 	error?: string;
@@ -270,7 +274,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		writeMarker(main, now ? now.name : null, branch);
 		const config = await configOf(main, branch);
-		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
+		const led = leadOf(now, o.pilot);
+		return { state: "ready", to, from, ...led, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, led.contributor, config, did, fix, worktrees) };
 	} catch (error) {
 		const f = error instanceof Failed ? error : new Failed((error as Error).message, "failed");
 		// Whatever step threw: if the checkout moved, put it (and the brain) back where it started, never forced.
@@ -302,16 +307,17 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			}
 		}
 		const config = await configOf(main, branch).catch(() => ({}));
-		return { state: "failed", to, from, ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, back, await whereHead(main), did, [...f.fix, ...fix]) };
+		return { state: "failed", to, from, ...leadOf(effort, o.pilot), ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, back, await whereHead(main), did, [...f.fix, ...fix]) };
 	}
 }
 
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
-function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[]): string {
-	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
+function readyText(to: string, branch: string | null, effort: Effort | null, contributor: boolean, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[]): string {
+	// Another pilot's effort: the pilot contributes to it; its lead (meta.pilot) stays as it was.
+	const where = effort ? `${contributor ? `contributing to **${to}**, led by ${effort.pilot},` : `on **${to}**,`} on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `on **the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
 	const block = ["```", ...Object.entries(config).map(([k, v]) => `${k} ${v ?? "(unset)"}`), "```"].join("\n");
-	const parts = [`Ready: you're on ${where}.`, bullets(did), `The main checkout's git config:\n${block}`];
+	const parts = [`Ready: you're ${where}.`, bullets(did), `The main checkout's git config:\n${block}`];
 	if (worktrees.length) parts.push(`This effort's worktrees:\n${bullets(worktrees.map((w) => `\`${w.path}\` (\`${w.branch}\`)${w.context ? `: ${w.context}` : ""}`))}`);
 	if (fix.length) parts.push(`Worth fixing:\n${bullets(fix)}`);
 	return parts.join("\n\n");

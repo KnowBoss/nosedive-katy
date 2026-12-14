@@ -108,21 +108,57 @@ test("a checkout whose nosedive.hero names another hero is refused, unchanged", 
 	}
 });
 
-test("the target is checked before any thread opens: unknown, another pilot's, or a switch already under way", async () => {
+test("the target is checked before any thread opens: unknown, a bad name, or a switch already under way", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "alpha");
+		const env = { cwd: o.main };
+		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "test-pilot", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
+		assert.equal(await code({ to: "nope" }), "missing");
+		assert.equal(await code({ to: "Bad Name" }), "invalid");
+		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
+		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: new Date().toISOString() }));
+		assert.equal(await code({ to: "alpha" }), "switching");
+		assert.equal((await items(o.main)).threads.length, 0, "no thread opened");
+	} finally {
+		t.done();
+	}
+});
+
+test("any pilot may switch to another pilot's effort: a contributor, its lead (meta.pilot) unchanged", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
 		await createEffort(o, "theirs", { pilot: "someone-else" });
 		const env = { cwd: o.main };
-		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "test-pilot", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
-		assert.equal(await code({ to: "nope" }), "missing");
-		assert.equal(await code({ to: "theirs" }), "refused");
-		assert.equal(await code({ to: "Bad Name" }), "invalid");
-		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
-		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: new Date().toISOString() }));
-		assert.equal(await code({ to: "alpha" }), "switching");
-		assert.equal((await items(o.main)).threads.length, 0, "no thread opened");
+		const root = sh(o.main, "ls-tree", "-r", "--name-only", "origin/nosedive/effort/theirs", "efforts/theirs");
+		const before = sh(o.main, "rev-parse", "origin/nosedive/effort/theirs");
+		const plan = await planSwitch(o, "theirs");
+		assert.equal(plan.effort?.pilot, "someone-else");
+		const done = await runCommand("effort-switch", { to: "theirs", pilot: "test-pilot", via: "brij" }, env);
+		assert.deepEqual([done.state, done.to, done.lead, done.contributor, sh(o.main, "branch", "--show-current")], ["ready", "theirs", "someone-else", true, "theirs"]);
+		// Nothing about the effort changed: its root on the branch and on origin still name its lead.
+		assert.match(readFileSync(join(o.main, root), "utf8"), /^  pilot: someone-else$/m);
+		assert.equal(sh(o.main, "status", "--porcelain"), "");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), before);
+		const said = (await items(o.main)).items.filter((i) => i.thread === done.thread && i.kind === "message").map((i) => i.text!);
+		assert.match(said[1]!, /^Ready: you're contributing to \*\*theirs\*\*, led by someone-else, on `theirs` \(recording to `nosedive\/effort\/theirs`, no PR yet\)/);
+		// efforts and status say who leads and that this pilot contributes.
+		const efforts = await runCommand("efforts", {}, env);
+		assert.deepEqual([efforts.effort, efforts.lead, efforts.contributor], ["theirs", "someone-else", true]);
+		assert.match(String(efforts.markdown), /^- \*\*theirs\*\* \(current, you're contributing\): stage design, lead someone-else, /m);
+		assert.match(String(efforts.markdown), /^- alpha: stage design, lead test-pilot \(you\), /m);
+		const status = await runCommand("status", {}, env);
+		assert.deepEqual([status.effort, status.lead, status.contributor], ["theirs", "someone-else", true]);
+		// The pilot's own effort: its lead, no contributor.
+		const own = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, env);
+		assert.deepEqual([own.state, own.lead, own.contributor], ["ready", "test-pilot", false]);
+		const mine = await runCommand("status", {}, env);
+		assert.deepEqual([mine.lead, mine.contributor], ["test-pilot", false]);
+		const hero = await runCommand("effort-switch", { to: "hero", pilot: "test-pilot", via: "brij" }, env);
+		assert.deepEqual([hero.state, hero.lead, hero.contributor], ["ready", null, false]);
 	} finally {
 		t.done();
 	}
