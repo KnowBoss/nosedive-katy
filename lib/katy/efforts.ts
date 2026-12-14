@@ -205,24 +205,39 @@ export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], 
 	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 }
 
+/** What `retiredWhy` reads once for every effort: whether origin is there, and the trunk's ref on origin (or null). */
+export type RetiredCtx = { trunk: string; origin: boolean; trunkRef: string | null };
+
+/** The repo-wide facts `retiredWhy` needs, read once (not per effort). */
+export async function retiredCtx(main: string, trunk: string): Promise<RetiredCtx> {
+	const origin = (await git(main, ["remote", "get-url", "origin"])).code === 0;
+	const ref = `refs/remotes/origin/${trunk}`;
+	return { trunk, origin, trunkRef: (await out1(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) ? ref : null };
+}
+
 /**
  * Why an effort root is retired or stale, so `efforts --match` never recommends it, or null when it is live. Mechanical,
- * as brij's Focus list reads it, from the effort's branch on origin (else the local branch of that name):
- * - `branch-gone`: origin is there, but neither origin nor a local branch has the effort's branch (retire deletes it);
- * - `root-gone`: the branch's tip no longer holds the root (it was removed there, as `--retire --into` does);
- * - `merged`: the branch is merged into the trunk on origin and the root is not on the trunk (what `--retire` leaves
- *   before the branch is deleted).
+ * as brij's Focus list reads it:
+ * - live first: the local branch recording to the effort (`local`, as `localBranchOf` finds it) with commits origin's
+ *   trunk lacks (not its ancestor) is work in hand, whatever origin says: a root committed but not pushed yet, or an
+ *   effort whose origin branch is gone but whose local work isn't merged;
+ * - `branch-gone`: origin is there but has no branch of the effort's, and no live local branch records to it (retire
+ *   deletes the branch; a stale local branch the trunk already holds stays behind);
+ * - `root-gone`: the branch's tip on origin no longer holds the root (removed there, as `--retire --into` does);
+ * - `merged`: the branch on origin is merged into origin's trunk and the root is not on the trunk (what `--retire`
+ *   leaves before the branch is deleted).
  * An effort whose branch is the trunk, and the current effort, are never retired.
  */
-export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch" | "path">, trunk: string, current: string | null): Promise<"branch-gone" | "root-gone" | "merged" | null> {
-	if (e.branch === trunk || e.name === current) return null;
-	const has = async (ref: string) => Boolean(await out1(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]));
-	const origin = (await git(main, ["remote", "get-url", "origin"])).code === 0;
-	const ref = (await has(`refs/remotes/origin/${e.branch}`)) ? `refs/remotes/origin/${e.branch}` : (await has(`refs/heads/${e.branch}`)) ? `refs/heads/${e.branch}` : null;
-	if (!ref) return origin ? "branch-gone" : null;
-	if ((await git(main, ["cat-file", "-e", `${ref}:${e.path}`])).code !== 0) return "root-gone";
-	const trunkRef = (await has(`refs/remotes/origin/${trunk}`)) ? `refs/remotes/origin/${trunk}` : null;
-	if (trunkRef && (await git(main, ["merge-base", "--is-ancestor", ref, trunkRef])).code === 0 && (await git(main, ["cat-file", "-e", `${trunkRef}:${e.path}`])).code !== 0) return "merged";
+export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch" | "path"> & { local: string | null }, ctx: RetiredCtx, current: string | null): Promise<"branch-gone" | "root-gone" | "merged" | null> {
+	if (e.branch === ctx.trunk || e.name === current) return null;
+	const ok = async (args: string[]) => (await git(main, args)).code === 0;
+	if (e.local && (await ok(["rev-parse", "-q", "--verify", `refs/heads/${e.local}^{commit}`]))) {
+		if (!ctx.trunkRef || !(await ok(["merge-base", "--is-ancestor", `refs/heads/${e.local}`, ctx.trunkRef]))) return null;
+	}
+	const ref = `refs/remotes/origin/${e.branch}`;
+	if (!(await ok(["rev-parse", "-q", "--verify", `${ref}^{commit}`]))) return ctx.origin ? "branch-gone" : null;
+	if (!(await ok(["cat-file", "-e", `${ref}:${e.path}`]))) return "root-gone";
+	if (ctx.trunkRef && (await ok(["merge-base", "--is-ancestor", ref, ctx.trunkRef])) && !(await ok(["cat-file", "-e", `${ctx.trunkRef}:${e.path}`]))) return "merged";
 	return null;
 }
 
