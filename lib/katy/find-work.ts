@@ -1,3 +1,4 @@
+import { iterationIn } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -108,7 +109,8 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	// On the trunk, only `pilot`'s own effort that records to it is current, as efforts.ts's modeOf has it: another
 	// pilot's would hand out their effort's categories to everyone on the trunk.
 	const here = (e: Effort) => !onTrunk || e.pilot === pilot;
-	const effort = efforts.find((e) => e.branch === upstream && here(e)) ?? efforts.find((e) => e.branch === branch && here(e));
+	// A checkout recording to any iteration branch of an effort (`<branch>.<n>`, katy-rpc 1.26.25) is that effort too.
+	const effort = efforts.find((e) => e.branch === upstream && here(e)) ?? efforts.find((e) => e.branch === branch && here(e)) ?? efforts.find((e) => iterationIn(e, upstream) !== null && here(e));
 	if (effort) return { mode: "effort", effort, branch };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };

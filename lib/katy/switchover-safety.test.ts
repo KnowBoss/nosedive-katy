@@ -40,7 +40,7 @@ function slowFetch(main: string, seconds: number) {
 /** b pushes a commit adding `file` to alpha's branch; a's local alpha is now behind. */
 async function behind(t: ReturnType<typeof team>, file: string) {
 	const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
-	await createEffort(a, "alpha");
+	await createEffort(a, "alpha", { iterations: false });
 	sh(b.main, "fetch", "-q", "origin");
 	sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
 	commit(b.main, "adds a file", { [file]: "theirs\n" });
@@ -528,7 +528,7 @@ test("a refused switch puts back a local branch it repointed (and its tracking),
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
-		await createEffort(a, "alpha");
+		await createEffort(a, "alpha", { iterations: false });
 		sh(a.main, "switch", "-q", "alpha");
 		commit(a.main, "adds x", { "x.txt": "theirs\n" });
 		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
@@ -556,7 +556,7 @@ test("a refused switch from a split home leaves its push refspecs as they were (
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
-		await createEffort(a, "alpha");
+		await createEffort(a, "alpha", { iterations: false });
 		sh(a.main, "switch", "-q", "alpha");
 		commit(a.main, "adds x", { "x.txt": "theirs\n" });
 		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");

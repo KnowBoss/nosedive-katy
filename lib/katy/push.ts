@@ -98,9 +98,9 @@ const out1 = async (dir: string, args: string[]) => {
 	return r.code === 0 ? r.stdout.trim() : null;
 };
 
-/** The commits on a range, oldest first, no merges, each with the files it touches. */
-export async function commitsOf(main: string, range: string): Promise<Commit[]> {
-	const log = await must(main, ["log", "--reverse", "--no-merges", "--no-renames", "--name-only", "--format=%x01%H%x00%s", range]);
+/** The commits on a range (or revs, as git log takes them), oldest first, no merges, each with the files it touches. */
+export async function commitsOf(main: string, range: string | string[]): Promise<Commit[]> {
+	const log = await must(main, ["log", "--reverse", "--no-merges", "--no-renames", "--name-only", "--format=%x01%H%x00%s", ...(Array.isArray(range) ? range : [range])]);
 	const out: Commit[] = [];
 	for (const chunk of log.split("\x01").filter((c) => c.trim())) {
 		const [head, ...rest] = chunk.split("\n");
@@ -141,6 +141,13 @@ export type Plan = {
 	effort: string;
 	branch: string;
 	trunk: string;
+	/** The branch the compaction builds on (`onto`, an iterating effort's review branch), null for the trunk. */
+	onto: string | null;
+	/**
+	 * With `onto`: the trunk commit the branch merged in that `onto` lacks, brought into `onto` first as one merge commit
+	 * (or a fast-forward), so the trunk's commits stay out of the feat commits and the PR's diff. Null: none.
+	 */
+	trunkMerge: { trunk: string; from: string; commit: string; how: "merge" | "fast-forward" } | null;
 	/** origin/<branch> before the push: the lease. */
 	old: string | null;
 	base: string | null;
@@ -165,6 +172,11 @@ export type PlanOpts = {
 	main: string;
 	pilot: string;
 	effort: { name: string; branch: string };
+	/**
+	 * Compacts onto this branch's tip on origin instead of the trunk's (an iteration's end: the iteration branch's commits
+	 * since the effort's branch, onto the effort's branch), and the command is a plain push to it, a fast-forward.
+	 */
+	onto?: string;
 	remote?: string;
 	/** Skips the fetch (tests that set the remote refs themselves). */
 	noFetch?: boolean;
@@ -191,6 +203,28 @@ export async function worktreesOn(main: string, branch: string): Promise<{ path:
 		}
 		if (homes.includes(b)) out.push({ path: resolve(w.path), branch: b, dive: null, home: b });
 	}
+	return out;
+}
+
+/**
+ * Why work recording to `branch` can't be compacted or moved now: a dive on deck, or a worktree recording to it with
+ * uncommitted changes or commits `old` (origin's tip) lacks. Empty when none.
+ */
+export async function checkWorktrees(main: string, branch: string, old: string): Promise<Refusal[]> {
+	const out: Refusal[] = [];
+	const on = await worktreesOn(main, branch);
+	const decks = on.filter((w) => w.dive);
+	if (decks.length) out.push({ step: "check", why: `a dive is on deck recording to ${branch}: pack or land it first`, items: decks.map((w) => `${w.path}: dive ${w.dive}`) });
+	const dirty: string[] = [];
+	const ahead: string[] = [];
+	for (const w of on) {
+		const st = await out1(w.path, ["status", "--porcelain", "--untracked-files=no"]);
+		if (st === null || st) dirty.push(w.path);
+		const n = Number((await out1(w.path, ["rev-list", "--count", "HEAD", `^${old}`])) ?? "0");
+		if (!w.dive && n > 0) ahead.push(`${w.path} (${w.branch}): ${n} commit${n === 1 ? "" : "s"} not on origin/${branch}`);
+	}
+	if (dirty.length) out.push({ step: "check", why: "uncommitted changes in a worktree recording to the branch: commit or stash them first", items: dirty });
+	if (ahead.length) out.push({ step: "check", why: `a worktree holds commits origin/${branch} lacks: push them (or drop them) first`, items: ahead });
 	return out;
 }
 
@@ -239,35 +273,30 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	const branch = o.effort.branch;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
-	const plan: Plan = { effort: o.effort.name, branch, trunk, old: null, base: null, commits: 0, records: 0, feats: [], packed: [], refusals: [], tree: null, tip: null, command: null, how: "by-commits", notes: [] };
+	const onto = o.onto ?? null;
+	const baseBranch = onto ?? trunk;
+	const plan: Plan = { effort: o.effort.name, branch, trunk, onto, trunkMerge: null, old: null, base: null, commits: 0, records: 0, feats: [], packed: [], refusals: [], tree: null, tip: null, command: null, how: "by-commits", notes: [] };
 	if (!o.noFetch) {
-		const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+		const f = await git(main, ["fetch", "-q", remote, ...[...new Set([trunk, baseBranch, branch])].map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)]);
 		if (f.code !== 0) {
-			plan.refusals.push({ step: "check", why: `couldn't fetch ${trunk} and ${branch} from ${remote}: ${f.stderr.trim().split("\n").pop() ?? ""}` });
+			plan.refusals.push({ step: "check", why: `couldn't fetch ${baseBranch} and ${branch} from ${remote}: ${f.stderr.trim().split("\n").pop() ?? ""}` });
 			return plan;
 		}
 	}
 	plan.old = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${branch}^{commit}`]);
-	plan.base = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
+	plan.base = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`]);
 	if (!plan.old || !plan.base) {
-		plan.refusals.push({ step: "check", why: `origin has no ${plan.old ? trunk : branch}` });
+		plan.refusals.push({ step: "check", why: `origin has no ${plan.old ? baseBranch : branch}` });
 		return plan;
 	}
 
 	// 1. The check: nothing on deck, nothing uncommitted or unpushed, in any worktree recording to the branch.
-	const on = await worktreesOn(main, branch);
-	const decks = on.filter((w) => w.dive);
-	if (decks.length) plan.refusals.push({ step: "check", why: `a dive is on deck recording to ${branch}: pack or land it first`, items: decks.map((w) => `${w.path}: dive ${w.dive}`) });
-	const dirty: string[] = [];
-	const ahead: string[] = [];
-	for (const w of on) {
-		const st = await out1(w.path, ["status", "--porcelain", "--untracked-files=no"]);
-		if (st === null || st) dirty.push(w.path);
-		const n = Number((await out1(w.path, ["rev-list", "--count", "HEAD", `^${plan.old}`])) ?? "0");
-		if (!w.dive && n > 0) ahead.push(`${w.path} (${w.branch}): ${n} commit${n === 1 ? "" : "s"} not on origin/${branch}`);
+	plan.refusals.push(...(await checkWorktrees(main, branch, plan.old)));
+	// Onto a branch (an iteration's end): the iteration branch must hold that branch's tip, so the result fast-forwards it.
+	if (onto && (await git(main, ["merge-base", "--is-ancestor", plan.base, plan.old])).code !== 0) {
+		plan.refusals.push({ step: "check", why: `${branch} doesn't hold origin/${onto}'s tip (it was rebased, or ${onto} moved): merge origin/${onto} into ${branch} (git merge, a plain push), then end the iteration again` });
+		return plan;
 	}
-	if (dirty.length) plan.refusals.push({ step: "check", why: "uncommitted changes in a worktree recording to the branch: commit or stash them first", items: dirty });
-	if (ahead.length) plan.refusals.push({ step: "check", why: `a worktree holds commits origin/${branch} lacks: push them (or drop them) first`, items: ahead });
 
 	// 2. Condense: katy records finished dives' learnings in their docs and drops them before Push; this only checks.
 	// Only the branch's own: a dive the trunk already holds landed and undropped is the trunk's to tidy.
@@ -284,14 +313,34 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	if (dives.landed.length) plan.refusals.push({ step: "condense", why: "landed dives not yet dropped: drop them first (katy condenses)", items: dives.landed });
 	if (dives.packed.length) plan.refusals.push({ step: "condense", why: `open dives recorded on ${branch}: their refs were cut from the history the push rewrites, so none could be jumped after it; land, bail or drop them first`, items: dives.packed });
 
-	// 3. Compact: replay onto the trunk (the rebase), then rebuild per feat; the two trees must match.
-	const commits = await commitsOf(main, `${plan.base}..${plan.old}`);
+	// 3. Compact: replay onto the trunk (the rebase), then rebuild per feat; the two trees must match. Onto a branch, the
+	// trunk's commits the iteration merged in are no iteration work: left out of the range, and brought into `onto` first.
+	const commits = await commitsOf(main, onto ? [`${plan.base}..${plan.old}`, `^refs/remotes/origin/${trunk}`] : `${plan.base}..${plan.old}`);
+	let start = plan.base;
+	if (onto) {
+		const merged = await out1(main, ["merge-base", plan.old, `refs/remotes/origin/${trunk}`]);
+		if (merged && (await git(main, ["merge-base", "--is-ancestor", merged, plan.base])).code !== 0) {
+			if ((await git(main, ["merge-base", "--is-ancestor", plan.base, merged])).code === 0) plan.trunkMerge = { trunk, from: merged, commit: merged, how: "fast-forward" };
+			else {
+				const m = await git(main, ["merge-tree", "--write-tree", "--no-messages", plan.base, merged]);
+				const tree = m.stdout.split("\n")[0]?.trim() ?? "";
+				if (m.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) {
+					plan.refusals.push({ step: "compact", why: `${branch} merged ${trunk} at ${merged.slice(0, 10)}, which conflicts with origin/${onto}: merge origin/${trunk} into ${onto} by hand (a merge commit, pushed plainly: a fast-forward), merge origin/${onto} into ${branch}, then end the iteration again` });
+					return plan;
+				}
+				const when = new Date().toISOString();
+				plan.trunkMerge = { trunk, from: merged, commit: await must(main, ["commit-tree", tree, "-p", plan.base, "-p", merged, "-m", `Merge ${trunk} into ${onto}`], undefined, { GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when }), how: "merge" };
+			}
+			start = plan.trunkMerge.commit;
+			plan.notes.push(`${branch} merged ${trunk} at ${merged.slice(0, 10)}: brought into ${onto} first (${plan.trunkMerge.how}), its commits left out of the feats`);
+		}
+	}
 	plan.commits = commits.length;
 	const grouped = groupCommits(commits);
 	plan.records = grouped.records;
 	if (grouped.unclear.length) plan.refusals.push({ step: "compact", why: "commits with no feat label whose files no one feat owns: label them (reword) first", items: grouped.unclear.map((c) => `${c.sha.slice(0, 10)} ${c.subject}`) });
-	if (!commits.length) {
-		plan.refusals.push({ step: "compact", why: `${branch} holds nothing ${trunk} lacks: nothing to push` });
+	if (!commits.length && !plan.trunkMerge) {
+		plan.refusals.push({ step: "compact", why: `${branch} holds nothing ${baseBranch} lacks: nothing to push` });
 		return plan;
 	}
 	// Merges: the replay below takes each commit's change against its first parent, so what a merge commit itself resolves
@@ -300,24 +349,24 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	const onTip = (await git(main, ["merge-base", "--is-ancestor", plan.base, plan.old])).code === 0;
 	const merges = ((await out1(main, ["rev-list", "--merges", `${plan.base}..${plan.old}`])) ?? "").split("\n").filter(Boolean);
 	if (merges.length && !onTip) {
-		plan.refusals.push({ step: "compact", why: `${branch} holds merge commits and isn't on origin/${trunk}'s tip: bring origin/${trunk} in (merge or rebase) first, so the compaction can check it against the branch's own tree`, items: merges.map((m) => m.slice(0, 10)) });
+		plan.refusals.push({ step: "compact", why: `${branch} holds merge commits and isn't on origin/${baseBranch}'s tip: bring origin/${baseBranch} in (merge or rebase) first, so the compaction can check it against the branch's own tree`, items: merges.map((m) => m.slice(0, 10)) });
 		return plan;
 	}
 	// Fixed dates and identity per run, so the plan reads the same however long it takes.
 	const when = new Date().toISOString();
 	const env: Record<string, string> = { GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when };
-	const rebased = await replay(main, plan.base, commits, env);
+	const rebased = await replay(main, start, commits, env);
 	if ("conflict" in rebased) {
-		plan.refusals.push({ step: "compact", why: `${branch} doesn't rebase cleanly onto origin/${trunk}: rebase it by hand first`, items: [`${rebased.conflict.sha.slice(0, 10)} ${rebased.conflict.subject}: ${rebased.why}`] });
+		plan.refusals.push({ step: "compact", why: `${branch} doesn't rebase cleanly onto origin/${baseBranch}: rebase it by hand first`, items: [`${rebased.conflict.sha.slice(0, 10)} ${rebased.conflict.subject}: ${rebased.why}`] });
 		return plan;
 	}
 	// First by commits: each feat's commits replayed together. When feats' commits interleave on shared files so that one
 	// feat's can't move ahead of another's, by files: each changed file's end state goes in the feat that changed it most.
-	let built = await byCommits(main, plan.base, grouped.groups, env, { branch, old: plan.old });
+	let built = await byCommits(main, start, grouped.groups, env, { branch, old: plan.old });
 	if ("conflict" in built) {
 		plan.how = "by-files";
 		plan.notes.push(`feats' commits interleave on shared files (${built.conflict}), so each changed file's end state goes in the feat whose commits changed it most`);
-		built = await byFiles(main, plan.base, rebased.tip, grouped.groups, env, { branch, old: plan.old });
+		built = await byFiles(main, start, rebased.tip, grouped.groups, env, { branch, old: plan.old });
 	}
 	plan.feats = built.feats;
 	const tip = built.tip;
@@ -333,7 +382,8 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	}
 	plan.tip = tip;
 	// The push is offered only for a clean plan: any refusal leaves nothing to run.
-	if (!plan.refusals.length) plan.command = `git -C ${main} push --force-with-lease=${branch}:${plan.old} ${remote} ${tip}:refs/heads/${branch}`;
+	// Onto another branch, the compacted tip descends from its tip: a plain push, a fast-forward, never forced.
+	if (!plan.refusals.length) plan.command = onto ? `git -C ${main} push ${remote} ${tip}:refs/heads/${onto}` : `git -C ${main} push --force-with-lease=${branch}:${plan.old} ${remote} ${tip}:refs/heads/${branch}`;
 	return plan;
 }
 

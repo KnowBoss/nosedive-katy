@@ -103,7 +103,23 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 /** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
-export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
+export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[]; iteration: number | null };
+
+/**
+ * An effort's iteration (goal: efforts work in iterations): `meta.iteration`, a positive integer, null when absent (an
+ * effort that works on its one branch, as before). Its iteration branch, `<branch>.<iteration>`, is where work lands; the
+ * effort's branch is the review branch, the head of its hero PR, and only moves forward, as an iteration ends.
+ */
+export const iterationOf = (v: string | null | undefined): number | null => (/^[1-9][0-9]{0,5}$/.test((v ?? "").trim()) ? Number(v!.trim()) : null);
+/** The branch an effort's work lands on: its current iteration branch `<branch>.<n>`, or its one branch with no `meta.iteration`. */
+export const workBranchOf = (e: Pick<Effort, "branch" | "iteration">): string => (e.iteration ? `${e.branch}.${e.iteration}` : e.branch);
+/** The iteration a branch is of an effort's (`<branch>.<n>`), else null. */
+export function iterationIn(e: Pick<Effort, "branch">, branch: string | null | undefined): number | null {
+	if (!branch || !branch.startsWith(`${e.branch}.`)) return null;
+	return iterationOf(branch.slice(e.branch.length + 1));
+}
+/** Whether a branch is an effort's: its branch, or any of its iteration branches. */
+export const isEffortBranch = (e: Pick<Effort, "branch">, branch: string | null | undefined): boolean => !!branch && (branch === e.branch || iterationIn(e, branch) !== null);
 
 /**
  * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
@@ -148,7 +164,7 @@ export function parseEffort(text: string, path: string): Effort | null {
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals, iteration: iterationOf(meta("iteration")) };
 }
 
 /**
@@ -285,22 +301,31 @@ async function sources(main: string, pilot: string): Promise<string[]> {
 	return live;
 }
 
-/** Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name. */
+/**
+ * Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name. An
+ * effort's iteration only moves forward, so the highest `meta.iteration` any of them holds wins: a stale local branch
+ * still on an ended iteration never hides the current one.
+ */
 export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
 	const seen = new Map<string, Effort>();
-	for (const rev of await sources(o.main, o.pilot)) for (const e of await effortsAt(o.main, rev)) if (!seen.has(e.name)) seen.set(e.name, e);
+	for (const rev of await sources(o.main, o.pilot))
+		for (const e of await effortsAt(o.main, rev)) {
+			const had = seen.get(e.name);
+			if (!had) seen.set(e.name, e);
+			else if (e.iteration && had.branch === e.branch && (had.iteration ?? 0) < e.iteration) seen.set(e.name, { ...had, iteration: e.iteration });
+		}
 	return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
- * The local branch that records to an effort's branch (its record target, or a branch of that very name), else null. Feat
- * (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left out. The checked-out branch wins,
- * then one named like the effort, then the first by name.
+ * The local branch that records to an effort's branch or any of its iteration branches (its record target, or a branch of
+ * that very name), else null. Feat (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left
+ * out. The checked-out branch wins, then one named like the effort, then the first by name.
  */
 export async function localBranchOf(main: string, e: Effort): Promise<string | null> {
 	const targets = await recordTargets(main);
 	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-	const found = [...targets].filter(([b, t]) => (branchOfRef(t) === e.branch || b === e.branch) && !DIVE_BRANCH.test(b) && !feat.test(b)).map(([b]) => b).sort();
+	const found = [...targets].filter(([b, t]) => (isEffortBranch(e, branchOfRef(t)) || b === e.branch) && !DIVE_BRANCH.test(b) && !feat.test(b)).map(([b]) => b).sort();
 	if (!found.length) return null;
 	const head = await headBranch(main);
 	return (head && found.includes(head) ? head : null) ?? (found.includes(e.name) ? e.name : null) ?? found[0]!;
@@ -324,7 +349,8 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
 	// would put everyone on the trunk in their effort, a switch to hero mode included.
 	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
-	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
+	// A checkout whose record target is any iteration branch of an effort (`<branch>.<n>`) is that effort too.
+	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x)) ?? list.find((x) => iterationIn(x, target) !== null && here(x));
 	if (e) return { mode: "effort", effort: e, branch };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
@@ -346,7 +372,7 @@ export function findWorkFor(mode: Mode): FindWork {
 	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
 }
 
-export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean };
+export type Row = Effort & { iterationBranch: string | null; current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean };
 
 /** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it. */
 export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts: Row[]; trunk: string }> {
@@ -361,10 +387,10 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 			const path = block.match(/^worktree (.+)$/m)?.[1];
 			const b = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
 			if (!path || !b || path === o.main) continue;
-			if (branchOfRef(targets.get(b)) === e.branch) n++;
+			if (isEffortBranch(e, branchOfRef(targets.get(b)))) n++;
 		}
 		const local = await localBranchOf(o.main, e);
-		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot });
+		rows.push({ ...e, iterationBranch: e.iteration ? workBranchOf(e) : null, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot });
 	}
 	return { mode, efforts: rows, trunk: await trunkOf(o.main) };
 }
@@ -373,7 +399,7 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
+		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, ...(e.iteration ? [`iteration ${e.iteration} (${workBranchOf(e)})`] : []), e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
@@ -440,9 +466,9 @@ export function dropRootsLine(config: string, line: string): string {
 	return `${kept.join("\n")}\n`;
 }
 
-/** The effort root's text, of katy's kind. */
-export function effortDoc(e: { id: string; name: string; pilot: string; branch: string; gist: string }): string {
-	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
+/** The effort root's text, of katy's kind (with `meta.iteration` when it is given). */
+export function effortDoc(e: { id: string; name: string; pilot: string; branch: string; gist: string; iteration?: number }): string {
+	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  branch: ${e.branch}\n${e.iteration ? `  iteration: ${e.iteration}\n` : ""}---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
 }
 
 /** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */
@@ -496,16 +522,19 @@ export async function bookkeepingCommit(main: string, base: string, o: { files?:
 	}
 }
 
-export type Created = { effort: string; branch: string; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; pilot: string };
+export type Created = { effort: string; branch: string; iteration: number | null; iterationBranch: string | null; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; pilot: string };
 
 /**
- * Makes an effort: its root (`efforts/<name>/<id>.md`, of kind `katy:effort`) and its sorted `roots:` line in one
- * bookkeeping commit built with plumbing on its branch's base, and a local branch recording to the effort's branch.
+ * Makes an effort: its root (`efforts/<name>/<id>.md`, of kind `katy:effort`, `meta.iteration: 1`) and its sorted
+ * `roots:` line in one bookkeeping commit built with plumbing on its branch's base, its first iteration branch
+ * `<branch>.1` at that commit, and a local branch named after the effort recording to `<branch>.1`, where its work lands.
  * `branch` defaults to `nosedive/effort/<name>`: a new branch starts at the trunk's tip (or `from`'s effort's tip) and is
- * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it). Never
- * switches to it, never touches the trunk.
+ * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it, or the
+ * first iteration's end brings the root there). `<branch>.1` is pushed as a create, never forced. Never switches to
+ * it, never touches the trunk. `iterations: false` makes one on its one branch, with no `meta.iteration`, as before
+ * katy-rpc 1.26.25 (what an older katy made, kept for tests of such efforts).
  */
-export async function createEffort(o: EffortOpts, name: string, opts: { branch?: string | null; pilot?: string | null; from?: string | null } = {}): Promise<Created> {
+export async function createEffort(o: EffortOpts, name: string, opts: { branch?: string | null; pilot?: string | null; from?: string | null; iterations?: boolean } = {}): Promise<Created> {
 	const bad = effortName(name);
 	if (bad) throw new Error(bad);
 	const remote = o.remote ?? "origin";
@@ -520,30 +549,38 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	if (same) throw new Error(`there's already an effort named ${name} (branch ${same.branch})`);
 	const held = efforts.find((e) => e.branch === remoteBranch);
 	if (held) throw new Error(`the effort ${held.name} already has the branch ${remoteBranch}`);
+	// An iteration branch is `<branch>.<n>`: a new effort's branch may be neither another effort's iteration branch nor
+	// one whose iteration branches another effort's branch would be.
+	const clash = efforts.find((e) => iterationIn(e, remoteBranch) !== null || iterationIn({ branch: remoteBranch }, e.branch) !== null);
+	if (clash) throw new Error(`"${remoteBranch}" clashes with the effort ${clash.name}'s branch ${clash.branch}: one would be the other's iteration branch (<branch>.<n>); pick another branch`);
 	const from = opts.from?.trim() ? efforts.find((e) => e.name === opts.from!.trim()) : null;
 	if (opts.from?.trim() && !from) throw new Error(`no effort named ${opts.from} to start from`);
 	if (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${name}`])) throw new Error(`a local branch named ${name} already exists`);
+	const iteration = opts.iterations === false ? null : 1;
+	const iterationBranch = iteration ? workBranchOf({ branch: remoteBranch, iteration }) : null;
+	if (iterationBranch && (await git(o.main, ["check-ref-format", "--branch", iterationBranch])).code !== 0) throw new Error(`"${iterationBranch}" isn't a branch name`);
 	await must(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
 	const exists = (await git(o.main, ["ls-remote", "--exit-code", remote, `refs/heads/${remoteBranch}`])).code === 0;
 	if (exists && from) throw new Error(`${remoteBranch} already exists on ${remote}: --from starts a new branch only`);
+	if (iterationBranch && (await git(o.main, ["ls-remote", "--exit-code", remote, `refs/heads/${iterationBranch}`])).code === 0) throw new Error(`${iterationBranch} already exists on ${remote}: an effort's first iteration starts a new branch`);
 	const baseBranch = exists ? remoteBranch : from ? from.branch : trunk;
 	if (baseBranch !== trunk) await must(o.main, ["fetch", "-q", remote, `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
 	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`]);
 	const id = uuid7();
 	const path = `efforts/${name}/${id}.md`;
-	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, pilot, branch: remoteBranch, gist: `The ${name} effort: say what it is for` })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
+	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, pilot, branch: remoteBranch, gist: `The ${name} effort: say what it is for`, ...(iteration ? { iteration } : {}) })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
 	const head = await headBranch(o.main);
 	const split = head && head !== trunk ? await isSplit(o.main, head) : null;
-	let pushed = false;
-	if (!exists) {
-		const push = await git(o.main, ["push", "-q", remote, `${commit}:refs/heads/${remoteBranch}`]);
-		if (push.code !== 0) throw new Error(`couldn't push ${remoteBranch}: ${push.stderr.trim().split("\n").pop()}`);
-		await must(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
-		pushed = true;
+	// Both plain creates in one atomic push (the effort's branch only when it is new): never forced.
+	const branches = [...(exists ? [] : [remoteBranch]), ...(iterationBranch ? [iterationBranch] : [])];
+	if (branches.length) {
+		const push = await git(o.main, ["push", "-q", "--atomic", remote, ...branches.map((b) => `${commit}:refs/heads/${b}`)]);
+		if (push.code !== 0) throw new Error(`couldn't push ${branches.join(" and ")}: ${push.stderr.trim().split("\n").pop()}`);
+		await must(o.main, ["fetch", "-q", remote, ...branches.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)]);
 	}
 	await must(o.main, ["branch", "--no-track", name, commit]);
-	await setRecordTarget(o.main, name, remoteBranch, split);
-	return { effort: name, branch: remoteBranch, local: name, base, split: !!split, pushed, commit, path, pilot };
+	await setRecordTarget(o.main, name, iterationBranch ?? remoteBranch, split);
+	return { effort: name, branch: remoteBranch, iteration, iterationBranch, local: name, base, split: !!split, pushed: !exists, commit, path, pilot };
 }
 
 // ---- switching
@@ -565,7 +602,75 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
 };
 
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string }; iteration?: Aligned };
+
+/** How a switch put an iterating effort's local branch on its current iteration branch: its upstream repointed there, and its tip moved onto it (the old iteration's work is compacted onto the effort's branch, which the new one starts from). */
+export type Aligned = { branch: string; repointed: boolean; reset?: { from: string; to: string } };
+
+/** The trailer an iteration's end writes on its bump commit: `<branch>.<n> <tip>`, the iteration branch and the tip it compacted. */
+export const ITERATION_ENDED = "Iteration-Ended";
+
+/** The subject of the bump commit an iteration's end writes: `feat(<name>): iteration <n+1>: work lands on <branch>.<n+1>`. */
+export const BUMP_SUBJECT = /^feat\([^)]*\): iteration [1-9][0-9]*: work lands on \S+$/;
+
+/**
+ * The ended iterations' tips, by iteration branch, as the review branch's bump commits record them (`rev`, origin's
+ * branch by default): the `Iteration-Ended` trailer of first-parent commits whose subject is a bump's, newest first wins.
+ */
+export async function endedTips(main: string, e: Pick<Effort, "branch">, rev = `refs/remotes/origin/${e.branch}`): Promise<Map<string, string>> {
+	const log = (await git(main, ["log", "--first-parent", `--format=%x01%s%x00%(trailers:key=${ITERATION_ENDED},valueonly)`, rev])).stdout;
+	const out = new Map<string, string>();
+	for (const chunk of log.split("\x01")) {
+		const [subject, trailers = ""] = chunk.split("\0");
+		if (!subject || !BUMP_SUBJECT.test(subject.trim())) continue;
+		for (const line of trailers.split("\n")) {
+			const m = line.trim().match(/^(\S+) ([0-9a-f]{40,64})$/);
+			if (m && iterationIn(e, m[1]) !== null && !out.has(m[1]!)) out.set(m[1]!, m[2]!);
+		}
+	}
+	return out;
+}
+
+/** What a switch does to put an iterating effort's local branch on its current iteration branch, planned before anything moves. */
+type AlignPlan = { want: string; tip: string; reset: boolean } | null;
+
+/**
+ * Plans putting an iterating effort's local branch on its current iteration branch (`<branch>.<n>`, fetched already) when
+ * it records elsewhere: its upstream repointed, and, when it isn't behind the iteration branch, its tip moved there, but
+ * only when every commit on it is inside an ended iteration's tip as the review branch records it (compacted onto the
+ * effort's branch, which the new iteration starts from): never strands a commit. Throws, with nothing moved, otherwise.
+ * Null for an effort with no iteration, or a branch already there.
+ */
+export async function planAlign(main: string, local: string, e: Effort): Promise<AlignPlan> {
+	if (!e.iteration) return null;
+	const want = workBranchOf(e);
+	const target = branchOfRef((await recordTargets(main)).get(local));
+	if (target === want) return null;
+	const tip = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${want}^{commit}`]);
+	if (!tip) throw new Error(`${want}, ${e.name}'s iteration ${e.iteration} branch, isn't on origin: run katy:iterate --start, or push it; nothing moved`);
+	const old = await must(main, ["rev-parse", `refs/heads/${local}`]);
+	if ((await git(main, ["merge-base", "--is-ancestor", old, tip])).code === 0) return { want, tip, reset: false };
+	const ended = target ? (await endedTips(main, e)).get(target) : undefined;
+	if (!ended || (await git(main, ["merge-base", "--is-ancestor", old, ended])).code !== 0) {
+		const ahead = await out1(main, ["rev-list", "--count", old, `^${tip}`, ...(ended ? [`^${ended}`] : [])]);
+		throw new Error(`the local branch ${local} holds ${ahead ?? "some"} commit(s) that neither ${want} nor ${target ? `${target}'s ended tip` : "an ended iteration"} has: rebase them onto origin/${want} (or push them where they belong) first; nothing moved`);
+	}
+	return { want, tip, reset: true };
+}
+
+/** Applies a planned alignment to the local branch (checked out: `git reset --keep`, else its ref), then its upstream. */
+export async function applyAlign(main: string, local: string, e: Effort, plan: AlignPlan, checkedOut: boolean): Promise<Aligned | null> {
+	if (!plan) return null;
+	const old = await must(main, ["rev-parse", `refs/heads/${local}`]);
+	if (plan.reset && old !== plan.tip) {
+		if (checkedOut) {
+			const r = await git(main, ["reset", "-q", "--keep", plan.tip]);
+			if (r.code !== 0) throw new Error(`couldn't move ${local} onto ${plan.want}: ${r.stderr.trim().split("\n").pop() ?? "git reset --keep failed"}`);
+		} else await must(main, ["update-ref", "-m", `katy: ${e.name} is on iteration ${e.iteration}`, `refs/heads/${local}`, plan.tip, old]);
+	}
+	await setRecordTarget(main, local, plan.want, await isSplit(main, local));
+	return { branch: plan.want, repointed: true, ...(plan.reset && old !== plan.tip ? { reset: { from: old, to: plan.tip } } : {}) };
+}
 
 /** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
 export class SwitchBlocked extends Error {
@@ -730,11 +835,14 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	let branch: string | null;
 	if (effort) branch = await localBranchOf(o.main, effort);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
+	// An iterating effort's local branch records to its current iteration branch: it is fetched first.
+	if (effort?.iteration && !opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${workBranchOf(effort)}:refs/remotes/origin/${workBranchOf(effort)}`]);
 	if (branch && (await headBranch(o.main)) === branch) {
 		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
+		const iteration = effort ? await applyAlign(o.main, branch, effort, await planAlign(o.main, branch, effort), true) : null;
 		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
 		if (mark) writeMarker(o.main, to, branch);
-		return { from, to, branch, switched: false, ...ahead };
+		return { from, to, branch, switched: false, ...ahead, ...(iteration ? { iteration } : {}) };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
@@ -746,11 +854,16 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		const other = list.map((block) => ({ path: block.match(/^worktree (.+)$/m)?.[1], branch: block.match(/^branch refs\/heads\/(.+)$/m)?.[1] })).find((w) => w.branch === branch && w.path && w.path !== o.main && resolvePath(w.path) !== resolvePath(o.main));
 		if (other) throw Object.assign(new Error(`can't switch to ${name}: \`${branch}\` is checked out in the worktree ${other.path}; switch that worktree off it first`), { code: "worktree" });
 	}
+	// Planned (and refused, with nothing moved) before the switch; applied once the checkout is on the branch.
+	const align = branch && effort ? await planAlign(o.main, branch, effort) : null;
 	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
-	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
+	// A branch the switch puts on another iteration isn't fast-forwarded to its old upstream: the forward after the switch,
+	// against the current iteration branch, covers it.
+	if (branch && opts.forward && !align) ahead = await forwardRef(o.main, branch);
 	let made: { local: string; oldSha: string | null; oldConfig: string[]; oldPush: string[] } | null = null;
 	if (!branch) {
-		const remoteBranch = effort ? effort.branch : trunk;
+		// An iterating effort's local branch is made from its current iteration branch, and records to it.
+		const remoteBranch = effort ? workBranchOf(effort) : trunk;
 		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
 		if (!opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
 		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
@@ -802,9 +915,18 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		if (files.length) throw new SwitchBlocked(`can't switch to ${name}: untracked files here would be overwritten by \`${branch}\``, "untracked", files);
 		throw new Error(`can't switch to ${name}: git switch ${branch}: ${moved.stderr.trim().split("\n").filter(Boolean).pop() ?? `exit ${moved.code}`}`);
 	}
+	let iteration: Aligned | null = null;
+	if (align && effort) {
+		try {
+			iteration = await applyAlign(o.main, branch, effort, align, true);
+		} catch (error) {
+			throw new Error(`switched the checkout to ${branch}, but couldn't put it on ${align.want}: ${(error as Error).message}. ${branch}'s tip and upstream are as they were`);
+		}
+		if (opts.forward) Object.assign(ahead, await forward(o.main, branch, await canMove(o.main)));
+	}
 	if (mark) writeMarker(o.main, to, branch);
 	const { from: _f, to: _t, ...forwarded } = ahead;
-	return { from, to, branch, switched: true, ...forwarded };
+	return { from, to, branch, switched: true, ...forwarded, ...(iteration ? { iteration } : {}) };
 }
 
 /** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */
@@ -920,7 +1042,41 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 	return { dash: doc.path, assigned };
 }
 
-export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; commands: string[] };
+/** An effort's iteration branches on the remote (`<branch>.<n>`), by iteration: what retiring it deletes with its branch. Throws when the remote can't be read. */
+export async function iterationBranchesOn(main: string, remote: string, e: Pick<Effort, "branch">): Promise<string[]> {
+	const ls = await git(main, ["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${e.branch}.*`]);
+	if (ls.code === 2) return [];
+	if (ls.code !== 0) throw new KatyError(`can't list ${e.branch}'s iteration branches on ${remote}: ${ls.stderr.trim().split("\n").pop() || `git exit ${ls.code}`}`, 502, "unreachable");
+	return ls.stdout.split("\n").map((l) => l.split("\t")[1]?.replace(/^refs\/heads\//, "") ?? "").filter((b) => iterationIn(e, b) !== null).sort((a, b) => iterationIn(e, a)! - iterationIn(e, b)!);
+}
+
+/**
+ * The iteration branches retiring an effort would delete with work the review branch lacks: one whose tip is neither in
+ * `review` (an iteration with nothing new) nor inside its ended tip as the review branch's bump commits record it.
+ */
+async function unendedWork(main: string, remote: string, e: Pick<Effort, "branch">, branches: string[], review: string): Promise<string[]> {
+	if (!branches.length) return [];
+	const f = await git(main, ["fetch", "-q", remote, ...branches.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`)]);
+	if (f.code !== 0) throw new KatyError(`can't fetch ${e.branch}'s iteration branches from ${remote}: ${f.stderr.trim().split("\n").pop() || `git exit ${f.code}`}`, 502, "unreachable");
+	const ended = await endedTips(main, e, review);
+	const out: string[] = [];
+	for (const b of branches) {
+		const tip = await must(main, ["rev-parse", `refs/remotes/origin/${b}`]);
+		const safe = (await git(main, ["merge-base", "--is-ancestor", tip, review])).code === 0 || (ended.has(b) && (await git(main, ["merge-base", "--is-ancestor", tip, ended.get(b)!])).code === 0);
+		if (!safe) out.push(`${b} holds ${(await out1(main, ["rev-list", "--count", tip, `^${review}`, ...(ended.has(b) ? [`^${ended.get(b)}`] : [])])) ?? "some"} commit(s) ${e.branch} lacks (work after its last iteration ended): end that iteration or bring them in before deleting it`);
+	}
+	return out;
+}
+
+export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; commands: string[]; warnings: string[] };
+
+/** The delete commands for an effort's iteration branches, and warnings (and no delete) for one with work `review` lacks. */
+async function iterationDeletes(main: string, remote: string, e: Pick<Effort, "branch">, review: string): Promise<{ commands: string[]; warnings: string[] }> {
+	const branches = await iterationBranchesOn(main, remote, e);
+	const warnings = await unendedWork(main, remote, e, branches, review);
+	const kept = new Set(warnings.map((w) => w.split(" ")[0]!));
+	return { commands: branches.filter((b) => !kept.has(b)).map((b) => `git -C ${main} push ${remote} --delete ${b}`), warnings };
+}
 
 /**
  * What a retire deletes for a root: its own directory, only when that is `efforts/<name>` exactly; otherwise the root
@@ -950,9 +1106,13 @@ export async function retireEffort(o: EffortOpts, name: string, merged: { merged
 		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${trunk}`);
 	}
 	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);
+	// The review branch's bump commits name the ended iterations' tips: read from it when origin still has it, else the trunk.
+	const reviewFetched = (await git(o.main, ["fetch", "-q", remote, `+refs/heads/${e.branch}:refs/remotes/origin/${e.branch}`])).code === 0;
+	const iterations = await iterationDeletes(o.main, remote, e, reviewFetched ? `refs/remotes/origin/${e.branch}` : base);
+	commands.push(...iterations.commands);
 	const local = await localBranchOf(o.main, e);
 	if (local) commands.push(`git -C ${o.main} branch -D ${local}`);
-	return { effort: name, branch: e.branch, trunk, pr: merged.pr, commit, commands };
+	return { effort: name, branch: e.branch, trunk, pr: merged.pr, commit, commands, warnings: iterations.warnings };
 }
 
 export type RetiredInto = Omit<Retired, "trunk"> & { into: { effort: string; branch: string; tip: string }; run: string; warnings: string[]; hint?: string };
@@ -967,7 +1127,7 @@ async function holdersOf(main: string, branch: string, tip: string, into: string
 	const out = new Map(parseWorktreeList((await git(main, ["worktree", "list", "--porcelain"])).stdout).filter((w) => w.branch).map((w) => [w.branch!, w.path]));
 	const deletes: string[] = [];
 	const warnings: string[] = [];
-	for (const b of [...targets].filter(([b, t]) => branchOfRef(t) === branch || b === branch).map(([b]) => b).sort()) {
+	for (const b of [...targets].filter(([b, t]) => isEffortBranch({ branch }, branchOfRef(t)) || b === branch).map(([b]) => b).sort()) {
 		const at = out.get(b);
 		if (at) {
 			warnings.push(`${b} records to ${branch} and is checked out at ${at}: switch that worktree off it (or remove it), then delete ${b} by hand`);
@@ -1037,7 +1197,10 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
 		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${t.branch}`);
 	}
 	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);
-	const { deletes, warnings } = await holdersOf(o.main, e.branch, tip, into);
+	const iterations = await iterationDeletes(o.main, remote, e, own);
+	commands.push(...iterations.commands);
+	const { deletes, warnings: held } = await holdersOf(o.main, e.branch, tip, into);
+	const warnings = [...iterations.warnings, ...held];
 	commands.push(...deletes);
 	const pr = e.heroPr ? String(e.heroPr) : null;
 	return {
@@ -1060,7 +1223,7 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
  * A feat doc is read from the main checkout, else from the effort's branch (a root and its goals ride it until it lands).
  */
 export async function effortOfFeat(main: string, efforts: Effort[], featId: string): Promise<Effort | null> {
-	const revs = ["HEAD", ...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(main, e)))).filter((b): b is string => !!b)];
+	const revs = ["HEAD", ...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...efforts.filter((e) => e.iteration).map((e) => `refs/remotes/origin/${workBranchOf(e)}`), ...(await Promise.all(efforts.map((e) => localBranchOf(main, e)))).filter((b): b is string => !!b)];
 	const docOf = async (id: string): Promise<string | null> => {
 		const here = read(join(main, "kb", `${id}.md`));
 		if (here !== null) return here;

@@ -152,7 +152,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
   yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
-  its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
+  its thread with each step or refusal; for an effort that works in iterations \`katy:push\` refuses (\`iterating\`):
+  on the pilot's word run \`katy:iterate\` instead, which ends the iteration with plain pushes (the effort's branch
+  fast-forwards, \`<branch>.<n+1>\` starts) and moves the checkout, then \`katy:pr --ensure\`), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
@@ -480,7 +482,7 @@ carrying on with the work", never "I've taken over".
   \`katy:status\` shows it as \`breaktime\`.
 - **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
   running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
-  commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,
+  commands (\`push\`, \`iterate\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,
   and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
   say where everything stands and wait.
 

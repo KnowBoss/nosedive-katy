@@ -21,9 +21,9 @@ import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
+import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand, iterateCommand } from "./team.ts";
 import { asker, docRef, heroWorktreeOf } from "./asker.ts";
-import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
+import { effortAt, type EffortOpts, takeSwitching, workBranchOf } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, type Writer } from "./guard.ts";
 import { checkSetup, confirms, TESTED_SETUPS_FILE } from "./tested-setups.ts";
@@ -434,7 +434,7 @@ function katySession(writer: Writer | undefined): boolean {
 export function publishes(name: string, params: Params, writer?: Writer): boolean {
 	const dry = flag(params, "dry-run");
 	switch (name) {
-		case "push": return !dry;
+		case "push": case "iterate": return !dry;
 		case "pr": return !dry && (flag(params, "ensure") || given(param(params, "attach")) || given(param(params, "upload")));
 		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
 		// A switch (katy:effort <name>) moves the checkout and pushes the pilot's state: never on katy's or a shell's own
@@ -748,7 +748,7 @@ export const COMMANDS: Command[] = [
 			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
 			// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
 			const effort = await effortNow(hero, env);
-			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, at: effort ? effortAt(effort).at : null, iteration: effort?.iteration ?? null, iterationBranch: effort?.iteration ? workBranchOf(effort) : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -1268,6 +1268,11 @@ export const COMMANDS: Command[] = [
 		name: "push", side: "katy", usage: "push [--dry-run]",
 		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
 		run: (params, env) => pushCommand(params, env),
+	},
+	{
+		name: "iterate", side: "katy", usage: "iterate [--dry-run] | iterate --start [--team-ready] [--dry-run]",
+		gist: "Ends the current effort's iteration: compacts its iteration branch onto the effort's branch with a plain fast-forward push and moves the checkout to the next; --start moves an effort to iteration 1",
+		run: (params, env) => iterateCommand(params, env),
 	},
 	{
 		name: "assess", side: "katy", usage: "assess [--repos <names>] [--baseline-until <date>] | assess --write <file> [--dry-run]",

@@ -51,7 +51,7 @@ test("featMessage: feat(<name>): <summary>, its subjects briefly, records and bo
 async function hero() {
 	const t = team(1, "git@github.com:o/hero.git");
 	const o = t.machines[0]!;
-	await createEffort(o, "alpha");
+	await createEffort(o, "alpha", { iterations: false });
 	await switchEffort(o, "alpha");
 	const commit = (subject: string, files: Record<string, string> = {}) => {
 		for (const [f, text] of Object.entries(files)) {

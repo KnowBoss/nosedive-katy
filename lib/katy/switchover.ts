@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, isEffortBranch, workBranchOf, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
@@ -98,14 +98,14 @@ async function configOf(main: string, branch: string | null): Promise<Record<str
 	return out;
 }
 
-/** The hero's worktrees that record to `branch` on origin (an effort's), each with its CONTEXT.md's first line. */
-async function worktreesOf(main: string, branch: string): Promise<Worktree[]> {
+/** The hero's worktrees that record to an effort's branch or any of its iteration branches on origin, each with its CONTEXT.md's first line. */
+async function worktreesOf(main: string, effort: Pick<Effort, "branch">): Promise<Worktree[]> {
 	const targets = await recordTargets(main);
 	const list = parseWorktreeList((await git(main, ["worktree", "list", "--porcelain"])).stdout);
 	const out: Worktree[] = [];
 	for (const w of list) {
 		if (!w.branch || resolve(w.path) === resolve(main) || w.prunable) continue;
-		if (branchOfRef(targets.get(w.branch)) !== branch) continue;
+		if (!isEffortBranch(effort, branchOfRef(targets.get(w.branch)))) continue;
 		let context: string | null = null;
 		try {
 			context = readFileSync(join(w.path, ".nosedive", "local", "CONTEXT.md"), "utf8").split("\n").find((l) => l.trim() && !/^orchestrator:/.test(l))?.trim().slice(0, 160) ?? null;
@@ -201,7 +201,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		trunk = await trunkOf(main);
 		// 3. Fetch what the switch needs, each branch on its own (one missing on the remote doesn't cost the other); offline
 		// or stalled past the deadline, it goes on with what is local and says so.
-		const fetchBranches = [trunk, ...(effort ? [effort.branch] : [])];
+		const fetchBranches = [trunk, ...(effort ? [effort.branch] : []), ...(effort?.iteration ? [workBranchOf(effort)] : [])];
 		const fetched: string[] = [];
 		for (const b of fetchBranches) {
 			const f = await net(() => git(main, ["fetch", "-q", remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`]));
@@ -227,6 +227,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		branch = s.branch;
 		moved = s.switched;
 		if (s.switched) switchedTo = s.branch;
+		if (s.iteration?.reset) did.push(`Moved \`${s.branch}\` onto \`${s.iteration.branch}\`, the effort's current iteration (its commits are on origin already).`);
+		if (s.iteration) did.push(`Pointed \`${s.branch}\`'s upstream at \`${s.iteration.branch}\`, the effort's current iteration branch.`);
 		if (s.forwarded) did.push(`Fast-forwarded \`${s.branch}\` by ${s.forwarded} commit${s.forwarded === 1 ? "" : "s"}.`);
 		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.diverged) fix.push(`\`${s.branch}\` has ${s.diverged.ahead} commit${s.diverged.ahead === 1 ? "" : "s"} its upstream lacks and is ${s.diverged.behind} behind: I left it as it is; rebase it when you're ready.`);
@@ -265,7 +267,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		// 7. The effort as the switched branch has it (the fetch may have brought its PR), and its worktrees, for katy's
 		// session to brief and start difits for.
 		const now = effort ? ((await readEfforts(o).catch(() => [])).find((e) => e.name === effort.name) ?? effort) : null;
-		const worktrees = now ? await worktreesOf(main, now.branch) : [];
+		const worktrees = now ? await worktreesOf(main, now) : [];
 		// 8. Last, the marker: the `effort` event, and the app, follow now.
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		writeMarker(main, now ? now.name : null, branch);
@@ -309,7 +311,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
 function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[]): string {
-	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
+	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${workBranchOf(effort)}\`${effort.iteration ? `, iteration ${effort.iteration} of \`${effort.branch}\`` : ""}${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
 	const block = ["```", ...Object.entries(config).map(([k, v]) => `${k} ${v ?? "(unset)"}`), "```"].join("\n");
 	const parts = [`Ready: you're on ${where}.`, bullets(did), `The main checkout's git config:\n${block}`];
 	if (worktrees.length) parts.push(`This effort's worktrees:\n${bullets(worktrees.map((w) => `\`${w.path}\` (\`${w.branch}\`)${w.context ? `: ${w.context}` : ""}`))}`);

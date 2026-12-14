@@ -123,6 +123,8 @@ links:
       rel: actions.feat
   - kb/01a266e1-e59d-7e46-b72c-772838c44260.md:
       rel: actions.feat
+  - kb/01a2761d-fcdd-7872-9220-8eeda9ced3ad.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -145,13 +147,14 @@ links:
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
 - [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work
-- [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
+- [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Help request](01a26084-34cb-7eac-b50a-7137ec7f54ed.md): The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
 - [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to Claude Code's settings
 - [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Inbox](01a26576-c5a1-7576-be0b-c74d05b5dde7.md): Waits until the pilot says something, then shows it as a flat list (or one line each) and marks it heard
+- [Iterate](01a2761d-fcdd-7872-9220-8eeda9ced3ad.md): Ends the current effort's iteration: compacts its iteration branch onto the effort's branch with a plain fast-forward push and moves the checkout to the next; --start moves an effort to iteration 1
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it

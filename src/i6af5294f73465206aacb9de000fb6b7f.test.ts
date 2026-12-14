@@ -14,7 +14,7 @@ test("brain <brain>", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		const made = await createEffort(o, "alpha");
+		const made = await createEffort(o, "alpha", { iterations: false });
 		const id = /([0-9a-f-]{36})\.md$/.exec(made.path)![1]!;
 		const env = { cwd: o.main };
 		const switchTo = async (to: string) => {

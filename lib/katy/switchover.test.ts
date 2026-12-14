@@ -38,7 +38,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		await createEffort(o, "alpha");
+		await createEffort(o, "alpha", { iterations: false });
 		const env = { cwd: o.main };
 		const done = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, env);
 		assert.deepEqual([done.state, done.to, done.from, done.branch], ["ready", "alpha", "hero", "alpha"]);
@@ -132,7 +132,7 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
-		await createEffort(a, "alpha");
+		await createEffort(a, "alpha", { iterations: false });
 		sh(b.main, "fetch", "-q", "origin");
 		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
 		// Another machine records the effort's PR: the switch fetches it, and the ready message names it.

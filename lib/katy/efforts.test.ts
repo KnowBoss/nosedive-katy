@@ -4,10 +4,13 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, bookkeepingCommit, endedTips, iterationBranchesOn, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, isEffortBranch, iterationIn, iterationOf, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, renderEfforts, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort, workBranchOf } from "./efforts.ts";
+import { endIteration } from "./iterate.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
+import { findHero } from "./hero.ts";
+import { planSwitch, prepareSwitch } from "./switchover.ts";
 import { currentEffortName } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
@@ -75,30 +78,40 @@ test("a switch refuses, naming why: dirty, mid-rebase, on a dive branch", async 
 	}
 });
 
-test("--new makes the root, its roots line and the branch; takes --branch, --pilot and --from; refuses bad names, the trunk and duplicates", async () => {
+test("--new makes the root, its roots line, the branch and its first iteration branch; takes --branch, --pilot and --from; refuses bad names, the trunk and duplicates", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
 		const c = await createEffort(o, "alpha");
 		assert.equal(c.branch, "nosedive/effort/alpha");
+		assert.deepEqual([c.iteration, c.iterationBranch], [1, "nosedive/effort/alpha.1"]);
 		assert.ok(c.pushed);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], c.commit);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha.1").split(/\s/)[0], c.commit, "<branch>.1 is created at the same commit");
 		assert.match(sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`), /roots:\n {2}- kb\/[0-9a-f-]+\.md\n {2}- efforts\/alpha\/[0-9a-f-]+\.md/);
-		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: katy:effort\n/);
+		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: katy:effort\n[\s\S]*\n {2}branch: nosedive\/effort\/alpha\n {2}iteration: 1\n---/);
 		const e = (await listEfforts(o)).efforts;
-		assert.deepEqual(e.map((x) => [x.name, x.pilot, x.branch, x.local, x.heroPr]), [["alpha", o.pilot, "nosedive/effort/alpha", "alpha", null]]);
+		assert.deepEqual(e.map((x) => [x.name, x.pilot, x.branch, x.local, x.heroPr, x.iteration, x.iterationBranch]), [["alpha", o.pilot, "nosedive/effort/alpha", "alpha", null, 1, "nosedive/effort/alpha.1"]]);
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), "origin/nosedive/effort/alpha.1", "the local branch, named after the effort, records to its iteration branch");
 		assert.equal(sh(o.main, "rev-parse", "alpha@{upstream}"), c.commit);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], sh(o.main, "rev-parse", "origin/main"), "the trunk is untouched");
 		await assert.rejects(createEffort(o, "alpha"), /already an effort named alpha/);
 		await assert.rejects(createEffort(o, "Bad Name"), /isn't an effort name/);
 		await assert.rejects(createEffort(o, "beta", { branch: "main" }), /is the trunk/);
 		await assert.rejects(createEffort(o, "beta", { branch: "nosedive/effort/alpha" }), /already has the branch/);
-		// Any branch: an existing origin branch is built on and not pushed.
+		// Any branch: an existing origin branch is built on and not pushed; its first iteration branch is created.
 		sh(o.main, "push", "-q", t.remote, "origin/main:refs/heads/nosedive/pilot/test-pilot");
 		const b = await createEffort(o, "beta", { branch: "nosedive/pilot/test-pilot" });
 		assert.equal(b.pushed, false);
-		assert.equal(sh(o.main, "rev-parse", "beta@{upstream}"), sh(o.main, "rev-parse", "origin/nosedive/pilot/test-pilot"));
-		assert.notEqual(sh(o.main, "rev-parse", "beta"), sh(o.main, "rev-parse", "origin/nosedive/pilot/test-pilot"), "the root is a local commit on it");
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/pilot/test-pilot").split(/\s/)[0], sh(o.main, "rev-parse", "origin/main"), "the existing branch is untouched");
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/pilot/test-pilot.1");
+		assert.equal(sh(o.main, "rev-parse", "beta"), sh(o.main, "rev-parse", "origin/nosedive/pilot/test-pilot.1"), "the root rides the iteration branch");
+		// An effort on its one branch (no meta.iteration), as an older katy made it: no iteration branch.
+		const old = await createEffort(o, "epsilon", { iterations: false });
+		assert.deepEqual([old.iteration, old.iterationBranch], [null, null]);
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "epsilon@{upstream}"), "origin/nosedive/effort/epsilon");
+		assert.doesNotMatch(sh(o.main, "show", `${old.commit}:${old.path}`), /iteration:/);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/epsilon.*"), "");
 		// --from another effort's tip, --pilot another pilot.
 		const g = await createEffort(o, "gamma", { from: "alpha", pilot: "someone-else" });
 		assert.equal(g.base, c.commit, "gamma starts at alpha's tip");
@@ -175,7 +188,7 @@ test("a switch refuses a local branch of the effort's name that records elsewher
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		const c = await createEffort(o, "alpha");
+		const c = await createEffort(o, "alpha", { iterations: false });
 		sh(o.main, "branch", "-D", "alpha");
 		sh(o.main, "branch", "--track", "alpha", "origin/main");
 		sh(o.main, "switch", "-q", "alpha");
@@ -196,7 +209,7 @@ test("an effort of another pilot is refused, naming its pilot; a branch only ori
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [(typeof t.machines)[0], (typeof t.machines)[0]];
-		await createEffort(a, "alpha");
+		await createEffort(a, "alpha", { iterations: false });
 		sh(a.main, "switch", "-q", "alpha");
 		const root = sh(a.main, "ls-files", "efforts").split("\n")[0]!;
 		writeFileSync(join(a.main, root), readFileSync(join(a.main, root), "utf8").replace(`pilot: ${a.pilot}`, "pilot: someone-else"));
@@ -206,7 +219,7 @@ test("an effort of another pilot is refused, naming its pilot; a branch only ori
 		await assert.rejects(switchEffort(b, "alpha"), /someone-else's this week/);
 		assert.equal((await listEfforts(b)).efforts[0]!.mine, false);
 		// Back to b's pilot: b has no local branch, only origin's; the switch makes one recording to it.
-		await createEffort(a, "beta");
+		await createEffort(a, "beta", { iterations: false });
 		sh(b.main, "fetch", "-q", "origin");
 		const s = await switchEffort(b, "beta");
 		assert.equal(s.branch, "beta");
@@ -246,7 +259,7 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 });
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
-	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [] });
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [], iteration: null });
 	const own = [{ key: "a", label: "A", hint: "h" }];
 	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
@@ -287,7 +300,7 @@ test("--retire needs a merged PR and the root on the trunk; it builds the trunk 
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		const c = await createEffort(o, "alpha");
+		const c = await createEffort(o, "alpha", { iterations: false });
 		await assert.rejects(retireEffort(o, "alpha", { merged: false, pr: null }), /hasn't merged/);
 		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /doesn't hold alpha's root yet/);
 		sh(o.main, "push", "-q", t.remote, `${c.commit}:refs/heads/main`);
@@ -312,9 +325,9 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 			assert.equal(e.code, want, e.message);
 			assert.match(e.message!, why);
 		};
-		await createEffort(o, "bravo");
+		await createEffort(o, "bravo", { iterations: false });
 		// alpha starts at bravo's tip, as trial-effort started at example-effort's.
-		await createEffort(o, "alpha", { from: "bravo" });
+		await createEffort(o, "alpha", { from: "bravo", iterations: false });
 		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/bravo").split(/\s/)[0];
 		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, the hero mode, which isn't an effort/);
 		await code(retireEffortInto(o, "alpha", "alpha"), "invalid", /alpha itself/);
@@ -343,7 +356,7 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 		sh(o.main, "push", "-q", t.remote, `${r.commit}:refs/heads/nosedive/effort/bravo`);
 		await code(retireEffortInto(o, "alpha", "bravo"), "not-on-target", /doesn't hold alpha's root/);
 		// A target whose branch is gone from origin is retired.
-		await createEffort(o, "gamma", { from: "bravo" });
+		await createEffort(o, "gamma", { from: "bravo", iterations: false });
 		sh(o.main, "push", "-q", t.remote, "--delete", "nosedive/effort/bravo");
 		await code(retireEffortInto(o, "gamma", "bravo"), "retired", /bravo's branch nosedive\/effort\/bravo is gone from origin: bravo is retired/);
 	} finally {
@@ -403,8 +416,8 @@ test("--retire --into deletes the idle local branches recording to the retired b
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
-		await createEffort(o, "bravo");
-		await createEffort(o, "alpha", { from: "bravo" });
+		await createEffort(o, "bravo", { iterations: false });
+		await createEffort(o, "alpha", { from: "bravo", iterations: false });
 		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
 		const track = (b: string) => {
 			sh(o.main, "config", `branch.${b}.remote`, "origin");
@@ -466,6 +479,137 @@ test("katy declares the effort kind: pilot and branch required, hero-pr, stage a
 	assert.ok(readFileSync(join(capeDir, "kb", "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1.md"), "utf8").includes(`.nosedive/kinds/${f}:\n      rel: kinds.feat`));
 });
 
+// ---- iterations: <branch>.<n> is where work lands
+
+test("iterations: meta.iteration parses as a positive integer; the iteration branch is <branch>.<n>, and any of them is the effort's", () => {
+	const doc = (meta: string) => parseEffort(`---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n  branch: nosedive/effort/n\n${meta}---\n`, "p")!;
+	assert.equal(doc("  iteration: 3\n").iteration, 3);
+	for (const bad of ["0", "-1", "two", "1.5"]) assert.equal(doc(`  iteration: ${bad}\n`).iteration, null, bad);
+	assert.equal(doc("").iteration, null, "absent: the effort works on its one branch");
+	assert.equal(iterationOf("12"), 12);
+	const e = { branch: "nosedive/effort/n", iteration: 2 };
+	assert.equal(workBranchOf(e), "nosedive/effort/n.2");
+	assert.equal(workBranchOf({ ...e, iteration: null }), "nosedive/effort/n", "no meta.iteration: its one branch");
+	assert.equal(iterationIn(e, "nosedive/effort/n.7"), 7);
+	for (const b of ["nosedive/effort/n", "nosedive/effort/n.1", "nosedive/effort/n.42"]) assert.ok(isEffortBranch(e, b), b);
+	for (const b of ["nosedive/effort/n.x", "nosedive/effort/n.0", "nosedive/effort/nn.1", "nosedive/effort/n/1", null]) assert.ok(!isEffortBranch(e, b), String(b));
+});
+
+test("iterations: switching away and back lands on <name> tracking the current iteration; another machine's stale checkout moves on, never stranding a commit", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		const B = "nosedive/effort/alpha";
+		const upstream = (dir: string) => sh(dir, "rev-parse", "--abbrev-ref", "alpha@{upstream}");
+		await createEffort(a, "alpha");
+		await switchEffort(a, "alpha");
+		// a works and pushes to .1.
+		commit(a.main, "feat(x.y): one", { "x.txt": "1\n" });
+		sh(a.main, "push", "-q", "origin", `HEAD:refs/heads/${B}.1`);
+		sh(b.main, "fetch", "-q", "origin");
+		// b focuses on alpha too: its local branch, named after the effort, is made from the iteration branch.
+		const sb = await switchEffort(b, "alpha");
+		assert.deepEqual([sb.branch, sb.switched, upstream(b.main), sh(b.main, "rev-parse", "HEAD")], ["alpha", true, `origin/${B}.1`, sh(a.main, "rev-parse", "HEAD")]);
+		await switchEffort(b, "hero");
+		// a ends the iteration.
+		const ended = await endIteration(a, (await readEfforts(a)).find((e) => e.name === "alpha")!);
+		assert.equal(ended.iterationBranch, `${B}.2`);
+		assert.equal(upstream(a.main), `origin/${B}.2`);
+		// a switches away and back: on alpha, tracking .2, nothing moved.
+		await switchEffort(a, "hero");
+		const back = await switchEffort(a, "alpha");
+		assert.deepEqual([back.branch, back.iteration ?? null, upstream(a.main), sh(a.main, "rev-parse", "HEAD")], ["alpha", null, `origin/${B}.2`, ended.tip]);
+		// b's alpha still tracks .1, all its commits on origin: the switch moves it onto .2.
+		sh(b.main, "fetch", "-q", "origin");
+		assert.equal((await modeOf(b)).mode, "hero");
+		const moved = await switchEffort(b, "alpha");
+		assert.deepEqual([moved.branch, moved.iteration?.branch, moved.iteration?.reset?.to, upstream(b.main), sh(b.main, "rev-parse", "HEAD")], ["alpha", `${B}.2`, ended.tip, `origin/${B}.2`, ended.tip]);
+		const row = (await listEfforts(b)).efforts.find((e) => e.name === "alpha")!;
+		assert.deepEqual([row.current, row.iteration, row.iterationBranch], [true, 2, `${B}.2`]);
+		assert.match(renderEfforts(await listEfforts(b)), /\*\*alpha\*\* \(current\): stage design, pilot test-pilot \(you\), branch nosedive\/effort\/alpha, iteration 2 \(nosedive\/effort\/alpha\.2\),/);
+		// A checkout recording to the iteration branch reads as the effort in find work too (which reads its push target).
+		sh(b.main, "config", "push.default", "upstream");
+		assert.equal(findWorkIn({ dir: b.main }, undefined, b.pilot)?.effort, "alpha");
+		// A commit on a stale checkout that origin lacks: the switch refuses rather than strand it.
+		await switchEffort(b, "hero");
+		sh(b.main, "branch", "-f", "alpha", `origin/${B}.1`);
+		sh(b.main, "branch", "--set-upstream-to", `origin/${B}.1`, "alpha");
+		sh(b.main, "switch", "-q", "alpha");
+		commit(b.main, "feat(x.y): local only", { "y.txt": "y\n" });
+		sh(b.main, "switch", "-q", "main");
+		await assert.rejects(switchEffort(b, "alpha"), /holds 1 commit\(s\) that neither nosedive\/effort\/alpha\.2 nor nosedive\/effort\/alpha\.1's ended tip has: .*nothing moved$/);
+		assert.equal(upstream(b.main), `origin/${B}.1`, "left as it was");
+	} finally {
+		t.done();
+	}
+});
+
+test("iterations: the effort switchover fetches the iteration branch and says where work lands; retiring deletes the iteration branches", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const B = "nosedive/effort/alpha";
+		const c = await createEffort(o, "alpha");
+		sh(o.main, "branch", "-D", "alpha");
+		const r = await prepareSwitch(findHero(o.main, { ...process.env, NOSEDIVE_HERO: "" }), await planSwitch(o, "alpha"));
+		assert.equal(r.state, "ready", JSON.stringify(r));
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), `origin/${B}.1`);
+		assert.match(String(r.text), /on `alpha` \(recording to `nosedive\/effort\/alpha\.1`, iteration 1 of `nosedive\/effort\/alpha`/);
+		const efforts = await runCommand("efforts", {}, { cwd: o.main });
+		assert.deepEqual([efforts.effort, efforts.iteration, efforts.iterationBranch], ["alpha", 1, `${B}.1`]);
+		await switchEffort(o, "hero");
+		sh(o.main, "push", "-q", t.remote, `${c.commit}:refs/heads/main`);
+		sh(o.main, "push", "-q", t.remote, `${c.commit}:refs/heads/${B}.2`);
+		const retired = await retireEffort(o, "alpha", { merged: true, pr: "7" }, true);
+		assert.deepEqual(retired.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin --delete ${B}`, `push origin --delete ${B}.1`, `push origin --delete ${B}.2`, "branch -D alpha"]);
+	} finally {
+		t.done();
+	}
+});
+
+test("iterations: a stale checkout moves only inside an ended tip; a failed switch moves nothing; retire keeps an iteration branch with unended work; branch names can't clash", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		const B = "nosedive/effort/alpha";
+		const upstream = (dir: string) => sh(dir, "rev-parse", "--abbrev-ref", "alpha@{upstream}");
+		await createEffort(a, "alpha");
+		await switchEffort(a, "alpha");
+		commit(a.main, "feat(x.y): one", { "x.txt": "1\n" });
+		sh(a.main, "push", "-q", "origin", `HEAD:refs/heads/${B}.1`);
+		const ended = await endIteration(a, (await readEfforts(a)).find((e) => e.name === "alpha")!);
+		// Late work pushed to .1 after it ended: on origin, but never compacted. b follows .1 there.
+		sh(b.main, "fetch", "-q", "origin");
+		sh(b.main, "switch", "-q", "-c", "alpha", `origin/${B}.1`);
+		commit(b.main, "feat(x.y): late", { "late.txt": "late\n" });
+		sh(b.main, "push", "-q", "origin", `HEAD:refs/heads/${B}.1`);
+		sh(b.main, "switch", "-q", "main");
+		await assert.rejects(switchEffort(b, "alpha"), /holds 1 commit\(s\) that neither nosedive\/effort\/alpha\.2 nor nosedive\/effort\/alpha\.1's ended tip has/);
+		assert.equal(upstream(b.main), `origin/${B}.1`);
+		// Without the late commit, but with an untracked file in the switch's way: refused, and nothing moved.
+		sh(b.main, "branch", "-f", "alpha", ended.ended.tip);
+		writeFileSync(join(b.main, "x.txt"), "mine\n");
+		await assert.rejects(switchEffort(b, "alpha"), /untracked files/);
+		assert.deepEqual([sh(b.main, "rev-parse", "alpha"), upstream(b.main), sh(b.main, "rev-parse", "--abbrev-ref", "HEAD")], [ended.ended.tip, `origin/${B}.1`, "main"], "the branch, its upstream and the checkout are as they were");
+		rmSync(join(b.main, "x.txt"));
+		const moved = await switchEffort(b, "alpha");
+		assert.deepEqual([moved.iteration?.reset?.to, upstream(b.main)], [ended.tip, `origin/${B}.2`]);
+		// Retiring: .1 holds the late commit the review branch lacks, so it's kept and named; .2 (nothing new) is deleted.
+		await switchEffort(b, "hero");
+		await switchEffort(a, "hero");
+		sh(a.main, "push", "-q", t.remote, `${ended.tip}:refs/heads/main`);
+		const r = await retireEffort(a, "alpha", { merged: true, pr: "7" }, true);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")).filter((x) => /--delete/.test(x)), [`push origin --delete ${B}`, `push origin --delete ${B}.2`]);
+		assert.match(r.warnings.join("\n"), /^nosedive\/effort\/alpha\.1 holds 1 commit\(s\) nosedive\/effort\/alpha lacks/);
+		// An effort's branch can't be another's iteration branch, nor the reverse.
+		await assert.rejects(createEffort(a, "beta", { branch: `${B}.3` }), /clashes with the effort alpha's branch/);
+		await createEffort(a, "gamma", { branch: "nosedive/effort/g.7" });
+		await assert.rejects(createEffort(a, "delta", { branch: "nosedive/effort/g" }), /clashes with the effort gamma's branch nosedive\/effort\/g\.7/);
+	} finally {
+		t.done();
+	}
+});
+
 test("matchEfforts: an effort's name and gist against the pilot's words, best first; filler and the placeholder gist never match", () => {
 	assert.equal(parseEffort(legacy, "p")!.gist, "g", "an effort's gist is read");
 	assert.equal(parseEffort(effortDoc({ id: "i", name: "x", pilot: "p", branch: "b", gist: 'Say "hi" to it' }), "p")!.gist, 'Say "hi" to it', "a quoted gist reads back");
@@ -490,4 +634,36 @@ test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-le
 	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
+});
+
+test("iterations: a switch onto the current iteration never fast-forwards to the old one first; endedTips reads only bump commits; listing iteration branches fails loudly", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
+		const B = "nosedive/effort/alpha";
+		const c = await createEffort(a, "alpha");
+		await switchEffort(a, "alpha");
+		commit(a.main, "feat(x.y): one", { "x.txt": "1\n" });
+		sh(a.main, "push", "-q", "origin", `HEAD:refs/heads/${B}.1`);
+		const ended = await endIteration(a, (await readEfforts(a)).find((e) => e.name === "alpha")!);
+		// Late work on .1 after it ended; b's alpha is still at the mint, behind both iterations.
+		sh(b.main, "fetch", "-q", "origin");
+		sh(b.main, "switch", "-q", "-c", "late", `origin/${B}.1`);
+		commit(b.main, "feat(x.y): late", { "late.txt": "late\n" });
+		sh(b.main, "push", "-q", "origin", `HEAD:refs/heads/${B}.1`);
+		sh(b.main, "switch", "-q", "main");
+		sh(b.main, "branch", "-q", "alpha", c.commit);
+		sh(b.main, "branch", "--set-upstream-to", `origin/${B}.1`, "alpha");
+		sh(b.main, "fetch", "-q", "origin");
+		const s = await switchEffort(b, "alpha", { forward: true });
+		assert.deepEqual([sh(b.main, "rev-parse", "HEAD"), sh(b.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), s.diverged ?? null], [ended.tip, `origin/${B}.2`, null], "on .2's tip, the late .1 work never pulled in");
+		assert.equal(sh(b.main, "log", "--format=%s", "HEAD").includes("late"), false);
+		// endedTips: the bump commit's trailer counts; the same trailer on any other commit doesn't.
+		sh(b.main, "commit", "-q", "--allow-empty", "-m", `feat(alpha): a note\n\nIteration-Ended: ${B}.2 ${"f".repeat(40)}`);
+		const tips = await endedTips(b.main, { branch: B }, "HEAD");
+		assert.deepEqual([...tips], [[`${B}.1`, ended.ended.tip]]);
+		await assert.rejects(iterationBranchesOn(b.main, join(t.root, "no-such-remote.git"), { branch: B }), (e: Error & { code?: string }) => e.code === "unreachable");
+	} finally {
+		t.done();
+	}
 });

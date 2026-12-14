@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta, workBranchOf } from "./efforts.ts";
+import { endIteration, IterateRefused, startIteration } from "./iterate.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -109,6 +110,9 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
 		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.
 		at: l.mode.mode === "effort" ? effortAt(l.mode.effort).at : null,
+		// The current effort's iteration and the branch its work lands on (katy-rpc 1.26.25); null with no meta.iteration.
+		iteration: l.mode.mode === "effort" ? l.mode.effort.iteration : null,
+		iterationBranch: l.mode.mode === "effort" && l.mode.effort.iteration ? workBranchOf(l.mode.effort) : null,
 		branch: l.mode.branch,
 		trunk: l.trunk,
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
@@ -396,6 +400,8 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const why = mode.mode === "hero" ? "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] });
 	}
+	// An iterating effort's branch is the review branch: never force pushed. Its iteration's end compacts onto it.
+	if (mode.effort.iteration) throw new KatyRefusal(`push refused: ${mode.effort.name} works in iterations, so ${mode.effort.branch}, its hero PR's branch, is never force pushed. katy:iterate ends iteration ${mode.effort.iteration}: it compacts ${workBranchOf(mode.effort)} onto ${mode.effort.branch} with a plain fast-forward push and starts iteration ${mode.effort.iteration + 1}`, { iteration: mode.effort.iteration, iterationBranch: workBranchOf(mode.effort) }, "iterating");
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);
@@ -426,6 +432,29 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (dryRun) return { step: "push", dryRun: true, command: plan.command, steps, then: "katy:push again once pushed: ensure the PR, then realign" };
 	writePending(o.main, { effort: effort.name, branch: effort.branch, old: plan.old!, tip: plan.tip!, at: new Date().toISOString() });
 	return { step: "push", command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push again: ensure the PR, then realign" };
+}
+
+// ---- iterations
+
+/**
+ * `katy:iterate`: ends the current effort's iteration (compacts `<branch>.<n>` onto `<branch>` with a plain
+ * fast-forward push, creates `<branch>.<n+1>` and moves the checkout onto it); `--start` moves an effort with no
+ * `meta.iteration` to iteration 1. `--dry-run` plans only. Refused in the hero mode or with no effort.
+ */
+export async function iterateCommand(p: Record<string, unknown>, t: TeamEnv) {
+	const { o } = await context(t);
+	const dryRun = flag(p, "dry-run");
+	const mode = await modeOf(o);
+	if (mode.mode !== "effort") throw new KatyRefusal(`iterate refused: ${mode.mode === "hero" ? "hero mode: no effort in context; switch to an effort (katy:effort <name>) first" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`}`, {}, mode.mode === "hero" ? "hero-mode" : "no-effort");
+	if (mode.effort.pilot !== o.pilot) throw new KatyRefusal(`iterate refused: ${mode.effort.name} is ${mode.effort.pilot}'s this week`, {}, "refused");
+	try {
+		if (flag(p, "start")) return { started: await startIteration(o, mode.effort, mode.branch, { dryRun, teamReady: flag(p, "team-ready") }) };
+		const ended = await endIteration(o, mode.effort, dryRun);
+		return { ...ended, then: dryRun ? "katy:iterate again without --dry-run to end the iteration" : `katy:pr --ensure: ${ended.branch} heads the PR and holds iteration ${ended.ended.iteration}'s work now` };
+	} catch (error) {
+		if (error instanceof IterateRefused) throw new KatyRefusal(`iterate refused: ${error.message}`, error.details, error.code);
+		throw error;
+	}
 }
 
 // ---- threads by effort (chats grouped by effort, or none == main, so a pilot changing the effort in brij sees only
