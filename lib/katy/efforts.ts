@@ -103,7 +103,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 /** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
-export type Effort = { name: string; id: string; path: string; kind: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
+export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
 
 /**
  * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
@@ -148,7 +148,97 @@ export function parseEffort(text: string, path: string): Effort | null {
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+}
+
+/**
+ * Words that say nothing about what an effort is for: common English, common verbs of work, and the placeholder gist
+ * `effort --new` writes ("The <name> effort: say what it is for").
+ */
+const FILLER = new Set(["the", "and", "for", "with", "from", "into", "onto", "that", "this", "these", "those", "what", "which", "when", "where", "who", "how", "why", "about", "our", "your", "their", "its", "are", "was", "were", "has", "have", "had", "can", "should", "would", "could", "will", "make", "new", "want", "need", "lets", "let", "some", "more", "all", "any", "out", "get", "effort", "efforts", "say", "work", "focus", "something", "fix", "add", "update", "improve", "use", "support", "you", "not", "also", "just"]);
+
+/** A word's singular, the same rule for the pilot's words and an effort's: policies → policy, boxes → box, reports → report (status, analysis and class stay). */
+function singular(w: string): string {
+	if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
+	if (w.length > 4 && /(?:s|x|z|ch|sh)es$/.test(w)) return w.slice(0, -2);
+	if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") && !(w.length > 4 && /(?:us|is)$/.test(w))) return w.slice(0, -1);
+	return w;
+}
+
+/**
+ * The words of `text` that can tell efforts apart: lowercase, singular, no filler, 3 letters or more; a 2-letter one
+ * (ui, ci, db, qa) only when `short` holds it (an effort name's own 2-letter segments).
+ */
+export function matchWords(text: string, short: ReadonlySet<string> = new Set()): Set<string> {
+	const words = new Set<string>();
+	for (const raw of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+		if (FILLER.has(raw)) continue;
+		if (raw.length === 2 ? short.has(raw) : raw.length > 2) words.add(raw.length === 2 ? raw : singular(raw));
+	}
+	return words;
+}
+
+/** The 2-letter segments of an effort's name (`ci-gates`: ci), which match the pilot's words though short. */
+const shortSegments = (name: string) => new Set(name.split("-").filter((seg) => seg.length === 2));
+
+/**
+ * A match: `weak` when it rests on one word of the gist alone (score 1), worth a mention, not a recommendation.
+ */
+export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean };
+
+/**
+ * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: each word
+ * shared counts 1, 2 more when the effort's name holds it. Ties go by name. Efforts sharing no word are left out.
+ */
+export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
+	const out: EffortMatch[] = [];
+	for (const e of efforts) {
+		const short = shortSegments(e.name);
+		const want = matchWords(text, short);
+		const named = matchWords(e.name.replace(/-/g, " "), short);
+		const told = matchWords(e.gist);
+		const words = [...want].filter((w) => named.has(w) || told.has(w));
+		if (!words.length) continue;
+		const score = words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0);
+		out.push({ name: e.name, score, words, weak: score < 2 });
+	}
+	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+}
+
+/** What `retiredWhy` reads once for every effort: whether origin is there, and the trunk's ref on origin (or null). */
+export type RetiredCtx = { trunk: string; origin: boolean; trunkRef: string | null };
+
+/** The repo-wide facts `retiredWhy` needs, read once (not per effort). */
+export async function retiredCtx(main: string, trunk: string): Promise<RetiredCtx> {
+	const origin = (await git(main, ["remote", "get-url", "origin"])).code === 0;
+	const ref = `refs/remotes/origin/${trunk}`;
+	return { trunk, origin, trunkRef: (await out1(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])) ? ref : null };
+}
+
+/**
+ * Why an effort root is retired or stale, so `efforts --match` never recommends it, or null when it is live. Mechanical,
+ * as brij's Focus list reads it:
+ * - live first: the local branch recording to the effort (`local`, as `localBranchOf` finds it) with commits origin's
+ *   trunk lacks (not its ancestor) is work in hand, whatever origin says: a root committed but not pushed yet, or an
+ *   effort whose origin branch is gone but whose local work isn't merged;
+ * - `branch-gone`: origin is there but has no branch of the effort's, and no live local branch records to it (retire
+ *   deletes the branch; a stale local branch the trunk already holds stays behind);
+ * - `root-gone`: the branch's tip on origin no longer holds the root (removed there, as `--retire --into` does);
+ * - `merged`: the branch on origin is merged into origin's trunk and the root is not on the trunk (what `--retire`
+ *   leaves before the branch is deleted).
+ * An effort whose branch is the trunk, and the current effort, are never retired.
+ */
+export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch" | "path"> & { local: string | null }, ctx: RetiredCtx, current: string | null): Promise<"branch-gone" | "root-gone" | "merged" | null> {
+	if (e.branch === ctx.trunk || e.name === current) return null;
+	const ok = async (args: string[]) => (await git(main, args)).code === 0;
+	if (e.local && (await ok(["rev-parse", "-q", "--verify", `refs/heads/${e.local}^{commit}`]))) {
+		if (!ctx.trunkRef || !(await ok(["merge-base", "--is-ancestor", `refs/heads/${e.local}`, ctx.trunkRef]))) return null;
+	}
+	const ref = `refs/remotes/origin/${e.branch}`;
+	if (!(await ok(["rev-parse", "-q", "--verify", `${ref}^{commit}`]))) return ctx.origin ? "branch-gone" : null;
+	if (!(await ok(["cat-file", "-e", `${ref}:${e.path}`]))) return "root-gone";
+	if (ctx.trunkRef && (await ok(["merge-base", "--is-ancestor", ref, ctx.trunkRef])) && !(await ok(["cat-file", "-e", `${ctx.trunkRef}:${e.path}`]))) return "merged";
+	return null;
 }
 
 /** The entries of a config's `roots:`, block (`  - <path>`) or flow (`roots: [a, b]`) style. */

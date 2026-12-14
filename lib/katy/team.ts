@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, modeOf, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
@@ -75,11 +75,36 @@ const fail = (e: unknown, code = "refused", status = 409): never => {
 
 // ---- efforts
 
-/** `katy:efforts`: the picker's rows (effort roots only) and the hero mode, the current one, its Find work, and markdown. */
-export async function effortsCommand(_p: Record<string, unknown>, t: TeamEnv) {
+/**
+ * `katy:efforts`: the picker's rows (effort roots only) and the hero mode, the current one, its Find work, and markdown.
+ * With `match` (what the pilot wants to focus on), also `matches`: the efforts whose name or gist share words with it.
+ */
+export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const { o } = await context(t);
+	const given = p.match !== undefined && p.match !== null && p.match !== false;
+	// A bare --match (core passes true) or anything but words is refused, never searched for as "true".
+	const asked = given && typeof p.match === "string" ? p.match.trim() : null;
 	const l = await listEfforts(o);
+	// The words as matching reads them: a 2-letter one counts only as some effort name's own segment.
+	const short = new Set(l.efforts.flatMap((e) => e.name.split("-").filter((seg) => seg.length === 2)));
+	if (given && (asked === null || !matchWords(asked, short).size)) throw new KatyError("Say in words what the effort would be for: --match <words> (filler such as \"the\", \"effort\" or \"fix\" doesn't count).", 400, "invalid");
+	// Retired or stale roots (retiredWhy) are never matched: of the efforts that match, those are listed apart, with why.
+	const current = l.mode.mode === "effort" ? l.mode.effort.name : null;
+	const found = asked !== null ? matchEfforts(l.efforts, asked) : [];
+	const ctx = found.length ? await retiredCtx(o.main, l.trunk) : null;
+	const whys = ctx ? await Promise.all(found.map((m) => retiredWhy(o.main, l.efforts.find((x) => x.name === m.name)!, ctx, current))) : [];
+	const retired = new Map<string, string>();
+	found.forEach((m, i) => { if (whys[i]) retired.set(m.name, whys[i]!); });
 	return {
+		// Every root on HEAD, the trunk, the local branches, the effort branches on origin and this pilot's own pilot
+		// branches, best first: recommend focusing on a strong one (weak: a mention) before minting another effort.
+		...(asked !== null ? {
+			matches: found.filter((m) => !retired.has(m.name)).map((m) => {
+				const e = l.efforts.find((x) => x.name === m.name)!;
+				return { ...m, gist: e.gist, branch: e.branch, pilot: e.pilot, mine: e.mine, current: e.current };
+			}),
+			retired: [...retired].map(([name, why]) => ({ name, why })),
+		} : {}),
 		mode: l.mode.mode,
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
 		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.

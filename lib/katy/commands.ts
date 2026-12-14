@@ -1239,8 +1239,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "efforts", side: "both", usage: "efforts",
-		gist: "The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work",
+		name: "efforts", side: "both", usage: "efforts | efforts --match <words>",
+		gist: "The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work; with --match, the roots that match what the pilot wants to focus on",
 		run: (params, env) => effortsCommand(params, env),
 	},
 	{
