@@ -1,0 +1,119 @@
+# katy efforts in iterations, live in a throwaway hero (katy 3afa65b, the PR head; katy-rpc 1.26.25)
+# The hero's origin is a local bare repo. Each `nosedive katy:<cmd>` line ran as `node lib/katy/cli-main.ts <cmd> <json params>` from the PR head's checkout.
+# The same hero as the first run (105b971): alpha and legacy are from then.
+
+## 1. A new effort, beta: on the local branch beta, tracking nosedive/effort/beta.1
+$ nosedive katy:effort --new beta
+{"ok":true,"created":{"effort":"beta","branch":"nosedive/effort/beta","iteration":1,"iterationBranch":"nosedive/effort/beta.1","local":"beta","base":"8fffb74a6948eb7a434db1049d1cef3851e810a8","split":false,"pushed":true,"commit":"0910eed912c7c766e2c65dd8533b4585249b16e4","path":"efforts/beta/01a27640-3fd0-700a-b11c-6f6a22a1bfc9.md","pilot":"test-pilot"}}
+
+$ nosedive katy:effort beta
+{"ok":true,"id":"b7a714d9-512f-4d36-86d9-46bad35fcebc","at":"2026-12-14T20:30:52.506Z","thread":"b7a714d9-512f-4d36-86d9-46bad35fcebc","state":"ready","to":"beta","from":"alpha","branch":"beta","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.beta.remote":"origin","branch.beta.merge":"refs/heads/nosedive/effort/beta.1","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/beta` and `nosedive/effort/beta.1` from origin.","Switched the main checkout to `beta`.","BRAIN.md is beta's now (a fresh one, linking alpha's); alpha's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"beta","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+beta
+origin/nosedive/effort/beta.1
+
+$ printf "beta brain: kept across the iteration\n" > .nosedive/local/BRAIN.md
+
+## 2. Work lands on beta.1; meanwhile the trunk moves on, and the iteration merges it in
+$ printf "threads\n" > beta.txt; git add beta.txt; git commit -m "feat(threads): threads"
+
+$ git push
+To <origin>
+   0910eed..cc0327b  beta -> nosedive/effort/beta.1
+
+(a teammate's clone pushes trunk.txt to main)
+
+$ git fetch -q origin
+
+$ git merge --no-edit origin/main
+Merge made by the 'ort' strategy.
+ trunk.txt | 1 +
+ 1 file changed, 1 insertion(+)
+ create mode 100644 trunk.txt
+
+$ printf "threads\nesc undoes\n" > beta.txt; git commit -am "feat(threads): Esc undoes"
+
+$ git push
+To <origin>
+   cc0327b..95b0328  beta -> nosedive/effort/beta.1
+
+$ git log --graph --format=%h %s origin/main~1..HEAD
+* 95b0328 feat(threads): Esc undoes
+*   4ce73bb Merge remote-tracking branch 'origin/main' into beta
+|\  
+| * 6dee3d3 trunk: someone else's work
+* cc0327b feat(threads): threads
+* 0910eed feat(beta): mint the beta effort
+
+## 3. End the iteration: main's commit stays out of the feats; it reaches the review branch as one merge
+$ nosedive katy:iterate --dry-run
+{"ok":true,"effort":"beta","branch":"nosedive/effort/beta","ended":{"iteration":1,"branch":"nosedive/effort/beta.1","tip":"95b0328cf445c83e678b9bac7e6e474647212176","kept":true},"iteration":2,"iterationBranch":"nosedive/effort/beta.2","from":"0910eed912c7c766e2c65dd8533b4585249b16e4","feats":[{"feat":"threads","commits":2,"records":0,"subjects":["feat(threads): threads","feat(threads): Esc undoes"],"files":1,"message":"feat(threads): threads (and 1 more)\n\n- threads\n- Esc undoes\n\nCompacted-From: 2 commits on nosedive/effort/beta.1 at 95b0328cf445\n","sha":"db8496ab4a9d4988f467dd8c78e5ba49b47d610f"}],"how":"by-commits","trunkMerge":{"trunk":"main","from":"6dee3d3996cb97c15485742abda0850c8cc9627c","commit":"2bbddf0a5ddfcc7dcfe7261e3ea44d1dca959e61","how":"merge"},"tip":null,"dryRun":true,"pushed":false,"moved":[],"command":"git push --atomic origin <tip>:refs/heads/nosedive/effort/beta <tip>:refs/heads/nosedive/effort/beta.2 95b0328cf445c83e678b9bac7e6e474647212176:refs/heads/nosedive/effort/beta.1","then":"katy:iterate again without --dry-run to end the iteration"}
+
+$ nosedive katy:iterate 
+{"ok":true,"effort":"beta","branch":"nosedive/effort/beta","ended":{"iteration":1,"branch":"nosedive/effort/beta.1","tip":"95b0328cf445c83e678b9bac7e6e474647212176","kept":true},"iteration":2,"iterationBranch":"nosedive/effort/beta.2","from":"0910eed912c7c766e2c65dd8533b4585249b16e4","feats":[{"feat":"threads","commits":2,"records":0,"subjects":["feat(threads): threads","feat(threads): Esc undoes"],"files":1,"message":"feat(threads): threads (and 1 more)\n\n- threads\n- Esc undoes\n\nCompacted-From: 2 commits on nosedive/effort/beta.1 at 95b0328cf445\n","sha":"ae6bc8684c9387c27b40644f051491b785794bdb"}],"how":"by-commits","trunkMerge":{"trunk":"main","from":"6dee3d3996cb97c15485742abda0850c8cc9627c","commit":"7f3743f983e3cc6f3cb8db41d09608b57c6b54ed","how":"merge"},"tip":"2e5300cc3d6852c2bb4a8e9a728e3e085f30e2f7","dryRun":false,"pushed":true,"moved":[{"branch":"beta","path":"<hero>","result":"reset","from":"95b0328cf445c83e678b9bac7e6e474647212176","upstream":"nosedive/effort/beta.2"}],"command":"git push --atomic origin 2e5300cc3d6852c2bb4a8e9a728e3e085f30e2f7:refs/heads/nosedive/effort/beta 2e5300cc3d6852c2bb4a8e9a728e3e085f30e2f7:refs/heads/nosedive/effort/beta.2 95b0328cf445c83e678b9bac7e6e474647212176:refs/heads/nosedive/effort/beta.1","then":"katy:pr --ensure: nosedive/effort/beta heads the PR and holds iteration 1's work now"}
+
+$ git ls-remote origin refs/heads/nosedive/effort/beta*
+2e5300cc3d6852c2bb4a8e9a728e3e085f30e2f7	refs/heads/nosedive/effort/beta
+95b0328cf445c83e678b9bac7e6e474647212176	refs/heads/nosedive/effort/beta.1
+2e5300cc3d6852c2bb4a8e9a728e3e085f30e2f7	refs/heads/nosedive/effort/beta.2
+
+$ git log --first-parent --format=%h %s origin/main..origin/nosedive/effort/beta
+2e5300c feat(beta): iteration 2: work lands on nosedive/effort/beta.2
+ae6bc86 feat(threads): threads (and 1 more)
+7f3743f Merge main into nosedive/effort/beta
+0910eed feat(beta): mint the beta effort
+
+$ git diff --name-only origin/main...origin/nosedive/effort/beta   # the PR's diff: the effort's own files only
+.nosedive/config.yaml
+beta.txt
+efforts/beta/01a27640-3fd0-700a-b11c-6f6a22a1bfc9.md
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+beta
+origin/nosedive/effort/beta.2
+
+## 4. Switch away and back: on beta tracking beta.2, the brain intact
+$ nosedive katy:effort hero
+{"ok":true,"id":"2ab75db3-e3dd-4233-ba98-5bee9e51130e","at":"2026-12-14T20:31:21.909Z","thread":"2ab75db3-e3dd-4233-ba98-5bee9e51130e","state":"ready","to":"hero","from":"beta","branch":"main","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.main.remote":"origin","branch.main.merge":"refs/heads/main","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` from origin.","Fast-forwarded `main` by 1 commit.","Switched the main checkout to `main`.","BRAIN.md is the hero's now (this machine's copy); beta's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":null,"heroPr":null,"stage":null,"mode":"hero","categories":[{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"}]}}
+
+$ nosedive katy:effort beta
+{"ok":true,"id":"2fff2e51-6570-46d8-8a45-1c8201c728ca","at":"2026-12-14T20:31:24.822Z","thread":"2fff2e51-6570-46d8-8a45-1c8201c728ca","state":"ready","to":"beta","from":"hero","branch":"beta","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.beta.remote":"origin","branch.beta.merge":"refs/heads/nosedive/effort/beta.2","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/beta` and `nosedive/effort/beta.2` from origin.","Switched the main checkout to `beta`.","BRAIN.md is beta's now (this machine's copy); the hero's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"beta","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+beta
+origin/nosedive/effort/beta.2
+
+$ cat .nosedive/local/BRAIN.md
+beta brain: kept across the iteration
+
+## 5. The older effort moves to iterations only on the pilot's word that the team runs katy 1.26.25+
+$ nosedive katy:effort legacy
+{"ok":true,"id":"7d4cb88a-2e6c-4da8-9fe8-49bdf433dfbb","at":"2026-12-14T20:32:10.478Z","thread":"7d4cb88a-2e6c-4da8-9fe8-49bdf433dfbb","state":"ready","to":"legacy","from":"beta","branch":"legacy","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.legacy.remote":"origin","branch.legacy.merge":"refs/heads/nosedive/effort/legacy","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/legacy` from origin.","Switched the main checkout to `legacy`.","BRAIN.md is legacy's now (this machine's copy); beta's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"legacy","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+legacy
+origin/nosedive/effort/legacy
+
+$ nosedive katy:iterate --start
+{"ok":false,"error":"iterate refused: starting iterations changes how everyone on legacy works: a katy older than 1.26.25 doesn't know meta.iteration (its effort kind refuses it) and would keep pushing nosedive/effort/legacy as one branch, force pushes included. Make sure every teammate on legacy runs katy 1.26.25 or later, then run katy:iterate --start --team-ready","code":"team-not-ready","status":409,"details":{}}
+
+$ nosedive katy:iterate --start --team-ready
+{"ok":true,"started":{"effort":"legacy","branch":"nosedive/effort/legacy","iteration":1,"iterationBranch":"nosedive/effort/legacy.1","from":"ebf46e9d38673fdfb1d39fb7cfdd9de0d9602a49","tip":"e25e8b2ed7def6fd5861af6ff9bfe9378de7e670","dryRun":false,"pushed":true,"moved":[{"branch":"legacy","path":"<hero>","result":"reset","from":"ebf46e9d38673fdfb1d39fb7cfdd9de0d9602a49","upstream":"nosedive/effort/legacy.1"}],"command":"git push --atomic origin e25e8b2ed7def6fd5861af6ff9bfe9378de7e670:refs/heads/nosedive/effort/legacy e25e8b2ed7def6fd5861af6ff9bfe9378de7e670:refs/heads/nosedive/effort/legacy.1"}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+legacy
+origin/nosedive/effort/legacy.1
+
+$ git ls-remote origin refs/heads/nosedive/effort/legacy*
+e25e8b2ed7def6fd5861af6ff9bfe9378de7e670	refs/heads/nosedive/effort/legacy
+e25e8b2ed7def6fd5861af6ff9bfe9378de7e670	refs/heads/nosedive/effort/legacy.1
+
+## 6. Back on beta, for the running brij
+$ nosedive katy:effort beta
+{"ok":true,"id":"d753e3be-75e6-4668-8ab3-1631ba7d2fef","at":"2026-12-14T20:32:14.067Z","thread":"d753e3be-75e6-4668-8ab3-1631ba7d2fef","state":"ready","to":"beta","from":"legacy","branch":"beta","heroPr":null,"config":{"nosedive.hero":"01a27629-856b-7a59-b73c-6c1f1aa7e49b","branch.beta.remote":"origin","branch.beta.merge":"refs/heads/nosedive/effort/beta.2","core.hooksPath":null,"extensions.worktreeConfig":null,"user.email":"test.pilot@example.com"},"did":["Fetched `main` and `nosedive/effort/beta` and `nosedive/effort/beta.2` from origin.","Switched the main checkout to `beta`.","BRAIN.md is beta's now (this machine's copy); legacy's is kept.","Saved your state (claim, brains and worktree contexts)."],"fix":["nosedive's pre-push gate isn't installed here (`core.hooksPath`): run `nosedive seed`.","`extensions.worktreeConfig` is off, so katy's roster can't record who works in which worktree. Katy never turns it on: it changes how git reads every worktree of this repo."],"worktrees":[],"findWork":{"effort":"beta","heroPr":null,"stage":"design","mode":"effort","categories":[{"key":"shape","label":"Shape: design dives and questions","hint":"A design dive on a goal under this effort: its Spec, Done when and questions for the pilot; no code (a design effort's dives dock their repos read-only)"},{"key":"tidy","label":"Tidy the kb","hint":"Stale docs, Drop-when met, overdue todos, old worktrees"},{"key":"pick","label":"Your pick","hint":"Katy chooses the most useful thing"}]}}
+
+$ git rev-parse --abbrev-ref HEAD HEAD@{upstream}
+beta
+origin/nosedive/effort/beta.2
+
