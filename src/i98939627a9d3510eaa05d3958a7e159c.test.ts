@@ -410,6 +410,57 @@ test("in Stop, a subagent whose hold its own stop's prune freed still reports an
 	assert.deepEqual([taken.presence.windDown.state, taken.presence.windDown.reported], ["winding-down", ["ada-voss"]]);
 });
 
+for (const windDown of [false, true]) test(`hook agent-stop${windDown ? " in Stop" : ""} releases by agent id: a name a new call takes between its two locks keeps its hold and worktree (#171)`, async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
+	await runHook(agentStart, h.dir, call("t1", `You are ada-voss.\nYour worktree: ${h.a}\n`));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a);
+	const channel = windDown ? heroChannel(hero) : ({} as KatyChannel);
+	if (windDown) await channel.setPresence("stop", { user: "test-pilot", via: "brij" });
+	const stop = await stopHook(hero, channel, agentHookInput(JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: files.transcript, last_assistant_message: "Done." })), { windDown, beforeRelease: async () => {
+		// After the stop's first lock found a1's hold: Claude Code marks a1 finished, a parallel hook's prune frees the
+		// name (and h.a), an agent-start gives it to a new call, and katy places that one in h.b.
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(files.transcript, old, old);
+		writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true });
+		unhold(hero, () => false);
+		assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null, "the prune took the name off h.a");
+		if (!windDown) await runHook(agentStart, h.dir, call("t2", "You are ada-voss."));
+		else {
+			// In Stop agent-start holds no new name; a subagent already launched does (agent-brief), as here.
+			const file = startedFile(hero);
+			const value = JSON.parse(readFileSync(file, "utf8")) as { started: Record<string, unknown>[] };
+			value.started.push({ agent: "ada-voss", session: "s1", tool: "t2", agentId: "a2", description: "task t2", type: "general-purpose", since: new Date().toISOString() });
+			writeFileSync(file, JSON.stringify(value));
+		}
+		assert.deepEqual(started(hero).map((r) => [r.agent, r.tool]), [["ada-voss", "t2"]], "the new call holds the name");
+		await new Promise((done) => setTimeout(done, 20));
+		assign(hero, "ada-voss", h.b);
+	} });
+	assert.deepEqual([stop.agent, stop.released, stop.why], ["ada-voss", null, "pruned"]);
+	assert.deepEqual(started(hero).map((r) => [r.agent, r.tool]), [["ada-voss", "t2"]], "the new call's hold is kept");
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.b, "and its worktree");
+	if (windDown) {
+		assert.ok(stop.reported, JSON.stringify(stop));
+		assert.equal(stop.safe, undefined, "the new call still runs as ada-voss");
+	}
+});
+
+test("hook agent-stop with its hold still there releases it by agent id, and its worktree (#171)", async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
+	await runHook(agentStart, h.dir, call("t1", `You are ada-voss.\nYour worktree: ${h.a}\n`));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	await brief(h.dir, withTranscript(sub("SubagentStart", "a1")));
+	await runHook(agentStart, h.dir, call("t2", "You are milo-hart."));
+	const stop = await stopHook(hero, {} as KatyChannel, agentHookInput(JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: files.transcript })));
+	assert.deepEqual([stop.agent, stop.released, stop.why], ["ada-voss", h.a, undefined]);
+	assert.deepEqual(started(hero).map((r) => r.agent), ["milo-hart"], "only a1's hold is dropped");
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null);
+});
+
 test("a freed name given a worktree after its finish mark stays placed: a resume doesn't bind it (#167)", async () => {
 	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
 	await runHook(agentStart, h.dir, call("t1", "You are ada-voss."));

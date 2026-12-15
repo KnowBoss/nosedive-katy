@@ -10,7 +10,7 @@ import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, release, rosterLimit, subagentMeta, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -706,9 +706,9 @@ export function placeFromBrief(hero: Hero, agentId: string, name: string, worktr
  * Claude Code's SubagentStop: releases the name bound to the subagent's `agent_id` (else to its Agent call, read from
  * Claude Code's meta file): its hold and any worktree `katy:agent` gave it. Whatever session katy's claim names now:
  * only katy's session ever made a hold, and one left after a takeover would stay busy. Prints nothing: a SubagentStop's
- * output would keep the subagent running.
+ * output would keep the subagent running. `opts.beforeRelease` runs between its two locks (a test's seam).
  */
-export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string }> {
+export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean; beforeRelease?: () => unknown } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string }> {
 	if (!input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-agent" };
 	const tool = subagentMeta(input.agentTranscript)?.toolUseId ?? null;
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
@@ -734,11 +734,23 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
 	// A hold this call's prune freed has no name left to release (see above): it winds down all the same.
 	const gone = { event: "agent-stop" as const, agent: held.agent, printed: null, released: null, why: "pruned" };
+	// Released by this agent's id, in a second lock: if Claude Code marked the meta file finished meanwhile, that lock's
+	// prune has dropped the hold (and taken it off its worktree), and a parallel agent-start or agent-brief may hold the
+	// name again for a new call. Its hold and worktree are its own, so nothing is released by name: "pruned" then.
+	const releaseMine = async (): Promise<Assignment | null | "pruned"> => {
+		await opts.beforeRelease?.();
+		const mine = unhold(hero, (r) => r.agentId === input.agentId);
+		if (!mine) return "pruned";
+		const w = assignments(hero).find((a) => a.agent === mine.agent) ?? null;
+		if (w) unplace(hero, w);
+		return w;
+	};
 	// Outside Stop (or once Safe to switch is posted) a stop owes the wind-down nothing: read the log without its lock,
 	// as windDownStep does, and take the lock, and read the transcript, only when a report is owed.
 	if (!opts.windDown || !(await channel.events().then(reportOwed, () => false))) {
 		if (pruned) return gone;
-		const w = release(hero, held.agent);
+		const w = await releaseMine();
+		if (w === "pruned") return gone;
 		return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
 	}
 	// Stop winds down (lib/katy/winddown.ts): the subagent's report goes in the Winding down thread while its name is
@@ -749,13 +761,13 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 		const words = input.lastReply ?? lastWords(transcriptEntries(input.agentTranscript));
 		reported = await windDownReport(hero, channel, held.agent, words ? chatText(words, secretsOf(hero)) : null);
 	} catch { /* the name is released all the same */ }
-	const w = pruned ? null : release(hero, held.agent);
+	const w = pruned ? "pruned" : await releaseMine();
 	let safe: string | undefined;
 	try {
 		safe = (await windDownStep(hero, channel)).safe;
 	} catch { /* the rpc clock posts it on its next tick */ }
 	const tail = { ...(reported ? { reported } : {}), ...(safe ? { safe } : {}) };
-	if (pruned) return { ...gone, ...tail };
+	if (w === "pruned") return { ...gone, ...tail };
 	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null, ...tail };
 }
 
