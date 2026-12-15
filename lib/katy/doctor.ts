@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
 import { autoModeDrift } from "./automode.ts";
-import { modeOf } from "./efforts.ts";
+import { modeOf, readEfforts } from "./efforts.ts";
 import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
@@ -423,13 +423,34 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 	}
 }
 
+/**
+ * Each effort root katy reads that keeps a deprecated meta form: `branch` (now `hero-branch`) or a bare `hero-pr`
+ * number (now the PR's URL). Read still, so a warning, never failing.
+ */
+async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
+	try {
+		const pilot = await pilotOf(hero, env).catch(() => "");
+		return (await readEfforts({ main: hero.dir, pilot }))
+			.filter((e) => e.deprecated.length)
+			.map((e) => ({
+				id: `effort-meta:${e.name}`,
+				what: `${e.name}'s root`,
+				detail: [e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : "", e.deprecated.includes("hero-pr") ? "meta.hero-pr holds a bare number, deprecated: it is the PR's URL now" : ""].filter(Boolean).join("; "),
+				fix: `katy:pr --attach <number> --effort ${e.name} (or katy:pr --ensure on it) rewrites both; or edit ${e.path}`,
+			}));
+	} catch {
+		return [];
+	}
+}
+
 /** Runs every check (read-only), in parallel where they spawn. */
 export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<Doctor> {
 	const env = options.env ?? process.env;
 	const run = options.run ?? (env.KATY_DOCTOR_RUN === "off" ? skipped : runReadOnly);
 	const home = options.home ?? env.HOME ?? homedir();
 	const harness = harnessKey(options.harness);
-	const [core, hosts, warnings] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env), effortPrCheck(hero, run, env)]);
+	const [core, hosts, prWarnings, metaWarnings] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env), effortPrCheck(hero, run, env), effortMetaCheck(hero, env)]);
+	const warnings = [...prWarnings, ...metaWarnings];
 	const items = [
 		nodeCheck(options.node ?? process.versions.node),
 		core,

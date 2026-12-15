@@ -981,7 +981,7 @@ export const COMMANDS: Command[] = [
 				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
 				const chosen = work.categories.find((each) => each.key === category);
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "hero" ? " (hero mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
-				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPr ? String(work.heroPr) : undefined } };
+				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPrUrl ?? (work.heroPr ? String(work.heroPr) : undefined) } };
 			};
 			const extra = { hint: param(params, "hint"), effort: typeof param(params, "effort") === "string" ? heroModeName(param(params, "effort") as string) : param(params, "effort"), heroPr: param(params, "hero-pr") };
 			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.

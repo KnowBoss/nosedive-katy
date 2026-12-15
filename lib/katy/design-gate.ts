@@ -31,7 +31,7 @@ export function rootsAt(dir: string, rev: string): Root[] {
 	for (const path of rootsOf(git(dir, ["show", `${rev}:.nosedive/config.yaml`]) ?? "")) {
 		const fm = frontOf(git(dir, ["show", `${rev}:${path}`]));
 		if (!EFFORT_KIND.test(fm)) continue;
-		out.push({ name: top(fm, "name"), branch: meta(fm, "branch"), stage: stageOf(meta(fm, "stage")), path });
+		out.push({ name: top(fm, "name"), branch: meta(fm, "hero-branch") || meta(fm, "branch"), stage: stageOf(meta(fm, "stage")), path });
 	}
 	return out;
 }
