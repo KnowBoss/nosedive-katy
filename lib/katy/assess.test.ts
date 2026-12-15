@@ -8,7 +8,7 @@ import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, type Runner } from "./pr.ts";
 import { makeHero } from "./test-hero.ts";
-import { commit, sh, team } from "./test-team.ts";
+import { commit, MARKED, marker, sh, team } from "./test-team.ts";
 
 // No test reaches GitHub or Azure DevOps: gh and az are fakes answering by their arguments, and the trunk is a temp bare remote.
 
@@ -260,6 +260,7 @@ test("--write commits the doc alone on the trunk, never touching the pilot's che
 		assert.equal(remote("rev-parse", "main"), w.commit);
 		assert.equal(remote("log", "-1", "--format=%s", "main"), "katy(assess): quality report 2026-11-26..2026-12-10");
 		assert.equal(remote("diff-tree", "--no-commit-id", "--name-only", "-r", "main"), w.path, "the commit holds only the doc");
+		assert.deepEqual(marker(t.remote, "main"), MARKED, "with nosedive's marker, so a hero's pre-push lets it onto the trunk");
 		assert.match(remote("show", `main:${w.path}`), /^kind: katy:assessment$/m);
 		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"], "the next pull assesses the same repos, the unread ones included");
 		assert.equal((await newestAssessment(main))?.until, "2026-11-11", "and the same baseline");

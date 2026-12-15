@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
-import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
+import { branchOfRef, DIVE_BRANCH, git, headBranch, markNosedive, must, NOSEDIVE_COMMITTER, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
@@ -475,7 +475,8 @@ export function setMeta(text: string, key: string, value: string | null): string
 
 /**
  * A commit on `base` that writes and deletes files and edits `.nosedive/config.yaml`, built with plumbing in a temporary
- * index: no checkout, index or ref of the hero touched.
+ * index: no checkout, index or ref of the hero touched. It carries nosedive's marker (its co-author trailer and
+ * committer), so a hero's pre-push lets it onto the trunk.
  */
 export async function bookkeepingCommit(main: string, base: string, o: { files?: Map<string, string>; remove?: string[]; config?: (config: string) => string; message: string; env?: Record<string, string> }): Promise<string> {
 	const dir = mkdtempSync(join(tmpdir(), "katy-effort-"));
@@ -490,7 +491,7 @@ export async function bookkeepingCommit(main: string, base: string, o: { files?:
 			await must(main, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], undefined, env);
 		}
 		const tree = await must(main, ["write-tree"], undefined, env);
-		return await must(main, ["commit-tree", tree, "-p", base, "-F", "-"], o.message, o.env);
+		return await must(main, ["commit-tree", tree, "-p", base, "-F", "-"], await markNosedive(main, o.message), { ...o.env, ...NOSEDIVE_COMMITTER });
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

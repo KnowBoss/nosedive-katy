@@ -85,6 +85,27 @@ export async function must(dir: string, args: string[], input?: string, env?: Re
 	return r.stdout.trim();
 }
 
+// nosedive's marker on a commit it made, as core recognises one (its pre-push lets only such commits onto a hero's
+// trunk): the co-author trailer core's `hasCoAuthor` matches, or core's committer. Katy's bookkeeping carries both, as
+// core's own commits do; the author stays git's.
+const CO_AUTHOR = /^Co-Authored-By: nosedive .*<noreply@nosedive\.dev>\s*$/i;
+
+/** The trailer katy's bookkeeping commits end with. */
+export const NOSEDIVE_CO_AUTHOR = "Co-Authored-By: nosedive katy <noreply@nosedive.dev>";
+
+/** The committer of katy's bookkeeping commits, as git environment. */
+export const NOSEDIVE_COMMITTER = { GIT_COMMITTER_NAME: "nosedive", GIT_COMMITTER_EMAIL: "noreply@nosedive.dev" } as const;
+
+/** Whether a commit message carries a nosedive co-author, of any version (core's `hasCoAuthor`). */
+export const hasCoAuthor = (message: string) => message.split(/\r?\n/).some((line) => CO_AUTHOR.test(line));
+
+/** The message with nosedive's co-author trailer joined to its trailers, once; a message that has one is returned as it is. */
+export async function markNosedive(dir: string, message: string): Promise<string> {
+	if (hasCoAuthor(message)) return message;
+	// Git before 2.44 puts the trailer straight under a last line with no newline, joining it to the subject.
+	return `${await must(dir, ["interpret-trailers", "--if-exists", "add", "--trailer", NOSEDIVE_CO_AUTHOR], message.endsWith("\n") ? message : `${message}\n`)}\n`;
+}
+
 /** The trunk: origin/HEAD's branch, else main. */
 export async function trunkOf(main: string): Promise<string> {
 	return (await out1(main, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.replace(/^origin\//, "") || "main";

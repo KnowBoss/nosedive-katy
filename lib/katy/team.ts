@@ -4,7 +4,7 @@ import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
 import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
-import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
+import { git, headBranch, markNosedive, NOSEDIVE_COMMITTER, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
@@ -223,7 +223,7 @@ export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ w
 		if (!existsSync(path)) return { written: false, hint: `${e.path} isn't on ${local}` };
 		if ((await out1(main, ["status", "--porcelain", "--", e.path])) !== "") return { written: false, hint: `${e.path} has uncommitted changes: PR ${n} not recorded` };
 		writeFileSync(path, setMeta(readFileSync(path, "utf8"), "hero-pr", String(n)));
-		const r = await git(main, ["commit", "-q", "-m", message, "--", e.path]);
+		const r = await git(main, ["commit", "-q", "-F", "-", "--", e.path], await markNosedive(main, message), NOSEDIVE_COMMITTER);
 		if (r.code !== 0) return { written: false, hint: `git commit: ${r.stderr.trim().split("\n").pop()}` };
 		return { written: true, commit: (await out1(main, ["rev-parse", "HEAD"])) ?? "" };
 	}

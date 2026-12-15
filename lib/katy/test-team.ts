@@ -55,6 +55,22 @@ export function team(machines = 1, origin?: string) {
 	return { root, remote, machines: list, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/**
+ * nosedive's marker on a commit, as core's pre-push reads it: how many lines are core's co-author trailer (core's
+ * `hasCoAuthor` pattern), the trailer katy writes, the committer, and the author (git's own, untouched).
+ */
+export function marker(dir: string, rev: string) {
+	const lines = sh(dir, "log", "-1", "--format=%B", rev).split("\n");
+	return {
+		coAuthors: lines.filter((l) => /^Co-Authored-By: nosedive .*<noreply@nosedive\.dev>\s*$/i.test(l)).length,
+		trailer: sh(dir, "log", "-1", "--format=%(trailers:key=Co-Authored-By,valueonly)", rev),
+		committer: sh(dir, "log", "-1", "--format=%cn <%ce>", rev),
+	};
+}
+
+/** What `marker` reads on a commit katy made as bookkeeping. */
+export const MARKED = { coAuthors: 1, trailer: "nosedive katy <noreply@nosedive.dev>", committer: "nosedive <noreply@nosedive.dev>" };
+
 /** Commits files (and an empty commit with none) on the checkout's branch. */
 export function commit(dir: string, subject: string, files: Record<string, string> = {}) {
 	for (const [f, text] of Object.entries(files)) {

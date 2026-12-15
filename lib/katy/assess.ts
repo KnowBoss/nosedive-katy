@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { KatyError } from "./channel.ts";
 import { uuid7 } from "./efforts.ts";
-import { git, out1, trunkOf, why } from "./gitx.ts";
+import { git, markNosedive, NOSEDIVE_COMMITTER, out1, trunkOf, why } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { editTree } from "./live-state.ts";
 import { execFile } from "node:child_process";
@@ -1458,7 +1458,7 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		const katyMd = await katyAt(tip);
 		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }, ...(katyMd ? [{ path: "KATY.md", text: katyMd }] : [])]);
 		const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}${p.partial ? "; partial (the pull's time budget ran out)" : ""}.${katyMd ? " Linked from KATY.md's Quality assessment section." : ""}\n`;
-		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], message);
+		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], await markNosedive(hero.dir, message), NOSEDIVE_COMMITTER);
 		if (made.code !== 0) throw new KatyError(`couldn't commit the report: ${why(made)}`, 500, "error");
 		const commit = made.stdout.trim();
 		const push = await git(hero.dir, ["push", "-q", "origin", `${commit}:refs/heads/${branch}`]);

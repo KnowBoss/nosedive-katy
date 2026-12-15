@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
 import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
-import { commit, EMAIL, sh, team } from "./test-team.ts";
+import { commit, EMAIL, MARKED, marker, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName } from "./team.ts";
+import { currentEffortName, setHeroPr } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
 
@@ -297,6 +297,49 @@ test("--retire needs a merged PR and the root on the trunk; it builds the trunk 
 		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\//, "and its roots line");
 		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/main`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "nothing pushed");
+	} finally {
+		t.done();
+	}
+});
+
+test("every commit katy builds as bookkeeping carries nosedive's marker, its co-author trailer once and its committer, as core's pre-push reads it; the author stays git's", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const pilot = `Test Pilot <${EMAIL}>`;
+		const author = (rev: string) => sh(o.main, "log", "-1", "--format=%an <%ae>", rev);
+		const effort = async (name: string) => (await readEfforts(o)).find((e) => e.name === name)!;
+		// --new, and its root on the trunk, then --retire.
+		const c = await createEffort(o, "alpha");
+		assert.deepEqual(marker(o.main, c.commit), MARKED, "--new");
+		assert.equal(author(c.commit), pilot);
+		sh(o.main, "push", "-q", t.remote, `${c.commit}:refs/heads/main`);
+		const retired = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.deepEqual(marker(o.main, retired.commit!), MARKED, "--retire, for the trunk");
+		assert.equal(author(retired.commit!), pilot);
+		// --assign.
+		await createEffort(o, "bravo");
+		commit(o.main, "dash", { "kb/dash.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000da5h\nname: dash-week-50\nmeta:\n  efforts:\n    bravo: someone-else\n---\n" });
+		const assigned = (await assignEfforts(o, "kb/dash.md")).assigned[0]!;
+		assert.deepEqual(marker(o.main, assigned.commit!), MARKED, "--assign");
+		// --retire --into.
+		await createEffort(o, "gamma", { from: "bravo" });
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/gamma:refs/heads/nosedive/effort/bravo");
+		const into = await retireEffortInto(o, "gamma", "bravo");
+		assert.deepEqual(marker(o.main, into.commit!), MARKED, "--retire --into");
+		// The hero PR's record: by plumbing on a branch not checked out, and by a commit on the checked-out one.
+		const plumbed = await setHeroPr(o.main, await effort("bravo"), 7);
+		assert.equal(plumbed.written, true, plumbed.hint);
+		assert.deepEqual(marker(o.main, plumbed.commit!), MARKED, "hero-pr by plumbing");
+		sh(o.main, "switch", "-q", "bravo");
+		const committed = await setHeroPr(o.main, await effort("bravo"), 8);
+		assert.equal(committed.written, true, committed.hint);
+		assert.deepEqual(marker(o.main, committed.commit!), MARKED, "hero-pr by git commit");
+		assert.equal(author(committed.commit!), pilot);
+		assert.equal(sh(o.main, "log", "-1", "--format=%s", committed.commit!), "feat(bravo): record its hero PR 8");
+		// A message that carries a nosedive co-author already, of any version, gets no second.
+		const once = await bookkeepingCommit(o.main, "HEAD", { files: new Map([["x.md", "x\n"]]), message: "x\n\nCo-Authored-By: nosedive 1.2.3 <noreply@nosedive.dev>\n" });
+		assert.deepEqual(marker(o.main, once), { ...MARKED, trailer: "nosedive 1.2.3 <noreply@nosedive.dev>" });
 	} finally {
 		t.done();
 	}
