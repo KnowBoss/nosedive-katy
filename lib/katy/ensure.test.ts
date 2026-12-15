@@ -935,3 +935,60 @@ test("a scope keyed by the hero's own id is named by its root doc, else \"hero\"
 		t.done();
 	}
 });
+
+test("compose on Azure DevOps fits an effort scoped to 60 repos: the headers past the cap become one \"…and N more repos\" line", () => {
+	const prs = Array.from({ length: 60 }, (_, i) => ({
+		repo: `a-repository-of-the-effort-${i}`,
+		links: [0, 1, 2].map((k) => ({ url: `https://dev.azure.com/example-org/example-project/_git/repo-${i}/pullrequest/${100 + k}`, state: k ? ("merged" as const) : ("open" as const) })),
+	}));
+	const about = { root: ROOT, doc: "https://example.test/root.md", gist: "The gist", goals: "- a goal", prs };
+	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", host: "ado", about });
+	assert.equal(c.overflow, undefined, c.overflow);
+	assert.ok(c.body.length <= BODY_MAX, `${c.body.length}`);
+	const more = Number(c.body.match(/\n…and (\d+) more repos \(see the effort's root\)\n/)?.[1]);
+	const listed = c.body.split("\n").filter((l) => /^\*\*a-repository-of-the-effort-\d+\*\*: 2 merged · 1 open$/.test(l)).length;
+	assert.ok(more > 0 && listed > 0, `${listed} listed, ${more} more`);
+	assert.equal(listed + more, 60, "every repo listed or counted");
+	assert.ok(c.body.includes("\n**a-repository-of-the-effort-0**: ") && !c.body.includes("**a-repository-of-the-effort-59**"), "cut from the end");
+	assert.ok(c.body.includes("\nEvery pull request is listed in [the effort's root](https://example.test/root.md).\n"));
+	assert.ok(c.body.includes("\n- a change\n") && c.truncated === 0 && c.trimmed === undefined, "the changes stay whole");
+	// With no room even for its gist, the hint names the effort's part, never "the overview is 0 characters".
+	const tight = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: 1000, about: { ...about, gist: "g".repeat(1200) } });
+	assert.match(tight.overflow!, /^the effort's part \(its gist and pull requests, from `efforts\/devex\/[^`]+`\) is \d+ characters, leaving no room for the changes under the 950-character cap: shorten the effort's gist by \d+ characters$/);
+	assert.ok(!tight.overflow!.includes("overview"));
+});
+
+test("prStates asks GraphQL for a PR number as an Int: a leading zero dropped, one too big left to the one-by-one lookups", async () => {
+	const queries: string[] = [];
+	const run: Runner = async (cmd, args) => {
+		if (cmd === "gh" && args[1] === "graphql") {
+			queries.push(args[3]!);
+			return { code: 0, stdout: JSON.stringify({ data: { repository: { p123: { state: "MERGED", isDraft: false, mergedAt: "x" } } } }), stderr: "" };
+		}
+		return { code: 1, stdout: "", stderr: "no" };
+	};
+	const zero = "https://github.com/o/tool/pull/0123";
+	const huge = "https://github.com/o/tool/pull/99999999999999999999";
+	const s = await prStates([zero, huge], run, 1000);
+	assert.equal(queries.length, 1);
+	assert.ok(queries[0]!.includes("p123:pullRequest(number:123)"), queries[0]);
+	assert.ok(!queries[0]!.includes("0123") && !queries[0]!.includes("9999"), queries[0]);
+	assert.equal(s.get(zero), "merged");
+	assert.equal(s.get(huge), undefined);
+	queries.length = 0;
+	await prStates([huge], run, 1000);
+	assert.equal(queries.length, 0, "no query with no number GraphQL can take");
+});
+
+test("compose says which states a cut tail holds: one, \"…and N more merged\"; mixed, \"…and N more (merged/closed)\"", () => {
+	const links = Array.from({ length: 80 }, (_, i) => ({ url: `https://github.com/o/tool/pull/${1000 + i}`, state: i % 2 ? ("closed" as const) : ("merged" as const) }));
+	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
+	const mixed = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links }] } });
+	assert.match(mixed.body, /\n- …and \d+ more \(merged\/closed\)\n/);
+	const unknown = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l, i) => (i % 8 ? { url: l.url } : { ...l, state: "merged" as const })) }] } });
+	assert.match(unknown.body, /\n- …and \d+ more \(unknown\/merged\)\n/, "those of no known state listed before the settled, and cut after them");
+	const one = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l) => ({ ...l, state: "merged" as const })) }] } });
+	assert.match(one.body, /\n- …and \d+ more merged\n/);
+	const none = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l) => ({ url: l.url })) }] } });
+	assert.match(none.body, /\n- …and \d+ more\n/);
+});

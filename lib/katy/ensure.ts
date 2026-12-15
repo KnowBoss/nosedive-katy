@@ -235,9 +235,10 @@ function render(list: Entry[], d: Draw): Item[] {
 export type ScopePr = { url: string; state?: "merged" | "open" | "draft" | "closed" };
 /**
  * What the effort root adds above the changes: its gist, its goals section, and its scopes' PRs by repo; `doc` is where
- * the root opens. A repo's `shown` is how many of its PRs are listed (open and drafts first), the rest cut to fit the cap.
+ * the root opens. A repo's `shown` is how many of its PRs are listed (open and drafts first), the rest cut to fit the cap;
+ * `repos` is how many repos are listed at all, the rest one "…and N more repos" line.
  */
-export type EffortAbout = { root: string; doc?: string | null; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[]; shown?: number }[] };
+export type EffortAbout = { root: string; doc?: string | null; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[]; shown?: number }[]; repos?: number };
 
 /** How much of the root's goals section the description carries. */
 const GOALS_MAX = 1500;
@@ -451,12 +452,18 @@ function repoBatches(urls: string[]): { urls: string[]; ask: (run: Runner, ms: n
 				urls: chunk,
 				ask: async (run: Runner, ms: number) => {
 					const [, owner, name] = ghPr(chunk[0]!)!;
-					const nums = [...new Set(chunk.map((u) => ghPr(u)![3]!))];
+					// GraphQL takes an Int: no leading zero, nothing past 2^53 or 2^31; a number it can't take is left to the one-by-one lookups.
+					const num = (u: string) => {
+						const n = Number(ghPr(u)![3]);
+						return Number.isSafeInteger(n) && n > 0 && n <= 2 ** 31 - 1 ? String(n) : null;
+					};
+					const nums = [...new Set(chunk.map(num).filter((n): n is string => n !== null))];
+					if (!nums.length) return new Map<string, ScopePr["state"]>();
 					const query = `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${nums.map((n) => `p${n}:pullRequest(number:${n}){state isDraft mergedAt}`).join(" ")}}}`;
 					// A PR the query can't find makes gh exit non-zero, with the others' data still on stdout.
 					const r = await run("gh", ["api", "graphql", "-f", `query=${query}`], { timeoutMs: ms });
 					const repo = (JSON.parse(r.stdout || "null") as { data?: { repository?: Record<string, Parameters<typeof ghState>[0]> } } | null)?.data?.repository;
-					return new Map(chunk.map((u) => [u, ghState(repo?.[`p${ghPr(u)![3]}`])]));
+					return new Map(chunk.flatMap((u) => (num(u) ? [[u, ghState(repo?.[`p${num(u)}`])] as const] : [])));
 				},
 			}));
 		}
@@ -599,7 +606,8 @@ function repoHeader(repo: string, links: ScopePr[]): string {
 /**
  * The lines the effort root adds above the changes: its gist, `## Goals`, then `## Pull requests`: per repo a header
  * with its counts by state, then its PRs (each a full link, open and drafts first) as far as `shown`, "…and N more"
- * for the rest; with any cut, a pointer to the root, which lists them all.
+ * for the rest (with their state, or states when mixed); the repos past `repos`, one "…and N more repos" line; with
+ * any cut, a pointer to the root, which lists them all.
  */
 function aboutLines(a: EffortAbout): string[] {
 	const out: string[] = [];
@@ -608,13 +616,22 @@ function aboutLines(a: EffortAbout): string[] {
 	if (a.prs.length) {
 		out.push("## Pull requests", "");
 		let cut = false;
-		for (const g of a.prs) {
+		const listed = a.prs.slice(0, a.repos ?? a.prs.length);
+		for (const g of listed) {
 			const links = byNeed(g.links);
 			const shown = links.slice(0, g.shown ?? links.length);
 			const rest = links.slice(shown.length);
 			cut ||= rest.length > 0;
-			const kind = rest.every((l) => l.state === rest[0]!.state) && rest[0]?.state ? ` ${rest[0].state}` : "";
+			// One state: "…and N more merged"; mixed: each of them, "…and N more (merged/closed)", in the order listed.
+			const states = [...new Set(rest.map((l) => l.state ?? "unknown"))];
+			const kind = states.length === 1 ? (states[0] === "unknown" ? "" : ` ${states[0]}`) : ` (${states.join("/")})`;
 			out.push(repoHeader(g.repo, links), ...shown.map((l) => `- [${l.url}](${l.url})${l.state ? ` (${l.state})` : ""}`), ...(rest.length ? [`- …and ${rest.length} more${kind}`] : []), "");
+		}
+		const hidden = a.prs.length - listed.length;
+		if (hidden > 0) {
+			cut = true;
+			const repos = `${hidden} ${listed.length ? "more " : ""}repo${hidden === 1 ? "" : "s"}`;
+			out.push(`${listed.length ? "…and " : ""}${repos} (see the effort's root)`, "");
 		}
 		if (cut) out.push(`Every pull request is listed in ${a.doc ? `[the effort's root](${a.doc})` : `the effort's root, \`${a.root}\``}.`, "");
 	}
@@ -625,7 +642,8 @@ function aboutLines(a: EffortAbout): string[] {
  * Ever smaller versions of the effort's part, for a description over the cap, in order: PRs cut one at a time, the
  * settled (merged, closed) first, then those of no known state, then open and drafts, each from the repo listing the
  * most (every repo keeps its header and counts); then goals lines from the end (never inside a fence or HTML block),
- * then the goals altogether.
+ * then the goals altogether; last, the repos' headers from the end, one at a time, into a single "…and N more repos"
+ * line (an effort scoped to dozens of repos overflows on its headers alone).
  */
 function* shrink(a: EffortAbout): Generator<EffortAbout> {
 	let last: EffortAbout = { ...a, prs: a.prs.map((g) => ({ ...g, links: byNeed(g.links), shown: g.shown ?? g.links.length })) };
@@ -651,6 +669,7 @@ function* shrink(a: EffortAbout): Generator<EffortAbout> {
 		prev = next;
 	}
 	if (goals) yield none;
+	for (let k = none.prs.length - 1; k >= 0; k--) yield { ...none, repos: k };
 }
 
 /** What trimming took to keep the description under the cap. */
@@ -674,10 +693,10 @@ function trimNote(t: Trimmed, feats: number, limit = ADO_LIMIT): string | null {
  * an uploaded image, from `images`, on Azure DevOps, which renders no mermaid) and its `## Proof` images. Commits under
  * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. Over the cap, the
  * effort root's part (`about`) gives way first, before any change is trimmed: its PRs, merged first, from the repo
- * listing the most (each repo's header and counts stay), then its goals' lines, then its goals, down to its gist and
- * the repos' headers. Then it trims: commit lines, then gists (from the end), then
+ * listing the most (each repo's header and counts stay), then its goals' lines, then its goals, then the repos'
+ * headers into one "…and N more repos" line, down to its gist. Then it trims: commit lines, then gists (from the end), then
  * each diagram and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
- * the end (`truncated`). Never the overview: an overview that leaves no room is an `overflow`, with why. Never says
+ * the end (`truncated`). Never the overview: an overview (or an effort's gist) that leaves no room is an `overflow`, with why. Never says
  * "draft": the pilot publishes the PR as it is.
  */
 export function compose(o: {
@@ -767,8 +786,16 @@ export function compose(o: {
 	let truncated = 0;
 	if (body.length > max) {
 		const fixed = join([]).length;
-		if (fixed + 80 > max)
-			return { title: title.slice(0, 250), body, truncated: 0, overflow: `the overview is ${overview.length} characters, leaving no room for the changes under the ${max}-character cap: shorten it to at most ${Math.max(0, overview.length - (fixed + 80 - max))}` };
+		if (fixed + 80 > max) {
+			// Name what takes the room: the overview, unless shortening it alone can't make room; then the effort's part.
+			const over = fixed + 80 - max;
+			const part = top.slice(ov.length).join("\n").length;
+			const overflow =
+				!o.about || overview.length >= over
+					? `the overview is ${overview.length} characters, leaving no room for the changes under the ${max}-character cap: shorten it to at most ${Math.max(0, overview.length - over)}`
+					: `the effort's part (its gist and pull requests, from \`${o.about.root}\`) is ${part} characters${overview ? ` and the overview ${overview.length}` : ""}, leaving no room for the changes under the ${max}-character cap: shorten the effort's gist${overview ? " or the overview" : ""} by ${over} characters`;
+			return { title: title.slice(0, 250), body, truncated: 0, overflow };
+		}
 		// Trim by kind, each from the end: prose first (commit lines, then gists), then diagrams and proof become links.
 		const count: Record<string, keyof Trimmed> = { line: "lines", gist: "gists", diagram: "diagrams", proof: "proofs" };
 		const trim = (list: Item[], kind: Item["kind"], fits: () => boolean) => {
