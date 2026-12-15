@@ -294,6 +294,37 @@ test("--lead, --assign, --retire (--into) and pr --attach are the lead's: a cont
 	}
 });
 
+test("a former lead's stale local branch doesn't lead: origin's effort branch, ahead of it, says who leads", async () => {
+	const t = team(2, "https://github.com/acme/hero.git");
+	try {
+		const [o, n] = [t.machines[0]!, t.machines[1]!];
+		await createEffort(o, "gamma");
+		await switchEffort(o, "gamma");
+		const code = (main: string, params: Record<string, unknown>) => runCommand("effort", { name: "gamma", ...params }, { cwd: main }).then((r) => r.lead as { from: string; commit: string | null; skipped?: string }, (e: { code?: string; message: string }) => `${e.code}: ${e.message}`);
+		// The lead hands gamma on, and its push is run: the local branch (checked out here) still says test-pilot.
+		const handed = await code(o.main, { lead: "someone-else" });
+		assert.ok(typeof handed !== "string" && handed.commit, String(handed));
+		sh(o.main, "push", "-q", "origin", `${(handed as { commit: string }).commit}:refs/heads/nosedive/effort/gamma`);
+		sh(o.main, "fetch", "-q", "origin");
+		assert.match(sh(o.main, "show", "HEAD:.nosedive/config.yaml"), /gamma/);
+		assert.equal((await readEfforts(o)).find((e) => e.name === "gamma")!.pilot, "someone-else", "origin's tip wins over the stale local one");
+		// The former lead re-running it, or taking it back, is refused: no from-the-stale-lead no-op commit.
+		const before = sh(o.main, "for-each-ref", "--format=%(refname) %(objectname)");
+		assert.match(String(await code(o.main, { lead: "someone-else" })), /^not-lead: changing gamma's lead refused: gamma is led by someone-else/);
+		assert.match(String(await code(o.main, { lead: "test-pilot" })), /^not-lead: changing gamma's lead refused: gamma is led by someone-else/);
+		assert.equal(sh(o.main, "for-each-ref", "--format=%(refname) %(objectname)"), before, "nothing built");
+		// The new lead, on their own machine: --lead to themself is skipped, and they may hand it on.
+		sh(n.main, "config", "user.email", "someone-else@example.com");
+		sh(n.main, "fetch", "-q", "origin");
+		const again = await code(n.main, { lead: "someone-else" });
+		assert.equal(typeof again === "string" ? again : again.skipped, "someone-else leads gamma already");
+		const on = await code(n.main, { lead: "other-pilot" });
+		assert.ok(typeof on !== "string" && on.from === "someone-else" && on.commit, String(on));
+	} finally {
+		t.done();
+	}
+});
+
 test("--lead goes alone: with --new, --assign, --retire, --into or --check it is invalid, not silently ignored", async () => {
 	const t = team(1);
 	try {

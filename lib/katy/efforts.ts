@@ -285,11 +285,23 @@ async function sources(main: string, pilot: string): Promise<string[]> {
 	return live;
 }
 
-/** Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name. */
+/**
+ * Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name.
+ * An effort's own branch on origin (as last fetched) wins over the rev it was first found at when that rev doesn't hold
+ * origin's tip (origin is ahead, or the two diverged) and origin's tip still holds its root: a lead change is published
+ * there, so a stale local branch never says who leads (a former lead passing the lead's gate).
+ */
 export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
-	const seen = new Map<string, Effort>();
-	for (const rev of await sources(o.main, o.pilot)) for (const e of await effortsAt(o.main, rev)) if (!seen.has(e.name)) seen.set(e.name, e);
-	return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+	const seen = new Map<string, { e: Effort; rev: string }>();
+	for (const rev of await sources(o.main, o.pilot)) for (const e of await effortsAt(o.main, rev)) if (!seen.has(e.name)) seen.set(e.name, { e, rev });
+	for (const [name, { e, rev }] of seen) {
+		const ref = `refs/remotes/origin/${e.branch}`;
+		const tip = await out1(o.main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`]);
+		if (!tip || (await git(o.main, ["merge-base", "--is-ancestor", tip, rev])).code === 0) continue;
+		const there = (await effortsAt(o.main, ref)).find((x) => x.name === name);
+		if (there) seen.set(name, { e: there, rev: ref });
+	}
+	return [...seen.values()].map((x) => x.e).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
