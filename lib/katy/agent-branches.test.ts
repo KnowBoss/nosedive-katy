@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AGENT_PREFIX, CAPS, ISOLATE, STALE_MS, adoptMessage, agentBranch, agentLog, agentSig, detailIn, gitSpecial, hasJwt, hasSecret, homePath, katyEnv, rawCommit, scanOutgoing } from "./agent-branches.ts";
+import { AGENT_PREFIX, CAPS, HOME_LOCK, ISOLATE, STALE_MS, adoptMessage, agentBranch, agentLog, agentSig, detailIn, gitSpecial, hasJwt, hasSecret, homePath, katyEnv, rawCommit, scanOutgoing } from "./agent-branches.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
 import { findHero } from "./hero.ts";
@@ -697,6 +697,34 @@ test("a killed git's leftovers in katy's repo: stale locks and temp packs go; a 
 		assert.match(held.message, /alpha\.lock is held/);
 		assert.ok(existsSync(fresh), "a fresh lock stays");
 	} finally {
+		f.t.done();
+	}
+});
+
+test("one run at a time on a home: two agent-pushes at once both finish; a held lock is busy; a killed run's lock is taken over", async () => {
+	const f = await fixture();
+	const wait = HOME_LOCK.waitMs;
+	try {
+		const path = (await f.run("agent", { name: "ada-stone", own: "hero" })).worktree as string;
+		const branch = agentBranch("ada-stone", f.sig);
+		const tip = f.commit(path, "feat: one", { "one.txt": "1\n" });
+		const both = await Promise.all([f.run("agent-push", { worktree: path }), f.run("agent-push", { worktree: path })]);
+		assert.deepEqual(both.map((r) => r.pushed).sort(), [false, true], "one pushed, the other found it there");
+		assert.equal(f.remoteTip(f.remote, branch), tip);
+		const lock = join(f.main, ".nosedive", "local", "katy", "agent-git", "ada-stone", "hero.lock");
+		assert.ok(!existsSync(lock), "released");
+		mkdirSync(lock);
+		HOME_LOCK.waitMs = 200;
+		const two = f.commit(path, "feat: two", { "two.txt": "2\n" });
+		const busy = await f.fail("agent-push", { worktree: path });
+		assert.equal(busy.code, "busy");
+		assert.equal(f.remoteTip(f.remote, branch), tip, "nothing pushed while it was held");
+		const old = (Date.now() - STALE_MS - 60_000) / 1000;
+		utimesSync(lock, old, old);
+		assert.equal((await f.run("agent-push", { worktree: path })).new, two, "a killed run's lock is taken over");
+		assert.ok(!existsSync(lock));
+	} finally {
+		HOME_LOCK.waitMs = wait;
 		f.t.done();
 	}
 });

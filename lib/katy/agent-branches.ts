@@ -243,7 +243,7 @@ function ownDir(path: string): void {
 function strayIn(dir: string): string | null {
 	for (const name of readdirSync(dir)) {
 		const s = lstatSync(join(dir, name));
-		const want = name.endsWith(".lock") && name.slice(0, -5) in KATY_REPO_ENTRIES ? "file" : KATY_REPO_ENTRIES[name];
+		const want = name.endsWith(".lock") && Object.hasOwn(KATY_REPO_ENTRIES, name.slice(0, -5)) ? "file" : Object.hasOwn(KATY_REPO_ENTRIES, name) ? KATY_REPO_ENTRIES[name] : undefined;
 		if (!want || s.isSymbolicLink() || (want === "dir" ? !s.isDirectory() : !s.isFile())) return name;
 	}
 	const walk = (at: string): string | null => {
@@ -357,6 +357,43 @@ function clearStale(dir: string, now = Date.now()): void {
 export function lockIn(stderr: string): string {
 	const m = /Unable to create '([^'\n]+\.lock)'/.exec(stderr);
 	return m ? ` (${m[1]} is held: another katy git may be running; if none is, it is a killed git's leftover, removed once it is ${STALE_MS / 60_000} minutes old, or remove it now)` : "";
+}
+
+/** How long a katy:agent-push, adopt or --own waits for another one on the same home before it is refused `busy`. */
+export const HOME_LOCK = { waitMs: 30_000 };
+
+/**
+ * Takes a home's lock, `agent-git/<agent>/<repo>.lock` (a directory, made atomically) beside katy's repo, so two runs on
+ * one home never rebuild the repo or pull alternates out from under each other: it waits up to HOME_LOCK.waitMs, takes
+ * over a lock older than STALE_MS (a killed run's), and else is refused `busy`. Answers the release.
+ */
+async function lockHome(hero: Pick<Hero, "local">, home: Pick<Home, "agent" | "slug">): Promise<() => void> {
+	const lock = join(hero.local, "katy", "agent-git", home.agent, `${home.slug}.lock`);
+	mkdirSync(dirname(lock), { recursive: true });
+	const deadline = Date.now() + HOME_LOCK.waitMs;
+	for (let attempt = 0; ; attempt++) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			let age = 0;
+			try {
+				age = Date.now() - statSync(lock).mtimeMs;
+			} catch {
+				continue;
+			}
+			if (age > STALE_MS) rmSync(lock, { recursive: true, force: true });
+			else if (Date.now() > deadline) throw new KatyRefusal(`Another katy:agent-push, adopt or --own is working on ${home.agent}'s ${home.slug} home (${lock} is held): try again once it is done; a lock older than ${STALE_MS / 60_000} minutes is a killed run's, and is taken over.`, { lock }, "busy");
+			else await new Promise((done) => setTimeout(done, Math.min(200, 10 + attempt * 10)));
+		}
+	}
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		rmSync(lock, { recursive: true, force: true });
+	};
 }
 
 /**
@@ -658,7 +695,14 @@ export async function setupHome(hero: Hero, o: { name: string; repo?: string | n
 	const branch = agentBranch(name, sig);
 	const path = homePath(o.env, name, sig, repo.slug);
 	const common = real(await need(repo.main, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
-	const k = await katyRepo(hero, { agent: name, slug: repo.slug }, await sout(repo.main, ["rev-parse", "--show-object-format"]));
+	const objectFormat = await sout(repo.main, ["rev-parse", "--show-object-format"]);
+	const releaseHome = await lockHome(hero, { agent: name, slug: repo.slug });
+	let k: Katy;
+	try {
+		k = await katyRepo(hero, { agent: name, slug: repo.slug }, objectFormat);
+	} finally {
+		releaseHome();
+	}
 	const before = readHomes(hero).find((h) => resolve(h.path) === resolve(path));
 	let created = false;
 	let gitDir: string | null;
@@ -746,7 +790,7 @@ function pinHero(hero: Hero, home: Home, pilot: string, env: NodeJS.ProcessEnv):
  * its branch that agent's own for this pilot, and its config (katy's `nosedive.*` keys, the route config's fingerprint,
  * read from its config files) as recorded. Returns the home and katy's own repo for it.
  */
-async function agentHome(hero: Hero, at: string, pilot: string, env: NodeJS.ProcessEnv): Promise<{ home: Home; k: Katy }> {
+async function agentHome(hero: Hero, at: string, pilot: string, env: NodeJS.ProcessEnv): Promise<{ home: Home; k: Katy; release: () => void }> {
 	if (!existsSync(at)) throw new KatyError(`${at} is missing.`, 404, "missing");
 	const where = real(at);
 	const inside = (dir: string) => where === real(dir) || where.startsWith(`${real(dir)}${sep}`);
@@ -760,9 +804,17 @@ async function agentHome(hero: Hero, at: string, pilot: string, env: NodeJS.Proc
 	if (home.branch !== mine) throw new KatyError(`${home.path} is recorded on ${home.branch}, but ${home.agent}'s own branch is ${mine}: katy pushes only there.`, 403, "not-own-branch");
 	if (!home.url || !home.pushUrl || !home.config || !home.common || !home.gitDir) throw OLD_RECORD(home.path, home.agent);
 	pinHero(hero, home, pilot, env);
-	const k = await katyRepo(hero, home);
-	refuseDrift(home.path, await driftOf(k, home));
-	return { home, k };
+	// Held until the caller releases it: the whole push or adopt runs in katy's repo with no other run on this home.
+	const release = await lockHome(hero, home);
+	let k: Katy;
+	try {
+		k = await katyRepo(hero, home);
+		refuseDrift(home.path, await driftOf(k, home));
+	} catch (error) {
+		release();
+		throw error;
+	}
+	return { home, k, release };
 }
 
 /** The agent branch's tip in the agent's repo, read from its ref files. */
@@ -1154,30 +1206,34 @@ const pushTo = (k: Katy, url: string, sha: string, branch: string, expect: strin
  * refspec, and logged. What it pushes is the branch's committed tip: katy never looks at the work tree.
  */
 export async function agentPush(hero: Hero, o: { worktree: string; pilot: string; env: NodeJS.ProcessEnv; now?: Date }) {
-	const { home, k } = await agentHome(hero, o.worktree, o.pilot, o.env);
-	const head = readHead(home.gitDir);
-	if (head !== `refs/heads/${home.branch}`) throw new KatyError(`${home.path} is on ${head?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${home.branch}: switch back to push.`, 409, "wrong-branch");
-	const tip = localTip(home);
-	const remote = await remoteTips(k, home.url, [home.target, home.branch]);
-	refuseTarget(remote.trunk, home.target);
-	const targetTip = remote.tips.get(home.target);
-	if (!targetTip) throw new KatyError(`origin has no branch ${home.target} (this worktree's target).`, 404, "no-target");
-	const old = remote.tips.get(home.branch) ?? null;
-	await fetchTips(k, home.url, remote.tips, old ? [] : [home.branch]);
-	await importObjects(k, home, tip, [targetTip, ...(old ? [old] : [])]);
-	if (home.adopted && home.adopted !== tip && !(await isAncestor(k, home.adopted, tip))) throw new KatyRefusal(`${home.branch} doesn't start from ${home.adopted.slice(0, 7)}, where katy:adopt left it: in ${home.path}, git fetch origin ${home.branch}, then git reset --keep FETCH_HEAD (or rebase new work onto it), and push again.`, { adopted: home.adopted, tip }, "reset-pending");
-	const base = await kout(k, ["merge-base", targetTip, tip]);
-	if (!base) throw new KatyError(`${home.branch} shares no history with ${home.target}.`, 409, "unrelated");
-	const commits = await checkOutgoing(hero, k, home, base, tip, o.pilot, o.env, "pushed");
-	const forced = Boolean(old && !(await isAncestor(k, old, tip)));
-	const at = (o.now ?? new Date()).toISOString();
-	const answer = { agent: home.agent, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, commits: commits.length, review: reviewCommand(k, home.target, home.branch) };
-	if (old === tip) return { ...answer, pushed: false, forced: false };
-	const r = await pushTo(k, home.pushUrl, tip, home.branch, old);
-	if (r.code !== 0) throw new KatyRefusal(`git push to ${home.branch} failed: ${why(r)}${lockIn(r.stderr)}`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
-	await kgit(k, ["update-ref", `refs/remotes/origin/${home.branch}`, tip]);
-	logEvent(hero, { event: "agent-push", at, agent: home.agent, repo: home.pushUrl, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, forced, commits: commits.length });
-	return { ...answer, pushed: true, forced };
+	const { home, k, release } = await agentHome(hero, o.worktree, o.pilot, o.env);
+	try {
+		const head = readHead(home.gitDir);
+		if (head !== `refs/heads/${home.branch}`) throw new KatyError(`${home.path} is on ${head?.replace(/^refs\/heads\//, "") ?? "a detached HEAD"}, not ${home.branch}: switch back to push.`, 409, "wrong-branch");
+		const tip = localTip(home);
+		const remote = await remoteTips(k, home.url, [home.target, home.branch]);
+		refuseTarget(remote.trunk, home.target);
+		const targetTip = remote.tips.get(home.target);
+		if (!targetTip) throw new KatyError(`origin has no branch ${home.target} (this worktree's target).`, 404, "no-target");
+		const old = remote.tips.get(home.branch) ?? null;
+		await fetchTips(k, home.url, remote.tips, old ? [] : [home.branch]);
+		await importObjects(k, home, tip, [targetTip, ...(old ? [old] : [])]);
+		if (home.adopted && home.adopted !== tip && !(await isAncestor(k, home.adopted, tip))) throw new KatyRefusal(`${home.branch} doesn't start from ${home.adopted.slice(0, 7)}, where katy:adopt left it: in ${home.path}, git fetch origin ${home.branch}, then git reset --keep FETCH_HEAD (or rebase new work onto it), and push again.`, { adopted: home.adopted, tip }, "reset-pending");
+		const base = await kout(k, ["merge-base", targetTip, tip]);
+		if (!base) throw new KatyError(`${home.branch} shares no history with ${home.target}.`, 409, "unrelated");
+		const commits = await checkOutgoing(hero, k, home, base, tip, o.pilot, o.env, "pushed");
+		const forced = Boolean(old && !(await isAncestor(k, old, tip)));
+		const at = (o.now ?? new Date()).toISOString();
+		const answer = { agent: home.agent, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, commits: commits.length, review: reviewCommand(k, home.target, home.branch) };
+		if (old === tip) return { ...answer, pushed: false, forced: false };
+		const r = await pushTo(k, home.pushUrl, tip, home.branch, old);
+		if (r.code !== 0) throw new KatyRefusal(`git push to ${home.branch} failed: ${why(r)}${lockIn(r.stderr)}`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
+		await kgit(k, ["update-ref", `refs/remotes/origin/${home.branch}`, tip]);
+		logEvent(hero, { event: "agent-push", at, agent: home.agent, repo: home.pushUrl, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, forced, commits: commits.length });
+		return { ...answer, pushed: true, forced };
+	} finally {
+		release();
+	}
 }
 
 // ---- katy:adopt
@@ -1212,65 +1268,69 @@ export async function adopt(hero: Hero, o: { agent: string; repo?: string | null
 	const repo = await repoOf(hero, o.repo, o.cwd);
 	const recorded = homesOf(hero, name).find((h) => resolve(h.repo) === resolve(repo.main));
 	if (!recorded || !existsSync(recorded.path)) throw new KatyError(`${name} has no own worktree in ${repo.main}: katy:agent ${name} --own ${repo.hero ? "hero" : repo.main} makes one.`, 404, "no-home");
-	const { home, k } = await agentHome(hero, recorded.path, o.pilot, o.env);
-	if (home.agent !== name) throw new KatyError(`${home.path} is ${home.agent}'s, not ${name}'s.`, 409, "no-home");
-	const { branch, target } = home;
-	const remote = await remoteTips(k, home.url, [target, branch]);
-	refuseTarget(remote.trunk, target, o.effortBranch === undefined ? undefined : o.effortBranch);
-	if (!o.reviewed || o.reviewed.startsWith("-")) throw new KatyError("Give --reviewed <sha>: the agent branch's tip you reviewed.", 400, "invalid");
-	const tip = remote.tips.get(branch);
-	if (!tip) throw new KatyError(`origin has no ${branch}: ${name} hasn't pushed (katy:agent-push).`, 404, "missing");
-	const from = remote.tips.get(target);
-	if (!from) throw new KatyError(`origin has no branch ${target}.`, 404, "no-target");
-	await fetchTips(k, home.url, remote.tips);
-	const reviewed = await kout(k, ["rev-parse", "--verify", "--quiet", `${o.reviewed}^{commit}`]);
-	if (!reviewed) throw new KatyError(`${o.reviewed} isn't a commit katy has fetched.`, 400, "invalid");
-	if (reviewed !== tip) throw new KatyRefusal(`${branch} is at ${tip.slice(0, 7)} on origin, not ${reviewed.slice(0, 7)}, the tip you reviewed: review again (${reviewCommand(k, target, branch)}).`, { tip, reviewed }, "moved");
-	const homeTip = readRef(home.common, `refs/heads/${branch}`);
-	if (homeTip !== tip) throw new KatyRefusal(`${name}'s branch in ${home.path} is at ${homeTip?.slice(0, 7) ?? "nothing katy can read"}, not ${tip.slice(0, 7)}: it has commits you haven't reviewed; adopt when its job is done and pushed.`, { head: homeTip, tip }, "home-moved");
-	const base = await kout(k, ["merge-base", from, tip]);
-	if (!base) throw new KatyError(`${branch} shares no history with ${target}.`, 409, "unrelated");
-	if (base === tip) throw new KatyError(`${branch} has nothing ${target} lacks.`, 409, "nothing");
-	const commits = await checkOutgoing(hero, k, home, base, tip, o.pilot, o.env, "adopted");
-	if (!commits.length) throw new KatyError(`${branch} has nothing ${target} lacks.`, 409, "nothing");
-	const fastForward = await isAncestor(k, from, tip);
-	const mode = o.ff ? "ff" : "squash";
-	if (o.ff && !fastForward) throw new KatyError(`${target} moved on since ${name} started (${from.slice(0, 7)} isn't in ${branch}): adopt without --ff to squash it on top.`, 409, "not-ff");
-	let tree: string;
-	if (fastForward) tree = await kneed(k, ["rev-parse", `${tip}^{tree}`]);
-	else {
-		const m = await kgit(k, ["merge-tree", "--write-tree", "--no-messages", from, tip]);
-		if (m.code !== 0) throw new KatyRefusal(`${branch} conflicts with ${target} as it is now: have ${name} rebase onto origin/${target} and push again.`, { conflicts: m.stdout.trim().split("\n").slice(1, 21) }, "conflict");
-		tree = m.stdout.trim().split("\n")[0]!;
+	const { home, k, release } = await agentHome(hero, recorded.path, o.pilot, o.env);
+	try {
+		if (home.agent !== name) throw new KatyError(`${home.path} is ${home.agent}'s, not ${name}'s.`, 409, "no-home");
+		const { branch, target } = home;
+		const remote = await remoteTips(k, home.url, [target, branch]);
+		refuseTarget(remote.trunk, target, o.effortBranch === undefined ? undefined : o.effortBranch);
+		if (!o.reviewed || o.reviewed.startsWith("-")) throw new KatyError("Give --reviewed <sha>: the agent branch's tip you reviewed.", 400, "invalid");
+		const tip = remote.tips.get(branch);
+		if (!tip) throw new KatyError(`origin has no ${branch}: ${name} hasn't pushed (katy:agent-push).`, 404, "missing");
+		const from = remote.tips.get(target);
+		if (!from) throw new KatyError(`origin has no branch ${target}.`, 404, "no-target");
+		await fetchTips(k, home.url, remote.tips);
+		const reviewed = await kout(k, ["rev-parse", "--verify", "--quiet", `${o.reviewed}^{commit}`]);
+		if (!reviewed) throw new KatyError(`${o.reviewed} isn't a commit katy has fetched.`, 400, "invalid");
+		if (reviewed !== tip) throw new KatyRefusal(`${branch} is at ${tip.slice(0, 7)} on origin, not ${reviewed.slice(0, 7)}, the tip you reviewed: review again (${reviewCommand(k, target, branch)}).`, { tip, reviewed }, "moved");
+		const homeTip = readRef(home.common, `refs/heads/${branch}`);
+		if (homeTip !== tip) throw new KatyRefusal(`${name}'s branch in ${home.path} is at ${homeTip?.slice(0, 7) ?? "nothing katy can read"}, not ${tip.slice(0, 7)}: it has commits you haven't reviewed; adopt when its job is done and pushed.`, { head: homeTip, tip }, "home-moved");
+		const base = await kout(k, ["merge-base", from, tip]);
+		if (!base) throw new KatyError(`${branch} shares no history with ${target}.`, 409, "unrelated");
+		if (base === tip) throw new KatyError(`${branch} has nothing ${target} lacks.`, 409, "nothing");
+		const commits = await checkOutgoing(hero, k, home, base, tip, o.pilot, o.env, "adopted");
+		if (!commits.length) throw new KatyError(`${branch} has nothing ${target} lacks.`, 409, "nothing");
+		const fastForward = await isAncestor(k, from, tip);
+		const mode = o.ff ? "ff" : "squash";
+		if (o.ff && !fastForward) throw new KatyError(`${target} moved on since ${name} started (${from.slice(0, 7)} isn't in ${branch}): adopt without --ff to squash it on top.`, 409, "not-ff");
+		let tree: string;
+		if (fastForward) tree = await kneed(k, ["rev-parse", `${tip}^{tree}`]);
+		else {
+			const m = await kgit(k, ["merge-tree", "--write-tree", "--no-messages", from, tip]);
+			if (m.code !== 0) throw new KatyRefusal(`${branch} conflicts with ${target} as it is now: have ${name} rebase onto origin/${target} and push again.`, { conflicts: m.stdout.trim().split("\n").slice(1, 21) }, "conflict");
+			tree = m.stdout.trim().split("\n")[0]!;
+		}
+		if (mode === "squash" && tree === (await kneed(k, ["rev-parse", `${from}^{tree}`]))) throw new KatyError(`${branch} changes nothing ${target} doesn't already have.`, 409, "nothing");
+		const message = adoptMessage(commits, branch, tip);
+		const plan = { agent: name, repo: home.pushUrl, branch, target, mode, from, reviewed: tip, commits: commits.map((c) => ({ sha: c.sha, subject: c.subject })) };
+		if (o.dryRun) return { ...plan, dryRun: true, message: mode === "squash" ? message : null };
+		const to = mode === "ff" ? tip : await kneed(k, ["commit-tree", tree, "-p", from, "-F", "-"], message, await identity(repo.main));
+		// The recorded target, at the recorded URL, leased on the tip katy scanned against: origin must be exactly there.
+		const r = await pushTo(k, home.pushUrl, to, target, from);
+		if (r.code !== 0) throw new KatyRefusal(`git push to ${target} failed: ${why(r)}${lockIn(r.stderr)}; nothing was adopted.`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
+		await kgit(k, ["update-ref", `refs/remotes/origin/${target}`, to]);
+		// The agent branch starts the next job from what was adopted: on origin (leased on the reviewed tip) now; in the
+		// agent's worktree when the agent resets to it (katy runs no git there), which agent-push checks for.
+		let reset: { done: boolean; worktree?: string; error?: string } = { done: true };
+		if (to !== tip) {
+			const p = await pushTo(k, home.pushUrl, to, branch, tip);
+			if (p.code === 0) {
+				await kgit(k, ["update-ref", `refs/remotes/origin/${branch}`, to]);
+				writeHomes(hero, readHomes(hero).map((h) => (resolve(h.path) === resolve(home.path) ? { ...h, adopted: to } : h)));
+				reset = { done: true, worktree: `git -C ${home.path} fetch origin ${branch} && git -C ${home.path} reset --keep FETCH_HEAD` };
+			} else reset = { done: false, error: why(p) };
+		}
+		// A local branch that records to the target (the main checkout's effort branch), or is named like it, left behind.
+		let local: string | null = null;
+		for (const [b, ref] of await recordTargets(repo.main)) {
+			if (b !== target && ref !== `refs/heads/${target}`) continue;
+			const at = await sout(repo.main, ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]);
+			if (at && at !== to && (await isAncestor(k, at, to))) local = `git merge --ff-only origin/${target} (on ${b}, ${at.slice(0, 7)} behind ${to.slice(0, 7)}; fetch first)`;
+		}
+		const at = (o.now ?? new Date()).toISOString();
+		logEvent(hero, { event: "adopt", at, ...plan, to });
+		return { ...plan, to, pushed: true, reset, local };
+	} finally {
+		release();
 	}
-	if (mode === "squash" && tree === (await kneed(k, ["rev-parse", `${from}^{tree}`]))) throw new KatyError(`${branch} changes nothing ${target} doesn't already have.`, 409, "nothing");
-	const message = adoptMessage(commits, branch, tip);
-	const plan = { agent: name, repo: home.pushUrl, branch, target, mode, from, reviewed: tip, commits: commits.map((c) => ({ sha: c.sha, subject: c.subject })) };
-	if (o.dryRun) return { ...plan, dryRun: true, message: mode === "squash" ? message : null };
-	const to = mode === "ff" ? tip : await kneed(k, ["commit-tree", tree, "-p", from, "-F", "-"], message, await identity(repo.main));
-	// The recorded target, at the recorded URL, leased on the tip katy scanned against: origin must be exactly there.
-	const r = await pushTo(k, home.pushUrl, to, target, from);
-	if (r.code !== 0) throw new KatyRefusal(`git push to ${target} failed: ${why(r)}${lockIn(r.stderr)}; nothing was adopted.`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
-	await kgit(k, ["update-ref", `refs/remotes/origin/${target}`, to]);
-	// The agent branch starts the next job from what was adopted: on origin (leased on the reviewed tip) now; in the
-	// agent's worktree when the agent resets to it (katy runs no git there), which agent-push checks for.
-	let reset: { done: boolean; worktree?: string; error?: string } = { done: true };
-	if (to !== tip) {
-		const p = await pushTo(k, home.pushUrl, to, branch, tip);
-		if (p.code === 0) {
-			await kgit(k, ["update-ref", `refs/remotes/origin/${branch}`, to]);
-			writeHomes(hero, readHomes(hero).map((h) => (resolve(h.path) === resolve(home.path) ? { ...h, adopted: to } : h)));
-			reset = { done: true, worktree: `git -C ${home.path} fetch origin ${branch} && git -C ${home.path} reset --keep FETCH_HEAD` };
-		} else reset = { done: false, error: why(p) };
-	}
-	// A local branch that records to the target (the main checkout's effort branch), or is named like it, left behind.
-	let local: string | null = null;
-	for (const [b, ref] of await recordTargets(repo.main)) {
-		if (b !== target && ref !== `refs/heads/${target}`) continue;
-		const at = await sout(repo.main, ["rev-parse", "--verify", "--quiet", `refs/heads/${b}`]);
-		if (at && at !== to && (await isAncestor(k, at, to))) local = `git merge --ff-only origin/${target} (on ${b}, ${at.slice(0, 7)} behind ${to.slice(0, 7)}; fetch first)`;
-	}
-	const at = (o.now ?? new Date()).toISOString();
-	logEvent(hero, { event: "adopt", at, ...plan, to });
-	return { ...plan, to, pushed: true, reset, local };
 }
