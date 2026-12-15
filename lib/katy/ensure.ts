@@ -235,9 +235,9 @@ function render(list: Entry[], d: Draw): Item[] {
 export type ScopePr = { url: string; state?: "merged" | "open" | "draft" | "closed" };
 /**
  * What the effort root adds above the changes: its gist, its goals section, and its scopes' PRs by repo; `doc` is where
- * the root opens, and `more` the PRs cut to fit the cap.
+ * the root opens. A repo's `shown` is how many of its PRs are listed (open and drafts first), the rest cut to fit the cap.
  */
-export type EffortAbout = { root: string; doc?: string | null; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[] }[]; more?: number };
+export type EffortAbout = { root: string; doc?: string | null; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[]; shown?: number }[] };
 
 /** How much of the root's goals section the description carries. */
 const GOALS_MAX = 1500;
@@ -389,21 +389,37 @@ function clipLines(text: string, max: number): string {
 	return closedCut([first], 1) ? first : "…";
 }
 
+/** A github.com PR URL's owner, repo and number. */
+const ghPr = (url: string) => url.match(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/);
+/** An Azure DevOps PR URL's organization, project, repo and id (dev.azure.com or visualstudio.com). */
+function adoPr(url: string): { org: string; project: string; repo: string; id: string } | null {
+	const m = url.match(/^https:\/\/dev\.azure\.com\/([^/]+)\/([^/]+)\/_git\/([^/]+)\/pullrequest\/(\d+)\/?$/i) ?? url.match(/^https:\/\/([^./]+)\.visualstudio\.com\/(?:DefaultCollection\/)?([^/]+)\/_git\/([^/]+)\/pullrequest\/(\d+)\/?$/i);
+	if (!m) return null;
+	try {
+		return { org: m[1]!, project: decodeURIComponent(m[2]!), repo: decodeURIComponent(m[3]!), id: m[4]! };
+	} catch {
+		return null;
+	}
+}
+
+/** A host's word for a PR's state, as a scope PR's. */
+const ghState = (j: { state?: string; isDraft?: boolean; mergedAt?: string | null } | null | undefined): ScopePr["state"] =>
+	!j ? undefined : j.mergedAt || j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : j.state === "OPEN" ? (j.isDraft ? "draft" : "open") : undefined;
+
 /**
  * A PR's state from its host: `gh pr view` for a github.com URL, `az repos pr show` for an Azure DevOps one, the CLI
  * killed after `ms`. Undefined for another host, a failed or unreadable call: the link then goes alone.
  */
 export async function prStateOf(url: string, run: Runner, ms = STATE_TIMEOUT_MS): Promise<ScopePr["state"]> {
 	try {
-		if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(url)) {
+		if (ghPr(url)) {
 			const r = await run("gh", ["pr", "view", url, "--json", "state,isDraft,mergedAt"], { timeoutMs: ms });
 			if (r.code !== 0) return undefined;
-			const j = JSON.parse(r.stdout) as { state?: string; isDraft?: boolean; mergedAt?: string | null };
-			return j.mergedAt || j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : j.state === "OPEN" ? (j.isDraft ? "draft" : "open") : undefined;
+			return ghState(JSON.parse(r.stdout));
 		}
-		const ado = url.match(/^https:\/\/dev\.azure\.com\/([^/]+)\/[^/]+\/_git\/[^/]+\/pullrequest\/(\d+)\/?$/i) ?? url.match(/^https:\/\/([^./]+)\.visualstudio\.com\/(?:DefaultCollection\/)?[^/]+\/_git\/[^/]+\/pullrequest\/(\d+)\/?$/i);
+		const ado = adoPr(url);
 		if (ado) {
-			const r = await run("az", ["repos", "pr", "show", "--organization", `https://dev.azure.com/${ado[1]}`, "--id", ado[2]!, "--query", "{status: status, isDraft: isDraft}", "-o", "json"], { timeoutMs: ms });
+			const r = await run("az", ["repos", "pr", "show", "--organization", `https://dev.azure.com/${ado.org}`, "--id", ado.id, "--query", "{status: status, isDraft: isDraft}", "-o", "json"], { timeoutMs: ms });
 			if (r.code !== 0) return undefined;
 			const j = JSON.parse(r.stdout) as { status?: string; isDraft?: boolean };
 			return j.status === "completed" ? "merged" : j.status === "abandoned" ? "closed" : j.status === "active" ? (j.isDraft ? "draft" : "open") : undefined;
@@ -412,46 +428,136 @@ export async function prStateOf(url: string, run: Runner, ms = STATE_TIMEOUT_MS)
 	return undefined;
 }
 
+/** How many PRs one GitHub GraphQL query asks about. */
+const GRAPHQL_BATCH = 100;
+
 /**
- * The states of the first `STATE_LOOKUPS` distinct URLs, `STATE_CONCURRENCY` asked at a time, each given up after `ms`
- * (the runner kills its CLI then, and a runner that ignores that is given up on all the same), and all of them after
- * `deadline` (no lookup starts after it, and none runs past it). The rest: no state, the link alone.
+ * One call per repo (per 100 PRs on GitHub) for its PRs' states: on GitHub every PR's, by a GraphQL query naming each
+ * number; on Azure DevOps the repo's active PRs, so its open and drafts are known however many the effort lists (the
+ * rest stay unknown here). Each batch's URLs, by host and repo; URLs of another host are in none.
+ */
+function repoBatches(urls: string[]): { urls: string[]; ask: (run: Runner, ms: number) => Promise<Map<string, ScopePr["state"]>> }[] {
+	const groups = new Map<string, string[]>();
+	for (const url of urls) {
+		const g = ghPr(url);
+		const a = g ? null : adoPr(url);
+		const key = g ? `gh ${g[1]}/${g[2]}` : a ? `ado ${a.org}/${a.project}/${a.repo}` : null;
+		if (key) groups.set(key, [...(groups.get(key) ?? []), url]);
+	}
+	return [...groups.entries()].flatMap(([key, list]) => {
+		if (key.startsWith("gh ")) {
+			const chunks = Array.from({ length: Math.ceil(list.length / GRAPHQL_BATCH) }, (_, i) => list.slice(i * GRAPHQL_BATCH, (i + 1) * GRAPHQL_BATCH));
+			return chunks.map((chunk) => ({
+				urls: chunk,
+				ask: async (run: Runner, ms: number) => {
+					const [, owner, name] = ghPr(chunk[0]!)!;
+					const nums = [...new Set(chunk.map((u) => ghPr(u)![3]!))];
+					const query = `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${nums.map((n) => `p${n}:pullRequest(number:${n}){state isDraft mergedAt}`).join(" ")}}}`;
+					// A PR the query can't find makes gh exit non-zero, with the others' data still on stdout.
+					const r = await run("gh", ["api", "graphql", "-f", `query=${query}`], { timeoutMs: ms });
+					const repo = (JSON.parse(r.stdout || "null") as { data?: { repository?: Record<string, Parameters<typeof ghState>[0]> } } | null)?.data?.repository;
+					return new Map(chunk.map((u) => [u, ghState(repo?.[`p${ghPr(u)![3]}`])]));
+				},
+			}));
+		}
+		return [
+			{
+				urls: list,
+				ask: async (run: Runner, ms: number) => {
+					const a = adoPr(list[0]!)!;
+					const r = await run("az", ["repos", "pr", "list", "--organization", `https://dev.azure.com/${a.org}`, "--project", a.project, "--repository", a.repo, "--status", "active", "--top", "1000", "--query", "[].{id: pullRequestId, isDraft: isDraft}", "-o", "json"], { timeoutMs: ms });
+					if (r.code !== 0) return new Map();
+					const active = new Map((JSON.parse(r.stdout) as { id?: number; isDraft?: boolean }[]).map((p) => [String(p.id), p.isDraft ? ("draft" as const) : ("open" as const)]));
+					return new Map(list.flatMap((u) => (active.has(adoPr(u)!.id) ? [[u, active.get(adoPr(u)!.id)]] : [])));
+				},
+			},
+		];
+	});
+}
+
+/**
+ * The PRs' states, each lookup given up after `ms` (the runner kills its CLI then, and a runner that ignores that is
+ * given up on all the same), and all of them after `deadline` (no lookup starts after it, and none runs past it),
+ * `STATE_CONCURRENCY` calls at a time. First one call per repo (`repoBatches`): every state on GitHub, the open and
+ * drafts on Azure DevOps. Then, one by one, the first `STATE_LOOKUPS` distinct URLs still unknown, in the order given.
+ * The rest: no state, the link alone.
  */
 export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_MS, deadline = STATE_DEADLINE_MS): Promise<Map<string, ScopePr["state"]>> {
 	const end = Date.now() + deadline;
-	const one = (url: string) =>
-		new Promise<ScopePr["state"]>((done) => {
+	const timed = <T>(ask: (left: number) => Promise<T>, none: T) =>
+		new Promise<T>((done) => {
 			const left = Math.max(1, Math.min(ms, end - Date.now()));
-			const timer = setTimeout(() => done(undefined), left);
+			const timer = setTimeout(() => done(none), left);
 			timer.unref?.();
-			void prStateOf(url, run, left).then((s) => {
-				clearTimeout(timer);
-				done(s);
-			});
+			void ask(left)
+				.catch(() => none)
+				.then((s) => {
+					clearTimeout(timer);
+					done(s);
+				});
 		});
-	const asked = [...new Set(urls)].slice(0, STATE_LOOKUPS);
+	const pool = async <T>(items: T[], task: (item: T) => Promise<void>) => {
+		let next = 0;
+		const worker = async () => {
+			while (next < items.length && Date.now() < end) await task(items[next++]!);
+		};
+		await Promise.all(Array.from({ length: Math.min(STATE_CONCURRENCY, items.length) }, worker));
+	};
+	const unique = [...new Set(urls)];
 	const out = new Map<string, ScopePr["state"]>();
-	let next = 0;
-	const worker = async () => {
-		while (next < asked.length && Date.now() < end) {
-			const url = asked[next++]!;
-			const s = await one(url);
+	const work = async () => {
+		await pool(repoBatches(unique), async (b) => {
+			const got = await timed((left) => b.ask(run, left), new Map<string, ScopePr["state"]>());
+			if (Date.now() <= end) for (const [u, s] of got) if (s) out.set(u, s);
+		});
+		await pool(unique.filter((u) => !out.get(u)).slice(0, STATE_LOOKUPS), async (url) => {
+			const s = await timed((left) => prStateOf(url, run, left), undefined);
 			if (Date.now() <= end) out.set(url, s);
-		}
+		});
 	};
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const over = new Promise<void>((done) => {
 		timer = setTimeout(done, deadline);
 		timer.unref?.();
 	});
-	await Promise.race([Promise.all(Array.from({ length: Math.min(STATE_CONCURRENCY, asked.length) }, worker)), over]);
+	await Promise.race([work(), over]);
 	clearTimeout(timer);
 	return new Map(out);
 }
 
+/** A doc's `name:` on `rev`, its YAML scalar unquoted; undefined when there is no such doc or name. */
+async function nameAt(main: string, rev: string, path: string): Promise<string | undefined> {
+	const r = await git(main, ["show", `${rev}:${path}`]);
+	if (r.code !== 0) return undefined;
+	const front = r.stdout.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+	const raw = front.match(/^name:[ \t]*(.+?)[ \t]*$/m)?.[1];
+	const name = raw && (/^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\"/g, '"') : /^'.*'$/.test(raw) ? raw.slice(1, -1).replace(/''/g, "'") : raw).trim();
+	return name || undefined;
+}
+
+const QUID_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * What a scope's PR group is called: its repo doc's `name` (`.nosedive/repos/<key>.md`); for the hero's own id, which
+ * has no repo doc, the name of its root doc (`kb/<key>.md`, else the root the hero's config lists for it), else "hero";
+ * else the key as written.
+ */
+async function scopeName(main: string, rev: string, key: string): Promise<string> {
+	if (!QUID_KEY.test(key)) return key;
+	const named = (await nameAt(main, rev, `.nosedive/repos/${key}.md`)) ?? (await nameAt(main, rev, `kb/${key}.md`));
+	if (named) return named;
+	const config = await git(main, ["show", `${rev}:.nosedive/config.yaml`]);
+	if (config.code !== 0) return key;
+	const listed = config.stdout.match(new RegExp(`^[ \\t]*-[ \\t]*["']?([^\\s"'{},:\\[\\]]*${key}\\.md)`, "im"))?.[1];
+	const root = listed ? await nameAt(main, rev, listed.replace(/^\.\//, "")) : undefined;
+	if (root) return root;
+	const id = config.stdout.match(/^(["']?)id\1[ \t]*:[ \t]*(["']?)([^\s"'#]+)\2/m)?.[3];
+	return listed || id?.toLowerCase() === key.toLowerCase() ? "hero" : key;
+}
+
 /**
  * What the effort root at `root` on `rev` adds to the description: its gist, its goals section and its scopes' `prs:`,
- * each group named by its repo doc's `name` (else the scope's key), each PR with its state where the host tells. Null
+ * each group named as `scopeName` says, each PR with its state where the host tells. Null
  * when the root has neither goals nor PRs, or can't be read: the description is then as it always was.
  */
 export async function effortAbout(main: string, rev: string, root: string, link: (path: string) => string | null, run: Runner = runCmd): Promise<EffortAbout | null> {
@@ -462,13 +568,11 @@ export async function effortAbout(main: string, rev: string, root: string, link:
 	const goals = goalsOf(text, root, link);
 	const scopes = scopePrs(front);
 	if (!goals && !scopes.length) return null;
-	const states = await prStates(scopes.flatMap((s) => s.prs), run);
+	// Asked a scope at a time, round the scopes, so the lookups left after each repo's own call reach every scope.
+	const longest = Math.max(0, ...scopes.map((s) => s.prs.length));
+	const states = await prStates(Array.from({ length: longest }, (_, i) => scopes.flatMap((s) => s.prs[i] ?? [])).flat(), run);
 	const prs = await Promise.all(
-		scopes.map(async (s) => {
-			const repo = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s.key) ? await git(main, ["show", `${rev}:.nosedive/repos/${s.key}.md`]) : null;
-			const name = repo?.code === 0 ? repo.stdout.match(/^name:\s*["']?([^\s"']+)/m)?.[1] : undefined;
-			return { repo: name ?? s.key, links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) };
-		}),
+		scopes.map(async (s) => ({ repo: await scopeName(main, rev, s.key), links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) })),
 	);
 	// A YAML scalar: double-quoted (`\"` inside), single-quoted (`''` inside) or plain.
 	const raw = front.match(/^gist:\s*(.+)$/m)?.[1]?.trim();
@@ -479,40 +583,62 @@ export async function effortAbout(main: string, rev: string, root: string, link:
 /** A repo name as plain text in a bold label: markdown's own characters escaped. */
 const mdText = (s: string) => s.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
 
-/** The lines the effort root adds above the changes: its gist, `## Goals`, then `## Pull requests` by repo, each a full link. */
+/** How much a PR in a state needs the reader: open and drafts first, then those of no known state, then the settled. */
+const need = (s: ScopePr["state"]) => (s === "open" || s === "draft" ? 0 : s === undefined ? 1 : 2);
+/** A repo's PRs in the order they are listed: by need, as written within it. */
+const byNeed = (links: ScopePr[]) => links.map((l, i) => ({ l, i })).sort((x, y) => need(x.l.state) - need(y.l.state) || x.i - y.i).map(({ l }) => l);
+
+/** A repo's header: its name and its PRs' count by state (unknown ones last), or just their count with no state known. */
+function repoHeader(repo: string, links: ScopePr[]): string {
+	const n = (s: ScopePr["state"]) => links.filter((l) => l.state === s).length;
+	const counts = (["merged", "open", "draft", "closed"] as const).filter((s) => n(s)).map((s) => `${n(s)} ${s}`);
+	if (counts.length && n(undefined)) counts.push(`${n(undefined)} unknown`);
+	return `**${mdText(repo)}**: ${counts.length ? counts.join(" · ") : `${links.length} PR${links.length === 1 ? "" : "s"}`}`;
+}
+
+/**
+ * The lines the effort root adds above the changes: its gist, `## Goals`, then `## Pull requests`: per repo a header
+ * with its counts by state, then its PRs (each a full link, open and drafts first) as far as `shown`, "…and N more"
+ * for the rest; with any cut, a pointer to the root, which lists them all.
+ */
 function aboutLines(a: EffortAbout): string[] {
 	const out: string[] = [];
 	if (a.gist) out.push(a.gist, "");
 	if (a.goals) out.push("## Goals", "", a.goals, "");
-	if (a.prs.length || a.more) {
+	if (a.prs.length) {
 		out.push("## Pull requests", "");
-		for (const g of a.prs) out.push(`**${mdText(g.repo)}**`, ...g.links.map((l) => `- [${l.url}](${l.url})${l.state ? ` (${l.state})` : ""}`), "");
-		if (a.more) out.push(`…and ${a.more} more, listed in ${a.doc ? `[the effort's root](${a.doc})` : `the effort's root, \`${a.root}\``}.`, "");
+		let cut = false;
+		for (const g of a.prs) {
+			const links = byNeed(g.links);
+			const shown = links.slice(0, g.shown ?? links.length);
+			const rest = links.slice(shown.length);
+			cut ||= rest.length > 0;
+			const kind = rest.every((l) => l.state === rest[0]!.state) && rest[0]?.state ? ` ${rest[0].state}` : "";
+			out.push(repoHeader(g.repo, links), ...shown.map((l) => `- [${l.url}](${l.url})${l.state ? ` (${l.state})` : ""}`), ...(rest.length ? [`- …and ${rest.length} more${kind}`] : []), "");
+		}
+		if (cut) out.push(`Every pull request is listed in ${a.doc ? `[the effort's root](${a.doc})` : `the effort's root, \`${a.root}\``}.`, "");
 	}
 	return out;
 }
 
 /**
- * Ever smaller versions of the effort's part, for a description over the cap, in order: the PR states dropped, then PRs
- * cut from the end ("…and N more", pointing at the root), then goals lines from the end (never inside a fence or HTML
- * block), then the goals altogether.
+ * Ever smaller versions of the effort's part, for a description over the cap, in order: PRs cut one at a time, the
+ * settled (merged, closed) first, then those of no known state, then open and drafts, each from the repo listing the
+ * most (every repo keeps its header and counts); then goals lines from the end (never inside a fence or HTML block),
+ * then the goals altogether.
  */
 function* shrink(a: EffortAbout): Generator<EffortAbout> {
-	const bare: EffortAbout = { ...a, prs: a.prs.map((g) => ({ ...g, links: g.links.map(({ url }) => ({ url })) })) };
-	yield bare;
-	const total = bare.prs.reduce((n, g) => n + g.links.length, 0);
-	let last = bare;
-	for (let keep = total - 1; keep >= 0; keep--) {
-		let left = keep;
-		const prs = bare.prs
-			.map((g) => {
-				const links = g.links.slice(0, left);
-				left -= links.length;
-				return { ...g, links };
-			})
-			.filter((g) => g.links.length);
-		last = { ...bare, prs, more: total - keep };
-		yield last;
+	let last: EffortAbout = { ...a, prs: a.prs.map((g) => ({ ...g, links: byNeed(g.links), shown: g.shown ?? g.links.length })) };
+	for (const rank of [2, 1, 0]) {
+		for (;;) {
+			let at = -1;
+			last.prs.forEach((g, i) => {
+				if (g.shown! > 0 && need(g.links[g.shown! - 1]!.state) === rank && (at < 0 || g.shown! >= last.prs[at]!.shown!)) at = i;
+			});
+			if (at < 0) break;
+			last = { ...last, prs: last.prs.map((g, i) => (i === at ? { ...g, shown: g.shown! - 1 } : g)) };
+			yield last;
+		}
 	}
 	const { goals, ...none } = last;
 	// Goals already clipped end in an ellipsis line: cutting that alone would change nothing.
@@ -547,8 +673,9 @@ function trimNote(t: Trimmed, feats: number, limit = ADO_LIMIT): string | null {
  * bullets). Under each feat: its doc's gist, a bullet per commit of its own, its doc's `## Diagram` (mermaid on GitHub;
  * an uploaded image, from `images`, on Azure DevOps, which renders no mermaid) and its `## Proof` images. Commits under
  * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. Over the cap, the
- * effort root's part (`about`) gives way first, before any change is trimmed: its PR states, then its PRs from the end,
- * then its goals' lines, then its goals, down to its gist. Then it trims: commit lines, then gists (from the end), then
+ * effort root's part (`about`) gives way first, before any change is trimmed: its PRs, merged first, from the repo
+ * listing the most (each repo's header and counts stay), then its goals' lines, then its goals, down to its gist and
+ * the repos' headers. Then it trims: commit lines, then gists (from the end), then
  * each diagram and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
  * the end (`truncated`). Never the overview: an overview that leaves no room is an `overflow`, with why. Never says
  * "draft": the pilot publishes the PR as it is.
@@ -630,7 +757,7 @@ export function compose(o: {
 	};
 	let items = render(entries, d);
 	// The changes are the PR's core: over the cap, the effort's part gives way before any of them is trimmed, in its own
-	// order (`shrink`: states, then PRs, then goals lines, then goals), down to its gist if need be.
+	// order (`shrink`: PRs, merged first, then goals lines, then goals), down to its gist if need be.
 	if (o.about && join(items).length > max)
 		for (const a of shrink(o.about)) {
 			top = [...ov, ...aboutLines(a)];

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
 import { ADO_LIMIT, BODY_MAX, closedCut, compose, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
 import { providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
-import { fakeHost, PILOT, sh, team } from "./test-team.ts";
+import { fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
 // are fakes (test-team.ts): no real PR is ever looked up or made.
@@ -594,11 +594,11 @@ test("katy:pr --ensure puts the effort's gist, goals and its scopes' PRs, state-
 					"",
 					"## Pull requests",
 					"",
-					"**tool**",
-					`- [${GH_PR}](${GH_PR}) (merged)`,
+					"**tool**: 1 merged · 1 draft",
 					`- [${GH_DRAFT}](${GH_DRAFT}) (draft)`,
+					`- [${GH_PR}](${GH_PR}) (merged)`,
 					"",
-					"**other-app**",
+					"**other-app**: 1 PR",
 					`- [${ADO_PR}](${ADO_PR})`,
 					"",
 					`Changes on \`${BRANCH}\` not yet on \`main\``,
@@ -632,26 +632,31 @@ test("katy:pr --ensure renders as before for a root with no goals or scopes' PRs
 test("compose with an effort root's about puts it below the overview and above the changes", () => {
 	const about = { root: ROOT, gist: "The gist", prs: [{ repo: "tool", links: [{ url: GH_PR, state: "open" as const }] }] };
 	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", overview: "Read me first.", about });
-	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
+	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**: 1 open\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
 	assert.equal(overviewOf(c.body), "Read me first.", "the overview is still read back");
 });
 
-test("compose makes the effort's part give way over the cap: states, then PRs from the end, then goals; only the overview fails it", () => {
+test("compose makes the effort's part give way over the cap: merged PRs, then open ones, then goals; only the overview fails it", () => {
 	const urls = Array.from({ length: 60 }, (_, i) => `https://github.com/o/tool/pull/${1000 + i}`);
 	const goals = Array.from({ length: 30 }, (_, i) => `- goal ${i}, said at some length so the lines add up`).join("\n");
 	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
-	const about = (n: number, g?: string) => ({ root: ROOT, doc: "https://example.test/root.md", gist: "The gist", ...(g ? { goals: g } : {}), prs: [{ repo: "tool", links: urls.slice(0, n).map((url) => ({ url, state: "open" as const })) }] });
-	// States alone go: every PR stays, as a bare link.
-	const states = compose({ ...base, about: about(45) });
-	assert.equal(states.overflow, undefined);
-	assert.ok(states.body.length <= BODY_MAX, `${states.body.length}`);
-	assert.ok(!states.body.includes("(open)") && urls.slice(0, 45).every((u) => states.body.includes(`- [${u}](${u})\n`)), "no state, every link");
-	// Then PRs from the end, pointing at the root.
+	const about = (n: number, g?: string, merged = 0) => ({ root: ROOT, doc: "https://example.test/root.md", gist: "The gist", ...(g ? { goals: g } : {}), prs: [{ repo: "tool", links: urls.slice(0, n).map((url, i) => ({ url, state: i < merged ? ("merged" as const) : ("open" as const) })) }] });
+	const pointer = "\nEvery pull request is listed in [the effort's root](https://example.test/root.md).\n";
+	// Merged PRs go first, open ones listed first and kept: "…and N more merged".
+	const merged = compose({ ...base, about: about(45, undefined, 40) });
+	assert.equal(merged.overflow, undefined);
+	assert.ok(merged.body.length <= BODY_MAX, `${merged.body.length}`);
+	assert.match(merged.body, /\n\*\*tool\*\*: 40 merged · 5 open\n- \[https:\/\/github\.com\/o\/tool\/pull\/1040\]\([^)]+\) \(open\)\n/, "the header counts them all, open first");
+	assert.ok(urls.slice(40, 45).every((u) => merged.body.includes(`- [${u}](${u}) (open)\n`)), "every open PR kept");
+	assert.match(merged.body, /\n- …and \d+ more merged\n/);
+	assert.ok(merged.body.includes(pointer));
+	// Then open PRs from the end, once no merged one is left; goals untouched while PRs can go.
 	const cut = compose({ ...base, about: about(60, goals) });
 	assert.equal(cut.overflow, undefined);
 	assert.ok(cut.body.length <= BODY_MAX);
-	const more = Number(cut.body.match(/\n…and (\d+) more, listed in \[the effort's root\]\(https:\/\/example\.test\/root\.md\)\.\n/)?.[1]);
+	const more = Number(cut.body.match(/\n- …and (\d+) more open\n/)?.[1]);
 	assert.ok(more > 0 && more < 60, `${more} cut`);
+	assert.ok(cut.body.includes(pointer));
 	assert.ok(cut.body.includes(urls[0]!) && !cut.body.includes(urls[59]!), "the first kept, the last cut");
 	assert.ok(cut.body.includes(goals), "goals untouched while PRs can go");
 	assert.match(cut.body, /\nChanges on `b`/);
@@ -660,7 +665,8 @@ test("compose makes the effort's part give way over the cap: states, then PRs fr
 	const g = compose({ ...base, about: about(5, fenced) });
 	assert.equal(g.overflow, undefined);
 	assert.ok(g.body.length <= BODY_MAX);
-	assert.match(g.body, /\n…and 5 more, listed in/);
+	assert.match(g.body, /\n- …and 5 more open\n/);
+	assert.match(g.body, /\n\*\*tool\*\*: 5 open\n/, "the header stays");
 	assert.match(g.body, /- goal 29, said at some length so the lines add up\n…\n/, "cut before the fence, which is never left open");
 	assert.ok(!g.body.includes("```"), "no fence left open");
 	// Only an overview that leaves no room fails, and the hint names it alone.
@@ -695,14 +701,15 @@ test("closedCut never leaves a fence or an HTML block open", () => {
 test("scope PRs: https only, nothing that breaks a link; repo names escaped in their label", () => {
 	assert.deepEqual(scopePrs("scopes:\n  - a:\n      prs:\n        - http://example.test/1\n        - https://example.test/2)x\n        - https://example.test/<3>\n        - https://example.test/[4]\n        - https://example.test/5\n"), [{ key: "a", prs: ["https://example.test/5"] }]);
 	const c = compose({ branch: "b", target: "main", subjects: [], shortstat: "", dirstat: "", about: { root: ROOT, prs: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] } });
-	assert.ok(c.body.includes("**a\\_b\\*\\[c\\]\\<d\\>**\n"), c.body);
+	assert.ok(c.body.includes("**a\\_b\\*\\[c\\]\\<d\\>**: 1 PR\n"), c.body);
 });
 
 test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to the CLI", async () => {
 	let now = 0;
 	let peak = 0;
 	const timeouts: (number | undefined)[] = [];
-	const slow: Runner = async (_cmd, _args, opts) => {
+	const slow: Runner = async (_cmd, args, opts) => {
+		if (args[0] === "api") return { code: 1, stdout: "", stderr: "GraphQL refused" };
 		timeouts.push(opts?.timeoutMs);
 		peak = Math.max(peak, ++now);
 		await new Promise((r) => setTimeout(r, 5));
@@ -788,7 +795,7 @@ test("compose on Azure DevOps shrinks the effort's part before it trims any chan
 	assert.equal(c.trimmed, undefined, "no commit line or gist trimmed");
 	for (const s of subjects) assert.ok(c.body.includes(`- ${s.replace(/^feat\([^)]*\): /, "")}\n`), s);
 	assert.ok(c.body.startsWith("The gist\n"), "the gist stays");
-	assert.ok(!c.body.includes("(open)") && /\n…and \d+ more, listed in/.test(c.body), "the effort's part gave way");
+	assert.ok(/\n- …and \d+ more open\n/.test(c.body) && c.body.includes("\nEvery pull request is listed in"), "the effort's part gave way");
 	// And, with the changes too long to fit whole, the effort's part is down to its gist before they are trimmed.
 	const long = compose({ branch: "b", target: "main", subjects: [...subjects, ...subjects, ...subjects], shortstat: "", dirstat: "", host: "ado", about });
 	assert.ok(long.trimmed, "the changes trimmed too");
@@ -796,7 +803,8 @@ test("compose on Azure DevOps shrinks the effort's part before it trims any chan
 });
 
 test("prStates gives up on them all after the overall deadline: what's unresolved is a link alone", async () => {
-	const slow: Runner = async () => {
+	const slow: Runner = async (_cmd, args) => {
+		if (args[0] === "api") return { code: 1, stdout: "", stderr: "GraphQL refused" };
 		await new Promise((r) => setTimeout(r, 50));
 		return { code: 0, stdout: '{"state":"OPEN","isDraft":false}', stderr: "" };
 	};
@@ -828,6 +836,101 @@ test("katy:pr --ensure reads a single-quoted gist, its quotes gone", async () =>
 		withRoot(a, rootDoc({ goals: true }).replace('gist: "Smoother day-to-day work"', "gist: 'It''s smoother'"));
 		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
 		assert.ok(r.body!.startsWith("It's smoother\n\n## Goals"), r.body!.slice(0, 80));
+	} finally {
+		t.done();
+	}
+});
+
+/** A synthetic effort's scope PRs: 15 in each of 7 scopes (the hero's own id among them), on GitHub and Azure DevOps. */
+const SCOPES = [
+	{ key: REPO_ID, base: "https://github.com/o/tool/pull/" },
+	{ key: HERO_ID, base: "https://github.com/o/hero/pull/" },
+	{ key: "web", base: "https://dev.azure.com/example-org/example-project/_git/web/pullrequest/" },
+	{ key: "api", base: "https://dev.azure.com/example-org/example-project/_git/api/pullrequest/" },
+	{ key: "infra", base: "https://dev.azure.com/example-org/example-project/_git/infra/pullrequest/" },
+	{ key: "docs", base: "https://github.com/o/docs/pull/" },
+	{ key: "mobile", base: "https://dev.azure.com/example-org/example-project/_git/mobile/pullrequest/" },
+];
+const MANY = SCOPES.map((s, k) => ({ key: s.key, prs: Array.from({ length: 15 }, (_, i) => `${s.base}${100 * (k + 1) + i}`) }));
+/** Each PR's state on its host: per scope one open, one draft, the rest merged. */
+const MANY_STATE = new Map(MANY.flatMap((s) => s.prs.map((u, i) => [u, i === 3 ? "open" : i === 9 ? "draft" : "merged"] as const)));
+const manyRoot = () => `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\nscopes:\n${MANY.map((s) => `  - ${s.key}:\n      prs:\n${s.prs.map((u) => `        - ${u}\n`).join("")}`).join("")}meta:\n  pilot: ${PILOT}\n---\n\n# Devex\n`;
+
+/** A fake gh and az that know every synthetic PR: GitHub by GraphQL or one at a time, Azure DevOps by its active list or one at a time. */
+function manyHosts() {
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		const gh = (s: string) => ({ state: s === "merged" ? "MERGED" : "OPEN", isDraft: s === "draft", mergedAt: s === "merged" ? "2026-12-01T00:00:00Z" : null });
+		if (cmd === "gh" && args[1] === "graphql") {
+			const repo = args[3]!.match(/name:"([^"]+)"/)![1]!;
+			const data = Object.fromEntries([...args[3]!.matchAll(/p(\d+):pullRequest/g)].map((m) => [`p${m[1]}`, gh(MANY_STATE.get(`https://github.com/o/${repo}/pull/${m[1]}`)!)]));
+			return { code: 0, stdout: JSON.stringify({ data: { repository: data } }), stderr: "" };
+		}
+		if (cmd === "gh" && args[1] === "view") return { code: 0, stdout: JSON.stringify(gh(MANY_STATE.get(args[2]!)!)), stderr: "" };
+		if (cmd === "az" && args[2] === "list") {
+			const repo = args[args.indexOf("--repository") + 1];
+			const active = [...MANY_STATE].filter(([u, s]) => u.includes(`/_git/${repo}/`) && s !== "merged").map(([u, s]) => ({ id: Number(u.split("/").at(-1)), isDraft: s === "draft" }));
+			return { code: 0, stdout: JSON.stringify(active), stderr: "" };
+		}
+		if (cmd === "az" && args[2] === "show") return { code: 0, stdout: '{"status":"completed","isDraft":false}', stderr: "" };
+		return { code: 1, stdout: "", stderr: "unknown" };
+	};
+	return { run, calls };
+}
+
+test("prStates asks each repo once first, GitHub for every state and Azure DevOps for its active PRs, then the rest one by one", async () => {
+	const { run, calls } = manyHosts();
+	const urls = MANY.flatMap((s) => s.prs);
+	const s = await prStates(urls, run, 1000);
+	assert.equal(calls.filter((c) => c[2] === "graphql").length, 3, "one GraphQL query per GitHub repo");
+	assert.equal(calls.filter((c) => c[3] === "list").length, 4, "one active list per Azure DevOps repo");
+	assert.equal(calls.filter((c) => c[2] === "view").length, 0, "no GitHub PR asked alone");
+	for (const [u, st] of MANY_STATE) if (st !== "merged" || u.startsWith("https://github.com/")) assert.equal(s.get(u), st, u);
+	assert.equal(calls.filter((c) => c[3] === "show").length, STATE_LOOKUPS, "the merged Azure DevOps ones asked alone, up to the cap");
+	const partial: Runner = async (cmd, args) =>
+		cmd === "gh" && args[1] === "graphql" ? { code: 1, stdout: JSON.stringify({ data: { repository: { p12: { state: "MERGED", isDraft: false, mergedAt: "x" }, p13: null } } }), stderr: "Could not resolve" } : { code: 1, stdout: "", stderr: "no" };
+	const p = await prStates([GH_PR, GH_DRAFT], partial, 1000);
+	assert.deepEqual([p.get(GH_PR), p.get(GH_DRAFT)], ["merged", undefined], "a PR GraphQL can't find leaves the others' states");
+});
+
+test("katy:pr --ensure on Azure DevOps fits an effort with 105 PRs in 7 scopes: every repo's header, every open and draft PR", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, manyRoot());
+		const { run } = manyHosts();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(ADO, fakeHost().run), dryRun: true });
+		const body = r.body!;
+		assert.ok(body.length <= BODY_MAX, `${body.length}`);
+		for (const name of ["tool", "testhero", "web", "api", "infra", "docs", "mobile"]) assert.match(body, new RegExp(`\\n\\*\\*${name}\\*\\*: \\d+ merged · 1 open · 1 draft(?: · \\d+ unknown)?\\n`), name);
+		assert.ok(!body.includes(HERO_ID), "the hero's scope is named by its root, never its bare id");
+		for (const [u, st] of MANY_STATE) if (st !== "merged") assert.ok(body.includes(`- [${u}](${u}) (${st})\n`), u);
+		assert.match(body, /\n- …and \d+ more merged\n/);
+		assert.match(body, /\nEvery pull request is listed in \[the effort's root\]\(/);
+		assert.match(body, /\nChanges on `/);
+		assert.equal(r.truncated ?? 0, 0, "no change cut for the effort's part");
+		// On GitHub, everything fits: every PR listed, nothing cut.
+		const gh = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(GH, fakeHost().run), dryRun: true });
+		for (const u of MANY_STATE.keys()) assert.ok(gh.body!.includes(`- [${u}](${u})`), u);
+		assert.ok(!gh.body!.includes("Every pull request is listed in"), "nothing cut on GitHub");
+	} finally {
+		t.done();
+	}
+});
+
+test("a scope keyed by the hero's own id is named by its root doc, else \"hero\"", async () => {
+	const { t, a } = hero();
+	try {
+		const doc = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nscopes:\n  - ${HERO_ID}:\n      prs: [${GH_PR}]\n---\n\n# Devex\n`;
+		withRoot(a, doc);
+		const named = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.match(named.body!, /\n\*\*testhero\*\*: 1 merged\n/);
+		sh(a.main, "rm", "-q", `kb/${HERO_ID}.md`);
+		sh(a.main, "commit", "-q", "-m", "feat(devex): no root doc");
+		sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.match(bare.body!, /\n\*\*hero\*\*: 1 merged\n/);
+		assert.ok(!bare.body!.includes(HERO_ID));
 	} finally {
 		t.done();
 	}
