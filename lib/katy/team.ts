@@ -58,6 +58,22 @@ export async function heroProvider(hero: Hero, t: TeamEnv): Promise<{ provider: 
 	return providerFor(await originUrl(hero.dir), { override: env.KATY_PR_PROVIDER || katySetting(hero, "pr-provider"), ...(t.run ? { run: t.run } : {}), ...(t.fetch ? { fetch: t.fetch } : {}) });
 }
 
+/** A PR katy opened for a branch of its own (a retire, a report), or why it couldn't. */
+export type OpenedPr = { action: "found" | "created"; id: string | null; url: string | null } | { action: "failed"; hint: string };
+
+/**
+ * The open draft PR from `branch` into `target`, opened when there is none, so a commit katy made reaches the trunk by PR
+ * (a hero's trunk may refuse direct pushes). Never publishes, completes or merges it. `failed` with a hint, never a throw.
+ */
+export async function openPr(chosen: { provider: PrProvider } | { provider: null; hint: string }, branch: string, target: string, title: string, body: string): Promise<OpenedPr> {
+	if (!chosen.provider) return { action: "failed", hint: chosen.hint };
+	const found = await chosen.provider.find(branch, target);
+	if (found.status === "open") return { action: "found", id: found.id ?? null, url: found.url ?? null };
+	if (found.status === "unknown") return { action: "failed", hint: found.hint ?? `couldn't look for a PR from ${branch} into ${target}` };
+	const made = await chosen.provider.create(branch, target, title, body);
+	return made.ok ? { action: "created", id: made.id ?? null, url: made.url ?? null } : { action: "failed", hint: made.hint };
+}
+
 const flag = (p: Record<string, unknown>, name: string) => {
 	const camel = name.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 	return p[name] === true || p[camel] === true || p[name] === "true";
@@ -156,7 +172,11 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 		const chosen = await heroProvider(hero, t);
 		const trunk = await trunkOf(o.main);
 		const merged = chosen.provider ? await chosen.provider.merged(e.branch, trunk) : { merged: null, hint: chosen.hint };
-		return { retired: await retireEffort(o, retiring, { merged: merged.merged, pr: merged.id ?? (e.heroPr ? String(e.heroPr) : null), ...(merged.hint ? { hint: merged.hint } : {}) }, dryRun).catch(fail) };
+		const r = await retireEffort(o, retiring, { merged: merged.merged, pr: merged.id ?? (e.heroPr ? String(e.heroPr) : null), ...(merged.hint ? { hint: merged.hint } : {}) }, dryRun).catch(fail);
+		if (!r.pushed || r.landed || dryRun) return { retired: r };
+		// The retire commit is on its own branch: its PR into the trunk lands it (the trunk is never pushed).
+		const body = `Retires the ${retiring} effort: its PR${r.pr ? ` ${r.pr}` : ""} from ${r.branch} merged, so its root and its roots line go.\n\nMerge as ${trunk}'s branch policy says (rebase and fast-forward where it allows only that).\n\nOpened by \`katy:effort --retire ${retiring}\`.`;
+		return { retired: { ...r, retirePr: await openPr(chosen, r.via, trunk, `root(${retiring}): retire the ${retiring} effort`, body) } };
 	}
 	const dive = text(p, "check");
 	if (dive) {

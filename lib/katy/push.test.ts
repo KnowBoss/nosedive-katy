@@ -329,8 +329,22 @@ test("planPush never drops work resolved in a merge commit: on the trunk's tip t
 	}
 });
 
-test("katy's quality reports on an effort branch are a feat of their own, never unclear", () => {
-	assert.equal(featLabel("katy(assess): quality report 2026-11-27..2026-12-11"), "quality-assessment");
-	const g = groupCommits([{ sha: "a", subject: "katy(assess): quality report x", files: ["kb/r.md", "KATY.md"] }]);
-	assert.deepEqual([g.unclear.length, g.groups.map((x) => x.feat)], [0, ["quality-assessment"]]);
+test("katy's quality reports on an effort branch are root(hero), never unclear and never a feat", () => {
+	assert.equal(featLabel("root(hero): quality report 2026-11-27..2026-12-11"), "root(hero)");
+	assert.equal(featLabel("katy(assess): quality report 2026-11-27..2026-12-11"), "root(hero)", "a report from before root(hero) too");
+	const g = groupCommits([{ sha: "a", subject: "katy(assess): quality report x", files: ["kb/r.md", "KATY.md"] }, { sha: "b", subject: "root(hero): quality report y", files: ["kb/s.md", "KATY.md"] }]);
+	assert.deepEqual([g.unclear.length, g.groups.map((x) => x.feat)], [0, ["root(hero)"]]);
+	assert.match(featMessage(g.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^root\(hero\): quality report x \(and 1 more\)\n/);
+});
+
+test("root(<scope>) commits group by their own scope and compact as root(<scope>), never folded into a feat of the same name", () => {
+	assert.equal(featLabel("root(alpha): retire the alpha effort into bravo"), "root(alpha)");
+	const only = groupCommits([{ sha: "a", subject: "root(alpha): retire the alpha effort into bravo", files: ["efforts/alpha/x.md", ".nosedive/config.yaml"] }]);
+	assert.deepEqual([only.unclear.length, only.groups.map((x) => x.feat)], [0, ["root(alpha)"]]);
+	assert.match(featMessage(only.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^root\(alpha\): retire the alpha effort into bravo\n/);
+	// A feat named like the effort and the effort's root commit stay two groups, two commits.
+	const mixed = groupCommits([{ sha: "a", subject: "feat(alpha): a change", files: ["kb/a.md"] }, { sha: "b", subject: "root(alpha): its root", files: ["efforts/alpha/x.md"] }]);
+	assert.deepEqual(mixed.groups.map((x) => [x.feat, x.commits.map((c) => c.sha)]), [["alpha", ["a"]], ["root(alpha)", ["b"]]]);
+	assert.match(featMessage(mixed.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^feat\(alpha\): a change\n/);
+	assert.match(featMessage(mixed.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^root\(alpha\): its root\n/);
 });

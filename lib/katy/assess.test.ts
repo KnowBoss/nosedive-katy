@@ -3,12 +3,12 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessmentDue, azSource, chunksFor, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessCommand, assessmentDue, azSource, chunksFor, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
-import { parseOrigin, type Runner } from "./pr.ts";
+import { parseOrigin, providerFor, type Runner } from "./pr.ts";
 import { makeHero } from "./test-hero.ts";
-import { commit, sh, team } from "./test-team.ts";
+import { commit, fakeHost, sh, team } from "./test-team.ts";
 
 // No test reaches GitHub or Azure DevOps: gh and az are fakes answering by their arguments, and the trunk is a temp bare remote.
 
@@ -244,10 +244,11 @@ function withDraft(t: ReturnType<typeof team>) {
 	return { main, hero };
 }
 
-test("--write commits the doc alone on the trunk, never touching the pilot's checkout, and onboard stops saying due", async () => {
+test("--write commits the doc alone on a branch of its own for the trunk's PR, never pushing the trunk or touching the pilot's checkout, and onboard stops saying due", async () => {
 	const t = team(1);
 	try {
 		const { main, hero } = withDraft(t);
+		const trunkBefore = sh(t.remote, "rev-parse", "main");
 		sh(main, "checkout", "-q", "-b", "nosedive/effort/x");
 		writeFileSync(join(main, "wip.txt"), "the pilot's work in progress\n");
 		const before = { head: sh(main, "rev-parse", "HEAD"), branch: sh(main, "branch", "--show-current"), status: sh(main, "status", "--porcelain") };
@@ -257,10 +258,13 @@ test("--write commits the doc alone on the trunk, never touching the pilot's che
 		assert.equal(w.retried, false);
 		assert.deepEqual({ head: sh(main, "rev-parse", "HEAD"), branch: sh(main, "branch", "--show-current"), status: sh(main, "status", "--porcelain") }, before);
 		const remote = (...args: string[]) => sh(t.remote, ...args);
-		assert.equal(remote("rev-parse", "main"), w.commit);
-		assert.equal(remote("log", "-1", "--format=%s", "main"), "katy(assess): quality report 2026-11-26..2026-12-10");
-		assert.equal(remote("diff-tree", "--no-commit-id", "--name-only", "-r", "main"), w.path, "the commit holds only the doc");
-		assert.match(remote("show", `main:${w.path}`), /^kind: katy:assessment$/m);
+		assert.deepEqual([w.branch, w.into, w.created], ["nosedive/katy/assess/2026-12-09", "main", true]);
+		assert.equal(remote("rev-parse", "main"), trunkBefore, "the trunk is never pushed");
+		assert.equal(remote("rev-parse", w.branch), w.commit);
+		assert.equal(remote("rev-parse", `${w.branch}^`), trunkBefore, "made from the trunk's tip");
+		assert.equal(remote("log", "-1", "--format=%s", w.branch), "root(hero): quality report 2026-11-26..2026-12-10");
+		assert.equal(remote("diff-tree", "--no-commit-id", "--name-only", "-r", w.branch), w.path, "the commit holds only the doc");
+		assert.match(remote("show", `${w.branch}:${w.path}`), /^kind: katy:assessment$/m);
 		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"], "the next pull assesses the same repos, the unread ones included");
 		assert.equal((await newestAssessment(main))?.until, "2026-11-11", "and the same baseline");
 		const due = await assessmentDue(main, NOW);
@@ -276,18 +280,18 @@ test("--write commits the doc alone on the trunk, never touching the pilot's che
 	}
 });
 
-test("--write rebuilds on the new tip and pushes once more when the trunk moved; a refusal says so; nothing is forced", async () => {
+test("--write rebuilds on the new tip and pushes once more when its branch moved; a refusal says so; nothing is forced", async () => {
 	const t = team(2);
 	try {
 		const { main, hero } = withDraft(t);
 		const other = t.machines[1]!.main;
-		// The first push races another machine's: a pre-push hook lands its commit on the remote first, once.
+		// The first push races another machine's: a pre-push hook lands its commit on the report branch first, once.
 		const hook = join(main, ".git", "hooks", "pre-push");
-		writeFileSync(hook, `#!/bin/sh\nif [ ! -f "${main}/.raced" ]; then touch "${main}/.raced"; git -C "${other}" -c user.name=o -c user.email=o@example.com commit -q --allow-empty -m other; git -C "${other}" push -q origin main; exit 0; fi\nexit 0\n`);
+		writeFileSync(hook, `#!/bin/sh\nif [ ! -f "${main}/.raced" ]; then touch "${main}/.raced"; git -C "${other}" -c user.name=o -c user.email=o@example.com commit -q --allow-empty -m other; git -C "${other}" push -q origin HEAD:refs/heads/nosedive/katy/assess/2026-12-09; exit 0; fi\nexit 0\n`);
 		chmodSync(hook, 0o755);
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
 		assert.deepEqual([w.pushed, w.retried], [true, true]);
-		assert.equal(sh(t.remote, "log", "-1", "--format=%s", "main^"), "other", "built on the other machine's commit, not over it");
+		assert.equal(sh(t.remote, "log", "-1", "--format=%s", `${w.branch}^`), "other", "built on the other machine's commit, not over it");
 	} finally {
 		t.done();
 	}
@@ -302,6 +306,22 @@ test("--write fails `refused` when origin refuses the push, and the trunk stays 
 		chmodSync(join(t.remote, "hooks", "pre-receive"), 0o755);
 		await assert.rejects(writeReport(hero, "- Fine.", { now: NOW }), (e: { code?: string }) => e.code === "refused");
 		assert.equal(sh(t.remote, "rev-parse", "main"), tip);
+	} finally {
+		t.done();
+	}
+});
+
+test("--write works on a hero whose trunk refuses direct pushes: the report goes up on its own branch", async () => {
+	const t = team(1);
+	try {
+		const { hero } = withDraft(t);
+		const tip = sh(t.remote, "rev-parse", "main");
+		writeFileSync(join(t.remote, "hooks", "pre-receive"), "#!/bin/sh\nwhile read old new ref; do [ \"$ref\" = refs/heads/main ] && { echo 'pushes to the trunk are not permitted' >&2; exit 1; }; done\nexit 0\n");
+		chmodSync(join(t.remote, "hooks", "pre-receive"), 0o755);
+		const w = await writeReport(hero, "- Fine.", { now: NOW });
+		assert.deepEqual([w.pushed, w.branch, w.into], [true, "nosedive/katy/assess/2026-12-09", "main"]);
+		assert.equal(sh(t.remote, "rev-parse", "main"), tip);
+		assert.equal(sh(t.remote, "log", "-1", "--format=%s", w.branch), "root(hero): quality report 2026-11-26..2026-12-10");
 	} finally {
 		t.done();
 	}
@@ -369,7 +389,7 @@ test("--write takes a report whose unread repo says to install gh (the cape's ow
 		assert.match(p.unread[0]!.why, /https:\/\/cli\.github\.com/);
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
 		assert.equal(w.pushed, true);
-		assert.match(sh(t.remote, "show", `main:${w.path}`), /^- web: the gh CLI isn't installed: install it, then run gh auth login$/m);
+		assert.match(sh(t.remote, "show", `${w.branch}:${w.path}`), /^- web: the gh CLI isn't installed: install it, then run gh auth login$/m);
 		// Only the cape's own hint links: any other link outside the assessed repos is still refused.
 		assert.match(unsafeLines("see https://cli.github.com.evil.example/x", { hosts: p.hosts }).map((u) => u.why).join(" "), /links to/);
 	} finally {
@@ -401,16 +421,19 @@ test("--write is idempotent per period: a second run, or another machine's, find
 		assert.equal(first.pushed, true);
 		const again = await writeReport(hero, "- Fine, again.", { now: NOW });
 		assert.deepEqual([again.pushed, again.existing?.path], [false, first.path]);
-		// Another machine, with its own pull of the same period a day later, finds it on origin's trunk.
+		// Another machine, with its own pull of the same period a day later, finds it on origin's report branch, its PR
+		// into the trunk not merged yet.
+		const trunk = sh(t.remote, "rev-parse", "main");
 		const other = findHero(t.machines[1]!.main);
 		const dir = join(other.local, "katy", "assess");
 		mkdirSync(dir, { recursive: true });
 		writeFileSync(join(dir, "d.json"), JSON.stringify({ ...pulled(), assessed: "2026-12-10" }));
 		writeFileSync(join(dir, "latest.json"), JSON.stringify({ draft: join(dir, "d.json"), at: NOW + 86_400_000 }));
 		const theirs = await writeReport(other, "- Also fine.", { now: NOW + 86_400_000 });
-		assert.deepEqual([theirs.pushed, theirs.existing?.path], [false, first.path]);
-		assert.equal(sh(t.remote, "rev-parse", "main"), first.commit, "one report on the trunk");
-		assert.equal(sh(t.remote, "log", "--format=%s", "main").split("\n").filter((l) => l.startsWith("katy(assess)")).length, 1);
+		assert.deepEqual([theirs.pushed, theirs.existing?.path, theirs.branch], [false, first.path, first.branch]);
+		assert.equal(sh(t.remote, "rev-parse", "main"), trunk, "the trunk untouched");
+		assert.equal(sh(t.remote, "rev-parse", first.branch), first.commit, "one report, on its branch");
+		assert.equal(sh(t.remote, "for-each-ref", "--format=%(refname)", "refs/heads/nosedive/katy/assess/"), `refs/heads/${first.branch}`, "and no second report branch");
 		// Fourteen days on, the next period's report is written.
 		writeFileSync(join(dir, "d.json"), JSON.stringify({ ...pulled(), assessed: "2026-12-23" }));
 		writeFileSync(join(dir, "latest.json"), JSON.stringify({ draft: join(dir, "d.json"), at: NOW + 14 * 86_400_000 }));
@@ -461,7 +484,7 @@ test("an unreadable repo never makes the report unwritable: the report says a fi
 		assert.match(p.unread.find((u) => u.repo === "web")!.why, /api\.github\.com/, "the pull keeps the detail for katy");
 		const w = await writeReport(hero, "- Fine: see [the plan](https://github.com/acme/hero/blob/main/kb/plan.md), the hero's own.", { now: NOW });
 		assert.equal(w.pushed, true);
-		const doc = sh(t.remote, "show", `main:${w.path}`);
+		const doc = sh(t.remote, "show", `${w.branch}:${w.path}`);
 		assert.match(doc, /^- tools: its origin is neither GitHub nor Azure DevOps$/m);
 		assert.match(doc, /^- web: gh couldn't read it/m);
 		assert.match(doc, /^### example-engineering-workflow-tools-services \(gh, main\)$/m, "a 40+ character repo name in a heading is the cape's, not a secret");
@@ -480,7 +503,7 @@ test("a mistyped --repos name is left out of the report and the next assessment;
 		const p = await pull(hero, { now: NOW, baselineUntil: "2026-11-11", repos: ["app", "ap@p.example"], run: fake(ghRules()) });
 		assert.deepEqual(p.unread.map((u) => u.code), ["no-doc"]);
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
-		assert.equal(sh(t.remote, "show", `main:${w.path}`).includes("ap@p"), false);
+		assert.equal(sh(t.remote, "show", `${w.branch}:${w.path}`).includes("ap@p"), false);
 		assert.deepEqual((await newestAssessment(main))?.repos, ["app"]);
 		// A report that lists a gone repo doc: the next pull drops it rather than listing it unread for good.
 		const gone = renderReport({ ...pulled(), assessed: "2026-12-10", unread: [{ repo: "old", why: "its repo doc is gone", code: "doc-gone" }, { repo: "svc", why: "x", code: "az-logged-out" }] }, "- Fine.", { id: "01a25000-0000-7000-8000-000000000777", heroRoot: null });
@@ -798,7 +821,7 @@ test("the report links the root core picks, in any config form; with no configur
 		delete process.env.GIT_AUTHOR_EMAIL;
 		delete process.env.GIT_AUTHOR_NAME;
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
-		assert.equal(sh(t.remote, "log", "-1", "--format=%an <%ae>", "main"), "katy <katy@katy.invalid>");
+		assert.equal(sh(t.remote, "log", "-1", "--format=%an <%ae>", w.branch), "katy <katy@katy.invalid>");
 		assert.equal(w.pushed, true);
 	} finally {
 		for (const [key, env] of [["global", "GIT_CONFIG_GLOBAL"], ["system", "GIT_CONFIG_NOSYSTEM"], ["email", "GIT_AUTHOR_EMAIL"], ["name", "GIT_AUTHOR_NAME"]] as const) {
@@ -1078,15 +1101,19 @@ test("reports to a separate branch: made from the trunk when missing, the doc an
 	}
 });
 
-test("reports to the trunk (the default): one commit holds the doc and the link in the trunk's own section", async () => {
+test("reports to the trunk (the default): one commit, on its own branch for the trunk's PR, holds the doc and the link in the trunk's own section", async () => {
 	const t = team(1);
 	try {
 		const { main, hero } = withDraft(t);
 		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n\n### Reports\n\n- 2026-11-25: [quality-2026-11-25](kb/gone.md)\n");
+		const trunk = sh(t.remote, "rev-parse", "main");
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
-		assert.deepEqual([w.pushed, w.branch, w.created], [true, "main", undefined]);
-		assert.deepEqual(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "main").split("\n").sort(), ["KATY.md", w.path].sort());
-		assert.match(sh(t.remote, "show", "main:KATY.md"), new RegExp(`### Reports\\n\\n- 2026-12-09: \\[quality-2026-12-09\\]\\(${w.path}\\).*\\n- 2026-11-25: `));
+		assert.deepEqual([w.pushed, w.branch, w.into, w.created], [true, "nosedive/katy/assess/2026-12-09", "main", true]);
+		assert.equal(sh(t.remote, "rev-parse", "main"), trunk, "the trunk is never pushed");
+		assert.deepEqual(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", w.branch).split("\n").sort(), ["KATY.md", w.path].sort());
+		assert.match(sh(t.remote, "show", `${w.branch}:KATY.md`), new RegExp(`### Reports\\n\\n- 2026-12-09: \\[quality-2026-12-09\\]\\(${w.path}\\).*\\n- 2026-11-25: `));
+		// Its PR merges by rebase and fast-forward: the trunk takes the commit as it is.
+		sh(t.remote, "update-ref", "refs/heads/main", w.commit!, trunk);
 		sh(main, "pull", "-q", "--ff-only");
 		const due = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[])[0]!;
 		assert.deepEqual(due.performance.missing, ["kb/gone.md"], "a listed report the branch doesn't hold is named, not fatal");
@@ -1174,6 +1201,111 @@ test("a section only in the pilot's checkout is never published: --write links n
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
 		assert.deepEqual([w.pushed, w.branch, w.katyMd], [true, "q", undefined]);
 		assert.equal(sh(t.remote, "diff-tree", "--no-commit-id", "--name-only", "-r", "q"), w.path, "the doc only: the local section stays local");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:assess --write opens the report's PR into the trunk, retries a failed open on the next run, skips an abandoned report branch, and due reads only branches origin still has", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n");
+		const file = join(t.root, "findings.md");
+		writeFileSync(file, "- Fine.\n");
+		// The PR host refuses the create: the report is up, its PR not.
+		const down = fakeHost([], { create: "HTTP 502" });
+		const first = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: down.run });
+		const branch = (first.written as { branch: string }).branch;
+		assert.deepEqual([branch, (first.reportPr as { action: string }).action], ["nosedive/katy/assess/2026-12-09", "failed"]);
+		// The next run finds the report there, writes none, and opens the PR it couldn't before.
+		const host = fakeHost();
+		const again = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.deepEqual([(again.written as { existing?: unknown }).existing !== undefined, (again.written as { branch: string }).branch, (again.reportPr as { action: string }).action], [true, branch, "created"]);
+		assert.deepEqual(host.prs.map((p) => [p.branch, p.target, p.title]), [[branch, "main", "root(hero): katy's quality report (quality-2026-12-09)"]]);
+		// Its PR abandoned: the same day's run skips that branch, its own, and writes the period's report on the next one.
+		host.prs[0]!.state = "closed";
+		const anew = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		const next = (anew.written as { branch: string }).branch;
+		assert.deepEqual([(anew.written as { pushed: boolean }).pushed, next, (anew.reportPr as { action: string }).action], [true, "nosedive/katy/assess/2026-12-09-2", "created"]);
+		// due reads no network: the abandoned branch, recorded by --write, is skipped there too.
+		assert.equal((await newestAssessment(main))?.ref, `refs/remotes/origin/${next}`);
+		sh(t.remote, "update-ref", "-d", `refs/heads/${next}`);
+		sh(main, "update-ref", "-d", `refs/remotes/origin/${next}`);
+		assert.equal(await newestAssessment(main), null, "the abandoned branch's report never counts");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:assess --write: a report merged into the trunk by rebase (new sha) is on the trunk, gets no second PR, and a deleted report branch is pruned for due", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n");
+		const file = join(t.root, "findings.md");
+		writeFileSync(file, "- Fine.\n");
+		const host = fakeHost();
+		const first = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		const branch = (first.written as { branch: string; commit: string }).branch;
+		const commit = (first.written as { commit: string }).commit;
+		assert.equal(host.prs.length, 1);
+		// The PR merges by rebase: the trunk takes a copy with a new sha; the report branch is deleted on origin.
+		const trunk = sh(t.remote, "rev-parse", "main");
+		const other = sh(main, "commit-tree", "-p", trunk, "-m", "feat(x): other", sh(main, "rev-parse", `${trunk}^{tree}`));
+		const copy = sh(main, "commit-tree", "-p", other, "-m", "root(hero): quality report", sh(main, "rev-parse", `${commit}^{tree}`));
+		sh(main, "push", "-q", "origin", `${copy}:refs/heads/main`);
+		host.prs[0]!.state = "merged";
+		sh(t.remote, "update-ref", "-d", `refs/heads/${branch}`);
+		const again = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.deepEqual([(again.written as { branch: string }).branch, (again.written as { existing?: unknown }).existing !== undefined, again.reportPr], ["main", true, undefined]);
+		assert.equal(host.prs.length, 1, "no second PR");
+		assert.equal(sh(main, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/katy/assess/"), "", "the deleted report branch is pruned, so due no longer reads it");
+		assert.equal((await newestAssessment(main))?.ref, "refs/remotes/origin/main");
+	} finally {
+		t.done();
+	}
+});
+
+test("abandoned(): only the newest PR from a branch counts, on gh and az", async () => {
+	const pr = (id: string, state: "open" | "merged" | "closed") => ({ id, title: "t", body: "", draft: false, branch: "b", target: "main", state });
+	for (const origin of ["https://github.com/o/hero.git", "https://dev.azure.com/example-org/example-project/_git/hero"]) {
+		const ask = async (prs: ReturnType<typeof pr>[]) => {
+			const chosen = providerFor(origin, { run: fakeHost(prs).run });
+			assert.ok(chosen.provider, origin);
+			return chosen.provider.abandoned("b", "main");
+		};
+		assert.equal(await ask([pr("41", "closed")]), true, origin);
+		assert.equal(await ask([pr("41", "closed"), pr("42", "open")]), false, `${origin}: a newer open PR beats an older abandoned one`);
+		assert.equal(await ask([pr("41", "open"), pr("42", "closed")]), true, `${origin}: the newest is abandoned`);
+		assert.equal(await ask([]), false, `${origin}: none`);
+	}
+});
+
+test("abandoned.json (per machine): a reopened PR counts again, an entry whose branch is gone is dropped, and due skips a report branch a cadence old that never merged", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n");
+		const file = join(t.root, "findings.md");
+		writeFileSync(file, "- Fine.\n");
+		const record = join(hero.local, "katy", "assess", "abandoned.json");
+		const host = fakeHost();
+		await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		host.prs[0]!.state = "closed";
+		const second = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.equal((second.written as { branch: string }).branch, "nosedive/katy/assess/2026-12-09-2");
+		assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), ["nosedive/katy/assess/2026-12-09"]);
+		// The PR reopened, and an entry for a branch origin no longer has: the next run drops both.
+		host.prs[0]!.state = "open";
+		writeFileSync(record, JSON.stringify(["nosedive/katy/assess/2026-12-09", "nosedive/katy/assess/gone"]));
+		const third = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.deepEqual([(third.written as { branch: string }).branch, (third.written as { existing?: unknown }).existing !== undefined, (third.reportPr as { action: string }).action], ["nosedive/katy/assess/2026-12-09", true, "found"]);
+		assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), []);
+		// due (no network): the reports on these branches stand for their period, but not once a cadence old unmerged.
+		assert.equal((await newestAssessment(main, undefined, undefined, { now: NOW }))?.assessed, "2026-12-09");
+		assert.equal(await newestAssessment(main, undefined, undefined, { now: NOW + 14 * 86_400_000 }), null);
+		assert.equal((await assessmentDue(main, NOW + 14 * 86_400_000)).due, true);
 	} finally {
 		t.done();
 	}

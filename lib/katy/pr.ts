@@ -103,6 +103,8 @@ export interface PrProvider {
 	get(id: string): Promise<{ ok: true; pr: PrInfo } | { ok: false; hint: string }>;
 	/** Whether a PR from `branch` into `target` merged: null when the CLI can't say. */
 	merged(branch: string, target: string): Promise<{ merged: boolean | null; id?: string; hint?: string }>;
+	/** Whether a PR from `branch` into `target` was closed unmerged (abandoned): null when the CLI can't say. */
+	abandoned(branch: string, target: string): Promise<boolean | null>;
 	/** A PR's state, head, checks, mergeability and how far it is behind its target, read only (the ready check). */
 	facts(id: string): Promise<{ ok: true; facts: Facts } | { ok: false; hint: string }>;
 	/** Opens a draft PR. */
@@ -233,6 +235,15 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			if (!Array.isArray(list)) return { merged: null, hint: "gh printed something that isn't JSON" };
 			return list[0] ? { merged: true, id: String(list[0].number ?? "") } : { merged: false };
 		},
+		async abandoned(branch, target) {
+			// Only the newest PR from the branch counts: a newer open (or merged) one beats an older one closed unmerged.
+			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--base", target, "--state", "all", "--json", "number,state", "--limit", "20"]);
+			if (r.code !== 0) return null;
+			const list = parseJson<{ number?: number; state?: string }[]>(r.stdout);
+			if (!Array.isArray(list)) return null;
+			const newest = [...list].sort((a, b) => (b.number ?? 0) - (a.number ?? 0))[0];
+			return newest ? newest.state === "CLOSED" : false;
+		},
 		async create(branch, target, title, body) {
 			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });
 			if (r.code !== 0) return { ok: false, hint: `gh couldn't create the PR: ${said("gh", r)}` };
@@ -322,9 +333,20 @@ export function azProvider(origin: Extract<Origin, { host: "ado" }>, run: Runner
 			if (!Array.isArray(all)) return { merged: null, hint: "az printed something that isn't JSON" };
 			return all[0] ? { merged: true, id: String(all[0].pullRequestId ?? "") } : { merged: false };
 		},
+		async abandoned(branch, target) {
+			const r = await call(run, "az", list(branch, target, "all", "20"));
+			if (r.code !== 0) return null;
+			const all = parseJson<{ pullRequestId?: number; status?: string }[]>(r.stdout);
+			if (!Array.isArray(all)) return null;
+			const newest = [...all].sort((a, b) => (b.pullRequestId ?? 0) - (a.pullRequestId ?? 0))[0];
+			return newest ? newest.status === "abandoned" : false;
+		},
 		async create(branch, target, title, body) {
-			// Squash on merge: an effort's branch reaches the trunk as one commit, as the team merges.
-			const r = await call(run, "az", ["repos", "pr", "create", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--target-branch", target, "--title", title, "--description", body, "--draft", "true", "--squash", "true", "-o", "json"]);
+			// No merge strategy is set: the trunk's branch policy decides it. A hero whose trunk refuses direct pushes may allow
+			// rebase and fast-forward only, where a squash on completion is refused; katy:push already makes the branch one
+			// commit per feat, each `feat(<feat>): ...` or `root(...): ...`, so a rebase lands them as they are. Katy never
+			// completes a PR itself; were it to, it would complete with --merge-strategy rebase, never squash.
+			const r = await call(run, "az", ["repos", "pr", "create", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--target-branch", target, "--title", title, "--description", body, "--draft", "true", "-o", "json"]);
 			if (r.code !== 0) return { ok: false, hint: `az couldn't create the PR: ${said("az", r)}` };
 			const v = parseJson<{ pullRequestId?: number }>(r.stdout);
 			const id = String(v?.pullRequestId ?? "");

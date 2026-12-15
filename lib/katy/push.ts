@@ -18,10 +18,20 @@ export const isRecordCommit = (subject: string) => /^(jump|land|pack|bail)\(/.te
 /** Bookkeeping subjects (crud, seed, dive drops and plans) kept out of a feat commit's summary, though their changes stay. */
 export const isBookkeeping = (subject: string) => /^seed:/.test(subject) || /^crud:/.test(subject) || /^feat\([^)]*\):\s*(crud\b|seed\b|drop its landed dive|plan dive\b)/.test(subject);
 
-/** The feat a commit's subject labels (`feat(<feat>)`, `jump(<6hex>.<feat>)`, …), its dive token dropped; null: none. */
+/** A root commit's subject, `root(hero|<effort>): …`: config with no one feat, such as a retire or a quality report. */
+const ROOT_SUBJECT = /^root\(([^)]+)\):/;
+/** A group label that is a root's own, `root(<scope>)`, never a feat's: a feat's name holds no parentheses. */
+const ROOT_LABEL = /^root\([^)]+\)$/;
+
+/**
+ * The group a commit's subject labels: a feat (`feat(<feat>)`, `jump(<6hex>.<feat>)`, …, its dive token dropped), or
+ * `root(<scope>)` for a root commit, which is never folded into a feat of the same name; null: none. katy's quality
+ * reports from before `root(hero)` (`katy(assess): ...`) are `root(hero)` too.
+ */
 export function featLabel(subject: string): string | null {
-	// katy's quality reports (`katy(assess): ...`, on an effort branch the hero's KATY.md names) are one feat of their own.
-	if (/^katy\(assess\):/.test(subject)) return "quality-assessment";
+	if (/^katy\(assess\):/.test(subject)) return "root(hero)";
+	const root = ROOT_SUBJECT.exec(subject)?.[1]?.trim();
+	if (root) return `root(${root})`;
 	const m = subject.match(/^(?:feat|jump|land|pack|bail)\(([^)]+)\)/);
 	return m ? m[1]!.trim().replace(/^[0-9a-f]{6}\./, "") || null : null;
 }
@@ -66,19 +76,23 @@ export function groupCommits(commits: Commit[]): Grouped {
 }
 
 const MSG_SUBJECTS = 40;
-/** A feat commit's message: `feat(<name>): <summary>`, then its subjects briefly, then a trailer saying what it compacts. */
+/**
+ * A feat commit's message: `feat(<name>): <summary>`, or `root(<scope>): <summary>` for a root group (a hero may take
+ * only `feat()` and `root()` subjects, and a root is no feat), then its subjects briefly, then a trailer saying what it
+ * compacts.
+ */
 export function featMessage(g: Group, o: { branch: string; old: string }): string {
 	const texts: string[] = [];
 	for (const c of g.commits) {
 		if (isRecordCommit(c.subject) || isBookkeeping(c.subject)) continue;
-		const t = c.subject.replace(/^feat\([^)]*\):\s*/, "").trim();
+		const t = c.subject.replace(/^(?:feat|root|katy)\([^)]*\):\s*/, "").trim();
 		if (t && !texts.includes(t)) texts.push(t);
 	}
 	// Lead with what the feat did, not its mint or shaping.
 	const first = texts.find((t) => !/^(mint|shape|reshape|plan)\b/i.test(t)) ?? texts[0] ?? "kb bookkeeping";
 	let summary = first.length > 90 ? `${first.slice(0, 87)}...` : first;
 	if (texts.length > 1) summary += ` (and ${texts.length - 1} more)`;
-	const lines = [`feat(${g.feat}): ${summary}`, ""];
+	const lines = [`${ROOT_LABEL.test(g.feat) ? g.feat : `feat(${g.feat})`}: ${summary}`, ""];
 	for (const t of texts.slice(0, MSG_SUBJECTS)) lines.push(`- ${t.length > 120 ? `${t.slice(0, 117)}...` : t}`);
 	if (texts.length > MSG_SUBJECTS) lines.push(`- ...and ${texts.length - MSG_SUBJECTS} more`);
 	if (texts.length) lines.push("");
