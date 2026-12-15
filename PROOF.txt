@@ -1,8 +1,16 @@
 # Proof: katy:hook install --automode and the doctor's autoMode drift item (katy #136)
-# Run live against this PR's head, 5624033 (katy-rpc 1.26.29): each command is `node <katy>/lib/katy/cli-main.ts <command> '<json params>'` from <katy>, a checkout of that commit, in <hero>, a throwaway hero whose committed .claude/automode.json is the source.
-# CLAUDE_CONFIG_DIR=<scratch>/config, a temp dir standing for ~/.claude: the real user settings are never read or written. The apiKeyHelper and secret in it are fakes.
+# Run live against this PR's head, ee24574 (katy-rpc 1.26.29): each command is `node <katy>/lib/katy/cli-main.ts <command> '<json params>'`, <katy> a checkout of that commit, for <hero>, a throwaway git hero whose committed .claude/automode.json is the source.
+# The environment for every command: NOSEDIVE_HERO=<hero>, CLAUDE_CONFIG_DIR=<scratch>/config (a temp dir standing for ~/.claude), HOME=<scratch>/home, KATY_DOCTOR_RUN=off (the doctor's network checks skipped; its automode item reads local files only).
+# <scratch> is a temp dir: the real user settings are never read or written. The apiKeyHelper and secret in it are fakes.
 
-## 1. The user's settings already hold other keys (the apiKeyHelper is a fake). The doctor, read only, says missing
+## 1. The user's settings already hold other keys, laid out by hand (the apiKeyHelper is a fake). The doctor, read only, says missing
+
+$ cat "$CLAUDE_CONFIG_DIR/settings.json"
+{
+    "apiKeyHelper": "/opt/fake/print-fake-key.sh",
+    "model": "opus",
+    "permissions": { "allow": ["Bash(ls)", "Bash(git status)"], "deny": [] }
+}
 
 $ jq -c keys "$CLAUDE_CONFIG_DIR/settings.json"
 ["apiKeyHelper","model","permissions"]
@@ -17,6 +25,8 @@ $ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq '.doc
 }
 
 ## 2. A dry run says what would change and writes nothing
+
+$ cp "$CLAUDE_CONFIG_DIR/settings.json" <scratch>/before.json
 
 $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true,"dry-run":true}' | jq .
 {
@@ -43,7 +53,10 @@ $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true,"dry-
 $ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
 
-## 3. The install: a backup first, only autoMode merged, a restart asked for
+$ cmp "$CLAUDE_CONFIG_DIR/settings.json" <scratch>/before.json && echo same
+same
+
+## 3. The install: a backup first, only autoMode merged, every other byte kept, a restart asked for
 
 $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq .
 {
@@ -62,14 +75,17 @@ $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | j
     "removed": [],
     "unchanged": []
   },
-  "backup": "<scratch>/config/settings.json.bak-20261214T223250Z",
+  "backup": "<scratch>/config/settings.json.bak-20261215T004212Z",
   "restart": true,
   "note": "restart Claude Code (a running session keeps the settings it started with) to use the new autoMode"
 }
 
 $ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T223250Z
+settings.json.bak-20261215T004212Z
+
+$ cmp "$CLAUDE_CONFIG_DIR"/settings.json.bak-* <scratch>/before.json && echo "the backup: byte for byte the file before"
+the backup: byte for byte the file before
 
 $ jq -c keys "$CLAUDE_CONFIG_DIR/settings.json"
 ["apiKeyHelper","autoMode","model","permissions"]
@@ -96,39 +112,75 @@ $ jq .autoMode "$CLAUDE_CONFIG_DIR/settings.json"
 $ cmp <(jq -S "del(.autoMode)" "$CLAUDE_CONFIG_DIR/settings.json") <(jq -S . "$CLAUDE_CONFIG_DIR"/settings.json.bak-*) && echo "every other key: the same value as in the backup"
 every other key: the same value as in the backup
 
-## 4. Idempotent: a second run says unchanged and makes no backup; the doctor says ok
+# The layout, byte for byte: the only change is a comma after the last key and the autoMode after it, indented as the file is (four spaces); the hand-laid one-line permissions stays one line.
+$ diff "$CLAUDE_CONFIG_DIR"/settings.json.bak-20261215T004212Z "$CLAUDE_CONFIG_DIR/settings.json"
+4c4,21
+<     "permissions": { "allow": ["Bash(ls)", "Bash(git status)"], "deny": [] }
+---
+>     "permissions": { "allow": ["Bash(ls)", "Bash(git status)"], "deny": [] },
+>     "autoMode": {
+>         "environment": [
+>             "$defaults",
+>             "Trusted repo: the team's own tooling"
+>         ],
+>         "allow": [
+>             "$defaults",
+>             "Pushing to the PR's own branch"
+>         ],
+>         "soft_deny": [
+>             "$defaults",
+>             "Force pushes"
+>         ],
+>         "hard_deny": [
+>             "Deleting cloud resources"
+>         ]
+>     }
+
+## 4. Idempotent: a second run says unchanged, writes nothing and makes no backup; the doctor says ok
+
+$ cp "$CLAUDE_CONFIG_DIR/settings.json" <scratch>/installed.json
 
 $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq -c '{ok, changed, backup, restart, note}'
 {"ok":true,"changed":false,"backup":null,"restart":false,"note":"autoMode was already the hero's: nothing written, no backup"}
 
 $ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T223250Z
+settings.json.bak-20261215T004212Z
+
+$ cmp "$CLAUDE_CONFIG_DIR/settings.json" <scratch>/installed.json && echo 'settings.json: byte for byte as the first install left it'
+settings.json: byte for byte as the first install left it
 
 $ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail}'
 {"status":"ok","detail":"<scratch>/config/settings.json holds the hero's .claude/automode.json"}
 
-## 5. The hero's source moves on: the doctor reports the drift (outdated), and the install names the changed key
+## 5. The hero's source moves on: the doctor reports the drift (outdated), and the install names the changed key and changes only its text
 
 $ jq -c '.allow += ["Opening draft PRs"]' .claude/automode.json > .claude/automode.json.new && mv .claude/automode.json.new .claude/automode.json && git commit -qam 'automode: allow draft PRs' && git log --oneline -1
-997b684 automode: allow draft PRs
+8e49d01 automode: allow draft PRs
 
 $ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail, fix}'
 {"status":"outdated","detail":"the autoMode in <scratch>/config/settings.json differs from the hero's .claude/automode.json","fix":"NOSEDIVE_HERO=<hero> npx -y nosedive@dev katy:hook install --automode (then restart Claude Code)"}
 
 $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq -c '{ok, changed, keys, backup, restart}'
-{"ok":true,"changed":true,"keys":{"added":[],"changed":["allow"],"removed":[],"unchanged":["environment","soft_deny","hard_deny"]},"backup":"<scratch>/config/settings.json.bak-20261214T223303Z","restart":true}
+{"ok":true,"changed":true,"keys":{"added":[],"changed":["allow"],"removed":[],"unchanged":["environment","soft_deny","hard_deny"]},"backup":"<scratch>/config/settings.json.bak-20261215T004238Z","restart":true}
+
+$ diff <scratch>/installed.json "$CLAUDE_CONFIG_DIR/settings.json"
+12c12,13
+<             "Pushing to the PR's own branch"
+---
+>             "Pushing to the PR's own branch",
+>             "Opening draft PRs"
 
 $ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status}'
 {"status":"ok"}
 
 ## 6. Settings that aren't valid JSON, with a fake secret in them: refused, the parse error named without the file's text, the file untouched, no backup
-(settings.json now holds an unquoted value: `{ "apiKeyHelper": sk-FAKE-SECRET-123, "model": "opus" }`, over four lines; set by hand, outside the transcript.)
+(settings.json now holds an unquoted value: `{ "apiKeyHelper": sk-FAKE-SECRET-123, "model": "opus" }`, over four lines; set by hand, outside the transcript, and copied to <scratch>/invalid-copy.json.)
 
 $ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T223250Z
-settings.json.bak-20261214T223303Z
+settings.json.bak-20261215T004212Z
+settings.json.bak-20261215T004238Z
 
 $ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | tee <scratch>/answer.json; echo "exit ${PIPESTATUS[0]}"
 {"ok":false,"error":"<scratch>/config/settings.json isn't valid JSON: an unexpected token (its text isn't shown: the file may hold secrets). Fix it by hand; katy changed nothing.","code":"invalid-settings","status":400}
@@ -139,11 +191,27 @@ settings.json: byte for byte as it was
 
 $ ls -A "$CLAUDE_CONFIG_DIR"
 settings.json
-settings.json.bak-20261214T223250Z
-settings.json.bak-20261214T223303Z
+settings.json.bak-20261215T004212Z
+settings.json.bak-20261215T004238Z
 
 $ node <katy>/lib/katy/cli-main.ts doctor '{"harness":"claude-code"}' | jq -c '.doctor.items[] | select(.id == "automode") | {status, detail}' | tee <scratch>/doctor.json
 {"status":"unknown","detail":"<scratch>/config/settings.json isn't valid JSON: an unexpected token (its text isn't shown: the file may hold secrets)"}
 
 $ cat <scratch>/answer.json <scratch>/doctor.json | grep -c FAKE-SECRET
 0
+
+## 7. A CRLF settings file stays CRLF: every line of the result ends in \r\n
+(settings.json now holds `{\r\n    "model": "opus"\r\n}\r\n`; set by hand, outside the transcript.)
+
+$ node <katy>/lib/katy/cli-main.ts hook '{"step":"install","automode":true}' | jq -c '{ok, changed, restart}'
+{"ok":true,"changed":true,"restart":true}
+
+$ wc -l < "$CLAUDE_CONFIG_DIR/settings.json"; grep -c $'\r$' "$CLAUDE_CONFIG_DIR/settings.json"
+21
+21
+
+$ head -4 "$CLAUDE_CONFIG_DIR/settings.json" | cat -A
+{^M$
+    "model": "opus",^M$
+    "autoMode": {^M$
+        "environment": [^M$
