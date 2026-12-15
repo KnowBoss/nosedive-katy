@@ -511,6 +511,8 @@ pilot's review, which comes once, at the effort's PR into main) and not a raw `g
   but the hero unless `--private`) so are the hero's paths, host, id and the pilots' handles and emails, in all of
   those and in its authors and committers (a handle or email aside there, and in a `Signed-off-by:` or
   `Co-Authored-By:` trailer's name and email: those name their owner by design; the rest of such a line is scanned).
+  By design, a trailer's name (before `<`) and email are exempt only from the identity details (the pilots' handles
+  and emails); the hero's paths, host and id are still looked for there.
   File names are read NUL-separated, so a newline in one hides nothing, and diff headers' paths are scanned too. The
   scan's regexes were checked for quadratic backtracking on what an agent writes (the JWT shape is matched by hand). A
   `.gitattributes` change is refused (`attributes`), and so is a `.gitmodules` change (`gitmodules`): the pilot makes
@@ -536,8 +538,11 @@ pilot's review, which comes once, at the effort's PR into main) and not a raw `g
   edit homes.json, katy's repo or the pilot's global git config with a shell, or build a hero of its own and run
   agent-push from its directory or point `NOSEDIVE_HERO` at it. `katy:hook install` denies the file tools
   (`Edit(//**/…)`, anchored at the file system's root, which covers Write too) homes.json and katy's repos
-  (`agent-git/`) under any `.nosedive/local/katy/` on the machine, and every `.npmrc` (an `.npmrc` the agent wrote could point the allowed `npx -y
-  nosedive@dev` at another registry, and so run its code), which stops the file tools, not a shell; the rest of
+  (`agent-git/`) under any `.nosedive/local/katy/` on the machine, npm's config files (every `.npmrc` and a global
+  `<prefix>/etc/npmrc`: one the agent wrote could point the allowed `npx -y nosedive@dev` at another registry, and so
+  run its code) and the npx cache (`~/.npm/_npx/`, whose entries npx runs as they are), which stops the file tools,
+  not a shell; an `npm_config_*` environment variable, or a userconfig or cache that config moves elsewhere, isn't
+  covered either; the rest of
   `.nosedive/local/katy/` stays open to them, since katy keeps its own brains there. The boundary is the server's, and the
   pilot's to set: on GitHub, a ruleset that blocks force pushes and deletes on `main`, every `nosedive/katy/effort/**`
   and every pilot branch (`nosedive/pilot/**`), and leaves `nosedive/katy/agent/**` free; on Azure DevOps, branch
@@ -977,7 +982,7 @@ outdated):
 
 ```json
 {
-  "permissions": { "allow": ["Bash(npx -y nosedive@dev katy:agent-push *)"], "ask": ["Bash(*katy:state compact*)"], "deny": ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)"] },
+  "permissions": { "allow": ["Bash(npx -y nosedive@dev katy:agent-push *)"], "ask": ["Bash(*katy:state compact*)"], "deny": ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)", "Edit(//**/etc/npmrc)", "Edit(~/.npm/_npx/**)"] },
   "hooks": {
     "PreCompact": [
       { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook pre-compact" }] }

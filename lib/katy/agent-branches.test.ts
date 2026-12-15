@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AGENT_PREFIX, CAPS, ISOLATE, adoptMessage, agentBranch, agentLog, agentSig, detailIn, gitSpecial, hasJwt, hasSecret, homePath, katyEnv, rawCommit, scanOutgoing } from "./agent-branches.ts";
+import { AGENT_PREFIX, CAPS, ISOLATE, STALE_MS, adoptMessage, agentBranch, agentLog, agentSig, detailIn, gitSpecial, hasJwt, hasSecret, homePath, katyEnv, rawCommit, scanOutgoing } from "./agent-branches.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
 import { findHero } from "./hero.ts";
@@ -644,6 +644,58 @@ test("a newline in a path can't hide a hero detail in it; a commit over katy's c
 		sh(scoped, "-c", "user.email=test.pilot@example.com", "-c", "user.name=Test Pilot", "commit", "-q", "-F", join(f.t.root, "big-msg"));
 		assert.equal((await f.fail("agent-push", { worktree: scoped })).code, "too-large");
 		assert.equal(f.remoteTip(f.scopedRemote, agentBranch("milo-voss", f.sig)), null);
+	} finally {
+		f.t.done();
+	}
+});
+
+test("an empty directory named after a hero detail, at the top or nested, is refused: trees are scanned too", async () => {
+	const f = await fixture();
+	try {
+		const scoped = (await f.run("agent", { name: "milo-voss", own: f.scoped, target: "work/dive" })).worktree as string;
+		const branch = agentBranch("milo-voss", f.sig);
+		const g = (input: string, ...args: string[]) => spawnSync("git", ["-C", scoped, ...args], { encoding: "utf8", input }).stdout.trim();
+		const base = sh(scoped, "rev-parse", "HEAD");
+		const empty = g("", "mktree");
+		const listing = g("", "ls-tree", "HEAD");
+		const docs = g(`040000 tree ${empty}\t${HERO_ID}\n`, "mktree");
+		for (const [label, extra] of [["top level", `040000 tree ${empty}\t${HERO_ID}`], ["nested", `040000 tree ${docs}\tdocs`]] as const) {
+			const tree = g(`${listing}\n${extra}\n`, "mktree");
+			const commit = spawnSync("git", ["-C", scoped, "-c", "user.email=test.pilot@example.com", "-c", "user.name=Test Pilot", "commit-tree", tree, "-p", base, "-m", "docs: empty dir"], { encoding: "utf8" }).stdout.trim();
+			sh(scoped, "update-ref", `refs/heads/${branch}`, commit);
+			const refused = await f.fail("agent-push", { worktree: scoped });
+			assert.equal(refused.code, "hero-detail", label);
+			assert.ok((refused.details?.findings as { where: string; what: string }[]).some((x) => x.where === "a file or directory name" && x.what === "the hero's id"), label);
+			assert.equal(f.remoteTip(f.scopedRemote, branch), null, label);
+		}
+	} finally {
+		f.t.done();
+	}
+});
+
+test("a killed git's leftovers in katy's repo: stale locks and temp packs go; a fresh lock is named in the error", async () => {
+	const f = await fixture();
+	try {
+		const path = (await f.run("agent", { name: "ada-stone", own: "hero" })).worktree as string;
+		const katy = join(f.main, ".nosedive", "local", "katy", "agent-git", "ada-stone", "hero.git");
+		f.commit(path, "feat: one", { "one.txt": "1\n" });
+		await f.run("agent-push", { worktree: path });
+		const old = (Date.now() - STALE_MS - 60_000) / 1000;
+		const stale = [join(katy, "packed-refs.lock"), join(katy, "refs", "remotes", "origin", "nosedive", "effort", "alpha.lock"), join(katy, "objects", "pack", "tmp_pack_abc123")];
+		for (const file of stale) {
+			mkdirSync(join(file, ".."), { recursive: true });
+			writeFileSync(file, "");
+			utimesSync(file, old, old);
+		}
+		const two = f.commit(path, "feat: two", { "two.txt": "2\n" });
+		assert.equal((await f.run("agent-push", { worktree: path })).new, two, "stale leftovers don't stick the push");
+		for (const file of stale) assert.ok(!existsSync(file), file);
+		const fresh = join(katy, "refs", "remotes", "origin", "nosedive", "effort", "alpha.lock");
+		writeFileSync(fresh, "");
+		f.commit(path, "feat: three", { "three.txt": "3\n" });
+		const held = await f.fail("agent-push", { worktree: path });
+		assert.match(held.message, /alpha\.lock is held/);
+		assert.ok(existsSync(fresh), "a fresh lock stays");
 	} finally {
 		f.t.done();
 	}

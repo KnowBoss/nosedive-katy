@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { KatyError } from "./channel.ts";
@@ -183,7 +183,7 @@ const tooLarge = (what: string, details: Record<string, unknown> = {}) => new Ka
 async function kneed(k: Katy, args: string[], input?: string, extraEnv?: Record<string, string>): Promise<string> {
 	const r = await kgit(k, args, input, extraEnv);
 	if (r.over) throw tooLarge(`git ${args.filter((a) => !a.startsWith("-")).slice(0, 2).join(" ")}'s output passed katy's ${CAPS.output} byte cap`);
-	if (r.code !== 0) throw new KatyError(`git ${args.filter((a) => !a.startsWith("-")).slice(0, 3).join(" ")} failed in katy's repo ${k.dir}: ${why(r)}`, 500, "git");
+	if (r.code !== 0) throw new KatyError(`git ${args.filter((a) => !a.startsWith("-")).slice(0, 3).join(" ")} failed in katy's repo ${k.dir}: ${why(r)}${lockIn(r.stderr)}`, 500, "git");
 	return r.stdout.trim();
 }
 
@@ -243,7 +243,7 @@ function ownDir(path: string): void {
 function strayIn(dir: string): string | null {
 	for (const name of readdirSync(dir)) {
 		const s = lstatSync(join(dir, name));
-		const want = KATY_REPO_ENTRIES[name];
+		const want = name.endsWith(".lock") && name.slice(0, -5) in KATY_REPO_ENTRIES ? "file" : KATY_REPO_ENTRIES[name];
 		if (!want || s.isSymbolicLink() || (want === "dir" ? !s.isDirectory() : !s.isFile())) return name;
 	}
 	const walk = (at: string): string | null => {
@@ -315,7 +315,48 @@ async function katyRepo(hero: Pick<Hero, "local">, home: Pick<Home, "agent" | "s
 	writeFileSync(join(dir, "config"), `[core]\n\trepositoryformatversion = ${sha256 ? 1 : 0}\n\tfilemode = true\n\tbare = true\n${sha256 ? "[extensions]\n\tobjectformat = sha256\n" : ""}`);
 	for (const p of [["info", "attributes"], ["info", "grafts"], ["shallow"], ["objects", "info", "alternates"], ["objects", "info", "http-alternates"], ["objects", "info", "commit-graph"], ["objects", "info", "commit-graphs"], ["refs", "replace"]]) rmSync(join(dir, ...p), { recursive: true, force: true });
 	dropPackedReplaceRefs(join(dir, "packed-refs"));
+	clearStale(dir);
 	return k;
+}
+
+/** How old a lock or temp pack katy finds in its repo must be to count as a killed git's leftover. */
+export const STALE_MS = 10 * 60_000;
+
+/**
+ * Removes what a killed git left in katy's repo, older than STALE_MS: `*.lock` files at its top and under `refs/`, and
+ * `objects/pack/tmp_pack_*` and `tmp_idx_*` files. A younger lock stays (a git may hold it), and a git that meets it
+ * fails naming it (lockIn).
+ */
+function clearStale(dir: string, now = Date.now()): void {
+	const old = (path: string) => {
+		try {
+			return now - statSync(path).mtimeMs > STALE_MS;
+		} catch {
+			return false;
+		}
+	};
+	const sweep = (at: string, match: (name: string) => boolean, deep: boolean) => {
+		let entries: import("node:fs").Dirent[] = [];
+		try {
+			entries = readdirSync(at, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of entries) {
+			const path = join(at, e.name);
+			if (e.isDirectory() && deep) sweep(path, match, deep);
+			else if (e.isFile() && match(e.name) && old(path)) rmSync(path, { force: true });
+		}
+	};
+	sweep(dir, (n) => n.endsWith(".lock"), false);
+	sweep(join(dir, "refs"), (n) => n.endsWith(".lock"), true);
+	sweep(join(dir, "objects", "pack"), (n) => n.startsWith("tmp_pack_") || n.startsWith("tmp_idx_"), false);
+}
+
+/** The lock file a git failure names (`Unable to create '<path>.lock': File exists`), said plainly, else "". */
+export function lockIn(stderr: string): string {
+	const m = /Unable to create '([^'\n]+\.lock)'/.exec(stderr);
+	return m ? ` (${m[1]} is held: another katy git may be running; if none is, it is a killed git's leftover, removed once it is ${STALE_MS / 60_000} minutes old, or remove it now)` : "";
 }
 
 /**
@@ -346,7 +387,7 @@ async function fetchTips(k: Katy, url: string, tips: Map<string, string>, gone: 
 	for (const [b, sha] of tips) if (!(await has(sha))) want.push(`+refs/heads/${b}:refs/katy/fetched/${b}`);
 	if (want.length) {
 		const r = await kgit(k, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", url, ...want]);
-		if (r.code !== 0) throw new KatyError(`git fetch ${url} failed: ${why(r)}`, 503, "offline");
+		if (r.code !== 0) throw new KatyError(`git fetch ${url} failed: ${why(r)}${lockIn(r.stderr)}`, 503, "offline");
 	}
 	for (const [b, sha] of tips) {
 		if (!(await has(sha))) throw new KatyError(`origin's ${b} moved while katy read it: try again.`, 503, "offline");
@@ -428,7 +469,7 @@ async function importObjects(k: Katy, home: Home, tip: string, have: string[]): 
 	if (pack.over) throw new KatyRefusal(`Refused: ${home.branch} (${tip.slice(0, 7)}) adds more than katy's ${CAPS.pack} byte cap on what it copies and scans; nothing went.`, { cap: CAPS.pack }, "too-large");
 	if (pack.code !== 0) throw new KatyError(`katy couldn't read ${home.branch} (${tip.slice(0, 7)}) from ${home.path}'s object store: ${why(pack)}`, 409, "unreadable");
 	const index = await kgit(k, ["index-pack", "--stdin"], pack.bytes);
-	if (index.code !== 0 || !(await complete())) throw new KatyError(`katy couldn't copy ${home.branch} (${tip.slice(0, 7)}) out of ${home.path}'s object store: ${why(index)}`, 409, "unreadable");
+	if (index.code !== 0 || !(await complete())) throw new KatyError(`katy couldn't copy ${home.branch} (${tip.slice(0, 7)}) out of ${home.path}'s object store: ${why(index)}${lockIn(index.stderr)}`, 409, "unreadable");
 }
 
 /** The config entries a config file holds, includes followed (read as a file: no repo's config, nothing run). */
@@ -754,6 +795,7 @@ export type Detail = { what: string; text: string; word?: boolean; identity?: bo
 /** The credential shapes, built on first use: hooks.ts and this module import each other. */
 let shapes: RegExp[] | null = null;
 // The JWT shape is checked by hasJwt instead: as a regex it backtracks quadratically on a line like `-eyJ-eyJ-eyJ…`.
+// TODO(katy #188): once its linear `jwtSpans` is in hooks.ts, use it here in place of hasJwt.
 const SHAPES = () => (shapes ??= [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/, ...TOKEN_SHAPES.filter((s) => !s.source.includes("eyJ")).map((s) => new RegExp(s.source))]);
 
 const JWT_CHAR = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
@@ -1019,13 +1061,13 @@ async function outgoing(k: Katy, base: string, tip: string): Promise<{ commits: 
 	}
 	// Each commit's own patch, as text whatever the attributes say: a line one commit adds and the next takes out is still seen.
 	const patch = await kneed(k, ["log", "-p", "--no-show-signature", "--text", "--no-textconv", "--no-ext-diff", "--no-color", "--no-renames", "--diff-merges=first-parent", "-U0", "--format=%x01%H", range]);
-	// Each commit's changed paths against its first parent, NUL-separated (`:<modes> <shas> <status>`, then the path):
-	// what it touches, and each new blob with a path it is at.
+	// Each commit's changed paths against its first parent, NUL-separated (`:<modes> <shas> <status>`, then the path),
+	// trees too (`-t`, so an empty directory's name is seen): what it touches, and each new blob with a path it is at.
 	const touched: string[] = [];
 	const paths = new Set<string>();
 	const blobAt = new Map<string, string>();
 	let entry: string | null = null;
-	for (const token of (await kneed(k, ["log", "--no-show-signature", "--format=", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-merges=first-parent", range])).split("\0")) {
+	for (const token of (await kneed(k, ["log", "--no-show-signature", "--format=", "--raw", "-t", "-z", "--no-abbrev", "--no-renames", "--diff-merges=first-parent", range])).split("\0")) {
 		if (entry === null) {
 			const t = token.replace(/^\n+/, "");
 			if (t.startsWith(":")) entry = t;
@@ -1132,7 +1174,7 @@ export async function agentPush(hero: Hero, o: { worktree: string; pilot: string
 	const answer = { agent: home.agent, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, commits: commits.length, review: reviewCommand(k, home.target, home.branch) };
 	if (old === tip) return { ...answer, pushed: false, forced: false };
 	const r = await pushTo(k, home.pushUrl, tip, home.branch, old);
-	if (r.code !== 0) throw new KatyRefusal(`git push to ${home.branch} failed: ${why(r)}`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
+	if (r.code !== 0) throw new KatyRefusal(`git push to ${home.branch} failed: ${why(r)}${lockIn(r.stderr)}`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
 	await kgit(k, ["update-ref", `refs/remotes/origin/${home.branch}`, tip]);
 	logEvent(hero, { event: "agent-push", at, agent: home.agent, repo: home.pushUrl, worktree: home.path, branch: home.branch, target: home.target, old, new: tip, forced, commits: commits.length });
 	return { ...answer, pushed: true, forced };
@@ -1208,7 +1250,7 @@ export async function adopt(hero: Hero, o: { agent: string; repo?: string | null
 	const to = mode === "ff" ? tip : await kneed(k, ["commit-tree", tree, "-p", from, "-F", "-"], message, await identity(repo.main));
 	// The recorded target, at the recorded URL, leased on the tip katy scanned against: origin must be exactly there.
 	const r = await pushTo(k, home.pushUrl, to, target, from);
-	if (r.code !== 0) throw new KatyRefusal(`git push to ${target} failed: ${why(r)}; nothing was adopted.`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
+	if (r.code !== 0) throw new KatyRefusal(`git push to ${target} failed: ${why(r)}${lockIn(r.stderr)}; nothing was adopted.`, { stderr: r.stderr.trim().split("\n").slice(-5), failure: pushFailure(r.stderr) }, "push-failed");
 	await kgit(k, ["update-ref", `refs/remotes/origin/${target}`, to]);
 	// The agent branch starts the next job from what was adopted: on origin (leased on the reviewed tip) now; in the
 	// agent's worktree when the agent resets to it (katy runs no git there), which agent-push checks for.

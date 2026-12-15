@@ -1010,13 +1010,15 @@ export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
  * What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the rpc slots,
  * the apps' serve.json, katy's record of the agents' homes (homes.json, what agent-push and adopt go by) and katy's own
  * repos for them (agent-git/), anywhere on the machine (`//` anchors a rule at the file system's root; a pattern with no
- * leading `/` would be relative to the session's cwd), so a hero planted elsewhere is covered too, and any `.npmrc`: the
- * allowed `npx -y nosedive@dev katy:agent-push` resolves its package through npm's config, so an `.npmrc` an agent wrote
- * could point it at another registry and run that code. Claude Code matches Write against `Edit` rules (a `Write(path)`
+ * leading `/` would be relative to the session's cwd), so a hero planted elsewhere is covered too, and npm's config files
+ * (any `.npmrc`, a global `<prefix>/etc/npmrc`) and the npx cache (`~/.npm/_npx/`): the allowed `npx -y nosedive@dev
+ * katy:agent-push` resolves its package through npm's config and runs what that cache holds, so a config an agent wrote
+ * could point it at another registry, and a planted cache entry runs as is. An `npm_config_*` variable, a userconfig
+ * or cache moved elsewhere by config isn't covered. Claude Code matches Write against `Edit` rules (a `Write(path)`
  * rule matches nothing), so `Edit` covers both. The rest of `.nosedive/local/katy/` stays open: katy keeps its own
  * brains there. A deny stops the file tools, not a shell.
  */
-export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)"];
+export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)", "Edit(//**/etc/npmrc)", "Edit(~/.npm/_npx/**)"];
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
 /**
