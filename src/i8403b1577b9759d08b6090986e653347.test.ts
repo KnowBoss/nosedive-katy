@@ -17,7 +17,7 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	const text = readFileSync(file, "utf8");
 	assert.match(text, /^\{\n {2}"permissions"/, "the file's two-space indentation is kept");
 	const settings = JSON.parse(text);
-	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
+	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)", "Bash(npx -y nosedive@dev katy:agent-push *)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)"] });
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
 	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] });
 	// katy-only on Bash: one hook, limited by one `if` to calls naming a katy command, so a harness that ignores `if`

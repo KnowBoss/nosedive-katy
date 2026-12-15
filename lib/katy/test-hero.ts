@@ -159,3 +159,28 @@ export function cardApp(hero: string, name = "brij", opts: { serve?: boolean; ap
 	writeFileSync(join(dir, `${name}.json`), JSON.stringify({ pid: process.pid, app: name, appPid: opts.appPid ?? process.pid, since: new Date().toISOString(), approvals: opts.approvals ?? true, approvalsKey: signer.publicKey }));
 	return signer;
 }
+
+/**
+ * A roster hero (rosterHero) with a temp bare origin holding `main` and a work branch `work/x` for agent branches to be
+ * adopted into, NOSEDIVE_USER_DIR in a temp dir (agents' own worktrees go there) and the pilot named (KATY_STATE_PILOT).
+ * `restore` puts the environment back.
+ */
+export function agentHero() {
+	const h = rosterHero();
+	const remote = tempDir("katy-origin-");
+	spawnSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+	h.git(h.dir, "remote", "add", "origin", remote);
+	h.git(h.dir, "push", "-q", "origin", "main", "main:refs/heads/work/x");
+	h.git(h.dir, "remote", "set-head", "origin", "main");
+	const was = { home: process.env.NOSEDIVE_USER_DIR, pilot: process.env.KATY_STATE_PILOT };
+	process.env.NOSEDIVE_USER_DIR = tempDir("katy-user-");
+	process.env.KATY_STATE_PILOT = "test-pilot";
+	const restore = () => {
+		for (const [name, value] of [["NOSEDIVE_USER_DIR", was.home], ["KATY_STATE_PILOT", was.pilot]] as const) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+	};
+	const tip = (branch: string) => spawnSync("git", ["-C", remote, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { encoding: "utf8" }).stdout.trim() || null;
+	return { ...h, remote, tip, restore };
+}

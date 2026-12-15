@@ -441,6 +441,18 @@ in both modes, **your own session never runs a command that can prompt**:
   On its final report: \`katy:agent <name> --done\`. Work outside the hero (a cape clone, a dock) is assigned the same
   way, its path any git work tree, with \`--pr\` once its pull request exists, so the pilot's pool shows its repo and PR.
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
+- Agent branches: for work that goes into the effort (or a dive's work branch), give the subagent its own worktree,
+  \`katy:agent <name> --own hero\` (a scoped repo: \`--own <its checkout> --target <the dive's work branch>\`), kept
+  between jobs on \`nosedive/katy/agent/<name>.<sig>\`, and brief it to push with \`npx -y nosedive@dev katy:agent-push
+  --worktree <that path>\` (the hook install's settings rule allows it; auto mode may still prompt; never a raw
+  \`git push\`, and no PR of its own; it pushes committed work only). When it reports, review with the push's
+  \`review\` command (a diff in katy's own repo of what it fetched, \`origin/<target>...origin/<its branch>\`; difit,
+  or a check agent for a large change), then \`katy:adopt <name> --reviewed <the sha you reviewed> [--repo
+  <checkout>]\`; after a squash, brief the agent's next job to start with adopt's \`reset.worktree\` commands. A
+  refusal (\`secret\`, \`hero-detail\`, \`attributes\`, \`gitmodules\`, \`crud-subject\`, \`reset-pending\`, \`moved\`,
+  \`home-moved\`, \`conflict\`, \`too-large\`) goes back to the agent; \`config-changed\` (its git config disagrees
+  with homes.json), \`hero-mismatch\` (the record doesn't fit the hero it was run for) and \`katy-repo\` (katy's own
+  repo dir isn't a real directory it owns) go to the pilot. The scan is a tripwire for accidents; the pilot reviews at the effort's PR.
 - Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.
 - Find work: \`katy:find-work-categories\` gives the current effort's categories (the hero mode: tidy only). On a
