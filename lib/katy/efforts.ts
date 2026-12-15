@@ -942,14 +942,24 @@ export const rootRemoval = (path: string, name: string): string => (posix.dirnam
  * gave it, and the root it deleted must carry `e`'s own id, so an earlier effort of the same name never counts.
  */
 export async function retiredOnTrunk(main: string, tip: string, e: Pick<Effort, "name" | "id" | "path">): Promise<string | null> {
-	const r = await git(main, ["log", "-1", "--format=%H%x09%s", "--diff-filter=D", tip, "--", e.path]);
-	const [sha, subject] = r.code === 0 ? r.stdout.trim().split("\t") : [];
-	if (!sha) return null;
+	const r = await git(main, ["log", "-1", "--format=%H", "--diff-filter=D", tip, "--", e.path]);
+	const sha = r.code === 0 ? r.stdout.trim() : "";
+	return sha && (await isRetireOf(main, sha, e)) ? sha : null;
+}
+
+/**
+ * Whether commit `sha` is the retire of effort `e`: its subject is a retire of its name (`root(<name>): retire the
+ * <name> effort…`, or the older `feat(<name>): …`), it deletes `e`'s root path, and the root it deleted carries `e`'s own
+ * id, never an earlier effort's of the same name.
+ */
+export async function isRetireOf(main: string, sha: string, e: Pick<Effort, "name" | "id" | "path">): Promise<boolean> {
+	const subject = await out1(main, ["log", "-1", "--format=%s", sha]);
 	const n = e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	if (!new RegExp(`^(?:root|feat)\\(${n}\\): retire the ${n} effort\\b`).test(subject ?? "")) return null;
+	if (!new RegExp(`^(?:root|feat)\\(${n}\\): retire the ${n} effort\\b`).test(subject ?? "")) return false;
+	const deleted = await out1(main, ["diff", "--name-only", "--diff-filter=D", `${sha}^`, sha, "--", e.path]);
+	if (deleted !== e.path) return false;
 	const was = await git(main, ["show", `${sha}^:${e.path}`]);
-	const id = /^id:[ \t]*["']?([^\s"']+)/m.exec(was.stdout)?.[1];
-	return was.code === 0 && id === e.id ? sha : null;
+	return was.code === 0 && /^id:[ \t]*["']?([^\s"']+)/m.exec(was.stdout)?.[1] === e.id;
 }
 
 /**
@@ -996,7 +1006,8 @@ export async function retireEffort(o: EffortOpts, name: string, merged: { merged
 		// In the trunk, with the root still there: a stale branch an earlier effort of this name left, which a new retire
 		// commit on the trunk's tip fast-forwards (below).
 		if ((await git(o.main, ["merge-base", "--is-ancestor", viaTip, tip])).code !== 0) {
-			if ((await effortsAt(o.main, viaTip)).some((x) => x.name === name)) throw new Error(`${via} on ${remote} still holds ${name}'s root, so it isn't the retire commit: delete it (git -C ${o.main} push ${remote} --delete ${via}) and retire again`);
+			// Off the trunk: it must be THIS effort's retire commit (an earlier effort of the same name may have left its own).
+			if (!(await isRetireOf(o.main, viaTip, e))) throw new Error(`${via} on ${remote} isn't ${name}'s retire commit (a stale branch, or one still holding its root): delete it (git -C ${o.main} push ${remote} --delete ${via}, a branch delete, on the pilot's word) and retire again`);
 			return { ...base, commit: viaTip, pushed: true, commands: await deletes(), then: `The retire commit is on ${via}: its PR into ${trunk} lands it, merged as ${trunk}'s branch policy says (rebase and fast-forward where it allows only that). The commands delete branches: run them only on the pilot's word, in order, stopping at the first failure.` };
 		}
 	}

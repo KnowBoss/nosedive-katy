@@ -1281,3 +1281,32 @@ test("abandoned(): only the newest PR from a branch counts, on gh and az", async
 		assert.equal(await ask([]), false, `${origin}: none`);
 	}
 });
+
+test("abandoned.json (per machine): a reopened PR counts again, an entry whose branch is gone is dropped, and due skips a report branch a cadence old that never merged", async () => {
+	const t = team(1, "https://github.com/acme/hero.git");
+	try {
+		const { main, hero } = withDraft(t);
+		optIn(main, "## Quality assessment\n\n- Adopted: 2026-11-11\n");
+		const file = join(t.root, "findings.md");
+		writeFileSync(file, "- Fine.\n");
+		const record = join(hero.local, "katy", "assess", "abandoned.json");
+		const host = fakeHost();
+		await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		host.prs[0]!.state = "closed";
+		const second = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.equal((second.written as { branch: string }).branch, "nosedive/katy/assess/2026-12-09-2");
+		assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), ["nosedive/katy/assess/2026-12-09"]);
+		// The PR reopened, and an entry for a branch origin no longer has: the next run drops both.
+		host.prs[0]!.state = "open";
+		writeFileSync(record, JSON.stringify(["nosedive/katy/assess/2026-12-09", "nosedive/katy/assess/gone"]));
+		const third = await assessCommand({ write: file }, { cwd: main, hero, now: () => NOW, run: host.run });
+		assert.deepEqual([(third.written as { branch: string }).branch, (third.written as { existing?: unknown }).existing !== undefined, (third.reportPr as { action: string }).action], ["nosedive/katy/assess/2026-12-09", true, "found"]);
+		assert.deepEqual(JSON.parse(readFileSync(record, "utf8")), []);
+		// due (no network): the reports on these branches stand for their period, but not once a cadence old unmerged.
+		assert.equal((await newestAssessment(main, undefined, undefined, { now: NOW }))?.assessed, "2026-12-09");
+		assert.equal(await newestAssessment(main, undefined, undefined, { now: NOW + 14 * 86_400_000 }), null);
+		assert.equal((await assessmentDue(main, NOW + 14 * 86_400_000)).due, true);
+	} finally {
+		t.done();
+	}
+});

@@ -697,35 +697,55 @@ export type Newest = { id: string; path: string; assessed: string; repos: string
  * The newest `katy:assessment` doc on the report target's and the trunk's fetched tips and on HEAD, by `meta.assessed`;
  * null with none. `target` defaults to the one KATY.md's section names (the trunk without one).
  */
-export async function newestAssessment(heroDir: string, trunk?: string, target?: string): Promise<Newest | null> {
+export async function newestAssessment(heroDir: string, trunk?: string, target?: string, opts: { now?: number; every?: number } = {}): Promise<Newest | null> {
 	const t = trunk ?? (await trunkOf(heroDir));
 	const to = target ?? (await qualityOf(heroDir, t).then((q) => (q ? targetOf(heroDir, q.config, t) : null)).catch(() => null))?.branch ?? t;
-	return newestOn(heroDir, [...new Set([`refs/remotes/origin/${to}`, `refs/remotes/origin/${t}`]), ...(await pendingReportRefs(heroDir)), "HEAD"]);
+	return newestOn(heroDir, [...new Set([`refs/remotes/origin/${to}`, `refs/remotes/origin/${t}`]), ...(await pendingReportRefs(heroDir, opts.now ?? Date.now(), opts.every ?? EVERY_DAYS)), "HEAD"]);
 }
 
 /** Where a report for the trunk goes up: a branch of its own, its PR into the trunk (katy never pushes the trunk). */
 export const REPORT_BRANCH = "nosedive/katy/assess/";
 export const reportBranch = (assessed: string) => `${REPORT_BRANCH}${assessed}`;
 
-/** Where `--write` records the report branches whose PR it found abandoned, so `due` skips them without the network. */
+/**
+ * Where `--write` records the report branches whose PR it last found abandoned, so `due` skips them without the network.
+ * Per machine (in `.nosedive/local`, never shared): another machine learns it at its own next `--write`.
+ */
 const abandonedFile = (heroDir: string) => join(heroDir, ".nosedive", "local", "katy", "assess", "abandoned.json");
 
-/** The report branches `--write` found abandoned (their PR closed unmerged), as last recorded. */
+/** The report branches `--write` last found abandoned (their newest PR closed unmerged). */
 function readAbandoned(heroDir: string): Set<string> {
 	const v = parseJson<unknown>(existsSync(abandonedFile(heroDir)) ? readFileSync(abandonedFile(heroDir), "utf8") : "");
 	return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 }
 
+function writeAbandoned(heroDir: string, names: Set<string>) {
+	mkdirSync(dirname(abandonedFile(heroDir)), { recursive: true });
+	writeFileSync(abandonedFile(heroDir), JSON.stringify([...names].sort()) + "\n");
+}
+
+/** The report branches fetched now: remote-tracking refs `--write` keeps with `--prune`. */
+async function reportRefs(heroDir: string): Promise<string[]> {
+	const r = await git(heroDir, ["for-each-ref", "--format=%(refname)", `refs/remotes/origin/${REPORT_BRANCH}`]);
+	return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+}
+
 /**
  * The report branches as origin last had them, read with no network (`due` never reaches out): the remote-tracking
- * refs `--write` fetches with `--prune` (so a branch deleted on origin is gone after its next run), but for those
- * `--write` found abandoned. Reports waiting in their PRs into the trunk.
+ * refs `--write` fetches with `--prune` (so a branch deleted on origin is gone after its next run), less those `--write`
+ * last found abandoned, and less one whose report is a cadence old or more (`every` days before `now`): a report that
+ * never merged in a cadence doesn't stand for the period.
  */
-async function pendingReportRefs(heroDir: string): Promise<string[]> {
-	const r = await git(heroDir, ["for-each-ref", "--format=%(refname)", `refs/remotes/origin/${REPORT_BRANCH}`]);
-	if (r.code !== 0) return [];
+async function pendingReportRefs(heroDir: string, now: number, every: number): Promise<string[]> {
 	const skip = readAbandoned(heroDir);
-	return r.stdout.split("\n").filter((ref) => ref && !skip.has(ref.slice("refs/remotes/origin/".length)));
+	const out: string[] = [];
+	for (const ref of await reportRefs(heroDir)) {
+		if (skip.has(ref.slice("refs/remotes/origin/".length))) continue;
+		const found = await newestOn(heroDir, [ref]).catch(() => null);
+		if (found && (atDay(day(now)) - atDay(found.assessed)) / DAY >= every) continue;
+		out.push(ref);
+	}
+	return out;
 }
 
 /** The newest `katy:assessment` doc on any of `refs`, by `meta.assessed`. */
@@ -772,7 +792,7 @@ export async function assessmentDue(heroDir: string, now = Date.now(), quality?:
 	const target = quality ? await targetOf(heroDir, quality.config, trunk).catch(() => ({ branch: trunk, effort: null })) : null;
 	let last: Newest | null = null;
 	try {
-		last = await newestAssessment(heroDir, trunk, target?.branch ?? trunk);
+		last = await newestAssessment(heroDir, trunk, target?.branch ?? trunk, { now, every: quality?.config.cadenceDays ?? EVERY_DAYS });
 	} catch {
 		last = null;
 	}
@@ -1450,18 +1470,29 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	const target = quality ? await targetOf(hero.dir, quality.config, trunk) : { branch: trunk, effort: null };
 	// Never the trunk itself (it may refuse direct pushes): a report for it goes up on its own branch, its PR into it.
 	const into = target.branch === trunk ? trunk : null;
-	// A report branch whose PR was abandoned is never built on nor counted: recorded locally, so `due` skips it too
-	// without the network (a dry run records nothing).
+	// A report branch whose newest PR was abandoned is never built on nor counted. The PR host says so live when it can (a
+	// reopened PR counts again); its last word is recorded per machine, so `due` skips it too without the network, and
+	// an entry whose branch is gone from origin is dropped. A dry run records nothing.
 	const known = readAbandoned(hero.dir);
+	const save = () => {
+		if (!opts.dryRun) writeAbandoned(hero.dir, known);
+	};
+	if (into && !opts.dryRun) {
+		await git(hero.dir, ["fetch", "-q", "--prune", "origin", `+refs/heads/${REPORT_BRANCH}*:refs/remotes/origin/${REPORT_BRANCH}*`]);
+		const up = new Set((await reportRefs(hero.dir)).map((r) => r.slice("refs/remotes/origin/".length)));
+		const before = known.size;
+		for (const b of [...known]) if (!up.has(b)) known.delete(b);
+		if (known.size !== before) save();
+	}
 	const isAbandoned = async (b: string): Promise<boolean> => {
-		if (known.has(b)) return true;
-		if (!opts.abandoned || (await opts.abandoned(b, trunk).catch(() => null)) !== true) return false;
-		known.add(b);
-		if (!opts.dryRun) {
-			mkdirSync(dirname(abandonedFile(hero.dir)), { recursive: true });
-			writeFileSync(abandonedFile(hero.dir), JSON.stringify([...known].sort()) + "\n");
+		const live = opts.abandoned ? await opts.abandoned(b, trunk).catch(() => null) : null;
+		if (live === null) return known.has(b);
+		if (live !== known.has(b)) {
+			if (live) known.add(b);
+			else known.delete(b);
+			save();
 		}
-		return true;
+		return live;
 	};
 	// The day's own branch, or, its PR abandoned, the next free suffix (`<day>-2`, …).
 	let branch = target.branch;
@@ -1487,11 +1518,6 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 			if (found) return { found, on: name };
 		}
 		return null;
-	};
-	/** Whether every commit of `tip` the trunk lacks has a patch-equivalent there (a merge by rebase or squash). */
-	const inTrunk = async (tip: string, trunkTip: string): Promise<boolean> => {
-		const cherry = await git(hero.dir, ["cherry", trunkTip, tip]);
-		return cherry.code === 0 && !/^\+/m.test(cherry.stdout);
 	};
 	/** KATY.md at `rev` with the report's link, or undefined when there is no section to link from. */
 	const katyAt = async (rev: string) => {
@@ -1534,9 +1560,9 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		// The trunk first: a report merged there (by any merge) is on the trunk, and gets no PR again.
 		const onTrunk = await periodReport(hero.dir, trunkTip, p.assessed, every);
 		if (onTrunk) return already(onTrunk, trunk, trunkTip, retried);
+		// Not on the trunk: a report on the branch is said to be there, never on the trunk (even one merged, then removed).
 		const onTarget = tip !== trunkTip ? await periodReport(hero.dir, tip, p.assessed, every) : null;
-		// A branch whose commits the trunk holds (an ancestor, or patch-equivalent after a rebase or squash) counts as the trunk.
-		if (onTarget) return already(onTarget, into && (await inTrunk(tip, trunkTip)) ? trunk : branch, tip, retried);
+		if (onTarget) return already(onTarget, branch, tip, retried);
 		const waiting = await pending();
 		if (waiting) return already(waiting.found, waiting.on, null, retried);
 		const katyMd = await katyAt(tip);

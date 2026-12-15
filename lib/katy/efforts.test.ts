@@ -311,7 +311,7 @@ test("--retire needs a merged PR and the root on the trunk; it builds the retire
 		// A branch by that name off the trunk, still holding the root, isn't a retire commit: refused, named.
 		const off = sh(o.main, "commit-tree", "-p", before, "-m", "not a retire", sh(o.main, "rev-parse", `${before}^{tree}`));
 		sh(o.main, "push", "-q", "-f", "origin", `${off}:refs/heads/${r.via}`);
-		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /still holds alpha's root, so it isn't the retire commit/);
+		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /nosedive\/katy\/retire\/alpha on origin isn't alpha's retire commit \(a stale branch, or one still holding its root\): delete it/);
 		// A stale branch by that name the trunk already holds (an earlier effort's): a new retire commit is built on the
 		// trunk's tip, and its plain push fast-forwards that branch.
 		sh(o.main, "push", "-q", "-f", "origin", `${before}:refs/heads/${r.via}`);
@@ -333,10 +333,16 @@ test("--retire needs a merged PR and the root on the trunk; it builds the retire
 		sh(t.remote, "update-ref", "-d", "refs/heads/nosedive/effort/alpha");
 		sh(o.main, "branch", "-D", "alpha");
 		sh(o.main, "fetch", "-q", "--prune", "origin");
-		await createEffort(o, "alpha");
+		const reborn = await createEffort(o, "alpha");
 		// Even with the old retire branch still up (in the trunk) and the old effort's root path deleted there.
 		sh(o.main, "push", "-q", "origin", `${stale.commit}:refs/heads/${r.via}`);
 		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /doesn't hold alpha's root yet/);
+		// The new alpha merged; the old effort's retire branch left behind is not in the trunk (its PR merged by rebase, so
+		// the trunk holds a copy, not it). It is no retire commit of this alpha: refused, its delete named, no PR of it.
+		sh(o.main, "push", "-q", "origin", `${sh(o.main, "commit-tree", "-p", sh(t.remote, "rev-parse", "main"), "-m", "root(hero): the new alpha merged", sh(o.main, "rev-parse", `${reborn.commit}^{tree}`))}:refs/heads/main`);
+		const oldCopy = sh(o.main, "commit-tree", "-p", `${stale.commit}^`, "-m", "root(alpha): retire the alpha effort, its PR merged (rebased)", sh(o.main, "rev-parse", `${stale.commit}^{tree}`));
+		sh(o.main, "push", "-q", "-f", "origin", `${oldCopy}:refs/heads/${r.via}`);
+		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /nosedive\/katy\/retire\/alpha on origin isn't alpha's retire commit .*push origin --delete nosedive\/katy\/retire\/alpha, a branch delete, on the pilot's word/);
 	} finally {
 		t.done();
 	}
