@@ -690,9 +690,11 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	if (elsewhere) throw new KatyError(`${name} already works in ${elsewhere.path}; release it there first (katy:agent ${name} --done).`, 409, "busy");
 	const holder = w?.agent ?? other?.agent ?? null;
 	if (holder && holder !== name) throw new KatyError(`${holder} already works in ${path}: one subagent per worktree.`, 409, "taken");
+	// A live hold of the name: its subagent still runs.
+	const running = started(hero).some((r) => r.agent === name);
 	if (!w) {
 		// Outside the hero: kept in agents.json, its repo and branch read now.
-		const since = other?.since ?? new Date().toISOString();
+		const since = (running && other?.since) || new Date().toISOString();
 		const record: ExternalRecord = { path, agent: name, repo: originOf(path), branch: branchOf(path), pr: ids.pr || other?.pr || null, feat: ids.feat || other?.feat || null, dive: ids.dive || other?.dive || null, since };
 		writeExternal(hero, [...readExternal(hero, true).filter((r) => resolve(r.path) !== path), record]);
 		return fromExternal(record);
@@ -702,8 +704,10 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 		const r = git(w.path, "config", "--worktree", key, value);
 		if (!r.ok) throw new KatyError(`git config --worktree ${key} failed in ${w.path}.`, 500, "git");
 	};
-	// When the name came to this worktree: a re-assignment of the same name keeps it.
-	if (w.agent !== name) set("nosedive.agentSince", new Date().toISOString());
+	// When the name came to this worktree: a re-assignment of the same name keeps it while its subagent runs; with none
+	// running (it finished, or katy places the name before starting the next one) it is the name's next work, so its time
+	// is now, and a prune of the finished subagent's hold leaves it placed.
+	if (w.agent !== name || !running) set("nosedive.agentSince", new Date().toISOString());
 	set("nosedive.agent", name);
 	if (ids.feat) set("nosedive.feat", ids.feat);
 	if (ids.dive) set("nosedive.dive", ids.dive);
@@ -927,11 +931,12 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
  * Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same
  * name. A bound hold no longer live is remembered as released (so a resumed subagent gets its name back) and dropped.
  * `freed`: the names this call dropped because Claude Code's meta file says their subagent finished (no SubagentStop
- * came). Once `work` is done, each of those `work` didn't hold again is taken off its worktree (with `hero.dir`), as
- * SubagentStop's release would have, so a resumed subagent can be placed again; not one its name was given after its
- * subagent was marked finished (the assignment's `since` is newer), which is the name's next work.
+ * came), each with when it was marked finished. Once `work` is done, each of those `work` didn't hold again is taken
+ * off its worktree (with `hero.dir`), as SubagentStop's release would have, so a resumed subagent can be placed again;
+ * not one its name was given after its subagent was marked finished (the assignment's `since` is newer, see
+ * prunedOff), which is the name's next work.
  */
-export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlySet<string>) => { value?: StartedFile; result: T }): T {
+export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlyMap<string, number>) => { value?: StartedFile; result: T }): T {
 	let off: (readonly [string, number])[] = [];
 	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
@@ -942,8 +947,7 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) };
 		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
-		const freed = new Set(finishedAt.keys());
-		const { value, result } = work(pruned, now, freed);
+		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
 		else if (gone.length) writeStartedFile(hero, pruned);
 		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
@@ -954,7 +958,7 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		for (const [name, at] of off) {
 			const w = list.find((a) => a.agent === name);
 			// A worktree the name was given after its subagent finished (katy:agent for the next one) stays its.
-			if (!w || (Date.parse(w.since ?? "") || 0) > at) continue;
+			if (!w || !prunedOff(w.since, at)) continue;
 			try {
 				unplace(hero, w);
 			} catch { /* an agents file katy can't read: left as it is */ }
@@ -962,6 +966,12 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 	}
 	return out;
 }
+
+/**
+ * Whether a prune that freed a name (its subagent marked finished at `at`, ms) takes it off a worktree it was given at
+ * `since`: only one given at or before the finish mark; one given after is the name's next work.
+ */
+export const prunedOff = (since: string | null, at: number) => (Date.parse(since ?? "") || 0) <= at;
 
 /** Every name busy now: in a worktree (`katy:agent`) or held by katy's hooks. */
 export function busyNames(hero: Hero): Set<string> {

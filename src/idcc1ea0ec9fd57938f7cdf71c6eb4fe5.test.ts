@@ -60,6 +60,7 @@ test("chat mode has no wait; messages left meanwhile reach the next hook-mode wa
 	assert.deepEqual(inbound.map(({ text }) => text), ["while katy was away", "while katy was in chat mode"]);
 	// Every wake-up carries the hook-mode rules: answer in the threads, one foreground command at a time, then wait quietly.
 	assert.match(hint, /katy:say --reply-to <id>.*one foreground command at a time.*katy:wait on its own in the background and end your turn with no text/);
+	assert.doesNotMatch(hint, /katy:propose/, "a proposal is only for a find-work thread, not a general way to answer");
 	const empty = await runCommand("wait", { session: "s1", timeout: 0 }, cwd);
 	assert.deepEqual(empty.inbound, []);
 	assert.match(String(empty.hint), /^Nothing from the pilot: .*end your turn with no text/);

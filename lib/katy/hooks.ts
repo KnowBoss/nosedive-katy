@@ -10,7 +10,7 @@ import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, release, rosterLimit, subagentMeta, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, release, rosterLimit, subagentMeta, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -617,7 +617,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
-	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a.since] as const] : [])));
 	const transcript = agentTranscriptOf(input.transcript, input.agentId) ?? input.agentTranscript;
 	const meta = subagentMeta(transcript);
 	const refused = refusedCalls(input.transcript);
@@ -626,8 +626,9 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		if (bound) return { result: bound };
 		// Holds and noted calls whose Agent call was refused take nobody.
 		const value = withoutRefused(found, refused);
-		// A name this very call freed (its subagent finished) is taken off its worktree once the call is done.
-		const isPlaced = (n: string) => placed.has(n) && !freed.has(n);
+		// A name this very call freed (its subagent finished) is taken off its worktree once the call is done, unless it was
+		// given that worktree after the finish mark (prunedOff): then it stays placed, the name's next work.
+		const isPlaced = (n: string) => placed.has(n) && !(freed.has(n) && prunedOff(placed.get(n) ?? null, freed.get(n)!));
 		// A resumed subagent whose name was released: the same name, if nobody holds it now. Before any open hold, so a
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
@@ -662,9 +663,10 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		} catch {
 			return { value, result: null };
 		}
-		const busy = (n: string) => value.started.some((r) => r.agent === n) || isPlaced(n);
+		const held = (n: string) => value.started.some((r) => r.agent === n);
 		const lead = leadName(meta.description);
-		const name = lead && names.includes(lead) && !busy(lead) ? lead : names.find((n) => !busy(n));
+		// As agent-start: a name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
+		const name = lead && names.includes(lead) && !held(lead) ? lead : names.find((n) => !held(n) && !isPlaced(n));
 		if (!name) return { value, result: null };
 		const fresh: StartedRecord = { agent: name, session: input.session!, tool: meta.toolUseId, agentId: input.agentId, description: meta.description ?? "", type: input.type, since: new Date(now).toISOString(), transcript };
 		return { value: { ...value, started: [...value.started, fresh] }, result: fresh };
@@ -712,39 +714,49 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
 	// remembers it for a resume. This relies on SubagentStop running before Claude Code marks the meta file `finished`
 	// (as 2.1.x does): marked first, withStarted's prune drops the hold as finished before this sees it. So a hold this
-	// call's prune freed (in `past`, its name in `freed`) is still this subagent's: withStarted has taken it off its
-	// worktree already, and release finds nothing more to do. One an earlier call pruned was taken off then.
+	// call's prune freed (in `past`, its name in `freed`) is still this subagent's: withStarted has dropped its hold and
+	// taken it off its worktree already, so nothing is released by name after (a parallel agent-start or agent-brief may
+	// take the freed name meanwhile, and its hold and worktree are its own). One an earlier call pruned was taken off then.
+	let pruned = false as boolean;
 	const held = withStarted<StartedRecord | null>(hero, (value, now, freed) => {
 		const bound = value.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
-		const pruned = value.past.findLast((p) => p.agentId === input.agentId);
-		if (pruned && freed.has(pruned.agent)) return { result: { ...pruned, session: "", tool: null, since: pruned.at } };
+		const past = value.past.findLast((p) => p.agentId === input.agentId);
+		if (past && freed.has(past.agent)) {
+			pruned = true;
+			return { result: { ...past, session: "", tool: null, since: past.at } };
+		}
 		const hold = tool ? value.started.find((r) => r.tool === tool && !r.agentId) : undefined;
 		if (!hold) return { result: null };
 		const taken = { ...hold, agentId: input.agentId };
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
+	// A hold this call's prune freed has no name left to release (see above): it winds down all the same.
+	const gone = { event: "agent-stop" as const, agent: held.agent, printed: null, released: null, why: "pruned" };
 	// Outside Stop (or once Safe to switch is posted) a stop owes the wind-down nothing: read the log without its lock,
 	// as windDownStep does, and take the lock, and read the transcript, only when a report is owed.
 	if (!opts.windDown || !(await channel.events().then(reportOwed, () => false))) {
+		if (pruned) return gone;
 		const w = release(hero, held.agent);
 		return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
 	}
 	// Stop winds down (lib/katy/winddown.ts): the subagent's report goes in the Winding down thread while its name is
 	// still held, so no step (another subagent's stop, the rpc clock) can post Safe to switch before it; then the name is
-	// released, and once none runs, Safe to switch. Never fails the hook.
+	// released (unless the prune freed it already), and once none runs, Safe to switch. Never fails the hook.
 	let reported: string | null = null;
 	try {
 		const words = input.lastReply ?? lastWords(transcriptEntries(input.agentTranscript));
 		reported = await windDownReport(hero, channel, held.agent, words ? chatText(words, secretsOf(hero)) : null);
 	} catch { /* the name is released all the same */ }
-	const w = release(hero, held.agent);
+	const w = pruned ? null : release(hero, held.agent);
 	let safe: string | undefined;
 	try {
 		safe = (await windDownStep(hero, channel)).safe;
 	} catch { /* the rpc clock posts it on its next tick */ }
-	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null, ...(reported ? { reported } : {}), ...(safe ? { safe } : {}) };
+	const tail = { ...(reported ? { reported } : {}), ...(safe ? { safe } : {}) };
+	if (pruned) return { ...gone, ...tail };
+	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null, ...tail };
 }
 
 // ---- approvals: a prompt the harness is about to raise, routed to the pilot's brij page (goal brij-approve-hook)

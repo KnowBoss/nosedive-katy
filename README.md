@@ -355,6 +355,8 @@ longer read). A roster under the deprecated `orchestrator:` key is moved under `
 `extensions.worktreeConfig` on in the hero, which katy never sets. Work outside the hero (any git work tree: a cape clone,
 a dock) is recorded in the main checkout's `.nosedive/local/katy/agents.json` instead, with its repo (origin URL), branch
 and PR, and needs no worktreeConfig. One agent per worktree; a feat may have several worktrees, so several agents.
+`katy:agent` on the work tree a name already has keeps its `agentSince` while the name's subagent runs; with none
+running (it finished) it is the name's next work, so its time is now.
 
 **Agent hooks (Claude Code).** Registration is mechanical (goal katy-agent-hooks), so the pilot's pool shows every subagent katy starts, with or without a worktree yet:
 
@@ -385,16 +387,20 @@ and PR, and needs no worktreeConfig. One agent per worktree; a feat may have sev
   the subagent's transcript names its Agent call (`toolUseId`), that call's hold is its own whatever type it was held
   as, else two parallel subagents of one type may swap names, never share one. Where it says the subagent was spawned
   by katy's session itself (`spawnDepth: 1`) and no hold names it (agent-start wasn't loaded yet, or ran for another
-  type), it takes the roster name its description opens with, else the first idle one, so a running subagent never
+  type), it takes the roster name its description opens with (one `katy:agent` gave a worktree first too, as
+  agent-start does), else the first idle one, so a running subagent never
   shows idle; one spawned by a subagent (`spawnDepth` 2 or more) takes none. A brief line `Your worktree: <absolute
   path>` (what is in backticks, else the rest of the line) gives the name that work tree as `katy:agent <name>
   --worktree` would, when the path is a work tree no other agent has; a bare `Worktree:` line gives none, even in a
   brief that names the subagent, since a reviewer's brief names the worktree of the work it reviews. A name whose
   subagent the meta file marks `finished` (marked since its hold began, so a resume's first-run mark doesn't count) is
   free and taken off its worktree too, so a resumed subagent gets it back and can be placed again; a worktree the name
-  was given after that mark stays its.
+  was given after that mark stays its, and the name stays busy there (no resume takes it).
 - `katy:hook agent-stop`, `SubagentStop`: whatever session holds katy's claim now, releases the name bound to the subagent's `agent_id` (else its Agent call, from
-  Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. Prints
+  Claude Code's `agent-<id>.meta.json` beside its transcript), its hold and any worktree `katy:agent` gave it. When
+  its own prune just freed that hold (the meta file was marked `finished` first), the prune has done the release, and
+  nothing more is released by name, so a hold another subagent took of the name meanwhile stays its; in Stop, its
+  report is still recorded and the wind-down still steps. Prints
   nothing: SubagentStop output would keep the subagent running.
 - `katy:agents` shows each held name's `started` (description, type, `agentId`, since), `full` when every name is busy
   (an app says the roster is full rather than show nothing), and flags one busy over 5 minutes
