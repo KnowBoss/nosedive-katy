@@ -157,7 +157,13 @@ test("katy:rpc writes an effort event when the main checkout's effort changes", 
 		while (!lines.some((l) => l.event === "ready")) await new Promise((r) => setTimeout(r, 20));
 		await new Promise((r) => setTimeout(r, 1_200));
 		input.write(`${JSON.stringify({ id: 1, method: "effort", params: { name: "alpha" } })}\n`);
-		const deadline = Date.now() + 5_000;
+		// The reply comes at once (the switch is preparing); the switch itself runs a dozen git commands. Wait for it to end
+		// (its effort-switch event, ready or failed), then for the watcher's next look (it polls each second), with room
+		// for a loaded machine.
+		const switched = Date.now() + 60_000;
+		const ended = (l: Record<string, unknown>) => l.event === "effort-switch" && (l.state === "ready" || l.state === "failed");
+		while (!lines.some(ended) && Date.now() < switched) await new Promise((r) => setTimeout(r, 50));
+		const deadline = Date.now() + 15_000;
 		while (!lines.some((l) => l.event === "effort") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
 		input.end();
 		await done;
