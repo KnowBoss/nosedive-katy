@@ -3,6 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
+import { renameBusySync } from "./busy-rename.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
@@ -691,7 +692,14 @@ export function takeSwitching(main: string, to: string, from: { fromBranch?: str
 		},
 		record: (t) => {
 			thread = t;
-			if (ours()) renameSync(staged(file, `${JSON.stringify({ ...mine, thread })}\n`), file);
+			if (!ours()) return;
+			const tmp = staged(file, `${JSON.stringify({ ...mine, thread })}\n`);
+			try {
+				renameBusySync(tmp, file);
+			} catch (error) {
+				rmSync(tmp, { force: true });
+				throw error;
+			}
 		},
 		ours,
 	};

@@ -4,14 +4,14 @@ import { signoffDigest } from "./signatures.ts";
 import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { appendFile, mkdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
 import { isHeroMode } from "./hero-mode.ts";
+import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
 
-/** Windows refuses to rename over (or read) a file another process has open for a moment: retry those briefly. */
-const BUSY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+/** Windows refuses to read a file another process has open for a moment: retry those briefly (renames use `renameBusy`). */
 export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25): Promise<T> {
 	for (let attempt = 1; ; attempt++) {
 		try {
@@ -41,6 +41,8 @@ const HELP_HISTORY = 12;
 const HELP_TEXT = 600;
 /** A lock older than this was left by a process that died holding it. */
 const LOCK_STALE = 10_000;
+/** How long the heartbeat waits for a busy claim while holding the log's lock: a skipped beat is harmless, a held lock is not. */
+export const TOUCH_RENAME_MS = 1_500;
 export const MAX_TEXT = 16_384;
 export const MAX_OPTIONS = 8;
 export const MAX_LABEL = 80;
@@ -1022,7 +1024,7 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
  * `holdWindow`: how long katy's plan for the pilot's ✓ waits for a hold (lib/katy/hold-window.ts), read when katy posts it;
  * by default from the pilot's own KATY.md in `localDir`.
  */
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void>; holdWindow?: () => Promise<HoldWindow> } = {}) {
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void>; holdWindow?: () => Promise<HoldWindow>; busyRename?: BusyRenameOptions } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
@@ -1132,12 +1134,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		}
 	}
 
-	async function saveClaim(value: KatyClaim) {
+	async function saveClaim(value: KatyClaim, busyRename: BusyRenameOptions | undefined = options.busyRename) {
 		await mkdir(dir, { recursive: true });
 		const temp = `${claimPath}.${process.pid}.${randomUUID()}.tmp`;
 		await writeFile(temp, JSON.stringify(value), { mode: 0o600 });
 		try {
-			await retryBusy(() => rename(temp, claimPath));
+			await renameBusy(temp, claimPath, busyRename);
 		} catch (error) {
 			await unlink(temp).catch(() => {});
 			throw error;
@@ -1152,11 +1154,19 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return current;
 	}
 
-	/** Marks katy's session heard from now, under the log's lock like every claim change, so it never undoes a takeover. */
+	const touchRename: BusyRenameOptions = { ...options.busyRename, windowMs: Math.min(options.busyRename?.windowMs ?? TOUCH_RENAME_MS, TOUCH_RENAME_MS) };
+	/**
+	 * Marks katy's session heard from now, under the log's lock like every claim change, so it never undoes a takeover.
+	 * The write is a heartbeat, so a claim that stays busy skips this beat and the command carrying the pilot's messages (a
+	 * wait above all) goes on. It waits for a busy claim only TOUCH_RENAME_MS, so the log's lock is never held long for a
+	 * beat. The session check and any other write failure (a full disk, a real permission error) still fail it.
+	 */
 	async function touch(session: string, listeningUntil?: number) {
 		await locked(async () => {
 			const { listeningUntil: _was, ...current } = await holder(session);
-			await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) });
+			await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) }, touchRename).catch((error: NodeJS.ErrnoException) => {
+				if (!error?.code || !busyCodes(touchRename.platform).has(error.code)) throw error;
+			});
 		});
 	}
 
@@ -1687,7 +1697,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
 				await writeFile(temp, next.text, { mode: 0o600 });
 				try {
-					await retryBusy(() => rename(temp, logPath));
+					await renameBusy(temp, logPath, options.busyRename);
 				} catch (error) {
 					await unlink(temp).catch(() => undefined);
 					throw error;
@@ -2185,7 +2195,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
 				await writeFile(temp, [...kept, tombstone].map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
 				try {
-					await retryBusy(() => rename(temp, logPath));
+					await renameBusy(temp, logPath, options.busyRename);
 				} catch (error) {
 					await unlink(temp).catch(() => undefined);
 					throw error;
