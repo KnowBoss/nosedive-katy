@@ -654,15 +654,16 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
  * `full`: every name is busy, so the next subagent katy starts gets none (an app says so rather than show nothing).
  */
-export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
+export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; cardEnded: boolean; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
 	const { names, generated, migrated } = ensureRoster(hero);
 	const list = assignments(hero);
 	const held = started(hero, now);
 	const katyDir = join(hero.local, KATY_DIR);
 	const blocked = blockedAgents(katyDir, now);
-	// Tidy's fillers whose card is still pending: each shown as filling for the blocked agent.
+	// Tidy's fillers: each shown as filling for the blocked agent. One whose subagent runs stays until it stops, its card
+	// ended or not ("card ended"); one whose subagent never started goes with its card.
 	const pending = new Set(pendingApprovals(katyDir, now).map((c) => c.id));
-	const fillers = live(readStartedFile(hero).tidyFills, now).filter((f) => pending.has(f.card)).map((f) => ({ filling: f.blocked, label: `filling for ${f.blocked}`, card: f.card, since: f.since, description: f.description, agentId: f.agentId }));
+	const fillers = live(readStartedFile(hero).tidyFills, now).filter((f) => f.agentId || pending.has(f.card)).map((f) => ({ filling: f.blocked, label: `filling for ${f.blocked}${pending.has(f.card) ? "" : " (card ended)"}`, card: f.card, cardEnded: !pending.has(f.card), since: f.since, description: f.description, agentId: f.agentId }));
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
@@ -807,8 +808,9 @@ type PastRecord = { agentId: string; agent: string; description: string; type: s
 export type NestedCall = { tool: string | null; type: string; since: string };
 /**
  * A subagent started in Tidy to fill the slot of a roster agent blocked on an approval card (katy-rpc 1.26.57): at most
- * one per card. `blocked` is the blocked agent, `tool` its Agent call, `agentId` and `transcript` once it started. Freed
- * when the card ends (decided or expired) or the filler stops.
+ * one per blocked agent. `blocked` is the blocked agent, `tool` its Agent call, `agentId` and `transcript` once it
+ * started. Once started, freed when the filler stops or goes quiet, its card decided or not; before, when its card ends
+ * (decided or expired).
  */
 export type TidyFill = { card: string; blocked: string; tool: string | null; agentId: string | null; since: string; description: string; transcript?: string | null };
 export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; tidyFills: TidyFill[] };

@@ -628,14 +628,15 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	const busy = outcome.names.map((n) => `${n} (${placed.get(n)?.path ?? (outcome.holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
 	// Tidy (katy-rpc 1.26.57): an agent blocked on an approval card counts as idle, so the team doesn't stall: this
 	// subagent fills its slot, unnamed, for Tidy work only; the card stays for the pilot. At most one fill per blocked
-	// card, recorded under the roster's lock; freed when the card ends or the filler stops. Ship (and Wrap up's Tidy)
-	// reads nothing of it.
+	// agent, recorded under the roster's lock. A fill whose subagent started holds the slot until it stops (or goes
+	// quiet), its card decided or not, so fillers never stack when the agent blocks again; one whose subagent never
+	// started goes when its card ends. Ship (and Wrap up's Tidy) reads nothing of it.
 	if (await opts.tidy?.()) {
 		const katyDir = join(hero.local, KATY_DIR);
 		const fill = withStarted<TidyFill | null>(hero, (value, now) => {
 			const pending = new Set(pendingApprovals(katyDir, now).map((c) => c.id));
-			const fills = value.tidyFills.filter((f) => pending.has(f.card));
-			const free = [...blockedAgents(katyDir, now)].find(([, b]) => !fills.some((f) => f.card === b.card));
+			const fills = value.tidyFills.filter((f) => f.agentId || pending.has(f.card));
+			const free = [...blockedAgents(katyDir, now)].find(([name]) => !fills.some((f) => f.blocked === name));
 			const kept = fills.length !== value.tidyFills.length ? { value: { ...value, tidyFills: fills } } : {};
 			if (!free) return { ...kept, result: null };
 			const record: TidyFill = { card: free[1].card, blocked: free[0], tool: input.tool, agentId: null, since: new Date(now).toISOString(), description: input.description };
