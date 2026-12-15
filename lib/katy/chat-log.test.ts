@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { UNSORTED_THREAD, UNSORTED_TITLE } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { finalReply, harnessOnly, redactCredentials, transcriptEntries } from "./hooks.ts";
+import { finalReply, harnessOnly, jwtSpans, redactCredentials, transcriptEntries } from "./hooks.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -239,4 +239,76 @@ test("hook user-prompt skips a prompt that is only the harness's blocks (a task 
 	assert.equal(harnessOnly("  <system-reminder>y</system-reminder>\n"), true);
 	assert.equal(harnessOnly("<task-notification>sample</task-notification><task-notification><task-id>x</task-id><status>done</status></task-notification>"), false, "each block is checked on its own");
 	assert.equal(harnessOnly(""), false);
+});
+
+/** redactCredentials as it was, every shape a regex: what the linear JWT finder must agree with. */
+const regexRedact = (text: string) =>
+	text
+		.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "<redacted private key>")
+		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>")
+		.replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "<redacted>")
+		.replace(/(\bauthorization\s*[:=]\s*)(?:(bearer|basic|token|bot)\s+)?[^\s"'`,;]+/gi, (_all, lead: string, scheme?: string) => `${lead}${scheme ? `${scheme} ` : ""}<redacted>`)
+		.replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
+		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
+
+/** A seeded generator (mulberry32), so a failing fuzz case is the same on every run. */
+const seeded = (seed: number) => () => {
+	seed = (seed + 0x6d2b79f5) | 0;
+	let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+	t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+	return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+test("JWTs are redacted exactly where the old regex redacted them: real tokens, near misses, mixed text and fuzz", () => {
+	const jwt = ["eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"].join(".");
+	const corpus = [
+		jwt, `Bearer ${jwt}`, `x ${jwt} y`, `-${jwt}`, `a${jwt}`, `_${jwt}`, `${jwt}.more`, `${jwt}${jwt}`, `${jwt} ${jwt}`, `${jwt}.${jwt}`,
+		"eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", "eyJabcde.abcde", "eyJabcd.abcde.abcde", "eyJabcde.abcd.abcde", "eyJabcde.abcde.abcd", "eyJabcde..abcde.abcde",
+		"-eyJ-eyJabcde.abcde.abcde", "eyJ-eyJabcde.abcde.abcde", "eyJabcde.eyJabcde.abcde.abcde", "eyJab.eyJabcde.abcde.abcde", "eyJabcde.abcde.eyJab.cdefg.hijkl",
+		"eyJabcde.abcde.abcde.abcde", "(eyJabcde.abcde.abcde)", "\"eyJabcde.abcde.abcde\"", "éeyJabcde.abcde.abcde", "eyJabcdé.abcde.abcde", "eyj.abcde.abcde.abcde",
+		`token=${jwt}`, `authorization: bearer ${jwt}`, `sk-${"x".repeat(20)}.${jwt}`, `ghp_${"a".repeat(36)}eyJabcde.abcde.abcde`, `-----BEGIN RSA PRIVATE KEY-----\n${jwt}\n-----END RSA PRIVATE KEY-----\n${jwt}`,
+		"nothing secret here: password policy, a token of thanks", "", "eyJ", "e", "...", "-".repeat(40), `${"-eyJ".repeat(10)}.abcde.abcde`, `${"eyJab-".repeat(4)}.ab-cd.-----`,
+	];
+	for (const text of corpus) assert.equal(redactCredentials(text), regexRedact(text), JSON.stringify(text));
+	// Fuzz: random text from the pieces a JWT is made of, and what sits around one.
+	const pieces = ["eyJ", "eyJab", "-eyJ", ".", ".abcde", "-", "_", "a", "Z9", "abcde", " ", "é", "\n", "="];
+	const random = seeded(166);
+	let found = 0;
+	for (let n = 0; n < 5000; n++) {
+		let text = "";
+		const length = 1 + Math.floor(random() * 40);
+		for (let p = 0; p < length; p++) text += pieces[Math.floor(random() * pieces.length)];
+		assert.equal(redactCredentials(text), regexRedact(text), JSON.stringify(text));
+		const want = [...text.matchAll(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g)].map((m) => [m.index, m.index + m[0].length]);
+		assert.deepEqual(jwtSpans(text), want, JSON.stringify(text));
+		if (want.length) found++;
+	}
+	assert.ok(found > 100, `the fuzz holds JWTs too (${found})`);
+});
+
+test("redaction stays linear: 200 KB of -eyJ, dots, dashes or near-miss JWTs redacts in under a second", () => {
+	const size = 200_000;
+	const adversarial = [
+		"-eyJ".repeat(size / 4),
+		`${"-eyJ".repeat(size / 8)}.abcde`,
+		`eyJ${"-".repeat(size)}`,
+		`eyJabcde.${"-".repeat(size)}`,
+		`eyJabcde.abcde.${"-".repeat(size)}`,
+		".".repeat(size),
+		"-".repeat(size),
+		"-.".repeat(size / 2),
+		"eyJabcde.".repeat(size / 9),
+		"-eyJab.eyJab.".repeat(size / 13),
+		`authorization:${" ".repeat(size)}`,
+		`bearer${" ".repeat(size)}`,
+		`token${" ".repeat(size)}x`,
+		`-----BEGIN ${"A".repeat(size)}`,
+		"sk-".repeat(size / 3),
+	];
+	for (const text of adversarial) {
+		const start = Date.now();
+		redactCredentials(text);
+		const took = Date.now() - start;
+		assert.ok(took < 1000, `${JSON.stringify(text.slice(0, 24))}… took ${took} ms`);
+	}
 });

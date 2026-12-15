@@ -53,3 +53,48 @@ test("deriveTitle names a thread from its text's first sentence: markdown stripp
 	}
 	assert.equal(deriveTitle("😀".repeat(80)), `${"😀".repeat(DERIVED_TITLE_MAX - 1)}…`);
 });
+
+/** plainLine as it was, every step a regex: what the linear link scans must agree with. */
+const regexPlainLine = (line: string) =>
+	line
+		.replace(/^\s*(?:#{1,6}\s+|>\s?)*/, "")
+		.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+		.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+		.replace(/`+([^`]*)`+/g, "$1")
+		.replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
+		.replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, "$1$2")
+		.replace(/(^|\W)_(?!\s)([^_]+?)_(?!\w)/g, "$1$2")
+		.replace(/\s+/g, " ")
+		.trim();
+
+test("a thread's title is derived as the old regexes derived it: links, autolinks and trailing punctuation, on real lines and fuzz", async () => {
+	const { plainLine, trimEndOf } = await import("./channel.ts");
+	const corpus = [
+		"- See [PR 66](https://github.com/KnowBoss/nosedive-katy/pull/66) and _its_ proof", "![logo](a.png) then [x](y) and [z]", "[a [b](c)", "[a](b", "[a]c(d)", "!![a](b)", "[]()", "[a](b)[c](d)!",
+		"see <https://example.com/x> and <http://a.b>", "<http://a <https://b>", "<http://>", "<https://a b>", "<http://a<http://b>", "<ftp://a>", "<<http://a>>", "a <http://a b>",
+		"# [Title](u) <https://x>.", "plain text", "", "[", "<", "]", ")",
+	];
+	for (const line of corpus) assert.equal(plainLine(line), regexPlainLine(line), JSON.stringify(line));
+	let seed = 178;
+	const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+	const pieces = ["[", "]", "](", "(", ")", "!", "<", ">", "<http://", "https://", "a", " ", "\t", "`", "*", "_", "#", "."];
+	for (let n = 0; n < 5000; n++) {
+		let line = "";
+		const length = 1 + Math.floor(random() * 30);
+		for (let p = 0; p < length; p++) line += pieces[Math.floor(random() * pieces.length)];
+		assert.equal(plainLine(line), regexPlainLine(line), JSON.stringify(line));
+	}
+	for (const text of ["a.,;: ", "a", "", " ,.", "a  .", "a.,b,,", "a!,"]) assert.equal(trimEndOf(text, /[\s.,;:]/), text.replace(/[\s.,;:]+$/, ""), JSON.stringify(text));
+});
+
+test("deriving a title stays linear: 200 KB of [, [a](, <http://, or commas before a letter takes under a second", async () => {
+	const { deriveTitle } = await import("./channel.ts");
+	const size = 200_000;
+	for (const text of ["[".repeat(size), "[a](".repeat(size / 4), "<http://".repeat(size / 8), `a${",".repeat(size)}x`, `a${".".repeat(size)}x`, `a${" ;".repeat(size / 2)}x`]) {
+		const start = Date.now();
+		deriveTitle(text);
+		const took = Date.now() - start;
+		assert.ok(took < 1000, `${JSON.stringify(text.slice(0, 24))}… took ${took} ms`);
+	}
+});

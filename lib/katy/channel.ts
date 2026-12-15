@@ -784,13 +784,69 @@ function titleOf(given: string | undefined, text: string): { title: string; titl
 /** How long a title katy derives for a thread it starts may be, "…" included. */
 export const DERIVED_TITLE_MAX = 60;
 
+/**
+ * `text` without the trailing characters `char` (a one-character class like `/[\s.,;:]/`) matches: what
+ * `text.replace(/[\s.,;:]+$/, "")` gives, in linear time. As a regex, a long run of them before some other character is
+ * rescanned from each of its characters.
+ */
+export function trimEndOf(text: string, char: RegExp): string {
+	let end = text.length;
+	while (end > 0 && char.test(text[end - 1]!)) end--;
+	return text.slice(0, end);
+}
+
+/**
+ * `line` with each markdown link or image as its text: what `line.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")` gives, in
+ * linear time. As a regex, each `[` rescans to the next `]`; here every `[` before the same `]` shares its fate, so that
+ * `]` is looked for once.
+ */
+function linkTexts(line: string): string {
+	let out = "";
+	let at = 0;
+	for (let open = line.indexOf("["); open >= 0; ) {
+		const close = line.indexOf("]", open + 1);
+		if (close < 0) break;
+		if (line[close + 1] === "(") {
+			const end = line.indexOf(")", close + 2);
+			if (end < 0) break;
+			out += line.slice(at, open > at && line[open - 1] === "!" ? open - 1 : open) + line.slice(open + 1, close);
+			at = end + 1;
+		}
+		open = line.indexOf("[", Math.max(close + 1, at));
+	}
+	return at ? out + line.slice(at) : line;
+}
+
+const SPACE = /\s/;
+
+/**
+ * `line` with each `<http(s)://…>` autolink as its URL: what `line.replace(/<(https?:\/\/[^>\s]+)>/g, "$1")` gives, in
+ * linear time. As a regex, each `<http://` in a run with no `>` rescans the run; here the run is scanned once.
+ */
+function autolinkTexts(line: string): string {
+	let out = "";
+	let at = 0;
+	for (let open = line.indexOf("<"); open >= 0; ) {
+		const from = line.startsWith("http://", open + 1) ? open + 8 : line.startsWith("https://", open + 1) ? open + 9 : -1;
+		if (from < 0) {
+			open = line.indexOf("<", open + 1);
+			continue;
+		}
+		let end = from;
+		while (end < line.length && line[end] !== ">" && !SPACE.test(line[end]!)) end++;
+		if (end > from && line[end] === ">") {
+			out += line.slice(at, open) + line.slice(open + 1, end);
+			at = end + 1;
+		}
+		open = line.indexOf("<", end);
+	}
+	return at ? out + line.slice(at) : line;
+}
+
 /** One line of markdown as plain text: links and images to their text, code marks and emphasis dropped. */
-function plainLine(line: string): string {
-	return line
-		.replace(/^\s*(?:#{1,6}\s+|>\s?)*/, "")
-		.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
-		.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-		.replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+export function plainLine(line: string): string {
+	const unlinked = linkTexts(line.replace(/^\s*(?:#{1,6}\s+|>\s?)*/, "").replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, ""));
+	return autolinkTexts(unlinked)
 		.replace(/`+([^`]*)`+/g, "$1")
 		.replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
 		.replace(/(^|[^\w*])\*(?!\s)([^*]+?)\*(?!\w)/g, "$1$2")
@@ -815,7 +871,7 @@ export function deriveTitle(text: string): string | undefined {
 	// A word in any script, or an emoji: a line of rules or punctuation names nothing.
 	const first = [...prose, ...code].map(plainLine).find((line) => /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(line));
 	if (!first) return undefined;
-	const sentence = (first.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? first).replace(/[\s.,;:]+$/, "");
+	const sentence = trimEndOf(first.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? first, /[\s.,;:]/);
 	// Clipped by code points, so an emoji (a surrogate pair) is never split; the limit counts code points too.
 	const points = Array.from(sentence);
 	if (points.length <= DERIVED_TITLE_MAX) return sentence;
