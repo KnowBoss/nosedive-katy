@@ -613,7 +613,7 @@ export const COMMANDS: Command[] = [
 			const inbound = await channel.wait(str(params, "session"), seconds * 1000, undefined, { ack });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{
@@ -668,7 +668,7 @@ export const COMMANDS: Command[] = [
 			if (ack && ids.length) {
 				try { acked = (await channel.ack(session, ids)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
 			}
-			return { ...out, acked, waited, presence, hint: `${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:propose, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
+			return { ...out, acked, waited, presence, hint: `${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
 		},
 	},
 	{

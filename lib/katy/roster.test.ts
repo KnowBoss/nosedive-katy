@@ -381,7 +381,7 @@ test("assign and release set and unset the worktree's own git config, validating
 		assert.throws(() => assign(hero, "milo-hart", h.b, { feat: "feat-name" }), /feat doc's id/, "a bad feat");
 		assert.throws(() => assign(hero, "milo-hart", h.b, { dive: "x" }), /dive doc's id/, "a bad dive");
 		assert.equal(assign(hero, "ada-voss", h.a).agent, "ada-voss", "assigning again is fine");
-		assert.equal(worktreeAgent(h.a).since, since, "and keeps its assignment time");
+		assert.ok(Date.parse(worktreeAgent(h.a).since!) >= Date.parse(since), "with no subagent running, its time is the new assignment's");
 		const view = rosterView(hero);
 		assert.deepEqual(view.roster.map((r) => [r.name, r.busy, r.worktree?.feat ?? null]), [["ada-voss", true, FEAT], ["milo-hart", false, null]]);
 		assert.ok(view.roster[0]!.activeAt, "a busy name has a last activity");
@@ -476,9 +476,10 @@ test("an agent works outside the hero: recorded in agents.json with its repo, br
 		assert.throws(() => assign(hero, "milo-hart", dock), code("busy"), "busy in a hero worktree: not given an outside one");
 		const d = assign(hero, "nell-wynn", dock);
 		assert.deepEqual([d.repo, d.branch, d.pr], [null, "main", null], "no origin: no repo");
-		// Assigned again: its since kept, its feat and PR kept unless given.
+		// Assigned again: its feat and PR kept unless given; with no subagent of its running, its since is the new assignment's.
 		const again = assign(hero, "ada-voss", cape);
-		assert.deepEqual([again.since, again.pr, again.feat], [w.since, pr, FEAT]);
+		assert.deepEqual([again.pr, again.feat], [pr, FEAT]);
+		assert.ok(Date.parse(again.since!) >= Date.parse(w.since!));
 		// Its branch is read when listed.
 		spawnSync("git", ["-C", cape, "switch", "-q", "-c", "work/next"]);
 		const view = rosterView(hero);

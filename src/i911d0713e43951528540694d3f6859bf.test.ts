@@ -86,6 +86,7 @@ test("inbox --no-ack acks nothing: handed over on this connection, the item come
 	const looked = await inbox(hero, { "no-ack": true });
 	assert.deepEqual([looked.items.length, looked.acked], [1, []]);
 	assert.match(looked.hint, /Not marked heard/);
+	assert.doesNotMatch(looked.hint, /katy:propose/, "a proposal is only for a find-work thread, not a general way to answer");
 	assert.deepEqual((await inbox(hero, { "no-ack": true })).items, [], "not a peek: handed over on this connection, as wait does");
 	await runCommand("connect", { session: "s1", harness: "codex", mode: "hook", "take-over": true }, { cwd: hero });
 	const again = await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero }) as unknown as { inbound: { id: string; redelivered?: boolean }[] };
