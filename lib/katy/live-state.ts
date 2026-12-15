@@ -821,6 +821,9 @@ export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef:
 	const to = asRef(toRef);
 	for (const key of [from.key, to.key]) if (!NAME.test(key)) throw new Error(`${JSON.stringify(key)} is not a brain key`);
 	if (from.key === to.key) return { from: from.key, to: to.key, swapped: false, source: "local" };
+	// The tree first (it reads only the main checkout, and `next` may take up to 20 s): BRAIN.md is read and parked only
+	// after it, so a save the pilot makes while it runs is in what gets parked, never overwritten.
+	const tree = to.key !== HERO_BRAIN_KEY && options.tree ? await options.tree().catch(() => null) : null;
 	const current = read(brainFile(hero));
 	const untouched = options.link === false && current !== null && isFreshBrain(current, from, to, read(effortBrainFile(hero, to.key)));
 	if (current !== null && !untouched) {
@@ -831,7 +834,6 @@ export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef:
 	const kept = read(effortBrainFile(hero, to.key));
 	const fromState = kept === null ? await options.incoming?.(to) ?? null : null;
 	const replaced = kept === null && fromState === null && current !== null && options.link !== false;
-	const tree = to.key !== HERO_BRAIN_KEY && options.tree ? await options.tree().catch(() => null) : null;
 	const prior = kept ?? fromState;
 	const opened = prior !== null && tree ? withTree(prior, tree) : null;
 	const text = prior === null ? freshBrain(to, replaced && current !== null ? { ref: from, text: current } : null, new Date(), tree) : opened ? opened.text : prior;
