@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { autoModeDrift, claudeSettingsFile, installAutoMode, parseErrorOf } from "./automode.ts";
+import { autoModeDrift, backupOf, claudeSettingsFile, installAutoMode, parseErrorOf, spliceAutoMode } from "./automode.ts";
 import { tempDir } from "./test-hero.ts";
 
 const SOURCE = { environment: ["$defaults", "Our repo: the team's tooling"], allow: ["Read the repo", "$defaults"], soft_deny: ["$defaults", "Force pushes"], hard_deny: ["Deleting cloud resources"] };
@@ -76,7 +76,7 @@ test("invalid existing JSON is refused with the parse error and left untouched",
 	assert.equal(readFileSync(t.file, "utf8"), bad);
 	assert.deepEqual(t.backups(), []);
 	writeFileSync(t.file, "[1]");
-	assert.throws(() => installAutoMode(t.hero, { env: t.env }), /isn't valid JSON: it isn't a JSON object/);
+	assert.throws(() => installAutoMode(t.hero, { env: t.env }), /settings\.json isn't a JSON object\. Fix it by hand/);
 	assert.equal(readFileSync(t.file, "utf8"), "[1]");
 });
 
@@ -209,15 +209,78 @@ test("a failed first write leaves no file behind", () => {
 	assert.equal(existsSync(t.file), false);
 });
 
-test("a symlinked settings file is written where it points, the link kept", () => {
+test("a symlinked settings file is written where it points, the link kept, the backup beside the link", () => {
 	const t = setup();
-	const real = join(tempDir("katy-automode-real-"), "settings.json");
+	const dotfiles = tempDir("katy-automode-real-");
+	const real = join(dotfiles, "settings.json");
 	writeFileSync(real, '{"model":"opus"}');
 	symlinkSync(real, t.file);
-	installAutoMode(t.hero, { env: t.env });
+	const r = installAutoMode(t.hero, { env: t.env, io: { now: () => new Date("2026-12-14T22:05:09.123Z") } });
 	assert.equal(JSON.parse(readFileSync(real, "utf8")).autoMode.hard_deny[0], "Deleting cloud resources");
-	assert.equal(statSync(t.file).isFile(), true);
+	assert.equal(lstatSync(t.file).isSymbolicLink(), true, "the link is kept");
 	assert.equal(readFileSync(t.file, "utf8"), readFileSync(real, "utf8"));
+	assert.equal(r.backup, `${t.file}.bak-20261214T220509Z`, "the backup is beside the link");
+	assert.equal(readFileSync(r.backup!, "utf8"), '{"model":"opus"}');
+	assert.deepEqual(readdirSync(dotfiles), ["settings.json"], "nothing lands in the tree the link points into");
+});
+
+test("a dangling settings symlink is refused, in a dry run too, the link left as it is; the drift check says unknown", () => {
+	const t = setup();
+	const gone = join(tempDir("katy-automode-gone-"), "settings.json");
+	symlinkSync(gone, t.file);
+	for (const dryRun of [false, true]) {
+		assert.throws(() => installAutoMode(t.hero, { env: t.env, dryRun }), (error: Error & { code?: string }) => error.code === "invalid-settings" && error.message.includes(`is a symlink to ${gone}, which doesn't exist`));
+	}
+	assert.equal(lstatSync(t.file).isSymbolicLink(), true);
+	assert.equal(existsSync(gone), false, "the target isn't made");
+	assert.deepEqual(readdirSync(t.config), ["settings.json"], "no backup, no temp file");
+	const drift = autoModeDrift(t.hero, t.env);
+	assert.equal(drift.status, "unknown");
+	assert.match(drift.detail, /is a symlink to .+, which doesn't exist/);
+});
+
+test("a backup never overwrites one made the same second: the next takes -1, then -2", () => {
+	const dir = tempDir("katy-automode-backup-");
+	const file = join(dir, "settings.json");
+	const at = new Date("2026-12-14T22:05:09.123Z");
+	writeFileSync(`${file}.bak-20261214T220509Z`, "the first backup");
+	writeFileSync(file, "one");
+	assert.equal(backupOf(file, at), `${file}.bak-20261214T220509Z-1`);
+	writeFileSync(file, "two");
+	assert.equal(backupOf(file, at), `${file}.bak-20261214T220509Z-2`);
+	assert.deepEqual(["", "-1", "-2"].map((n) => readFileSync(`${file}.bak-20261214T220509Z${n}`, "utf8")), ["the first backup", "one", "two"]);
+	const t = setup();
+	writeFileSync(t.file, '{"model":"opus"}');
+	writeFileSync(`${t.file}.bak-20261214T220509Z`, "an older backup");
+	const r = installAutoMode(t.hero, { env: t.env, io: { now: () => at } });
+	assert.equal(r.backup, `${t.file}.bak-20261214T220509Z-1`);
+	assert.equal(readFileSync(`${t.file}.bak-20261214T220509Z`, "utf8"), "an older backup");
+	assert.equal(readFileSync(r.backup!, "utf8"), '{"model":"opus"}');
+});
+
+test("only the autoMode's text changes: other keys keep their layout and a big integer its digits", () => {
+	const t = setup();
+	const before = '{\n    "big": 12345678901234567890,\n    "ratio": 1.10,\n    "permissions": { "allow": ["Bash(ls)"] }\n}\n';
+	writeFileSync(t.file, before);
+	installAutoMode(t.hero, { env: t.env });
+	const after = readFileSync(t.file, "utf8");
+	assert.ok(after.startsWith('{\n    "big": 12345678901234567890,\n    "ratio": 1.10,\n    "permissions": { "allow": ["Bash(ls)"] },\n    "autoMode": {\n        "environment": [\n'), after);
+	assert.ok(after.endsWith('        ]\n    }\n}\n'), after);
+	assert.deepEqual(JSON.parse(after).autoMode, SOURCE);
+	const changed = { ...SOURCE, allow: ["$defaults"] };
+	const t2 = setup(changed);
+	writeFileSync(t2.file, after);
+	installAutoMode(t2.hero, { env: t2.env });
+	assert.equal(readFileSync(t2.file, "utf8"), after.replace(JSON.stringify(SOURCE, null, "    ").replace(/\n/g, "\n    "), JSON.stringify(changed, null, "    ").replace(/\n/g, "\n    ")), "an existing autoMode is replaced in place, nothing else moves");
+});
+
+test("the splice keeps a one-line file on one line and fills an empty object as a new file", () => {
+	const mode = { allow: ["$defaults"] };
+	assert.equal(spliceAutoMode('{"a":1,"b":{"c":[1,"}"]}}', mode), '{"a":1,"b":{"c":[1,"}"]},"autoMode":{"allow":["$defaults"]}}');
+	assert.equal(spliceAutoMode('{ "a": 1, "b": "x\\"y" }', mode), '{ "a": 1, "b": "x\\"y", "autoMode": {"allow":["$defaults"]} }');
+	assert.equal(spliceAutoMode('{"autoMode":{"allow":[]},"z":9007199254740993}', mode), '{"autoMode":{"allow":["$defaults"]},"z":9007199254740993}');
+	assert.equal(spliceAutoMode('{"autoMode":1,"autoMode":2}', mode), '{"autoMode":1,"autoMode":{"allow":["$defaults"]}}', "the last of a repeated key, as JSON.parse reads it");
+	assert.equal(spliceAutoMode("{}\n", mode), '{\n  "autoMode": {\n    "allow": [\n      "$defaults"\n    ]\n  }\n}\n');
 });
 
 test("the drift check says missing, outdated or ok, and writes nothing", () => {

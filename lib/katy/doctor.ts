@@ -10,12 +10,18 @@ import { harnessKey } from "./tested-setups.ts";
 
 /**
  * `katy:doctor`: a read-only preflight of the pilot's own machine for katy: the user-local setup katy needs to run
- * properly. Each item is `ok`, `missing` or `unknown`, with the exact
+ * properly. Each item is `ok`, `missing`, `outdated` or `unknown` (see DoctorStatus), with the exact
  * command (or edit) that fixes it; the doctor never changes anything itself. Onboard carries its result, and the
  * playbook has katy tell the pilot what fails right after the tested-setup ask.
  *
  * It never assumes a host: the gh and az checks come from the hero's own repos (not every hero has
  * its repos on az or gh); any other host gets a `git ls-remote` reachability check only.
+ */
+/**
+ * `ok`: as katy needs it. `missing`: the check answered no (not installed, not logged in, not set). `outdated`: there,
+ * but not what the hero commits now. `unknown`: katy can't tell, because the check didn't answer (timed out, skipped,
+ * another harness) or a file it reads can't be used (it doesn't parse, can't be read, or is a dangling symlink); its
+ * `fix`, when there is one, names what to repair by hand first. Every status but `ok` counts as failing.
  */
 export type DoctorStatus = "ok" | "missing" | "outdated" | "unknown";
 export type DoctorItem = { id: string; what: string; status: DoctorStatus; detail: string; fix?: string };

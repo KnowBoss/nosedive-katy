@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { KatyError } from "./channel.ts";
@@ -75,22 +75,108 @@ export function sameAutoMode(have: unknown, source: AutoMode): boolean {
 	return Object.keys(have).length === keys.length && keys.every((key) => Object.hasOwn(have, key) && sameList(have[key], source[key as keyof AutoMode]));
 }
 
+/** A settings file katy can't use: `error` is a whole clause after the file's name, never quoting its text. */
 type Settings = { state: "absent" } | { state: "invalid"; error: string } | { state: "ok"; value: Record<string, unknown>; text: string };
 
+/** A symlink whose target doesn't exist: renaming over it would replace a dotfiles manager's link with a plain file. */
+function danglingLink(file: string): string | null {
+	try {
+		return lstatSync(file).isSymbolicLink() && !existsSync(file) ? readlinkSync(file) : null;
+	} catch {
+		return null;
+	}
+}
+
 function readSettings(file: string): Settings {
+	const dangling = danglingLink(file);
+	if (dangling !== null) return { state: "invalid", error: `is a symlink to ${dangling}, which doesn't exist` };
 	if (!existsSync(file)) return { state: "absent" };
-	const text = readFileSync(file, "utf8");
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch (error) {
+		return { state: "invalid", error: `can't be read (${(error as NodeJS.ErrnoException).code ?? "an error"})` };
+	}
 	try {
 		const value: unknown = JSON.parse(text);
-		return isObject(value) ? { state: "ok", value, text } : { state: "invalid", error: "it isn't a JSON object" };
+		return isObject(value) ? { state: "ok", value, text } : { state: "invalid", error: "isn't a JSON object" };
 	} catch (error) {
-		return { state: "invalid", error: parseErrorOf(error) };
+		return { state: "invalid", error: `isn't valid JSON: ${parseErrorOf(error)}` };
 	}
+}
+
+const WS = new Set([" ", "\t", "\n", "\r"]);
+const skipWs = (text: string, i: number): number => {
+	while (WS.has(text[i])) i++;
+	return i;
+};
+const skipString = (text: string, i: number): number => {
+	for (i++; text[i] !== '"'; i++) if (text[i] === "\\") i++;
+	return i + 1;
+};
+/** The end of the JSON value at `i` in text that parses. */
+function skipValue(text: string, i: number): number {
+	if (text[i] === '"') return skipString(text, i);
+	if (text[i] === "{" || text[i] === "[") {
+		for (let depth = 0; ; ) {
+			const c = text[i];
+			if (c === '"') {
+				i = skipString(text, i);
+				continue;
+			}
+			if (c === "{" || c === "[") depth++;
+			else if ((c === "}" || c === "]") && --depth === 0) return i + 1;
+			i++;
+		}
+	}
+	while (i < text.length && !WS.has(text[i]) && !",]}".includes(text[i])) i++;
+	return i;
+}
+
+/**
+ * The settings text with its top-level `autoMode` set to the source, every other byte as it was: other keys keep their
+ * order, spacing and number digits (JSON.parse would round a big integer; this never re-serializes one). An existing
+ * autoMode (the last, as JSON.parse reads it) is replaced in place; else it is added after the last key, laid out as
+ * that key is. `text` must parse to a JSON object.
+ */
+export function spliceAutoMode(text: string, source: AutoMode): string {
+	const open = skipWs(text, 0);
+	const members: { keyStart: number; keyEnd: number; valueStart: number; valueEnd: number; key: string }[] = [];
+	let close = skipWs(text, open + 1);
+	while (text[close] !== "}") {
+		const keyEnd = skipString(text, close);
+		const valueStart = skipWs(text, skipWs(text, keyEnd) + 1);
+		const valueEnd = skipValue(text, valueStart);
+		members.push({ keyStart: close, keyEnd, valueStart, valueEnd, key: JSON.parse(text.slice(close, keyEnd)) as string });
+		close = skipWs(text, valueEnd);
+		if (text[close] === ",") close = skipWs(text, close + 1);
+	}
+	const unit = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  ";
+	// An empty object takes the autoMode as a new file would.
+	if (!members.length) return `${text.slice(0, open)}${JSON.stringify({ autoMode: source }, null, unit)}${text.slice(close + 1)}`;
+	const multiline = text.slice(open, close).includes("\n");
+	const indentAt = (at: number): string => {
+		const prefix = text.slice(text.lastIndexOf("\n", at - 1) + 1, at);
+		return /^[ \t]*$/.test(prefix) ? prefix : unit;
+	};
+	const render = (indent: string): string => (multiline ? JSON.stringify(source, null, unit).replace(/\n/g, `\n${indent}`) : JSON.stringify(source));
+	const found = members.findLast((member) => member.key === "autoMode");
+	if (found) return `${text.slice(0, found.valueStart)}${render(indentAt(found.keyStart))}${text.slice(found.valueEnd)}`;
+	const last = members[members.length - 1];
+	const before = members[members.length - 2];
+	const indent = indentAt(last.keyStart);
+	// Laid out as the last key is: the separator before it (`,\n\t`, `, `, `,`) and its own `": "`.
+	const separator = before ? text.slice(before.valueEnd, last.keyStart) : multiline ? `,\n${indent}` : ",";
+	return `${text.slice(0, last.valueEnd)}${separator}"autoMode"${text.slice(last.keyEnd, last.valueStart)}${render(indent)}${text.slice(last.valueEnd)}`;
 }
 
 export type AutoModeDrift = { status: "ok" | "missing" | "outdated" | "unknown"; file: string; detail: string };
 
-/** Read only: whether the user's settings hold the hero's autoMode (`ok`), lack one (`missing`) or hold another (`outdated`). */
+/**
+ * Read only: whether the user's settings hold the hero's autoMode (`ok`), lack one (`missing`) or hold another
+ * (`outdated`); `unknown` when katy can't tell, because the hero's source or the settings file can't be used (it doesn't
+ * parse, can't be read, or is a dangling symlink): the detail names which, and the install would refuse it too.
+ */
 export function autoModeDrift(heroDir: string, env: NodeJS.ProcessEnv = process.env, home?: string): AutoModeDrift {
 	const file = claudeSettingsFile(env, home);
 	if (!existsSync(automodeSourceFile(heroDir))) return { status: "ok", file, detail: `the hero commits no ${AUTOMODE_SOURCE}` };
@@ -102,7 +188,7 @@ export function autoModeDrift(heroDir: string, env: NodeJS.ProcessEnv = process.
 	}
 	const settings = readSettings(file);
 	if (settings.state === "absent") return { status: "missing", file, detail: `${file} doesn't exist` };
-	if (settings.state === "invalid") return { status: "unknown", file, detail: `${file} isn't valid JSON: ${settings.error}` };
+	if (settings.state === "invalid") return { status: "unknown", file, detail: `${file} ${settings.error}` };
 	if (!("autoMode" in settings.value)) return { status: "missing", file, detail: `${file} has no autoMode` };
 	return sameAutoMode(settings.value.autoMode, source)
 		? { status: "ok", file, detail: `${file} holds the hero's ${AUTOMODE_SOURCE}` }
@@ -126,7 +212,7 @@ export type AutoModeInstall = {
 	dryRun: boolean;
 	/** What of the autoMode's keys is added, changed, removed (in the settings, not the source) or unchanged. */
 	keys: AutoModeKeys;
-	/** The backup made before the write; null when none was needed (nothing changed, a dry run, a file that didn't exist). */
+	/** The backup made before the write, beside the settings path as named (a symlink's, not its target's); null when none was needed (nothing changed, a dry run, a file that didn't exist). */
 	backup: string | null;
 	/** Claude Code reads its settings at start: a running session needs a restart to see a change. */
 	restart: boolean;
@@ -138,9 +224,10 @@ export type AutoModeIo = { rename?: (from: string, to: string) => void; now?: ()
 
 const stamp = (date: Date): string => date.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
 
-function backupOf(file: string, now: Date): string {
+/** Copies `file` to `<at>.bak-<stamp>`, never over an existing backup (`COPYFILE_EXCL`): a second one that second takes `-1`, `-2`... */
+export function backupOf(file: string, now: Date, at = file): string {
 	for (let n = 0; ; n++) {
-		const path = `${file}.bak-${stamp(now)}${n ? `-${n}` : ""}`;
+		const path = `${at}.bak-${stamp(now)}${n ? `-${n}` : ""}`;
 		try {
 			copyFileSync(file, path, constants.COPYFILE_EXCL);
 			return path;
@@ -160,11 +247,12 @@ function backupOf(file: string, now: Date): string {
 export function installAutoMode(heroDir: string, options: { env?: NodeJS.ProcessEnv; home?: string; dryRun?: boolean; io?: AutoModeIo } = {}): AutoModeInstall {
 	const dryRun = options.dryRun === true;
 	const source = readAutoModeSource(heroDir);
-	let file = claudeSettingsFile(options.env ?? process.env, options.home);
-	// A settings file that is a symlink (a dotfiles manager's) is written where it points: the rename must not replace the link.
-	if (existsSync(file)) file = realpathSync(file);
-	const settings = readSettings(file);
-	if (settings.state === "invalid") throw new KatyError(`${file} isn't valid JSON: ${settings.error}. Fix it by hand; katy changed nothing.`, 400, "invalid-settings");
+	const named = claudeSettingsFile(options.env ?? process.env, options.home);
+	// A settings file that is a symlink (a dotfiles manager's) is written where it points: the rename must not replace the
+	// link. Its backup stays beside the link, out of the dotfiles tree the link points into; a dangling link is refused.
+	const settings = readSettings(named);
+	if (settings.state === "invalid") throw new KatyError(`${named} ${settings.error}. Fix it by hand; katy changed nothing.`, 400, "invalid-settings");
+	const file = settings.state === "ok" ? realpathSync(named) : named;
 	const existing = settings.state === "ok" ? settings.value : {};
 	const keys = diffKeys(existing.autoMode, source);
 	const changed = !sameAutoMode(existing.autoMode, source);
@@ -176,20 +264,20 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 
 	const now = (options.io?.now ?? (() => new Date()))();
 	const original = settings.state === "ok" ? settings.text : null;
-	const backup = original === null ? null : backupOf(file, now);
+	const backup = original === null ? null : backupOf(file, now, named);
 	const restore = () => {
 		if (backup) {
 			if (!existsSync(file) || readFileSync(file, "utf8") !== original) copyFileSync(backup, file);
 		} else rmSync(file, { force: true });
 	};
-	const indent = original === null ? "  " : /\n([ \t]+)\S/.exec(original)?.[1] ?? "  ";
-	const next = { ...existing, autoMode: source };
+	// Only the autoMode's own text changes: every other byte (layout, key order, a big integer's digits) stays as it was.
+	const nextText = original === null ? `${JSON.stringify({ autoMode: source }, null, "  ")}\n` : spliceAutoMode(original, source);
 	mkdirSync(dirname(file), { recursive: true });
 	const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${now.getTime()}`);
 	try {
 		// The new file keeps the old one's mode (settings may hold secrets), else owner only; `wx` never follows a planted file.
 		const mode = original === null ? 0o600 : statSync(file).mode & 0o777;
-		writeFileSync(tmp, `${JSON.stringify(next, null, indent)}\n`, { mode, flag: "wx" });
+		writeFileSync(tmp, nextText, { mode, flag: "wx" });
 		chmodSync(tmp, mode);
 		const fd = openSync(tmp, "r");
 		try {
@@ -216,9 +304,10 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 		restore();
 		throw new KatyError(`Writing ${file} failed (${(error as Error).message}); ${backup ? `restored from ${backup}` : "nothing was there before, so nothing is left"}.`, 500, "write-failed");
 	}
+	// Read back: the exact text meant (so no other byte, and no number's digits, changed), which parses to the source's autoMode.
 	const after = readSettings(file);
 	const others = (value: Record<string, unknown>) => JSON.stringify(Object.entries(value).filter(([key]) => key !== "autoMode"));
-	if (after.state !== "ok" || !sameAutoMode(after.value.autoMode, source) || others(after.value) !== others(existing)) {
+	if (after.state !== "ok" || after.text !== nextText || !sameAutoMode(after.value.autoMode, source) || others(after.value) !== others(existing)) {
 		restore();
 		throw new KatyError(`${file} didn't read back as expected after the write; ${backup ? `restored from ${backup}` : "removed it"}.`, 500, "verify-failed");
 	}
