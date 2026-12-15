@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees
+ * Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees
  *
  * Runs katy's push command (lib/katy/team.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *

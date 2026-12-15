@@ -965,10 +965,10 @@ export async function isRetireOf(main: string, sha: string, e: Pick<Effort, "nam
 /**
  * Retires an effort whose PR merged, in two runs, never pushing the trunk (a hero's trunk may refuse direct pushes, and
  * takes its commits by PR only). The first run builds one bookkeeping commit, `root(<name>): …`, on the trunk's tip
- * deleting its directory and its `roots:` line, and the plain push of it to its own branch (`retireBranch`), for katy to
- * run under the pilot's prompts. Run again once origin has that branch: the commit is found there (`pushed`), its PR into
- * the trunk is katy's to open (team.ts), and the commands delete the effort's branch and its local one. `merged` says
- * whether its PR merged (the PR provider asks); refused otherwise, and when the trunk doesn't hold its root yet.
+ * deleting its directory and its `roots:` line, and the plain push of it to its own branch (`retireBranch`), for a subagent
+ * of katy's to run under the pilot's prompts. Run again once origin has that branch: the commit is found there (`pushed`),
+ * its PR into the trunk is katy's to open (team.ts), and the commands delete the effort's branch and its local one.
+ * `merged` says whether its PR merged (the PR provider asks); refused otherwise, and when the trunk doesn't hold its root yet.
  */
 export async function retireEffort(o: EffortOpts, name: string, merged: { merged: boolean | null; pr: string | null; hint?: string }, dryRun = false): Promise<Retired> {
 	const remote = o.remote ?? "origin";
@@ -1055,8 +1055,8 @@ async function holdersOf(main: string, branch: string, tip: string, into: string
  * branches, the retiring tip on origin is an ancestor of the target's, the target is live (its branch on origin, its
  * root at its tip), the retiring effort isn't the current one and the target's tip holds its root. Then one bookkeeping
  * commit on the target's tip deleting its root (`rootRemoval`) and `roots:` line, and the commands, in order, that push
- * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for katy
- * to run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
+ * it plainly to the target's branch, delete the retiring branch and the idle local branches recording to it, for a
+ * subagent of katy's to run under the pilot's prompts; warnings for the ones it leaves. Pushes nothing itself; `dryRun` builds no commit.
  */
 export async function retireEffortInto(o: EffortOpts, name: string, into: string, dryRun = false): Promise<RetiredInto> {
 	const remote = o.remote ?? "origin";

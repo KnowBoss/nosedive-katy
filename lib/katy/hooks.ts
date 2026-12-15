@@ -8,6 +8,7 @@ import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
+import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
 import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
@@ -585,11 +586,28 @@ const read = (file: string) => {
 };
 
 /**
- * What a subagent is told its name is, how it registers its worktree, and a pointer to the playbook's Public tool PRs
- * rule; while an effort is current, the `--at` it mints new docs with (nothing in the hero mode).
+ * What a subagent is told its name is, how it registers its worktree, a pointer to the playbook's Public tool PRs
+ * rule and the command rules (`COMMAND_RULES`); while an effort is current, the `--at` it mints new docs with (nothing
+ * in the hero mode).
  */
 export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
-	return `${agentBriefBase(name, session, description)}${effort ? ` ${effortAtText(effort)}` : ""}`;
+	return `${agentBriefBase(name, session, description)} ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
+}
+
+/**
+ * What a subagent of katy's session with no roster name (a subagent's own subagent, or one running unnamed under a soft
+ * roster limit) is told: the command rules, and while an effort is current the `--at` it mints new docs with.
+ */
+export function unnamedBriefText(effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
+	return `You are a subagent in a katy session's tree, with no roster name. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
+}
+
+/**
+ * What a resumed subagent is told when its earlier roster name now belongs to another subagent or worktree: it runs with
+ * no name, and must neither register under nor free the name it had (`unnamedBriefText`, with that warning first).
+ */
+export function elsewhereBriefText(name: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
+	return `You are a subagent in a katy session's tree, with no roster name. Your earlier name ${name} now works elsewhere: don't run katy:agent under it, and never --done it. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
 }
 
 function agentBriefBase(name: string, session: string, description: string): string {
@@ -601,10 +619,12 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
 
 /**
  * Claude Code's SubagentStart, for the session katy's claim names. A subagent katy's hooks know (started again while
- * held, or resumed after its stop released the name, which it gets back while idle) is told its name again. Else, in
+ * held, or resumed after its stop released the name, which it gets back while idle) is told its name again; resumed while
+ * another holds or works under that name, it takes none and is told so (`elsewhereBriefText`). Else, in
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's oldest hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
- * Claude Code's internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
+ * Each is told the command rules; a subagent that takes no name is told only those (`unnamedBriefText`). Claude Code's
+ * internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
  * so a refused call's name and task never pass to the next subagent. Where Claude Code's meta file for the subagent
  * says more: the hold of its own Agent call is its own whatever type it was held as; one a subagent started takes no
@@ -621,7 +641,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	const transcript = agentTranscriptOf(input.transcript, input.agentId) ?? input.agentTranscript;
 	const meta = subagentMeta(transcript);
 	const refused = refusedCalls(input.transcript);
-	const record = withStarted<StartedRecord | null>(hero, (found, now, freed) => {
+	const record = withStarted<StartedRecord | { elsewhere: string } | null>(hero, (found, now, freed) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
 		// Holds and noted calls whose Agent call was refused take nobody.
@@ -633,7 +653,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
-			if (value.started.some((r) => r.agent === past.agent) || isPlaced(past.agent)) return { value, result: null };
+			if (value.started.some((r) => r.agent === past.agent) || isPlaced(past.agent)) return { value, result: { elsewhere: past.agent } };
 			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
@@ -671,9 +691,12 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const fresh: StartedRecord = { agent: name, session: input.session!, tool: meta.toolUseId, agentId: input.agentId, description: meta.description ?? "", type: input.type, since: new Date(now).toISOString(), transcript };
 		return { value: { ...value, started: [...value.started, fresh] }, result: fresh };
 	});
-	if (!record) return { event: "agent-brief", agent: null, printed: null, why: "unheld" };
-	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
 	const effort = (await opts.effort?.().catch(() => null)) ?? null;
+	// Every subagent of katy's session gets the command rules, named or not.
+	if (!record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: unnamedBriefText(effort) } }), why: "unheld" };
+	// A resumed subagent whose earlier name another holds or works under: no name, and told not to use or free that one.
+	if ("elsewhere" in record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: elsewhereBriefText(record.elsewhere, effort) } }), why: "name-elsewhere" };
+	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
 	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort) } }) };
 }
 

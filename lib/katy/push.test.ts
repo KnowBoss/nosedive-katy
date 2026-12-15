@@ -202,7 +202,7 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 		const pending = JSON.parse(readFileSync(pendingFile(h.o.main), "utf8"));
 		assert.equal(pending.old, before);
 		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "katy:push never pushes itself");
-		// katy runs the printed command (here against the temp remote): one plain force push with a lease, literal values.
+		// a subagent runs the printed command with the pilot's word (here against the temp remote): one plain force push with a lease, literal values.
 		const command = String(run.command);
 		assert.match(command, /^git -C \S+ push --force-with-lease=nosedive\/effort\/alpha:[0-9a-f]{40} origin [0-9a-f]{40}:refs\/heads\/nosedive\/effort\/alpha$/);
 		const argv = command.split(" ").slice(1);

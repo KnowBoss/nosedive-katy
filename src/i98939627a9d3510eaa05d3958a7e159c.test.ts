@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import type { KatyChannel } from "../lib/katy/channel.ts";
-import { agentHookInput, agentStop as stopHook, placeFromBrief, worktreeIn } from "../lib/katy/hooks.ts";
+import { agentBrief as briefHook, agentHookInput, agentStop as stopHook, elsewhereBriefText, placeFromBrief, unnamedBriefText, worktreeIn } from "../lib/katy/hooks.ts";
+import { COMMAND_RULES } from "../lib/katy/playbook.ts";
 import { assign, assignments, rosterView, started, startedFile, unhold } from "../lib/katy/roster.ts";
 import { makeHero, rosterHero, runHook } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
@@ -38,7 +39,7 @@ test("hook agent-brief", async () => {
 	assert.match((await brief(hero, sub("SubagentStart", "a3", "Explore"))).additionalContext, /^You are milo-hart/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"], ["milo-hart", "a3"], ["iris-quill", "a2"]]);
 	assert.match((await brief(hero, sub("SubagentStart", "a1"))).additionalContext, /^You are ada-voss/, "started again while held: the same name");
-	assert.equal(await brief(hero, sub("SubagentStart", "nested")), null, "no hold left (a subagent's own subagent): nothing");
+	assert.equal((await brief(hero, sub("SubagentStart", "nested"))).additionalContext, unnamedBriefText(), "no hold left (a subagent's own subagent): no name, only the command rules");
 
 	// Resumed after its stop released the name: the same name back while it is idle.
 	await runHook(agentStop, hero, sub("SubagentStop", "a1"));
@@ -60,7 +61,7 @@ test("hook agent-brief: a subagent's own subagent, an internal agent and a resum
 	// Then katy starts another: milo-hart held.
 	await runHook(agentStart, hero, pre("t2"));
 	// a1's own subagent starts first: it takes the noted call, not milo-hart.
-	assert.equal(await brief(hero, sub("SubagentStart", "inner")), null);
+	assert.equal((await brief(hero, sub("SubagentStart", "inner"))).additionalContext, unnamedBriefText());
 	// Claude Code's internal agents (empty type) take nothing.
 	assert.equal(await brief(hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStart", agent_id: "internal", agent_type: "" })), null);
 	await runHook(agentStop, hero, sub("SubagentStop", "a1"));
@@ -152,15 +153,15 @@ test("hook agent-brief: katy's own subagent whose launch held no name (no agent-
 	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a3", "claude"))))?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(task t3\)/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["iris-quill", "a2"], ["ada-voss", "a3"]]);
 
-	// A subagent's own subagent (spawnDepth 2) takes nothing.
+	// A subagent's own subagent (spawnDepth 2) takes no name.
 	writeMeta(hero, "inner", { agentType: "general-purpose", description: "inner", toolUseId: "n1", spawnDepth: 2 });
-	assert.equal(await brief(hero, withTranscript(sub("SubagentStart", "inner"))), null);
-	// The last idle name, then the roster is full: nothing to take, and the roster says so.
+	assert.equal((await brief(hero, withTranscript(sub("SubagentStart", "inner")))).additionalContext, unnamedBriefText(), "no name, only the command rules");
+	// The last idle name, then the roster is full: no name to take, and the roster says so.
 	assert.equal(rosterView(h).full, false);
 	writeMeta(hero, "a4", { agentType: "general-purpose", description: "four", toolUseId: "t4", spawnDepth: 1 });
 	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a4"))))?.additionalContext ?? "", /^You are milo-hart/);
 	writeMeta(hero, "a5", { agentType: "general-purpose", description: "five", toolUseId: "t5", spawnDepth: 1 });
-	assert.equal(await brief(hero, withTranscript(sub("SubagentStart", "a5"))), null);
+	assert.equal((await brief(hero, withTranscript(sub("SubagentStart", "a5")))).additionalContext, unnamedBriefText(), "no name, only the command rules");
 	assert.equal(rosterView(h).full, true);
 });
 
@@ -474,7 +475,7 @@ test("a freed name given a worktree after its finish mark stays placed: a resume
 	// Katy gives the name its next work after the finish mark, before anything prunes the finished hold.
 	assert.equal(assign(hero, "ada-voss", h.b).path, h.b);
 	// a1 resumed: this call's prune frees ada-voss, but the name works in h.b, so a1 doesn't get it back.
-	assert.equal(await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))), null);
+	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"), "no name, told its earlier name works elsewhere");
 	assert.ok(!started(hero).some((r) => r.agent === "ada-voss"), "not bound to the resume");
 	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.b, "still placed");
 });
@@ -511,4 +512,56 @@ test("hook agent-brief: an unheld subagent whose description names a name katy p
 	// One naming no one takes the first idle name, never a placed one.
 	writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "other", toolUseId: "t2", spawnDepth: 1 });
 	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a2"))))?.additionalContext ?? "", /^You are ada-voss/);
+});
+
+test("hook agent-brief: every subagent of katy's session gets the command rules, named or not; others get nothing", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	for (const rule of [
+		"one plain command per tool call, never a compound command: no `;`, `&&`, `||`, pipes (`| tail`, `| head`), commands split over several lines, `$(…)` or backtick substitution, or a trailing `&`; no `cd`, `VAR=…;` prefixes or shell functions",
+		"literal paths",
+		"no shell variables and no stray `NAME=` assignments",
+		"push only with an explicit refspec (`git -C <path> push origin HEAD:refs/heads/<branch>`), never a bare `git push`",
+		"no wrapper (such as `timeout`) between an env prefix and the command",
+		"no `git stash` in a worktree that shares its repository with others",
+		"A guarded command (push, land, merge, delete, kill, …) may raise a permission prompt that waits on the pilot",
+	])
+		assert.ok(COMMAND_RULES.includes(rule), rule);
+	assert.ok(COMMAND_RULES.startsWith("Command rules: one plain command per tool call, never a compound command:"), COMMAND_RULES);
+
+	// A named subagent: its name first, the command rules in its note.
+	await runHook(agentStart, hero, pre("t1"));
+	const named = (await brief(hero, sub("SubagentStart", "a1"))).additionalContext as string;
+	assert.match(named, /^You are ada-voss, a katy subagent \(task t1\)/);
+	assert.ok(named.includes(` ${COMMAND_RULES}`), named);
+	// No hold for it (a subagent's own, or one unnamed under a soft limit): the command rules alone, no name.
+	const unnamed = (await brief(hero, sub("SubagentStart", "a2"))).additionalContext as string;
+	assert.equal(unnamed, `You are a subagent in a katy session's tree, with no roster name. ${COMMAND_RULES}`);
+	assert.ok(!unnamed.includes("ada-voss"));
+	// Not katy's session, an internal agent, no agent id: nothing.
+	assert.equal(await brief(hero, sub("SubagentStart", "a3", "general-purpose", "s2")), null);
+	assert.equal(await brief(hero, sub("SubagentStart", "a4", "")), null);
+	assert.equal(await brief(hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStart", agent_type: "general-purpose" })), null);
+});
+
+test("hook agent-brief: a resumed subagent whose earlier name another subagent holds is told so, with its own why, and takes no name", async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
+	await runHook(agentStart, h.dir, call("t1", "You are ada-voss."));
+	assert.match((await runAndFinish(h.dir, withTranscript, "task t1")).told, /^You are ada-voss/);
+	// a1 stopped and its name went to a2.
+	await runHook(agentStop, h.dir, withTranscript(sub("SubagentStop", "a1")));
+	await runHook(agentStart, h.dir, call("t2", "You are ada-voss."));
+	writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "task t2", toolUseId: "t2", spawnDepth: 1 });
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a2"))))?.additionalContext ?? "", /^You are ada-voss/);
+	// a1 resumed: ada-voss is a2's now.
+	const channel = { claim: async () => ({ session: "s1" }) } as unknown as KatyChannel;
+	const resumed = await briefHook(hero, channel, agentHookInput(withTranscript(sub("SubagentStart", "a1"))));
+	assert.deepEqual([resumed.agent, resumed.why], [null, "name-elsewhere"]);
+	const told = JSON.parse(resumed.printed!).hookSpecificOutput.additionalContext as string;
+	assert.equal(told, elsewhereBriefText("ada-voss"));
+	assert.ok(told.includes("Your earlier name ada-voss now works elsewhere: don't run katy:agent under it, and never --done it."), told);
+	assert.ok(told.includes(COMMAND_RULES), told);
+	assert.notEqual(told, unnamedBriefText());
+	assert.deepEqual(started(hero).filter((r) => r.agent === "ada-voss").map((r) => r.agentId), ["a2"], "the name stays a2's");
 });
