@@ -7,16 +7,22 @@ import { git, why } from "./gitx.ts";
 // interface, with gh for a GitHub origin and az repos for an Azure DevOps one, chosen by the origin's URL (overridable).
 // A missing or logged-out CLI is a status with a hint, never a thrown error, so an app keeps working without it.
 
-/** Runs a CLI (tests pass a fake): a missing CLI is code ENOENT, a timeout TIMEOUT. */
-export type Runner = (cmd: string, args: string[]) => Promise<{ code: number | string; stdout: string; stderr: string }>;
+/**
+ * Runs a CLI (tests pass a fake): a missing CLI is code ENOENT, a timeout TIMEOUT (`timeoutMs`, else 30 s, kills it).
+ * `input` goes to its stdin: a PR body rides there, never argv, which Windows caps at 32767 characters in all.
+ */
+export type Runner = (cmd: string, args: string[], opts?: { timeoutMs?: number; input?: string }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
 
-export const runCmd: Runner = (cmd, args) =>
+export const runCmd: Runner = (cmd, args, opts) =>
 	new Promise((done) => {
-		execFile(cmd, args, { timeout: 30_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
+		const child = execFile(cmd, args, { timeout: opts?.timeoutMs ?? 30_000, windowsHide: true, maxBuffer: 1 << 22, env: { ...process.env, AZURE_CORE_ONLY_SHOW_ERRORS: "1", GH_PROMPT_DISABLED: "1" } }, (e, stdout, stderr) => {
 			const err = e as (NodeJS.ErrnoException & { killed?: boolean }) | null;
 			const code: number | string = !err ? 0 : err.code === "ENOENT" ? "ENOENT" : err.killed ? "TIMEOUT" : typeof err.code === "number" ? err.code : 1;
 			done({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
 		});
+		// A CLI that exits before reading its stdin must not fail the run: its exit code says what happened.
+		child.stdin?.on("error", () => {});
+		child.stdin?.end(opts?.input ?? "");
 	});
 
 export type Origin = { host: "ado"; org: string; project: string; repo: string } | { host: "github"; owner: string; repo: string; hostname?: string };
@@ -124,9 +130,9 @@ const said = (name: "gh" | "az", r: { code: number | string; stderr: string }) =
 	return h.startsWith(`${name} failed: `) ? why(r).slice(0, 200) : h;
 };
 
-async function call(run: Runner, cmd: string, args: string[]) {
+async function call(run: Runner, cmd: string, args: string[], opts?: { input?: string }) {
 	try {
-		return await run(cmd, args);
+		return await (opts ? run(cmd, args, opts) : run(cmd, args));
 	} catch (e) {
 		return { code: 1 as number | string, stdout: "", stderr: (e as Error).message };
 	}
@@ -228,13 +234,13 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			return list[0] ? { merged: true, id: String(list[0].number ?? "") } : { merged: false };
 		},
 		async create(branch, target, title, body) {
-			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body", body, "--draft"]);
+			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });
 			if (r.code !== 0) return { ok: false, hint: `gh couldn't create the PR: ${said("gh", r)}` };
 			const url = r.stdout.trim().split("\n").pop() ?? "";
 			return { ok: true, url, id: url.match(/\/pull\/(\d+)/)?.[1] ?? "" };
 		},
 		async update(id, title, body) {
-			const r = await call(run, "gh", ["pr", "edit", id, "--repo", repo, "--title", title, "--body", body]);
+			const r = await call(run, "gh", ["pr", "edit", id, "--repo", repo, "--title", title, "--body-file", "-"], { input: body });
 			return r.code === 0 ? { ok: true, id } : { ok: false, hint: `gh couldn't update PR ${id}: ${said("gh", r)}` };
 		},
 		async upload() {

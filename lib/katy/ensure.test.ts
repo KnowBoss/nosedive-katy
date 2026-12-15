@@ -3,8 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { ADO_LIMIT, BODY_MAX, compose, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf } from "./ensure.ts";
-import { providerFor, type PrProvider, type Runner } from "./pr.ts";
+import { ADO_LIMIT, BODY_MAX, closedCut, compose, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
+import { providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
@@ -70,7 +70,7 @@ test("compose says when there's nothing to merge, and keeps a long description u
 	assert.equal(empty.title, "nosedive/pilot/p: no changes from main");
 	assert.match(empty.body, /Nothing to merge/);
 	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
-	const big = compose({ branch: "nosedive/pilot/p", target: "main", subjects: many, shortstat: "", dirstat: "" });
+	const big = compose({ branch: "nosedive/pilot/p", target: "main", subjects: many, shortstat: "", dirstat: "", limit: ADO_LIMIT });
 	assert.ok(big.body.length <= BODY_MAX, `${big.body.length} <= ${BODY_MAX}`);
 	assert.equal(big.truncated, 0, "commit lines go first: no feat is cut");
 	assert.ok(big.trimmed!.lines > 0, "commit lines were trimmed");
@@ -361,7 +361,7 @@ test("compose trims over the cap in order: commit lines, then gists, then diagra
 	const gists = Object.fromEntries(names.map((n, i) => [n, `The gist of feat ${i}, which says what it is for in a sentence of moderate length.`]));
 	const big = `flowchart TD\n${Array.from({ length: 10 }, (_, k) => `  n${k}[a box with a label] --> n${k + 1}[another box with a label]`).join("\n")}`;
 	const pictures = Object.fromEntries(names.map((n) => [n, { path: `kb/${n}.md`, diagram: big, proof: ["![proof](https://example.test/a-proof-image-with-a-long-name.png)"] }]));
-	const o = { branch: "b", target: "main", subjects, shortstat: "", dirstat: "", gists, pictures, docUrl: (p: string) => `https://example.test/${p}` };
+	const o = { branch: "b", target: "main", subjects, shortstat: "", dirstat: "", gists, pictures, docUrl: (p: string) => `https://example.test/${p}`, limit: ADO_LIMIT };
 	const c = compose(o);
 	assert.ok(c.body.length <= BODY_MAX, `${c.body.length} <= ${BODY_MAX}`);
 	assert.equal(c.truncated, 0);
@@ -507,6 +507,327 @@ test("the overview is read only from the top of the description: markers in a co
 		await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) });
 		assert.equal((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) })).action, "unchanged");
 		assert.ok(host.prs[0]!.body.startsWith("Changes on"), "no overview taken from a subject");
+	} finally {
+		t.done();
+	}
+});
+
+const ROOT = "efforts/devex/01a2675c-0000-7000-8000-000000000001.md";
+const REPO_ID = "01a1eade-0000-7000-8000-000000000002";
+const GH_PR = "https://github.com/o/tool/pull/12";
+const GH_DRAFT = "https://github.com/o/tool/pull/13";
+const ADO_PR = "https://dev.azure.com/example-org/example-project/_git/app/pullrequest/77";
+
+/** An effort root with a gist, and optionally a `## Goals` body and scopes' `prs:` (one block list, one flow). */
+function rootDoc(o: { goals?: boolean; prs?: boolean } = {}) {
+	const scopes = o.prs ? `scopes:\n  - ${REPO_ID}:\n      mode: rw\n      prs:\n        - ${GH_PR}\n        - "${GH_DRAFT}"\n  - other-app: {prs: [${ADO_PR}]}\n  - no-prs-here: {}\n` : "";
+	const goals = o.goals ? "\n## Goals\n\n- [Faster proof](../../kb/01a2-proof.md): proof in one step\n  - [Preview](../../kb/01a2-preview.md): a preview per PR\n- Fewer prompts <!-- not hidden -->\n" : "";
+	return `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\n${scopes}meta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n---\n\n# Devex\n${goals}`;
+}
+
+/** A fake gh and az for scope PR states: GitHub answers, Azure DevOps fails as a logged-out az does. */
+const states: Runner = async (cmd, args) => {
+	if (cmd === "gh" && args[2] === GH_PR) return { code: 0, stdout: JSON.stringify({ state: "MERGED", isDraft: false, mergedAt: "2026-12-01T00:00:00Z" }), stderr: "" };
+	if (cmd === "gh" && args[2] === GH_DRAFT) return { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: true, mergedAt: null }), stderr: "" };
+	return { code: 1, stdout: "", stderr: "ERROR: Please run 'az login' to setup account." };
+};
+
+test("scopePrs reads each scope entry's prs:, block or flow, and skips entries with none", () => {
+	const front = rootDoc({ prs: true }).split("---\n")[1]!;
+	assert.deepEqual(scopePrs(front), [
+		{ key: REPO_ID, prs: [GH_PR, GH_DRAFT] },
+		{ key: "other-app", prs: [ADO_PR] },
+	]);
+	assert.deepEqual(scopePrs("kind: x\nscopes:\n- a:\n    prs: [https://x.test/1, not-a-url]\nmeta: {}\n"), [{ key: "a", prs: ["https://x.test/1"] }], "a list at column 0, a flow list, URLs only");
+	assert.deepEqual(scopePrs("kind: x\nmeta: {}\n"), []);
+});
+
+test("goalsOf reads ## Goals, seed's tree or the pilot's own, links made full URLs on the branch", () => {
+	const g = goalsOf(rootDoc({ goals: true }), ROOT, (p) => `https://example.test/blob/b/${p}`)!;
+	assert.equal(g, "- [Faster proof](https://example.test/blob/b/kb/01a2-proof.md): proof in one step\n  - [Preview](https://example.test/blob/b/kb/01a2-preview.md): a preview per PR\n- Fewer prompts &lt;!-- not hidden -->");
+	assert.equal(goalsOf(rootDoc(), ROOT, () => null), null);
+	assert.ok(goalsOf(`# X\n\n## Goals\n\n${"- a goal said at some length\n".repeat(200)}`, ROOT, () => null)!.endsWith("\n…"), "clipped at a line");
+});
+
+test("prStates asks every host in parallel and gives up after the timeout: the link goes alone", async () => {
+	const hang: Runner = (cmd, args) => (args[2] === GH_DRAFT ? new Promise(() => {}) : states(cmd, args));
+	const s = await prStates([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"], hang, 50);
+	assert.deepEqual([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"].map((u) => [u, s.has(u), s.get(u)]), [[GH_PR, true, "merged"], [GH_DRAFT, true, undefined], [ADO_PR, true, undefined], ["https://example.test/pr/1", true, undefined]]);
+	const asked: string[][] = [];
+	await prStateOf(ADO_PR, async (cmd, args) => (asked.push([cmd, ...args]), { code: 0, stdout: '{"status":"active","isDraft":false}', stderr: "" }));
+	assert.deepEqual(asked[0]!.slice(0, 8), ["az", "repos", "pr", "show", "--organization", "https://dev.azure.com/example-org", "--id", "77"]);
+	assert.equal(await prStateOf(ADO_PR, async () => ({ code: 0, stdout: '{"status":"completed"}', stderr: "" })), "merged");
+	assert.equal(await prStateOf(GH_PR, async () => assert.fail("never asked") as never).catch(() => "threw"), undefined, "a runner that throws is a plain link");
+});
+
+/** Commits the effort root (and its scope's repo doc) to the hero branch and pushes it. */
+function withRoot(a: { main: string }, doc: string) {
+	sh(a.main, "switch", "-q", "bridge");
+	mkdirSync(join(a.main, "efforts", "devex"), { recursive: true });
+	mkdirSync(join(a.main, ".nosedive", "repos"), { recursive: true });
+	writeFileSync(join(a.main, ROOT), doc);
+	writeFileSync(join(a.main, ".nosedive", "repos", `${REPO_ID}.md`), `---\nkind: repo\nid: ${REPO_ID}\nname: tool\n---\n`);
+	sh(a.main, "add", ".");
+	sh(a.main, "commit", "-q", "-m", "feat(devex): its root");
+	sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
+}
+
+test("katy:pr --ensure puts the effort's gist, goals and its scopes' PRs, state-marked, above the changes", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, rootDoc({ goals: true, prs: true }));
+		const host = fakeHost();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run), dryRun: true });
+		assert.equal(r.action, "would-create");
+		const body = r.body!;
+		const blob = `https://github.com/o/hero/blob/${BRANCH}`;
+		assert.ok(
+			body.startsWith(
+				[
+					"Smoother day-to-day work",
+					"",
+					"## Goals",
+					"",
+					`- [Faster proof](${blob}/kb/01a2-proof.md): proof in one step`,
+					`  - [Preview](${blob}/kb/01a2-preview.md): a preview per PR`,
+					"- Fewer prompts &lt;!-- not hidden -->",
+					"",
+					"## Pull requests",
+					"",
+					"**tool**",
+					`- [${GH_PR}](${GH_PR}) (merged)`,
+					`- [${GH_DRAFT}](${GH_DRAFT}) (draft)`,
+					"",
+					"**other-app**",
+					`- [${ADO_PR}](${ADO_PR})`,
+					"",
+					`Changes on \`${BRANCH}\` not yet on \`main\``,
+				].join("\n"),
+			),
+			body,
+		);
+		assert.ok(!/\b[\w-]+\/[\w-]+#\d+/.test(body), "never owner/repo#n shorthand");
+		assert.match(body, new RegExp(`whenever \`${BRANCH}\` is pushed\\. The goals and pull requests come from the effort's root, \`${ROOT}\`: edit them there\\.$`));
+		assert.ok(!host.calls.some((c) => c.includes("create")), "a dry run creates nothing");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure renders as before for a root with no goals or scopes' PRs, or none at all", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, rootDoc());
+		const plain = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", provider: prov(GH, fakeHost().run), dryRun: true });
+		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: async () => assert.fail("no PR to ask about"), provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(bare.body, plain.body);
+		assert.match(bare.body!, /^Changes on /);
+		const gone = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: "efforts/devex/missing.md", provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(gone.body, plain.body, "a root that can't be read adds nothing");
+	} finally {
+		t.done();
+	}
+});
+
+test("compose with an effort root's about puts it below the overview and above the changes", () => {
+	const about = { root: ROOT, gist: "The gist", prs: [{ repo: "tool", links: [{ url: GH_PR, state: "open" as const }] }] };
+	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", overview: "Read me first.", about });
+	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
+	assert.equal(overviewOf(c.body), "Read me first.", "the overview is still read back");
+});
+
+test("compose makes the effort's part give way over the cap: states, then PRs from the end, then goals; only the overview fails it", () => {
+	const urls = Array.from({ length: 60 }, (_, i) => `https://github.com/o/tool/pull/${1000 + i}`);
+	const goals = Array.from({ length: 30 }, (_, i) => `- goal ${i}, said at some length so the lines add up`).join("\n");
+	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
+	const about = (n: number, g?: string) => ({ root: ROOT, doc: "https://example.test/root.md", gist: "The gist", ...(g ? { goals: g } : {}), prs: [{ repo: "tool", links: urls.slice(0, n).map((url) => ({ url, state: "open" as const })) }] });
+	// States alone go: every PR stays, as a bare link.
+	const states = compose({ ...base, about: about(45) });
+	assert.equal(states.overflow, undefined);
+	assert.ok(states.body.length <= BODY_MAX, `${states.body.length}`);
+	assert.ok(!states.body.includes("(open)") && urls.slice(0, 45).every((u) => states.body.includes(`- [${u}](${u})\n`)), "no state, every link");
+	// Then PRs from the end, pointing at the root.
+	const cut = compose({ ...base, about: about(60, goals) });
+	assert.equal(cut.overflow, undefined);
+	assert.ok(cut.body.length <= BODY_MAX);
+	const more = Number(cut.body.match(/\n…and (\d+) more, listed in \[the effort's root\]\(https:\/\/example\.test\/root\.md\)\.\n/)?.[1]);
+	assert.ok(more > 0 && more < 60, `${more} cut`);
+	assert.ok(cut.body.includes(urls[0]!) && !cut.body.includes(urls[59]!), "the first kept, the last cut");
+	assert.ok(cut.body.includes(goals), "goals untouched while PRs can go");
+	assert.match(cut.body, /\nChanges on `b`/);
+	// Then goals lines, never inside a fence (one too long to keep whole).
+	const fenced = `${goals}\n\n\`\`\`\n${"code line\n".repeat(300)}\`\`\`\n${goals}`;
+	const g = compose({ ...base, about: about(5, fenced) });
+	assert.equal(g.overflow, undefined);
+	assert.ok(g.body.length <= BODY_MAX);
+	assert.match(g.body, /\n…and 5 more, listed in/);
+	assert.match(g.body, /- goal 29, said at some length so the lines add up\n…\n/, "cut before the fence, which is never left open");
+	assert.ok(!g.body.includes("```"), "no fence left open");
+	// Only an overview that leaves no room fails, and the hint names it alone.
+	const huge = compose({ ...base, overview: "x".repeat(BODY_MAX), about: about(60, goals) });
+	assert.match(huge.overflow!, new RegExp(`^the overview is ${BODY_MAX} characters, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most \\d+$`));
+});
+
+test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its own", () => {
+	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
+	const gh = compose({ branch: "b", target: "main", subjects: many, shortstat: "", dirstat: "" });
+	assert.ok(gh.body.length > BODY_MAX && gh.body.length <= GITHUB_BODY_MAX, `${gh.body.length}`);
+	assert.equal(gh.trimmed, undefined, "nothing trimmed on GitHub");
+	const ado = compose({ branch: "b", target: "main", subjects: many, shortstat: "", dirstat: "", host: "ado" });
+	assert.ok(ado.body.length <= BODY_MAX);
+	assert.match(ado.body, new RegExp(`Trimmed to keep the description under ${ADO_LIMIT} characters`));
+});
+
+test("goalsOf falls back to ## What we want, keeps a link's #fragment and leaves absolute links alone", () => {
+	const doc = "---\nkind: katy:effort\n---\n\n# X\n\n## What we want\n\n- [a](../../kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)\n";
+	assert.equal(goalsOf(doc, ROOT, (p) => `https://example.test/blob/b/${p}`), "- [a](https://example.test/blob/b/kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)");
+	assert.equal(goalsOf("# X\n\n## Goals\n\n- seed's\n\n## What we want\n\n- mine\n", ROOT, () => null), "- seed's", "## Goals first");
+});
+
+test("closedCut never leaves a fence or an HTML block open", () => {
+	const lines = ["- a", "<details><summary>More</summary>", "", "- b", "</details>", "- c", "```", "code", "```", "- d"];
+	assert.equal(closedCut(lines, 10), lines.join("\n"));
+	assert.equal(closedCut(lines, 8), "- a\n<details><summary>More</summary>\n\n- b\n</details>\n- c", "cut before the open fence");
+	assert.equal(closedCut(lines, 4), "- a", "cut before the open details");
+	assert.equal(closedCut(["<table>", "<tr><td>x</td></tr>"], 2), "");
+});
+
+test("scope PRs: https only, nothing that breaks a link; repo names escaped in their label", () => {
+	assert.deepEqual(scopePrs("scopes:\n  - a:\n      prs:\n        - http://example.test/1\n        - https://example.test/2)x\n        - https://example.test/<3>\n        - https://example.test/[4]\n        - https://example.test/5\n"), [{ key: "a", prs: ["https://example.test/5"] }]);
+	const c = compose({ branch: "b", target: "main", subjects: [], shortstat: "", dirstat: "", about: { root: ROOT, prs: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] } });
+	assert.ok(c.body.includes("**a\\_b\\*\\[c\\]\\<d\\>**\n"), c.body);
+});
+
+test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to the CLI", async () => {
+	let now = 0;
+	let peak = 0;
+	const timeouts: (number | undefined)[] = [];
+	const slow: Runner = async (_cmd, _args, opts) => {
+		timeouts.push(opts?.timeoutMs);
+		peak = Math.max(peak, ++now);
+		await new Promise((r) => setTimeout(r, 5));
+		now--;
+		return { code: 0, stdout: '{"state":"OPEN","isDraft":false}', stderr: "" };
+	};
+	const urls = Array.from({ length: 50 }, (_, i) => `https://github.com/o/tool/pull/${i + 1}`);
+	const s = await prStates(urls, slow, 1234);
+	assert.equal(peak, STATE_CONCURRENCY);
+	assert.equal(timeouts.length, STATE_LOOKUPS);
+	assert.ok(timeouts.every((t) => t === 1234));
+	assert.equal(s.get(urls[0]!), "open");
+	assert.equal(s.get(urls[49]!), undefined, "past the cap: a link alone");
+});
+
+test("closedCut closes a fence only on its own character, at least as long: nested and mixed fences", () => {
+	const nested = ["- a", "````", "```", "inner", "```", "````", "- b"];
+	assert.equal(closedCut(nested, 7), nested.join("\n"), "```` holds ``` inside it");
+	assert.equal(closedCut(nested, 5), "- a", "the inner ``` never closes the ```` opened before it");
+	const mixed = ["- a", "```", "~~~", "still code", "```", "- b"];
+	assert.equal(closedCut(mixed, 6), mixed.join("\n"), "~~~ inside ``` is code");
+	assert.equal(closedCut(mixed, 4), "- a", "~~~ never closes ```");
+	assert.equal(closedCut(["- a", "~~~~", "~~~", "x"], 4), "- a");
+});
+
+test("goalsOf never ends on a lone opener when not even its first line fits: an ellipsis instead", () => {
+	const at = (first: string) => goalsOf(`# X\n\n## Goals\n\n${first}\n${"x".repeat(2000)}\n`, ROOT, () => null);
+	assert.equal(at("<details>"), "…");
+	assert.equal(at("```"), "…");
+	assert.equal(at("~~~~ js"), "…");
+	assert.equal(at(`- ${"y".repeat(1600)}`)!.length, 1500, "a plain first line is clipped");
+});
+
+test("katy:pr --ensure on GitHub hands gh the body on stdin (--body-file -), never on argv", async () => {
+	const { t, a } = hero();
+	try {
+		const inputs: (string | undefined)[] = [];
+		const host = fakeHost();
+		const run: Runner = (cmd, args, opts) => (inputs.push(opts?.input), host.run(cmd, args, opts));
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, run) });
+		assert.equal(r.action, "created");
+		const create = host.calls.find((c) => c[2] === "create")!;
+		assert.deepEqual(create.slice(-3), ["--body-file", "-", "--draft"]);
+		assert.ok(!create.includes(host.prs[0]!.body), "the body is not an argument");
+		assert.ok(inputs.includes(host.prs[0]!.body) && host.prs[0]!.body.length > 0, "it went to stdin");
+		// The edit of an open PR goes the same way.
+		const u = await ensurePr({ main: a.main, branch: BRANCH, overview: "Read me first.", provider: prov(GH, run) });
+		assert.equal(u.action, "updated");
+		const edit = host.calls.find((c) => c[2] === "edit")!;
+		assert.deepEqual(edit.slice(-2), ["--body-file", "-"]);
+		assert.ok(!edit.includes(host.prs[0]!.body) && host.prs[0]!.body.includes("Read me first."), "the new body is not an argument");
+		assert.equal(inputs.at(-1), host.prs[0]!.body, "it went to stdin");
+	} finally {
+		t.done();
+	}
+});
+
+test("the fake gh refuses a PR body on argv, as katy must never pass one", async () => {
+	const host = fakeHost([{ id: "41", title: "t", body: "old", draft: true, branch: "b", target: "main", state: "open" }]);
+	const argv = await host.run("gh", ["pr", "edit", "41", "--repo", "o/hero", "--title", "t", "--body", "new"]);
+	assert.notEqual(argv.code, 0);
+	assert.equal(host.prs[0]!.body, "old");
+	const stdin = await host.run("gh", ["pr", "edit", "41", "--repo", "o/hero", "--title", "t", "--body-file", "-"], { input: "new" });
+	assert.deepEqual([stdin.code, host.prs[0]!.body], [0, "new"]);
+});
+
+test("runCmd writes input to the CLI's stdin", async () => {
+	const r = await runCmd(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { input: "a body\nof two lines" });
+	assert.deepEqual([r.code, r.stdout], [0, "a body\nof two lines"]);
+	const none = await runCmd(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], { timeoutMs: 3000 });
+	assert.deepEqual([none.code, none.stdout], [0, ""], "no input: stdin is closed, never left waiting");
+});
+
+test("compose on Azure DevOps shrinks the effort's part before it trims any change: 12 feats stay whole", () => {
+	const subjects = Array.from({ length: 12 }, (_, i) => [`feat(feat-${i}): the first change of feat ${i}, said in a full line`, `feat(feat-${i}): the second change of feat ${i}, said in a full line`]).flat();
+	const goals = Array.from({ length: 20 }, (_, i) => `- [Goal ${i}](https://example.test/kb/goal-${i}.md): what goal ${i} wants, at length`).join("\n");
+	const urls = Array.from({ length: 12 }, (_, i) => `https://dev.azure.com/example-org/example-project/_git/app/pullrequest/${100 + i}`);
+	const about = { root: ROOT, doc: "https://example.test/root.md", gist: "The gist", goals, prs: [{ repo: "app", links: urls.map((url) => ({ url, state: "open" as const })) }] };
+	const c = compose({ branch: "b", target: "main", subjects, shortstat: "", dirstat: "", host: "ado", about });
+	assert.equal(c.overflow, undefined);
+	assert.ok(c.body.length <= BODY_MAX, `${c.body.length}`);
+	assert.equal(c.truncated, 0, "no feat cut");
+	assert.equal(c.trimmed, undefined, "no commit line or gist trimmed");
+	for (const s of subjects) assert.ok(c.body.includes(`- ${s.replace(/^feat\([^)]*\): /, "")}\n`), s);
+	assert.ok(c.body.startsWith("The gist\n"), "the gist stays");
+	assert.ok(!c.body.includes("(open)") && /\n…and \d+ more, listed in/.test(c.body), "the effort's part gave way");
+	// And, with the changes too long to fit whole, the effort's part is down to its gist before they are trimmed.
+	const long = compose({ branch: "b", target: "main", subjects: [...subjects, ...subjects, ...subjects], shortstat: "", dirstat: "", host: "ado", about });
+	assert.ok(long.trimmed, "the changes trimmed too");
+	assert.ok(!long.body.includes("## Goals") && !long.body.includes(urls[0]!), "only once goals and PRs are gone");
+});
+
+test("prStates gives up on them all after the overall deadline: what's unresolved is a link alone", async () => {
+	const slow: Runner = async () => {
+		await new Promise((r) => setTimeout(r, 50));
+		return { code: 0, stdout: '{"state":"OPEN","isDraft":false}', stderr: "" };
+	};
+	const urls = Array.from({ length: 40 }, (_, i) => `https://github.com/o/tool/pull/${i + 1}`);
+	const t0 = Date.now();
+	const s = await prStates(urls, slow, 1000, 80);
+	assert.ok(Date.now() - t0 < 200, `${Date.now() - t0} ms`);
+	assert.equal(s.get(urls[0]!), "open", "the first round answered");
+	assert.equal(s.get(urls[39]!), undefined, "the last never asked");
+	assert.equal(STATE_DEADLINE_MS, 30_000);
+});
+
+test("closedCut takes a fence indented 4 or more columns past its list item as indented code", () => {
+	const code = ["para", "", "    ```", "    code", "- b"];
+	assert.equal(closedCut(code, 3), "para\n\n    ```", "indented code opens no fence");
+	assert.equal(closedCut(["- a", "    ```", "    x"], 3), "- a", "a fence in a list item is still one");
+	assert.equal(closedCut(["- a", "      ```", "x"], 3), "- a\n      ```\nx", "6 columns in a 2-column item is code");
+	assert.equal(closedCut(["\t```", "x"], 2), "\t```\nx", "a tab is 4 columns");
+});
+
+test("goalsOf leaves relative images as written, rewrites the link around one", () => {
+	const doc = "# X\n\n## Goals\n\n- ![shot](shot.png) and [![badge](b.png)](../../kb/a.md)\n";
+	assert.equal(goalsOf(doc, ROOT, (p) => `https://example.test/blob/b/${p}`), "- ![shot](shot.png) and [![badge](b.png)](https://example.test/blob/b/kb/a.md)");
+});
+
+test("katy:pr --ensure reads a single-quoted gist, its quotes gone", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, rootDoc({ goals: true }).replace('gist: "Smoother day-to-day work"', "gist: 'It''s smoother'"));
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.ok(r.body!.startsWith("It's smoother\n\n## Goals"), r.body!.slice(0, 80));
 	} finally {
 		t.done();
 	}
