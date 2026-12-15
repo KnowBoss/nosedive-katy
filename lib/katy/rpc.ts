@@ -13,6 +13,8 @@ import { breakConfig, breakTick } from "./breaktime.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
+import { APPROVER, approvalsDir, expireApprovals, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
+import { watch as watchDir } from "node:fs";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
 const docName = (dir: string, id: string): string | null => (/^[0-9a-f-]{36}$/.test(id) ? docRef(id, [dir]).name || null : null);
@@ -26,7 +28,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.29";
+export const RPC_VERSION = "1.26.34";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -162,9 +164,52 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
+	// Approval cards (1.26.34): brij's named rpc (only brij's: `APPROVER`) sends the pending ones whenever they change, so
+	// its page shows and drops them, but only once brij is qualified (running, this rpc's app pid its serve.json's, and a
+	// page open: `hello` with `approvals: true`). The rpc signs the decisions brij makes with a key it keeps in memory
+	// (`approval-decide`); the public half goes in its slot with that hello. Cards made for an earlier rpc's key can never
+	// be answered here: they are ended at once (`stale`), so their hooks fall back to the terminal, and brij is told.
+	const approver = options.app === APPROVER && lock !== undefined;
+	const signer: Signer | undefined = approver ? newSigner() : undefined;
+	const mine = (card: { appKey: string | null }) => Boolean(signer) && card.appKey === signer!.publicKey;
+	const stale = approver ? expireApprovals(channel.dir, (card) => !mine(card), "stale") : [];
+	let staleNote: string | null = stale.length ? `brij restarted: ${stale.length === 1 ? "a waiting prompt" : `${stale.length} waiting prompts`} went back to the terminal; answer ${stale.length === 1 ? "it" : "them"} there, or re-ask.` : null;
+	let lastCards: string | null = null;
+	const checkCards = () => {
+		const q = approver ? qualifiedApp(hero.local, channel.dir) : null;
+		if (!q || q.pub !== signer?.publicKey) {
+			// brij stopped qualifying (its last page closed): the cards it holds ended, so say so with an empty list, or
+			// brij would show them again when a page opens.
+			if (lastCards !== null && lastCards !== "[]") write({ event: "approvals", approvals: [] });
+			lastCards = null;
+			return;
+		}
+		const cards = pendingApprovals(channel.dir);
+		const ids = JSON.stringify(cards.map((card) => card.id));
+		if (ids === lastCards && !staleNote) return;
+		lastCards = ids;
+		write({ event: "approvals", approvals: cards, ...(staleNote ? { note: staleNote, stale: stale.map((card) => ({ id: card.id, summary: card.summary, askerShort: card.askerShort })) } : {}) });
+		staleNote = null;
+	};
+	let cardWatch: ReturnType<typeof watchDir> | undefined;
+	let cardTick: NodeJS.Timeout | undefined;
+	if (approver) {
+		try {
+			mkdirSync(approvalsDir(channel.dir), { recursive: true });
+			cardWatch = watchDir(approvalsDir(channel.dir), { persistent: false }, () => checkCards());
+			cardWatch.on("error", () => cardWatch?.close());
+		} catch { /* the poll still notices */ }
+		// A card past its expiry changes no file, and the app may qualify later: poll too.
+		cardTick = setInterval(checkCards, 1_000);
+		cardTick.unref();
+	}
 	const unwatch = () => {
 		unwatchChannel();
 		unwatchEffort();
+		cardWatch?.close();
+		if (cardTick) clearInterval(cardTick);
+		// This rpc's key goes with it: the cards made for it can't be answered any more, so their hooks fall back now.
+		if (signer) expireApprovals(channel.dir, mine, "app-gone");
 	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
@@ -240,7 +285,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (signalled) process.kill(process.pid, signalled);
 		};
 	};
-	const served: Env = { ...env, emit: (event) => write(event), defer: (job) => {
+	const served: Env = { ...env, ...(signer ? { approvalSigner: signer } : {}), emit: (event) => write(event), defer: (job) => {
 		const unshield = shield();
 		const held: Promise<unknown> = job.catch(() => undefined).finally(() => {
 			pending.delete(held);
@@ -266,7 +311,24 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
 			if (request?.method === "hello") {
 				const why = versionMismatch(params.version);
-				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION } });
+				// 1.26.34: a named app says whether a page is open to show approval cards (`approvals: true` or false), recorded in
+				// its slot with this rpc's public key, so katy's permission hook holds a harness prompt only for an app that shows it.
+				let approvals: boolean | undefined;
+				if (!why && lock && signer && typeof params.approvals === "boolean") {
+					try {
+						const held = JSON.parse(readFileSync(lock, "utf8")) as Record<string, unknown>;
+						if (held.pid === process.pid) {
+							writeFileSync(lock, JSON.stringify({ ...held, approvals: params.approvals, approvalsKey: signer.publicKey }), { mode: 0o600 });
+							approvals = params.approvals;
+							// A page opened: send it the cards again. None shows them any more: the ones waiting fall back to the
+							// terminal now, not at their expiry, and checkCards tells brij its list is empty.
+							if (params.approvals) lastCards = null;
+							else expireApprovals(channel.dir, mine, "page-closed");
+							checkCards();
+						}
+					} catch { /* the slot is gone: nothing to record */ }
+				}
+				write(why ? { id, ...failure(new KatyError(why, 400, "version")) } : { id, ok: true, result: { protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(approvals !== undefined ? { approvals } : {}) } });
 				continue;
 			}
 			// Shielded too: a state save (it pushes the pilot's state ref), so brij stopping never cuts a push short. Its git

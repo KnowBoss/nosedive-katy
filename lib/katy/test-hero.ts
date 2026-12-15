@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "node:test";
 import type { Args, Ctx } from "nosedive-core";
+import { type Signer, newSigner } from "./approvals.ts";
 import { hashToken, mintToken } from "./guard.ts";
 import { findHero } from "./hero.ts";
 
@@ -143,4 +144,18 @@ export function rosterHero(worktreeConfig = true) {
 	git(dir, "worktree", "add", "-q", "-b", "a", a);
 	git(dir, "worktree", "add", "-q", "-b", "b", b);
 	return { dir, a, b, git, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+/**
+ * Says an app (brij unless named) is up in `hero` as a real one: its serve.json (this process's pid), its rpc slot (this
+ * process, its app pid the same) with a page open to show cards (`approvals: true`) and the public key of the returned
+ * signer, the private key an rpc keeps in memory. `opts` bends one part of it, for the tests of an app that isn't.
+ */
+export function cardApp(hero: string, name = "brij", opts: { serve?: boolean; appPid?: number; approvals?: boolean } = {}): Signer {
+	const signer = newSigner();
+	if (opts.serve !== false) startApp(hero, name);
+	const dir = join(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }).local, "katy", "rpc");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, `${name}.json`), JSON.stringify({ pid: process.pid, app: name, appPid: opts.appPid ?? process.pid, since: new Date().toISOString(), approvals: opts.approvals ?? true, approvalsKey: signer.publicKey }));
+	return signer;
 }

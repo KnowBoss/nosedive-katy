@@ -1,0 +1,524 @@
+import { spawnSync } from "node:child_process";
+import { createHash, createPublicKey, generateKeyPairSync, randomUUID, sign as edSign, verify as edVerify } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { runningApps } from "./apps.ts";
+import { KatyError } from "./channel.ts";
+import { slotHolder } from "./guard.ts";
+import { parseDuration, setting } from "./takeover.ts";
+
+/**
+ * Approval cards (goal brij-approve-hook): a prompt Claude Code is already about to raise, routed to the pilot's brij page
+ * as a card, so they can answer it there as well as in the terminal (the terminal's dialog shows alongside). Katy keeps
+ * each card as a file of its own in `.nosedive/local/katy/approvals/`, and brij reads them over its rpc (the `approvals`
+ * event). Only brij's own named rpc decides one (`approval-decide`), signing the decision; the waiting hook checks that
+ * signature against the card it made. A prompt raised by an `ask` rule is carded like any other.
+ *
+ * This is a prompt router, a convenience: it is not a security boundary against anything that runs as the pilot (such a
+ * process can write these files, run its own katy:rpc as brij, or drive brij's page, and so answer a prompt, an `ask`
+ * rule's included). The hard limits are Claude Code's `deny` rules and the server-side branch protection on the trunk.
+ */
+
+export type Grade = "low" | "mid" | "high";
+export type CardState = "pending" | "allow" | "deny" | "expired";
+export type DocLink = { id: string; name: string | null; path: string | null };
+
+/** The one app that may show and decide cards: brij, the only app that opts in (`hello` with `approvals: true`). */
+export const APPROVER = "brij";
+
+export type ApprovalCard = {
+	id: string;
+	at: string;
+	/** When the hook stops waiting; from then the harness's own prompt, open alongside the card all along, is the only place to answer. */
+	expiresAt: string;
+	event: string;
+	tool: string;
+	/** What runs: a Bash command, else the tool's input as JSON; secrets redacted. */
+	command: string;
+	/** The card's line after who asks: "run `git push origin main`". */
+	summary: string;
+	label: string;
+	hint: string;
+	/** An advisory label for the pilot: a grade never allows a card (auto-allow is deferred to a later change). */
+	grade: Grade | null;
+	/** The pilot's own `ask` rule this call looks like (informational: it shows on the card), else null. */
+	askRule: string | null;
+	/** Who asks, long ("ada-stone, a general-purpose subagent (a04ed4ad) of KATY ...") and short ("ada-stone"). */
+	asker: string;
+	askerShort: string;
+	askerKind: string;
+	agent: string | null;
+	cwd: string;
+	session: string | null;
+	agentId: string | null;
+	agentType: string | null;
+	feat: DocLink | null;
+	dive: (DocLink & { feat: string | null }) | null;
+	state: CardState;
+	decidedAt: string | null;
+	/** Who decided: the pilot's user name, or why it ended (`timeout`, `harness`, `stale`, `page-closed`, `app-gone`). */
+	by: string | null;
+	/** What made the card: the harness's hook (`hook`: who asks comes from its JSON) or a plain command (`command`: unverified). */
+	via: "hook" | "command";
+	/** brij's rpc public key (PEM) the card was made for: its decision is signed by the matching private key, held in that rpc only. */
+	appKey: string | null;
+	/** What the decision binds to: a hash of the tool, cwd and command the card shows. */
+	digest: string;
+	/** The signed decision: only brij's named rpc (its private key) makes one; the waiting hook verifies it. */
+	decision: { outcome: "allow" | "deny"; by: string | null; at: string; sig: string } | null;
+};
+
+// ---- the pilot's settings, in their own `.nosedive/local/KATY.md`
+
+export type ApproveConfig = {
+	/** How long the hook waits for the pilot's answer on brij; the terminal's dialog shows meanwhile. */
+	waitMs: number;
+	/** Grade each card with katy's own rules (`Risk grade: on`). */
+	grade: boolean;
+	/** An independent grader: a command reading the call's JSON on stdin and printing low, mid or high (`Risk grader`). */
+	grader: string | null;
+};
+
+export const DEFAULT_WAIT_MS = 300_000;
+/** The longest wait: inside Claude Code's 600 s hook timeout, with room for a cold npx start and a grader (30 s). */
+export const MAX_WAIT_MS = 500_000;
+export const MIN_WAIT_MS = 5_000;
+/** The timeout `katy:hook install` gives the permission hook, in seconds (Claude Code's default for a command hook). */
+export const HOOK_TIMEOUT_S = 600;
+
+/**
+ * The pilot's approval settings from KATY.md, each optional:
+ *
+ *     - **Approve wait**: 5m          how long a card waits (5 s to 500 s; default 5 min)
+ *     - **Risk grade**: on            katy grades each card low, mid or high (default off)
+ *     - **Risk grader**: <command>    an independent grader too (default none)
+ *
+ * Grades are advisory labels only: no setting lets a grade allow a card (auto-allow is deferred to a later change).
+ */
+export function parseApproveConfig(text: string): ApproveConfig {
+	const wait = setting(text, /approve wait/);
+	const waitMs = wait === undefined ? DEFAULT_WAIT_MS : parseDuration(wait) ?? DEFAULT_WAIT_MS;
+	const grade = /^(on|yes|true)\b/i.test(setting(text, /risk grade/) ?? "");
+	const grader = setting(text, /risk grader/)?.replace(/^`|`$/g, "").trim() || null;
+	return { waitMs: Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, waitMs)), grade: grade || Boolean(grader), grader };
+}
+
+export function approveConfig(local: string): ApproveConfig {
+	try {
+		const file = join(local, "KATY.md");
+		return parseApproveConfig(existsSync(file) ? readFileSync(file, "utf8") : "");
+	} catch {
+		return parseApproveConfig("");
+	}
+}
+
+// ---- who can answer: brij's own named rpc, proven by a signature
+
+/** The private half of an app rpc's decision key: kept in that process's memory only; the public half is in its slot. */
+export type Signer = { publicKey: string; sign: (message: string) => string };
+
+/** A fresh Ed25519 key for one named rpc: it signs the decisions its app makes, and only the public key is ever written down. */
+export function newSigner(): Signer {
+	const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+	return { publicKey: publicKey.export({ type: "spki", format: "pem" }).toString(), sign: (message) => edSign(null, Buffer.from(message), privateKey).toString("base64") };
+}
+
+/** What a decision signs: the card, the outcome, the expiry and what the call was. */
+export const decisionMessage = (id: string, outcome: string, expiresAt: string, digest: string) => `katy-approval\n${id}\n${outcome}\n${expiresAt}\n${digest}`;
+
+/** The hash a decision binds to: the call's tool, directory and command, as the card shows them. */
+export const callDigest = (tool: string, cwd: string, command: string) => createHash("sha256").update([tool, cwd, command].join("\u0000")).digest("hex");
+
+/** A public key's short id: what `approval-request` answers and `approval-wait` checks a card's key against. */
+export const keyId = (pub: string) => createHash("sha256").update(pub).digest("hex");
+
+/** Whether `sig` is `pub`'s signature of `message`. */
+export function verifySig(pub: string, message: string, sig: string): boolean {
+	try {
+		return edVerify(null, Buffer.from(message), createPublicKey(pub), Buffer.from(sig, "base64"));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * brij, when it may decide approval cards now, with its rpc's public key, else null. Only the app named `brij` (`APPROVER`)
+ * ever qualifies, whatever other apps run: it must be running (its `serve.json`, pid alive), its named katy:rpc must hold
+ * its slot, that rpc's app pid (`KATY_APP_PID`) must be the pid `serve.json` names, and brij must have said (`hello` with
+ * `approvals: true`) that a page is open to show cards. These are a process's claims, not its identity: katy doesn't check
+ * that the pid in `serve.json` is the one listening on its port, and anything with the pilot's file access can write
+ * these files (README, "Approvals").
+ */
+export function qualifiedApp(local: string, katyDir: string): { app: string; pub: string } | null {
+	const running = runningApps(local).find((app) => app.name === APPROVER);
+	if (!running) return null;
+	try {
+		const held = JSON.parse(readFileSync(join(katyDir, "rpc", `${APPROVER}.json`), "utf8")) as { pid?: unknown; appPid?: unknown; approvals?: unknown; approvalsKey?: unknown };
+		if (held.approvals !== true || typeof held.approvalsKey !== "string" || slotHolder(held, -1) === null) return null;
+		if (typeof held.appPid !== "number" || held.appPid !== running.pid) return null;
+		return { app: APPROVER, pub: held.approvalsKey };
+	} catch {
+		return null;
+	}
+}
+
+// ---- the pilot's own ask rules: shown on a card
+
+type Settings = { permissions?: { ask?: unknown } };
+
+/** The `ask` rules in the pilot's Claude Code settings: the project's (`.claude/settings.json`, `settings.local.json`) and the user's. */
+export function askRules(projectDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+	const user = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
+	const rules: string[] = [];
+	for (const file of [join(projectDir, ".claude", "settings.json"), join(projectDir, ".claude", "settings.local.json"), join(user, "settings.json")]) {
+		try {
+			const ask = (JSON.parse(readFileSync(file, "utf8")) as Settings).permissions?.ask;
+			if (Array.isArray(ask)) for (const rule of ask) if (typeof rule === "string" && rule.trim()) rules.push(rule.trim());
+		} catch { /* no such file, or not JSON */ }
+	}
+	return [...new Set(rules)];
+}
+
+/**
+ * The first `ask` rule a call looks like, else null. Deliberately loose, so it errs towards "matches": a rule for the
+ * call's tool with no specifier, or any specifier on a tool other than Bash, matches; a Bash rule matches when each literal
+ * part of its pattern (split on `*`, a trailing `:*` dropped) is in the command, read with quotes and backslashes removed
+ * and spaces collapsed. An MCP rule naming a server (`mcp__srv`) matches its tools. Claude Code's own matching decides
+ * what prompts; this only labels a card.
+ */
+export function askRuleFor(tool: string, input: Record<string, unknown>, rules: string[]): string | null {
+	const flat = (text: string) => text.replace(/["'\\]/g, "").replace(/\s+/g, " ").trim();
+	for (const rule of rules) {
+		const m = /^([^()]+?)\s*(?:\((.*)\))?$/s.exec(rule);
+		if (!m) continue;
+		const name = m[1]!.trim();
+		const spec = m[2];
+		if (name !== tool && !(name.startsWith("mcp__") && !name.slice(5).includes("__") && tool.startsWith(`${name}__`))) continue;
+		if (spec === undefined || spec.trim() === "" || spec.trim() === "*" || tool !== "Bash") return rule;
+		const command = flat(typeof input.command === "string" ? input.command : "");
+		const parts = flat(spec.replace(/:\*$/, "")).split("*").map((part) => part.trim()).filter(Boolean);
+		if (parts.every((part) => command.includes(part))) return rule;
+	}
+	return null;
+}
+
+// ---- the risk grade: katy's own rules, and an independent grader on top
+
+const READ_ONLY_TOOLS = new Set(["Read", "Grep", "Glob", "LS", "NotebookRead", "WebSearch", "TodoWrite", "TaskList", "TaskGet", "ToolSearch"]);
+const LOW_COMMANDS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "echo", "printf", "pwd", "which", "type", "stat", "du", "df", "diff", "cut", "tr", "jq", "true", "false", "whoami", "id", "uname", "basename", "dirname", "realpath", "readlink", "test", "more", "column", "nl", "seq", "sleep", "cmp", "comm", "md5sum", "sha256sum"]);
+const HIGH_COMMANDS = new Set(["sudo", "doas", "dd", "mkfs", "shutdown", "reboot", "kill", "pkill", "killall", "chown", "chmod", "curl", "wget", "ssh", "scp", "rsync", "kubectl", "helm", "terraform", "docker", "podman", "az"]);
+/** Anything the shell reads past one plain command: separators, pipes, redirections, substitutions, quotes, escapes, globs, variables, comments. */
+const SHELL_SYNTAX = /[;&|<>`$(){}\\'"*?[\]~!#\n\r]/;
+
+/** `--name` or `--name=value` for one of `names`. */
+const longFlags = (names: string) => new RegExp(`^--(${names})(=.*)?$`);
+/**
+ * The flags each git read is low with: an allow-list, so a flag katy doesn't know (one that writes a file, runs a pager,
+ * a diff or textconv driver, or another upload-pack) leaves the call mid. A flag's value in the next word reads as a
+ * positional, which these reads take freely (revisions, paths, patterns), except `fetch`.
+ */
+const GIT_LOG_FLAGS = [
+	/^-([pusznMCBDRabwWlctm]|\d+|n\d*|U\d+|[SGL].+)$/,
+	longFlags("oneline|graph|decorate|no-decorate|all|branches|tags|remotes|stat|shortstat|numstat|name-only|name-status|summary|compact-summary|dirstat|patch|no-patch|raw|format|pretty|abbrev-commit|no-abbrev-commit|abbrev|date|relative-date|since|after|until|before|author|committer|grep|invert-grep|all-match|regexp-ignore-case|extended-regexp|fixed-strings|perl-regexp|max-count|skip|merges|no-merges|first-parent|reverse|follow|source|left-right|cherry-pick|cherry-mark|cherry|boundary|ancestry-path|topo-order|date-order|author-date-order|full-history|simplify-merges|color|no-color|color-words|color-moved|word-diff|word-diff-regex|ignore-all-space|ignore-space-change|ignore-blank-lines|ignore-space-at-eol|unified|function-context|diff-filter|find-renames|find-copies|no-renames|relative|no-relative|cached|staged|merge-base|exit-code|quiet|check|no-ext-diff|no-textconv|full-index|binary|minimal|patience|histogram|diff-algorithm|no-prefix|notes|no-notes|use-mailmap|parents|children|walk-reflogs|cc|numbered|email|group|no-index"),
+];
+const GIT_GREP_FLAGS = [
+	/^-([iIvwnlLcEFGPhHoqazpW]+|[ABCm]\d+|\d+|e|f)$/,
+	longFlags("cached|untracked|no-index|exclude-standard|no-exclude-standard|recurse-submodules|text|ignore-case|word-regexp|invert-match|line-number|column|files-with-matches|name-only|files-without-match|count|null|heading|break|show-function|function-context|context|after-context|before-context|extended-regexp|basic-regexp|fixed-strings|perl-regexp|max-depth|threads|all-match|and|or|not|quiet|color|no-color|full-name|only-matching|max-count"),
+];
+const GIT_FETCH_FLAGS = [/^-[ptPnvq]+$/, longFlags("all|prune|prune-tags|tags|no-tags|dry-run|verbose|quiet|depth|deepen|unshallow|shallow-since|shallow-exclude|multiple|jobs|progress|no-progress|no-recurse-submodules")];
+const GIT_OTHER_FLAGS = [
+	/^-[a-zA-Z]+$/,
+	longFlags("short|long|porcelain|branch|show-stash|ahead-behind|no-ahead-behind|untracked-files|ignored|ignore-submodules|verbose|abbrev-ref|show-toplevel|show-prefix|show-cdup|git-dir|git-common-dir|absolute-git-dir|is-inside-work-tree|is-inside-git-dir|is-bare-repository|verify|quiet|symbolic|symbolic-full-name|abbrev|tags|all|always|dirty|exact-match|contains|match|exclude|first-parent|others|cached|modified|deleted|killed|unmerged|exclude-standard|stage|full-name|full-tree|name-only|recursive|is-ancestor|independent|octopus|fork-point|format|sort|count|points-at|merged|no-merged|heads|max-count|since|until|reverse|objects|left-right|date|root|show-email|line-porcelain|incremental|batch|batch-check|human-readable|null"),
+];
+/** The git reads, each with its allowed flags (null: none at all). */
+const GIT_READS = new Map<string, RegExp[] | null>([
+	...["log", "diff", "show", "shortlog", "whatchanged"].map((sub) => [sub, GIT_LOG_FLAGS] as const),
+	["grep", GIT_GREP_FLAGS],
+	["fetch", GIT_FETCH_FLAGS],
+	...["status", "rev-parse", "ls-files", "ls-tree", "blame", "describe", "cat-file", "merge-base", "rev-list", "name-rev", "for-each-ref", "show-ref", "symbolic-ref", "check-ignore", "count-objects", "var"].map((sub) => [sub, GIT_OTHER_FLAGS] as const),
+	["help", null],
+	["version", null],
+]);
+/** `tree`'s flags that only print (not `-o` to a file, nor `-R`/`-H`, which write HTML into each directory). */
+const TREE_FLAGS = [/^-[adlfxiqNQpugshDFvtcUrnCJXPIL]+$/, longFlags("gitignore|noreport|dirsfirst|filesfirst|si|du|inodes|device|charset|prune|matchdirs|ignore-case|sort|filelimit|version|help")];
+const allowed = (flags: string[], allow: RegExp[] | null) => flags.every((w) => w === "--" || (allow ?? []).some((re) => re.test(w)));
+
+/** `git <sub> <args>` is a read only for a short list of forms; everything else writes (a stash, a reflog expiry, a new branch). */
+function gitGrade(args: string[]): Grade {
+	const sub = args[0];
+	if (!sub || sub.startsWith("-")) return "mid";
+	const after = args.slice(1);
+	if (GIT_READS.has(sub)) {
+		if (!allowed(after.filter((w) => w.startsWith("-")), GIT_READS.get(sub)!)) return "mid";
+		// fetch: a remote's name or a path, never a URL, a transport (`ext::`) or a refspec that writes a branch.
+		if (sub === "fetch" && !after.every((w) => w.startsWith("-") || /^[A-Za-z0-9._/-]+$/.test(w))) return "mid";
+		return "low";
+	}
+	const flags = after.filter((w) => w.startsWith("-"));
+	const positional = after.filter((w) => !w.startsWith("-"));
+	if (sub === "branch" || sub === "tag") return !positional.length && flags.every((w) => /^(--list|-l|-v|-vv|-a|-r|--all|--remotes|--contains|--merged|--no-merged|--show-current)$/.test(w)) ? "low" : "mid";
+	if (sub === "remote") return (!positional.length && flags.every((w) => w === "-v")) || positional[0] === "show" || positional[0] === "get-url" ? "low" : "mid";
+	if (sub === "config") return flags.some((w) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(w)) ? "low" : "mid";
+	if (sub === "worktree") return positional[0] === "list" ? "low" : "mid";
+	if (sub === "stash") return positional[0] === "list" || positional[0] === "show" ? "low" : "mid";
+	if (sub === "reflog") return positional[0] === undefined || positional[0] === "show" ? "low" : "mid";
+	if (sub === "push" || sub === "reset" || sub === "clean" || sub === "rebase" || sub === "filter-branch" || sub === "filter-repo") return "high";
+	return "mid";
+}
+
+/**
+ * Katy's own grade for a call: read-only tools low; a Bash command low only when it is one plain command (no shell syntax
+ * at all: no `;`, `|`, `&`, redirection, substitution, quote, escape, glob or variable) whose name and arguments katy knows
+ * only read; high for a short list of commands that reach past the machine or change it wholesale; everything else mid.
+ * Katy doesn't read shell syntax: anything with it is never low.
+ */
+export function gradeCall(tool: string, input: Record<string, unknown>): Grade {
+	if (READ_ONLY_TOOLS.has(tool)) return "low";
+	if (tool !== "Bash" || typeof input.command !== "string") return "mid";
+	const words = input.command.trim().split(/\s+/).filter(Boolean);
+	const name = words[0];
+	if (!name) return "mid";
+	if (HIGH_COMMANDS.has(name)) return "high";
+	if (SHELL_SYNTAX.test(input.command) || name.includes("=") || name.includes("/")) return "mid";
+	const args = words.slice(1);
+	if (LOW_COMMANDS.has(name)) return "low";
+	if (name === "sort") return args.some((w) => w === "-o" || w.startsWith("--output") || /^-[a-zA-Z]*o/.test(w) || w.startsWith("--compress-program")) ? "mid" : "low";
+	if (name === "tree") return allowed(args.filter((w) => w.startsWith("-")), TREE_FLAGS) ? "low" : "mid";
+	// rg runs a preprocessor (`--pre`) or a hostname command; file compiles a magic file (`-C`).
+	if (name === "rg") return args.some((w) => /^--(pre|hostname-bin)(=|$)/.test(w)) ? "mid" : "low";
+	if (name === "file") return args.some((w) => /^-[a-zA-Z]*C/.test(w) || w === "--compile") ? "mid" : "low";
+	if (name === "uniq") return args.filter((w) => !w.startsWith("-")).length > 1 ? "mid" : "low";
+	if (name === "find") return args.some((w) => w === "-delete" || w.startsWith("-exec") || w.startsWith("-ok") || w.startsWith("-fprint") || w === "-fls") ? "mid" : "low";
+	if (name === "git") return gitGrade(args);
+	if (name === "gh") {
+		const [group, verb] = args.filter((w) => !w.startsWith("-"));
+		if (group === "api") return args.some((w) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(w)) ? "high" : "low";
+		if (verb === "merge" || verb === "delete" || group === "release" || group === "secret") return "high";
+		if (verb === "view" || verb === "list" || verb === "status" || verb === "checks" || verb === "diff") return "low";
+		return "mid";
+	}
+	if (name === "rm") return args.some((w) => /^-[a-zA-Z]*[rR]/.test(w) || w === "--recursive") ? "high" : "mid";
+	if ((name === "npm" || name === "pnpm" || name === "yarn") && args.some((w) => w === "publish" || w === "unpublish" || w === "deprecate")) return "high";
+	return "mid";
+}
+
+/**
+ * An independent grader's grade: `command` run with the call's JSON on stdin; its whole output must be one of low, mid,
+ * medium or high (so "low confidence, high risk" is no grade at all); null on any failure or any other output.
+ */
+export function runGrader(command: string, call: Record<string, unknown>, cwd: string): Grade | null {
+	try {
+		const r = spawnSync(command, { shell: true, input: JSON.stringify(call), encoding: "utf8", cwd, timeout: 30_000, windowsHide: true });
+		const word = /^\s*(low|mid|medium|high)\s*[.!]?\s*$/i.exec(r.stdout ?? "")?.[1]?.toLowerCase();
+		return word === "medium" ? "mid" : (word as Grade | undefined) ?? null;
+	} catch {
+		return null;
+	}
+}
+
+// ---- the cards, one file each
+
+export const approvalsDir = (katyDir: string) => join(katyDir, "approvals");
+const cardFile = (katyDir: string, id: string) => join(approvalsDir(katyDir), `${id}.json`);
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** How long a decided or expired card's file is kept (a late reader, an app's history), then swept. */
+const KEEP_MS = 60 * 60_000;
+/** Most cards waiting at once: past it a request is refused, so a loop can't flood the pilot's page. */
+export const MAX_PENDING = 20;
+
+function readCard(katyDir: string, id: string): ApprovalCard | null {
+	try {
+		return JSON.parse(readFileSync(cardFile(katyDir, id), "utf8")) as ApprovalCard;
+	} catch {
+		return null;
+	}
+}
+
+function writeCard(katyDir: string, card: ApprovalCard) {
+	mkdirSync(approvalsDir(katyDir), { recursive: true });
+	const tmp = join(approvalsDir(katyDir), `.${card.id}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+	writeFileSync(tmp, `${JSON.stringify(card, null, 2)}\n`, { mode: 0o600 });
+	renameSync(tmp, cardFile(katyDir, card.id));
+}
+
+/** Runs `work` holding a card's lock (a directory, made atomically), so a decide and an expiry never both win. */
+function withCard<T>(katyDir: string, id: string, work: () => T): T {
+	const lock = join(approvalsDir(katyDir), `${id}.lock`);
+	const until = Date.now() + 5000;
+	mkdirSync(approvalsDir(katyDir), { recursive: true });
+	for (;;) {
+		try {
+			mkdirSync(lock);
+			break;
+		} catch {
+			// A lock older than 10 s is a dead process's.
+			try {
+				if (Date.now() - statSync(lock).mtimeMs > 10_000) rmSync(lock, { recursive: true, force: true });
+			} catch { /* gone */ }
+			if (Date.now() > until) throw new KatyError("Another process holds this approval card's lock.", 409, "busy");
+			const end = Date.now() + 20;
+			while (Date.now() < end) { /* a short spin: the lock is held for one file write */ }
+		}
+	}
+	try {
+		return work();
+	} finally {
+		rmSync(lock, { recursive: true, force: true });
+	}
+}
+
+export type CardFields = Omit<ApprovalCard, "id" | "at" | "expiresAt" | "state" | "decidedAt" | "by" | "decision" | "digest" | "appKey" | "via"> & { via?: ApprovalCard["via"]; appKey?: string | null };
+
+/**
+ * Records a pending card that waits `waitMs`; answers it, as made (the hook keeps this copy, never the file's). It never
+ * allows itself, whatever its grade: only the pilot's decision does. Refused `too-many` (429) with `MAX_PENDING` cards
+ * waiting.
+ */
+export function requestApproval(katyDir: string, fields: CardFields, opts: { waitMs: number; now?: number }): ApprovalCard {
+	const now = opts.now ?? Date.now();
+	if (pendingApprovals(katyDir, now).length >= MAX_PENDING) throw new KatyError(`${MAX_PENDING} approval cards are waiting already: answer or let some expire first.`, 429, "too-many");
+	const waitMs = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, opts.waitMs));
+	const via = fields.via ?? "hook";
+	const card: ApprovalCard = { id: randomUUID(), at: new Date(now).toISOString(), expiresAt: new Date(now + waitMs).toISOString(), ...fields, via, appKey: fields.appKey ?? null, digest: callDigest(fields.tool, fields.cwd, fields.command), state: "pending", decidedAt: null, by: null, decision: null };
+	writeCard(katyDir, card);
+	sweep(katyDir, now);
+	return card;
+}
+
+/** Drops card files decided or expired over an hour ago, and pending ones past their expiry by as long (a hook that died). */
+function sweep(katyDir: string, now: number) {
+	let names: string[];
+	try {
+		names = readdirSync(approvalsDir(katyDir));
+	} catch {
+		return;
+	}
+	for (const name of names) {
+		if (!name.endsWith(".json")) continue;
+		const card = readCard(katyDir, name.slice(0, -5));
+		const end = card ? Date.parse(card.decidedAt ?? card.expiresAt) : 0;
+		if (!card || now - end > KEEP_MS) rmSync(join(approvalsDir(katyDir), name), { force: true });
+	}
+}
+
+/** The cards waiting on the pilot now, oldest first: pending and not past their expiry. */
+export function pendingApprovals(katyDir: string, now = Date.now()): ApprovalCard[] {
+	let names: string[];
+	try {
+		names = readdirSync(approvalsDir(katyDir));
+	} catch {
+		return [];
+	}
+	return names.filter((name) => name.endsWith(".json")).flatMap((name) => {
+		const card = readCard(katyDir, name.slice(0, -5));
+		return card && card.state === "pending" && Date.parse(card.expiresAt) > now ? [card] : [];
+	}).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/**
+ * Decides a pending card: `allow` or `deny`, by `by` (the pilot's user), signed with `signer`, the private key of brij's
+ * rpc. The card's digest is computed again from the tool, cwd and command it shows first: a card changed after katy made
+ * it is refused `changed`, nothing signed. The same outcome again answers the card as it is; another is refused
+ * `already`; a card past its expiry `expired`; none `missing`.
+ */
+export function decideApproval(katyDir: string, id: string, outcome: string, by: string | null, signer: Pick<Signer, "sign">, now = Date.now()): ApprovalCard {
+	if (!ID.test(id)) throw new KatyError(`An approval is named by its id, not ${JSON.stringify(id)}.`, 400, "invalid");
+	if (outcome !== "allow" && outcome !== "deny") throw new KatyError(`An approval is decided allow or deny, not ${JSON.stringify(outcome)}.`, 400, "invalid");
+	return withCard(katyDir, id, () => {
+		const card = readCard(katyDir, id);
+		if (!card) throw new KatyError(`There is no approval card ${id}.`, 404, "missing");
+		if (card.state === outcome && card.decision) return card;
+		if (card.state !== "pending") throw new KatyError(card.state === "expired" ? `Approval ${id} ended (${card.by ?? "expired"}) at ${card.decidedAt}: answer it in the terminal.` : `Approval ${id} was already decided ${card.state}.`, 409, card.state === "expired" ? "expired" : "already");
+		if (Date.parse(card.expiresAt) <= now) throw new KatyError(`Approval ${id} expired at ${card.expiresAt}: the harness asks in the terminal.`, 409, "expired");
+		if (typeof card.tool !== "string" || typeof card.cwd !== "string" || typeof card.command !== "string" || callDigest(card.tool, card.cwd, card.command) !== card.digest) {
+			throw new KatyError(`Approval ${id} doesn't show the call it was made for (changed after katy made it): nothing was signed; answer it in the terminal.`, 409, "changed");
+		}
+		const at = new Date(now).toISOString();
+		const sig = signer.sign(decisionMessage(card.id, outcome, card.expiresAt, card.digest));
+		const decided: ApprovalCard = { ...card, state: outcome, decidedAt: at, by, decision: { outcome, by, at, sig } };
+		writeCard(katyDir, decided);
+		return decided;
+	});
+}
+
+/** Expires a card still pending (the hook gave up, the harness answered first, brij went), answering it as it ends up. */
+export function expireApproval(katyDir: string, id: string, now = Date.now(), by = "timeout"): ApprovalCard | null {
+	return withCard(katyDir, id, () => {
+		const card = readCard(katyDir, id);
+		if (!card || card.state !== "pending") return card;
+		const expired: ApprovalCard = { ...card, state: "expired", decidedAt: new Date(now).toISOString(), by };
+		writeCard(katyDir, expired);
+		return expired;
+	});
+}
+
+/**
+ * Expires every pending card `which` picks, as `by` (`stale`: made for an rpc key that is gone; `page-closed`; `app-gone`),
+ * so each waiting hook falls back to the harness's prompt at once. Answers the cards it ended.
+ */
+export function expireApprovals(katyDir: string, which: (card: ApprovalCard) => boolean, by: string, now = Date.now()): ApprovalCard[] {
+	const ended: ApprovalCard[] = [];
+	for (const card of pendingApprovals(katyDir, now)) {
+		if (!which(card)) continue;
+		try {
+			const done = expireApproval(katyDir, card.id, now, by);
+			if (done?.state === "expired" && done.by === by) ended.push(done);
+		} catch { /* busy: its hook falls back at its own expiry */ }
+	}
+	return ended;
+}
+
+/** What the waiting side holds from when it made a card, never read back from the card's file. */
+export type Expect = { id: string; expiresAt: string; digest: string; pub: string | null };
+
+/**
+ * A card's decision when it is brij's over the call the waiter made: allow or deny with a signature of `expect.pub` over
+ * `expect`'s own id, expiry and digest, else null. The file's id, expiry, digest and state are never trusted, so a card
+ * file edited to say allow, a decided card copied over another, or a decision copied from another card is no answer.
+ */
+export function decisionOf(card: ApprovalCard, expect: Expect): "allow" | "deny" | null {
+	const d = card.decision;
+	if (!expect.pub || !d || (d.outcome !== "allow" && d.outcome !== "deny") || typeof d.sig !== "string") return null;
+	return verifySig(expect.pub, decisionMessage(expect.id, d.outcome, expect.expiresAt, expect.digest), d.sig) ? d.outcome : null;
+}
+
+/**
+ * Waits for a card to be decided: polls its file every `pollMs`, and takes only a decision `decisionOf` verifies against
+ * `expect`; nothing else, a grade included, ever makes it answer allow. When `alive` says the
+ * app it was made for is gone (brij closed its last page, restarted, or stopped) the card is expired at once (`app-gone`).
+ * At its expiry (or `timeoutMs`, if sooner) it expires the card. Answers the card as it ended, with the verified `state`;
+ * null when its file is gone.
+ */
+export async function waitApproval(katyDir: string, expect: Expect, opts: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; alive?: () => boolean; aliveEveryMs?: number } = {}): Promise<ApprovalCard | null> {
+	const now = opts.now ?? Date.now;
+	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
+	const { id } = expect;
+	const expiresAt = Date.parse(expect.expiresAt);
+	const deadline = Math.min(expiresAt, opts.timeoutMs === undefined ? Infinity : now() + opts.timeoutMs);
+	let checked = now();
+	for (;;) {
+		const card = readCard(katyDir, id);
+		if (!card) return null;
+		const decided = decisionOf(card, expect);
+		if (decided) return { ...card, state: decided };
+		if (card.state === "expired") return card;
+		const t = now();
+		if (opts.alive && t - checked >= (opts.aliveEveryMs ?? 2000)) {
+			checked = t;
+			if (!opts.alive()) {
+				const ended = expireApproval(katyDir, id, t, "app-gone");
+				const late = ended ? decisionOf(ended, expect) : null;
+				return ended && late ? { ...ended, state: late } : ended ? { ...ended, state: "expired" } : null;
+			}
+		}
+		if (t >= deadline) {
+			if (t < expiresAt) return { ...card, state: "pending" };
+			const ended = expireApproval(katyDir, id, t);
+			// A decision that landed just in time still counts, once verified; anything else the file says is no answer.
+			const late = ended ? decisionOf(ended, expect) : null;
+			return ended && late ? { ...ended, state: late } : ended ? { ...ended, state: "expired" } : null;
+		}
+		await sleep(Math.max(1, Math.min(opts.pollMs ?? 250, deadline - t)));
+	}
+}
