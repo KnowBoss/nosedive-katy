@@ -347,6 +347,12 @@ type Folded = {
 	links: string[];
 };
 
+/** The find-work request that started `thread`, if it is a find-work thread: the only kind a proposal is approved in. */
+function findWorkStart(folded: Folded, thread: string) {
+	const start = folded.items.find((item) => item.kind === "request" && item.id === thread && item.data.action === "find-work");
+	return start?.kind === "request" ? start : undefined;
+}
+
 function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
@@ -1423,7 +1429,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return locked(async () => {
 			const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, opts.proposal ? "katy:propose" : "katy:say");
 			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
-			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the thread it answers (--thread <id> or --reply-to <id>).", 400, "invalid");
+			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the find-work thread it answers (--thread <id> or --reply-to <id>).", 400, "invalid");
+			// Only a find-work thread has Approve and Decline that work (proposal()): a proposal elsewhere would show buttons that fail.
+			if (opts.proposal && !findWorkStart(fold(await events()), thread!)) {
+				throw new KatyError(`Thread ${thread} isn't a find-work thread, so a proposal there can't be approved or declined: for the pilot's approve or decline elsewhere, use katy:ask with the options (Approve, Decline).`, 409, "not-find-work");
+			}
 			let plan: KatyPlan | undefined;
 			if (opts.plan) {
 				// A window that ran out meanwhile has had its go: a plan after it is too late to post.
@@ -2300,9 +2310,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async proposal(thread: unknown, verdict: "approve" | "decline", pilot: Pilot) {
 			const name = cleanId(thread, "A thread");
 			const { folded } = await threadOf(name);
-			const start = folded.items.find((item) => item.kind === "request" && item.id === name && item.data.action === "find-work");
+			const start = findWorkStart(folded, name);
 			const proposed = folded.items.some((item) => item.kind === "message" && item.from === "katy" && item.thread === name && item.proposal);
-			if (start?.kind !== "request" || !proposed) throw new KatyError("There is no proposal of katy's in this thread to approve or decline.", 404, "missing");
+			if (!start || !proposed) throw new KatyError("There is no proposal of katy's in this thread to approve or decline.", 404, "missing");
 			const { agent = "", agents, category = "", effort, heroPr } = start.data;
 			return signal("request", { action: `find-work-${verdict}`, ...(agents ? { agents } : { agent }), category, ...(effort ? { effort } : {}), ...(heroPr ? { heroPr } : {}) }, pilot, { thread: name });
 		},
