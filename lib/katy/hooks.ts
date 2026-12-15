@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
 import { KatyError } from "./channel.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
@@ -795,6 +795,51 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null, ...tail };
 }
 
+// ---- what katy's own session alone runs, never a subagent
+
+/**
+ * The commands katy's subagents should not run: `approval-recommend` (katy's advice on a card is katy's own) and
+ * `katy:wait` and `katy:inbox` (they hand over katy's inbound and mark it heard, approval requests included).
+ */
+export const KATY_ONLY = ["approval-recommend", "wait", "inbox"] as const;
+
+/**
+ * The one `if` that limits katy-only's PreToolUse Bash entry to calls naming a katy command (all three are `katy:<name>`
+ * with arguments), so one hook spawns for them, and for no other Bash call; the hook tells the three apart itself. One
+ * entry, not one per command: a harness that ignores `if` spawns it once per Bash call, never three times.
+ */
+export const KATY_ONLY_IF = "Bash(*katy:* *)";
+
+const UUIDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+/**
+ * Claude Code's PreToolUse on Bash, for the calls `KATY_ONLY_IF` matches. Claude Code's input carries `agent_id` only for
+ * a subagent's call, and a subagent shares its parent's session id, so a command's own session check can't tell katy from
+ * its subagent: this hook can, for a call whose text names the command. A subagent's `approval-recommend` is denied in
+ * any session; its `katy:wait` or `katy:inbox` in katy's own session (the one katy's claim names). Each
+ * `approval-recommend` it sees leaves a mark on the cards it names (`markRecommend`), the session's own or the
+ * subagent's, so the card says who recommended: `katy` only on the session's own mark.
+ *
+ * A guard against an honest subagent's mistake, not a boundary: it reads the command's text, so quoting, a script,
+ * `katy:rpc`'s stdin or a write to katy's files gets around it (and such a recommendation is marked `unverified`).
+ */
+export async function katyOnly(channel: KatyChannel, input: PermissionHookInput): Promise<{ event: "katy-only"; denied: string | null; marked: string[]; printed: string | null }> {
+	const command = input.tool === "Bash" && typeof input.input.command === "string" ? input.input.command : "";
+	const none = (marked: string[] = []) => ({ event: "katy-only" as const, denied: null, marked, printed: null });
+	const deny = (denied: string, reason: string, marked: string[] = []) => ({ event: "katy-only" as const, denied, marked, printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${reason}` }) });
+	if (!command) return none();
+	if (/approval-recommend\b/.test(command)) {
+		const ids = command.match(UUIDS) ?? [];
+		const marked = input.session ? markRecommend(channel.dir, ids, { session: input.session, agentId: input.agentId ?? null }) : [];
+		if (input.agentId) return deny("approval-recommend", "only katy's own session recommends on an approval card, never a subagent. Tell katy what you know in your report instead.", marked);
+		return none(marked);
+	}
+	if (!input.agentId) return none();
+	const waits = /\bkaty:(wait|inbox)\b/.exec(command);
+	if (waits && input.session && (await channel.claim())?.session === input.session) return deny(waits[1]!, `katy:${waits[1]} hands over katy's own inbound (the pilot's messages, approval requests) and marks it heard: only katy's own session runs it, never a subagent.`);
+	return none();
+}
+
 // ---- approvals: a prompt the harness is about to raise, routed to the pilot's brij page (goal brij-approve-hook)
 
 /** What a permission hook reads from Claude Code's PermissionRequest JSON. */
@@ -912,7 +957,8 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
  * Records a pending approval card for a call (`approval-request`, the permission hook): who asks (`asker`, from the
  * session, the subagent's `agent_id` and `agent_type`, and the cwd), what (secrets redacted), the pilot's `ask` rule it
  * looks like (`askRuleFor`, from the project's and the user's Claude Code settings; shown), and
- * its grade when the pilot grades (`Risk grade`, `Risk grader`). Answers the card. `trusted` is the harness's own hook:
+ * its grade when the pilot grades (`Risk grade`, `Risk grader`); a card made for brij's key is queued for katy's wait as an
+ * `approval-request`, for katy's recommendation (`approval-recommend`). Answers the card. `trusted` is the harness's own hook:
  * only then is who asks read from the JSON given; a plain command's card says "unverified caller", names no agent, feat
  * or dive. No card allows itself. A call longer than `MAX_COMMAND` is refused `too-long`: the card would not show all of it.
  */
@@ -936,11 +982,20 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	const description = typeof input.input.description === "string" ? plain(input.input.description) : "";
 	// The agent's own words on what it is doing are shown as its own, after katy's own note: never above it.
 	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");
-	return requestApproval(channel.dir, {
+	const card = requestApproval(channel.dir, {
 		event: input.event, tool, command: chatText(command, secrets), summary: plain(chatText(summary, secrets)), label: tool, hint,
 		grade, askRule, asker: trusted ? who.long : "an unverified caller (katy:approval-request)", askerShort: trusted ? who.name : "an unverified caller", askerKind: trusted ? who.kind : "unverified", agent: trusted ? who.agent : null, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
 		feat: trusted ? who.feat : null, dive: trusted ? who.dive : null, via: trusted ? "hook" : "command", appKey: opts.appKey ?? null,
 	}, { waitMs: config.waitMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
+	// katy-rpc 1.26.48: a card brij can show is queued for katy's next wait too, so katy, which knows what it asked each
+	// agent to do, can recommend on it (`approval-recommend`). Best effort: a failure leaves the card as it was made.
+	if (card.appKey) {
+		await channel.approvalRequest({
+			approval: card.id, expiresAt: card.expiresAt, tool: card.tool, summary: card.summary, command: clip(card.command, 2000), cwd: card.cwd,
+			asker: card.asker, askerShort: card.askerShort, askerKind: card.askerKind, agent: card.agent, askRule: card.askRule, feat: card.feat?.name ?? card.feat?.id, dive: card.dive?.name ?? card.dive?.id, via: card.via,
+		}).catch(() => undefined);
+	}
+	return card;
 }
 
 // ---- installing them
@@ -1007,25 +1062,30 @@ export function isShellSpecificKatyHook(command: string): boolean {
 /**
  * The Claude Code hook entries: each command shell-neutral (see HOOK_LAUNCHER), so it runs the same under Claude Code
  * and under any other harness that runs these settings (GitHub Copilot CLI among them), from any cwd and shell, with
- * CLAUDE_PROJECT_DIR set or not; and it exits 0, so a hero without katy or a pilot sees no error.
+ * CLAUDE_PROJECT_DIR set or not; and it exits 0, so a hero without katy or a pilot sees no error. By event: PreToolUse
+ * has two, the Agent call's `agent-start`, and `katy-only` on Bash: one hook, limited by `KATY_ONLY_IF` to the calls
+ * naming a katy command, so no other Bash call spawns it (and a harness that ignores `if` spawns it once, not three times).
  */
-export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
+export function claudeHooks(nosedive = DEFAULT_NOSEDIVE): Record<string, { matcher?: string; hooks: HookEntry[] }[]> {
 	const run = (event: string) => hookCommand(event, nosedive);
 	return {
-		PreCompact: { hooks: [{ type: "command", command: run("pre-compact") }] },
-		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
-		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
-		Stop: { hooks: [{ type: "command", command: run("stop") }] },
-		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
-		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
-		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
+		PreCompact: [{ hooks: [{ type: "command", command: run("pre-compact") }] }],
+		SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] }],
+		UserPromptSubmit: [{ hooks: [{ type: "command", command: run("user-prompt") }] }],
+		Stop: [{ hooks: [{ type: "command", command: run("stop") }] }],
+		PreToolUse: [
+			{ matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
+			{ matcher: "Bash", hooks: [{ type: "command", if: KATY_ONLY_IF, command: run("katy-only") }] },
+		],
+		SubagentStart: [{ hooks: [{ type: "command", command: run("agent-brief") }] }],
+		SubagentStop: [{ hooks: [{ type: "command", command: run("agent-stop") }] }],
 		// A timed-out or failed permission hook prints nothing, and the harness prompts as before.
-		PermissionRequest: { hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] },
+		PermissionRequest: [{ hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] }],
 	};
 }
 
-/** The katy:hook step each Claude Code event runs. */
-export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop", PermissionRequest: "permission" };
+/** The katy:hook steps each Claude Code event runs. */
+export const HOOK_STEPS: Record<string, string[]> = { PreCompact: ["pre-compact"], SessionStart: ["session-start"], UserPromptSubmit: ["user-prompt"], Stop: ["stop"], PreToolUse: ["agent-start", "katy-only"], SubagentStart: ["agent-brief"], SubagentStop: ["agent-stop"], PermissionRequest: ["permission"] };
 
 type HookEntry = { type?: string; command?: string; if?: string; timeout?: number };
 type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[]; deny?: string[] } } & Record<string, unknown>;
@@ -1049,16 +1109,17 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const hooks = { ...(settings.hooks ?? {}) };
 	const added: string[] = [];
 	const others: string[] = [];
-	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive)) as [string, { matcher?: string; hooks: HookEntry[] }][]) {
-		const kind = HOOK_STEPS[event]!;
-		// Katy's own entry for this event, in any form an older katy wrote (the shell-specific one too), is replaced in place,
-		// where it stood among the event's hooks; an older katy's per-call `katy:hook floor` entry is dropped (it's gone).
+	for (const [event, entries] of Object.entries(claudeHooks(options.nosedive))) {
+		const kinds = HOOK_STEPS[event]!;
+		// Katy's own entries for this event, in any form an older katy wrote (the shell-specific one too), are replaced in
+		// place, where the first of them stood among the event's hooks; an older katy's per-call `katy:hook floor` entry is
+		// dropped (it's gone).
 		const current = hooks[event] ?? [];
-		const katys = (each: { hooks?: HookEntry[] }) => (each.hooks ?? []).some((hook) => isKatyHook(hook.command ?? "", kind) || isKatyHook(hook.command ?? "", "floor"));
+		const katys = (each: { hooks?: HookEntry[] }) => (each.hooks ?? []).some((hook) => [...kinds, "floor"].some((kind) => isKatyHook(hook.command ?? "", kind)));
 		const at = current.findIndex(katys);
 		const list = current.filter((each) => !katys(each));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|bridge --approve-hook|CONTEXT\.md/.test(hook.command ?? "") && !others.includes(`${event}: ${hook.command}`)) others.push(`${event}: ${hook.command}`);
-		hooks[event] = at < 0 ? [...list, entry] : [...list.slice(0, at), entry, ...list.slice(at)];
+		hooks[event] = at < 0 ? [...list, ...entries] : [...list.slice(0, at), ...entries, ...list.slice(at)];
 		if (!added.includes(event)) added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];

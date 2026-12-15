@@ -10,8 +10,8 @@ import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-ru
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, observeModel, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
-import { APPROVER, approvalsDir, decideApproval, keyId, qualifiedApp, type Signer, waitApproval } from "./approvals.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, katyOnly, observeModel, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
+import { APPROVER, approvalsDir, decideApproval, keyId, qualifiedApp, recommendApproval, type Signer, waitApproval } from "./approvals.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -1185,6 +1185,26 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "approval-recommend", side: "katy", usage: "approval-recommend <session> <approval> <recommendation> <reason> [--rule <rule>]",
+		gist: "Katy recommends approve, deny or ask on a pending approval card, with a one-line reason, shown on brij's card; advisory only, it never decides the card",
+		async run(params, env) {
+			// Katy's own word, from its own session, which knows what it asked each agent to do: never an app's (its rpc or
+			// token), nor a session that isn't katy's.
+			const session = str(params, "session");
+			if (env.writer?.rpc?.app || (env.writer?.token && !env.writer.session) || (env.writer?.session && env.writer.session !== session)) {
+				throw new KatyError("Refused: only katy's own session recommends on an approval card.", 403, "not-katy");
+			}
+			const { hero, channel } = open(env);
+			const claim = await channel.claim();
+			if (!claim || claim.session !== session) throw new KatyError(`Refused: ${session} is not katy's session${claim ? "" : " (none is connected)"}; only katy's own session recommends on an approval card.`, 403, "not-katy");
+			const secrets = secretsOf(hero);
+			const rule = str(params, "rule", false);
+			// Who: `katy` only from the CLI, on a mark katy's katy-only hook left for this call; else `unverified` (recommendApproval).
+			const card = recommendApproval(channel.dir, str(params, "approval"), str(params, "recommendation").toLowerCase(), chatText(str(params, "reason"), secrets), rule ? chatText(rule, secrets) : null, env.now?.() ?? Date.now(), { via: env.writer?.rpc ? "rpc" : "cli", session });
+			return { approval: card };
+		},
+	},
+	{
 		name: "state", side: "both", usage: "state save [--reason <reason>] | state restore [--force] | state compact",
 		gist: "Saves katy's live state (BRAIN.md, worktree contexts, the claim, the conversation) to the pilot's state ref, restores it, or compacts the ref on the pilot's word",
 		async run(params, env) {
@@ -1201,8 +1221,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook katy-only [--for <command>] | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij, katy-only denies a subagent katy's own approval-recommend, wait and inbox; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -1226,7 +1246,8 @@ export const COMMANDS: Command[] = [
 			if (step === "agent-stop") return agentStop(hero, channel, agent, { windDown: true });
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			if (step === "katy-only") return katyOnly(channel, call);
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission, katy-only or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{
