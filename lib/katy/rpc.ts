@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { renameBusySync, type BusyRenameSyncOptions } from "./busy-rename.ts";
 import { KatyError, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
@@ -36,13 +37,15 @@ const MAJOR = Number(RPC_VERSION.split(".")[0]);
 /**
  * Writes an app's rpc slot whole: a temp file beside it, renamed over it, so a reader (the app, katy's permission hook,
  * another rpc checking the holder) never sees it empty or half-written. The temp name doesn't end in .json, so nothing
- * listing the slots takes it for one.
+ * listing the slots takes it for one, and a failed write or rename removes it. A rename another process holds busy (on
+ * Windows an antivirus or indexer, or a reader) is retried by `renameBusySync`, as katy's other state files are. `busy`
+ * stands in for its rename, clock and platform in tests.
  */
-function writeSlot(lock: string, slot: Record<string, unknown>) {
+export function writeSlot(lock: string, slot: Record<string, unknown>, busy: BusyRenameSyncOptions = {}) {
 	const tmp = join(dirname(lock), `.${basename(lock)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
-	writeFileSync(tmp, JSON.stringify(slot), { mode: 0o600 });
 	try {
-		renameSync(tmp, lock);
+		writeFileSync(tmp, JSON.stringify(slot), { mode: 0o600 });
+		renameBusySync(tmp, lock, busy);
 	} catch (error) {
 		rmSync(tmp, { force: true });
 		throw error;

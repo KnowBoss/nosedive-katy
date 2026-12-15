@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { hashToken, holdsRpc, tokenApp } from "./guard.ts";
 import { CONVERSATION } from "./state.ts";
-import { appPidOf, saveGitTimeout, savesState, serveRpc, slotHolder } from "./rpc.ts";
+import { appPidOf, saveGitTimeout, savesState, serveRpc, slotHolder, writeSlot } from "./rpc.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 // An app's katy:rpc slot (`.nosedive/local/katy/rpc/<app>.json`) when a launcher stands between the app and its rpc
@@ -265,4 +265,39 @@ test("saveGitTimeout: 6 s, or KATY_SAVE_GIT_TIMEOUT_MS", () => {
 	assert.equal(saveGitTimeout({}), 6000);
 	assert.equal(saveGitTimeout({ KATY_SAVE_GIT_TIMEOUT_MS: "1500" }), 1500);
 	assert.equal(saveGitTimeout({ KATY_SAVE_GIT_TIMEOUT_MS: "soon" }), 6000);
+});
+
+// katy#189: the slot is written whole (a temp file renamed over it), so a reader never sees it empty or half-written.
+test("writeSlot retries a rename a Windows antivirus or indexer holds (EPERM, EACCES, EBUSY) through renameBusySync, and leaves no temp file", () => {
+	const dir = tempDir("katy-slot-");
+	const lock = join(dir, "brij.json");
+	writeFileSync(lock, JSON.stringify({ pid: 1 }));
+	const busy = (code: string) => Object.assign(new Error(code), { code });
+	let clock = 0;
+	const waits: number[] = [];
+	const time = { now: () => clock, sleep: (ms: number) => { waits.push(ms); clock += ms; }, platform: "win32" as const };
+	let tries = 0;
+	writeSlot(lock, { pid: 2, approvals: true }, {
+		...time,
+		rename: (from, to) => {
+			tries++;
+			if (tries === 1) throw busy("EBUSY");
+			if (tries === 2) throw busy("EPERM");
+			renameSync(from, to);
+		},
+	});
+	assert.equal(tries, 3, "failed twice, then renamed");
+	assert.equal(waits.length, 2);
+	assert.deepEqual(JSON.parse(readFileSync(lock, "utf8")), { pid: 2, approvals: true });
+	assert.deepEqual(readdirSync(dir), ["brij.json"], "no temp file left");
+
+	// Another error, or one still busy past renameBusySync's window, is thrown, the slot as it was and no temp file left.
+	let more = 0;
+	assert.throws(() => writeSlot(lock, { pid: 3 }, { ...time, rename: () => { more++; throw busy("ENOSPC"); } }), /ENOSPC/);
+	assert.equal(more, 1, "not a busy code: no retry");
+	let busyTries = 0;
+	assert.throws(() => writeSlot(lock, { pid: 3 }, { ...time, windowMs: 100, rename: () => { busyTries++; throw busy("EACCES"); } }), (e: NodeJS.ErrnoException) => e.code === "EACCES" && /stayed busy/.test(e.message));
+	assert.ok(busyTries > 1, "a busy rename was tried again");
+	assert.deepEqual(JSON.parse(readFileSync(lock, "utf8")), { pid: 2, approvals: true });
+	assert.deepEqual(readdirSync(dir), ["brij.json"]);
 });
