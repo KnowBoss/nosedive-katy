@@ -524,6 +524,14 @@ carrying on with the work", never "I've taken over".
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop
   that work, report, and ask the pilot what to do.
 - With no app running, the hook says nothing and your harness's own prompts decide, as before.
+- Asking the pilot's word for one exact command (a trunk push, a merge, a land), give the option that runs it a grant:
+  \`katy:ask <session> <question> Push Hold --grant:1 "<the exact command>" [--grant-cwd <dir>]\`. Your harness's
+  auto-mode classifier can't see the pilot's click in brij, so it may deny the command; a grant carries their word to
+  the harness instead (\`katy:hook grant\`, installed by \`katy:hook install\`). When the pilot clicks that option in
+  brij, the \`answer\` you hear carries \`grant\`: run exactly its \`command\`, from its \`cwd\`, within 5 minutes, once.
+  Change nothing in it (a flag, a space): any other call gets no allow. With \`grant: null\` (the pilot answered some
+  other way) or once it is spent or expired, the harness decides as before; if it denies, tell the pilot in the app and
+  give them the exact command to run themselves. Never write a grant file, nor ask for a grant you don't mean to run.
 
 ### "katy, build <thing>"
 

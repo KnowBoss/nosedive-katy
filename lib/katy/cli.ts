@@ -27,7 +27,7 @@ export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
  * Runs a compaction hook for its harness: the hook's JSON from stdin, and only what the harness should show (the
  * reminder for katy's session, a saved line) on stdout. Never fails: a hook must not break the harness's compaction.
  */
-export async function hook(step: "pre-compact" | "session-start" | "user-prompt" | "stop" | "agent-start" | "agent-brief" | "agent-stop" | "permission", ctx: Ctx): Promise<void> {
+export async function hook(step: "pre-compact" | "session-start" | "user-prompt" | "stop" | "agent-start" | "agent-brief" | "agent-stop" | "permission" | "grant", ctx: Ctx): Promise<void> {
 	// The permission hook waits on a card: when the harness or the terminal answers first, it stops this process, and the
 	// card goes with it at once (not at its expiry). Here, in the CLI entry, never in the library.
 	const signals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;

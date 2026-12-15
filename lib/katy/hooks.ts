@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname, join } from "node:path";
 import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
 import { KatyError } from "./channel.ts";
+import { spendGrant, sweepGrants, unspentGrants } from "./grants.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -744,32 +745,74 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	}, { waitMs: config.waitMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
 }
 
+// ---- grants: a Bash call the pilot granted in brij, allowed once (issue #145; lib/katy/grants.ts)
+
+export type GrantResult = { event: "grant"; decision: "allow" | null; printed: string | null; grant?: string; why?: string };
+
+/**
+ * Claude Code's PreToolUse on Bash: answers `allow` (`permissionDecision`, no `updatedInput`) for a call that an unspent,
+ * unexpired grant brij's rpc signed admits exactly (the session, the directory, the command byte for byte), and spends
+ * that grant, atomically. Anything else (another tool, no grant, a spent, expired, forged or unsigned one, another
+ * command, directory or session, no brij rpc holding the key that signed it) prints nothing: no decision, so the harness's
+ * own permission flow (auto mode's classifier, an `ask` rule, the pilot's prompt) decides as before. It never denies.
+ */
+export async function grantHook(hero: Hero, channel: KatyChannel, input: PermissionHookInput, opts: { app?: { app: string; pub: string } | null; now?: number } = {}): Promise<GrantResult> {
+	const silent = (why: string): GrantResult => ({ event: "grant", decision: null, printed: null, why });
+	const command = input.input.command;
+	if (input.tool !== "Bash" || typeof command !== "string") return silent("not-bash");
+	if (!input.session || !input.cwd) return silent("no-session");
+	const now = opts.now ?? Date.now();
+	sweepGrants(channel.dir, now);
+	if (!unspentGrants(channel.dir).length) return silent("no-grant");
+	// The key a grant must be signed with: brij's rpc's, from its slot while it runs (a page needn't be open now).
+	const app = opts.app !== undefined ? opts.app : qualifiedApp(hero.local, channel.dir, { page: false });
+	if (!app) return silent("no-app");
+	const spent = spendGrant(channel.dir, { tool: input.tool, command, cwd: input.cwd, session: input.session }, app.pub, now);
+	if (!spent) return silent("no-grant");
+	const reason = `katy: the pilot granted this exact command in ${app.app}${spent.by ? ` (${plain(spent.by)})` : ""} at ${clock(spent.at)} UTC, for one use; it is spent now.`;
+	return { event: "grant", decision: "allow", grant: spent.id, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: reason } }) };
+}
+
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
-/** What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the rpc slots and the apps' serve.json. */
-export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"];
+/** What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the grants, the rpc slots and the apps' serve.json. */
+export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/grants/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"];
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
 
+/**
+ * The shell check before the grant hook starts nosedive (seconds, too slow for every Bash call): only when the main
+ * checkout's grants folder holds an unspent grant (`<id>.json`). The main checkout is the git common dir's parent, so
+ * a session in a worktree finds it too; no git, no grants folder or no grant: the hook doesn't run, and the harness
+ * decides as it would have.
+ */
+export const GRANT_GATE = `g="$(git -C "$CLAUDE_PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" && ls "\${g%/.git}"/.nosedive/local/katy/grants/*.json >/dev/null 2>&1 &&`;
+
+type HookGroup = { matcher?: string; hooks: HookEntry[] };
+
 /** The Claude Code hook entries, each command ending `2>/dev/null || true` so a hero without katy or a pilot sees no error. */
-export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
+export function claudeHooks(nosedive = DEFAULT_NOSEDIVE): Record<string, HookGroup[]> {
 	const run = (event: string) => `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook ${event} 2>/dev/null || true`;
 	return {
-		PreCompact: { hooks: [{ type: "command", command: run("pre-compact") }] },
-		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
-		UserPromptSubmit: { hooks: [{ type: "command", command: run("user-prompt") }] },
-		Stop: { hooks: [{ type: "command", command: run("stop") }] },
-		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
-		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
-		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
+		PreCompact: [{ hooks: [{ type: "command", command: run("pre-compact") }] }],
+		SessionStart: [{ matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] }],
+		UserPromptSubmit: [{ hooks: [{ type: "command", command: run("user-prompt") }] }],
+		Stop: [{ hooks: [{ type: "command", command: run("stop") }] }],
+		PreToolUse: [
+			{ matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
+			// A grant the pilot gave in brij (issue #145): an `allow` for that one call, else nothing.
+			{ matcher: "Bash", hooks: [{ type: "command", command: `${GRANT_GATE} ${run("grant")}` }] },
+		],
+		SubagentStart: [{ hooks: [{ type: "command", command: run("agent-brief") }] }],
+		SubagentStop: [{ hooks: [{ type: "command", command: run("agent-stop") }] }],
 		// Not `|| true` alone: a timed-out or failed permission hook prints nothing, and the harness prompts as before.
-		PermissionRequest: { hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] },
+		PermissionRequest: [{ hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] }],
 	};
 }
 
-/** The katy:hook step each Claude Code event runs. */
-export const HOOK_STEPS: Record<string, string> = { PreCompact: "pre-compact", SessionStart: "session-start", UserPromptSubmit: "user-prompt", Stop: "stop", PreToolUse: "agent-start", SubagentStart: "agent-brief", SubagentStop: "agent-stop", PermissionRequest: "permission" };
+/** The katy:hook steps each Claude Code event runs. */
+export const HOOK_STEPS: Record<string, string[]> = { PreCompact: ["pre-compact"], SessionStart: ["session-start"], UserPromptSubmit: ["user-prompt"], Stop: ["stop"], PreToolUse: ["agent-start", "grant"], SubagentStart: ["agent-brief"], SubagentStop: ["agent-stop"], PermissionRequest: ["permission"] };
 
 type HookEntry = { type?: string; command?: string; if?: string; timeout?: number };
 type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[]; deny?: string[] } } & Record<string, unknown>;
@@ -793,12 +836,12 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const hooks = { ...(settings.hooks ?? {}) };
 	const added: string[] = [];
 	const others: string[] = [];
-	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive)) as [string, { matcher?: string; hooks: HookEntry[] }][]) {
-		const kind = HOOK_STEPS[event]!;
-		// Katy's own entry for this event is replaced; an older katy's per-call `katy:hook floor` entry is dropped (it's gone).
-		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind} `) || (hook.command ?? "").includes("katy:hook floor ")));
+	for (const [event, entries] of Object.entries(claudeHooks(options.nosedive))) {
+		const kinds = HOOK_STEPS[event]!;
+		// Katy's own entries for this event are replaced; an older katy's per-call `katy:hook floor` entry is dropped (it's gone).
+		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => kinds.some((kind) => (hook.command ?? "").includes(`katy:hook ${kind} `)) || (hook.command ?? "").includes("katy:hook floor ")));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|bridge --approve-hook|CONTEXT\.md/.test(hook.command ?? "") && !others.includes(`${event}: ${hook.command}`)) others.push(`${event}: ${hook.command}`);
-		hooks[event] = [...list, entry];
+		hooks[event] = [...list, ...entries];
 		if (!added.includes(event)) added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];

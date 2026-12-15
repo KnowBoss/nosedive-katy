@@ -122,7 +122,11 @@ export type KatySignoff = {
  */
 export const UNSORTED_THREAD = "00000000-0000-4000-8000-000000000c4a";
 export const UNSORTED_TITLE = "Chat (unsorted)";
-export type KatyOption = { id: string; label: string; hint?: string };
+/** What an option lets katy run once when the pilot clicks it in brij (lib/katy/grants.ts): one exact Bash command in one directory. */
+export type OptionGrant = { tool: "Bash"; command: string; cwd: string };
+export type KatyOption = { id: string; label: string; hint?: string; grant?: OptionGrant };
+/** The grant brij signed when the pilot clicked an option carrying one: what katy runs, once, before it expires. */
+export type AnswerGrant = OptionGrant & { id: string; expiresAt: string };
 /**
  * Where a thread a close opened came from (katy-rpc 1.26.12): the thread katy closed, and the item in it (`from`, a question
  * or a message) that still needed the pilot, so a later close never opens it again while that thread is open.
@@ -165,7 +169,7 @@ export type KatyEvent =
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
-	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
+	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string; grant?: AnswerGrant } & Who)
 	/** A wait handed these over (delivered), on this link. */
 	| { kind: "read"; at: string; ids: string[]; link?: string }
 	/** Katy took these in (heard). */
@@ -198,7 +202,7 @@ export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true; followUp?: FollowUpMark }
-	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
+	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true; grant?: AnswerGrant }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
 	| { kind: SignalType; id: string; at: string; thread?: string; title?: string; data: Record<string, string>; status: Delivery }
@@ -256,7 +260,7 @@ export type HelpLine = { from: "pilot" | "katy"; at: string; text: string; id?: 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
 export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
 	| { kind: "message"; id: string; at: string; text: string; thread?: string; images?: string[]; command?: KatyCommand }
-	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string }
+	| { kind: "answer"; id: string; at: string; question: string; questionText: string; option: string; label: string; thread?: string; grant?: AnswerGrant }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string }
 	| { kind: "thread"; id: string; at: string; thread: string; action: "closed" | "reopened" | "deleted" }
 	| ({ kind: "request" | "roster" | "effort" | "approval" | "presence"; id: string; at: string; thread?: string } & Record<string, string | boolean | null | undefined>)
@@ -566,7 +570,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				thread.new = false;
 				thread.updatedAt = event.at;
 			}
-			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", thread: question.thread ?? question.id, ...(event.from ? { from: event.from, via: event.via ?? "text" } : {}) };
+			const item: KatyItem = { kind: "answer", id: event.id, at: event.at, question: question.id, option: option.id, label: option.label, status: "queued", thread: question.thread ?? question.id, ...(event.grant ? { grant: event.grant } : {}), ...(event.from ? { from: event.from, via: event.via ?? "text" } : {}) };
 			items.push(item);
 			forKaty(item);
 			answers.set(question.id, item);
@@ -1116,7 +1120,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					...(item.command ? { command: item.command } : {}),
 				}];
 			}
-			if (item.kind === "answer") return [{ kind: "answer", id, at: item.at, question: item.question, questionText: questions.get(item.question) ?? "", option: item.option, label: item.label, ...thread, ...again }];
+			if (item.kind === "answer") return [{ kind: "answer", id, at: item.at, question: item.question, questionText: questions.get(item.question) ?? "", option: item.option, label: item.label, ...(item.grant ? { grant: item.grant } : {}), ...thread, ...again }];
 			if (item.kind === "retract") return [{ kind: "retract", id, at: item.at, message: item.message, ...thread, ...again }];
 			if (item.kind === "thread") {
 				if (item.action === "close-request") return [{ ...help(folded, item.thread, { action: "close" }, item.at), id, ...again }];
@@ -1785,14 +1789,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * answers, as `say`'s does: it goes in that thread, the item records it and the message reads answered; an app nests
 		 * the question under that message only (katy-ask-anchoring).
 		 */
-		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
+		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown; grants?: ReadonlyMap<string, OptionGrant> } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
 			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
 			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
 			const { labels: clean, hints, recommended } = checkOptions(labels, opts.hints ?? [], opts.recommended);
-			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
+			for (const label of opts.grants?.keys() ?? []) if (!clean.includes(label)) throw new KatyError(`A grant is for one of the options, not ${JSON.stringify(label)}.`, 400, "invalid");
+			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}), ...(opts.grants?.has(label) ? { grant: opts.grants.get(label)! } : {}) }));
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
 			return locked(async () => {
 				const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, "katy:ask");
@@ -2087,18 +2092,27 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
-		/** The pilot's word: one of an open question's options, recorded on the question with who chose it and when. */
-		async answer(question: unknown, option: unknown, pilot: Pilot) {
+		/**
+		 * The pilot's word: one of an open question's options, recorded on the question with who chose it and when. When the
+		 * option carries a grant and `grant` is given (brij's own rpc, lib/katy/grants.ts), it is called under the log's lock,
+		 * once the answer is sure to be recorded, with the option's grant and the session that asked; what it makes (else
+		 * null: no grant) is recorded on the answer, so katy hears it.
+		 */
+		async answer(question: unknown, option: unknown, pilot: Pilot, grant?: (spec: OptionGrant, about: { session: string; question: string; option: string }) => AnswerGrant | null) {
 			const who = cleanPilot(pilot);
 			return locked(async () => {
-				const asked = fold(await events()).items.find((item) => item.kind === "question" && item.id === question);
+				const all = await events();
+				const asked = fold(all).items.find((item) => item.kind === "question" && item.id === question);
 				if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
 				const chosen = asked.options.find(({ id }) => id === option);
 				if (!chosen) throw new KatyError("That is not one of the question's options.", 400, "invalid");
-				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who };
+				const raw = all.find((event) => event.kind === "question" && event.id === asked.id);
+				const session = raw?.kind === "question" ? raw.session : "";
+				const granted = chosen.grant && grant && session ? grant(chosen.grant, { session, question: asked.id, option: chosen.id }) : null;
+				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who, ...(granted ? { grant: granted } : {}) };
 				await appendNow(event);
-				return { id: event.id, question: asked.id, option: chosen.id, label: chosen.label, at: event.at };
+				return { id: event.id, question: asked.id, option: chosen.id, label: chosen.label, at: event.at, ...(chosen.grant ? { grant: granted } : {}) };
 			});
 		},
 
