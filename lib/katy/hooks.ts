@@ -10,7 +10,9 @@ import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, started, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, assignments, configFile, ensureRoster, placeFromBrief, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
+
+export { placeFromBrief };
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -604,19 +606,6 @@ export function agentUnboundText(pending: number): string {
 	return `Katy couldn't tell which of the ${pending} subagents launched together you are (Claude Code hadn't yet recorded which Agent call started you), so you have no roster name for now; katy binds your call's name to you once it has. Don't take a name with \`katy:agent\` unless your brief names you. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule.`;
 }
 
-/** How long SubagentStart waits for Claude Code's meta file when several holds of the subagent's type are pending. */
-export const META_WAIT_MS = 300;
-
-/** Claude Code's meta file for a subagent, read every few ms until it names the subagent's Agent call or `ms` pass. */
-async function metaWithin(transcript: string, ms: number): Promise<SubagentMeta | null> {
-	const deadline = Date.now() + ms;
-	for (;;) {
-		const meta = subagentMeta(transcript);
-		if (meta?.toolUseId || Date.now() >= deadline) return meta;
-		await new Promise((done) => setTimeout(done, Math.min(20, Math.max(1, deadline - Date.now()))));
-	}
-}
-
 /** Where Claude Code keeps a subagent's transcript: `<session transcript without .jsonl>/subagents/agent-<id>.jsonl`. */
 const agentTranscriptOf = (transcript: string | null, agentId: string) => (transcript ? join(transcript.replace(/\.jsonl$/, ""), "subagents", `agent-${agentId}.jsonl`) : null);
 
@@ -625,9 +614,11 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * held, or resumed after its stop released the name, which it gets back while idle) is told its name again. Else, in
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's one hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
- * With several such holds (parallel launches, which start in no set order) and no meta file yet, it waits up to
- * `metaWaitMs` (META_WAIT_MS) for the meta file; still none, it guesses no name: the subagent is told it has none yet,
- * and a later pass binds it to its own call's hold once the meta file is written (reconciled, roster.ts) (#179).
+ * With several such holds (parallel launches, which start in no set order) and no meta file (Claude Code writes it
+ * after this hook), it guesses no name: the subagent is told it has none yet, and a later pass (any started.json
+ * update, katy:agent's too) binds it to its own call's hold once the meta file is written (reconciled, roster.ts), and
+ * gives its name the worktree its brief gave it (#179). Pending holds are counted after that pass, so an earlier
+ * parallel subagent whose meta file is written by now no longer counts.
  * Claude Code's internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
  * so a refused call's name and task never pass to the next subagent. Where Claude Code's meta file for the subagent
@@ -637,20 +628,17 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
  * agent has.
  */
-export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null>; metaWaitMs?: number } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a.since] as const] : [])));
 	const transcript = agentTranscriptOf(input.transcript, input.agentId) ?? input.agentTranscript;
-	let meta = subagentMeta(transcript);
+	// Claude Code writes this subagent's meta file only after SubagentStart's hooks (#179): a new subagent's is read only
+	// on a later pass (reconciled), and a resumed or restarted one's is there already.
+	const meta = subagentMeta(transcript);
 	const refused = refusedCalls(input.transcript);
-	// Claude Code writes the meta file just after SubagentStart runs (#179), and parallel launches start in no set order:
-	// with several holds this subagent could be, it waits a little for the meta file to say which is its own.
 	const pending = (list: StartedRecord[]) => list.filter((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && refused.has(r.tool)));
-	const wait = opts.metaWaitMs ?? META_WAIT_MS;
-	const holdsNow = !meta?.toolUseId && transcript && wait > 0 ? started(hero) : [];
-	if (pending(holdsNow).length > 1 && !holdsNow.some((r) => r.agentId === input.agentId)) meta = await metaWithin(transcript!, wait);
 	let ambiguous = 0;
 	const record = withStarted<StartedRecord | null>(hero, (found, now, freed) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
@@ -680,8 +668,9 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 			const nested = value.nested.find((n) => meta.toolUseId && n.tool === meta.toolUseId) ?? value.nested.find((n) => n.type === input.type);
 			return { value: nested ? { ...value, nested: value.nested.filter((n) => n !== nested) } : value, result: null };
 		}
-		// Several of katy's holds this subagent could be, and nothing says which: no guess. It waits, unnamed, for a later
-		// pass to read its meta file and bind it to its own call's hold (reconciled).
+		// Several of katy's holds this subagent could be (withStarted reconciled first, binding any earlier one whose meta
+		// file is written now), and nothing says which: no guess. It waits, unnamed, for a later pass to read its meta file
+		// and bind it to its own call's hold (reconciled).
 		const holds = pending(value.started);
 		if (!meta?.toolUseId && holds.length > 1) {
 			ambiguous = holds.length;
@@ -716,31 +705,6 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
 	const effort = (await opts.effort?.().catch(() => null)) ?? null;
 	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort) } }) };
-}
-
-/**
- * Gives `name`, bound to the subagent `agentId`, the worktree its brief gave it (`Your worktree: <path>`), as
- * `katy:agent <name> --worktree` would; null when it isn't placed there. `place` (assign) runs many git calls, so not
- * under started.json's lock, which goes stale by age after a few seconds; assign reads again who works where. Under the
- * lock after, only the cheap check that the name is still this subagent's: if not (it finished, or its hold was dropped
- * meanwhile), the placement just made is undone. A name that works somewhere already is left where it is.
- */
-export function placeFromBrief(hero: Hero, agentId: string, name: string, worktree: string, place: (hero: Hero, name: string, worktree: string) => Assignment = assign): Assignment | null {
-	if (assignments(hero).some((a) => a.agent === name)) return null;
-	let made: Assignment;
-	try {
-		made = place(hero, name, worktree);
-	} catch {
-		// Not a work tree (yet), another agent's, or its name works elsewhere: the subagent registers it itself.
-		return null;
-	}
-	const still = withStarted(hero, (value) => ({ result: value.started.some((r) => r.agentId === agentId && r.agent === name) }));
-	if (still) return made;
-	const now = assignments(hero).find((a) => a.agent === name && a.path === made.path);
-	try {
-		if (now) unplace(hero, now);
-	} catch { /* an agents file katy can't read: left as it is */ }
-	return null;
 }
 
 /**

@@ -20,7 +20,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
+import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced, withStarted } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -1057,6 +1057,8 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
+			// A pass over started.json first: a subagent whose meta file is written by now is bound to its own call (#179).
+			withStarted(hero, () => ({ result: null }));
 			if (flag(params, "done")) {
 				const held = started(hero).some((r) => r.agent === name);
 				const released = release(hero, name);

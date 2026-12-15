@@ -793,11 +793,12 @@ type PastRecord = { agentId: string; agent: string; description: string; type: s
  */
 export type NestedCall = { tool: string | null; type: string; since: string };
 /**
- * A subagent SubagentStart couldn't match to one hold: several of its type were pending, and Claude Code's meta file,
- * which names its Agent call, wasn't written yet. It runs with no name until a later pass reads the meta file
- * (reconciled) and binds it to its own call's hold.
+ * A subagent SubagentStart couldn't match to one hold: several of its type were pending, and Claude Code writes the meta
+ * file that names its Agent call only after SubagentStart's hooks. It runs with no name until a later pass reads the
+ * meta file (reconciled) and binds it to its own call's hold. `conflict`: the call its meta file names, whose hold
+ * another subagent holds (kept waiting, so the clash shows in started.json, never resolved by a guess).
  */
-export type WaitingAgent = { agentId: string; session: string; type: string; transcript: string; since: string };
+export type WaitingAgent = { agentId: string; session: string; type: string; transcript: string; since: string; conflict?: string };
 export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; waiting: WaitingAgent[] };
 
 /** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
@@ -851,16 +852,21 @@ const mtime = (file: string) => {
  * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent Claude Code says has
  * finished, or whose transcript hasn't been written for IDLE_TTL (its stop never came).
  */
-const live = (list: StartedRecord[], now: number) => list.filter((r) => {
-	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
+const live = (list: StartedRecord[], now: number, waiting: WaitingAgent[] = []) => list.filter((r) => {
+	// An unbound hold stays while a subagent of its type that may be its own waits (its meta file isn't written yet).
+	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL || waiting.some((w) => w.session === r.session && w.type === r.type && waitingLive(w, now));
 	if (finishedAgent(r)) return false;
 	const at = r.transcript ? mtime(r.transcript) : null;
 	return Math.max(at ?? 0, Date.parse(r.since) || 0) > now - IDLE_TTL;
 });
 
-/** The names katy's hooks hold now. */
+/** A waiting subagent still runs: not marked finished, and its transcript (or its start) newer than IDLE_TTL. */
+const waitingLive = (w: WaitingAgent, now: number) => !finishedAgent(w) && Math.max(mtime(w.transcript) ?? 0, Date.parse(w.since) || 0) > now - IDLE_TTL;
+
+/** The names katy's hooks hold now, as the meta files Claude Code has written so far bind them (read only). */
 export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRecord[] {
-	return live(readStartedFile(hero).started, now);
+	const { value } = reconciled(readStartedFile(hero));
+	return live(value.started, now, value.waiting);
 }
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -945,22 +951,27 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
  */
 export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlyMap<string, number>) => { value?: StartedFile; result: T }): T {
 	let off: (readonly [string, number])[] = [];
+	let bound: StartedRecord[] = [];
 	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
-		const current = readStartedFile(hero);
-		const kept = live(current.started, now);
+		// Reconciled before the prune, so a hold a waiting subagent's meta file names is bound before it could age out.
+		const { value: current, changed, late } = reconciled(readStartedFile(hero));
+		bound = late;
+		const waiting = current.waiting.filter((w) => waitingLive(w, now));
+		const kept = live(current.started, now, waiting);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
 		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString(), tool: r.tool }))] : current.past;
-		const fresh = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), waiting: current.waiting.filter((w) => now - (Date.parse(w.since) || 0) < UNBOUND_TTL) };
-		const { value: pruned, changed } = reconciled(fresh);
+		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), waiting };
 		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
 		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
-		else if (gone.length || changed || fresh.waiting.length !== current.waiting.length) writeStartedFile(hero, pruned);
+		else if (gone.length || changed || waiting.length !== current.waiting.length) writeStartedFile(hero, pruned);
 		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
 	});
+	// A subagent bound by this pass's reconcile was told no name, so no brief placed it: its brief's worktree is its name's now.
+	if (hero.dir) for (const r of bound) if (r.worktree && r.agentId) placeFromBrief(hero as Hero, r.agentId, r.agent, r.worktree);
 	if (off.length && hero.dir) {
 		const list = assignments(hero as Pick<Hero, "dir" | "local">);
 		for (const [name, at] of off) {
@@ -977,16 +988,33 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 
 /**
  * Started.json with every subagent on its own Agent call's hold, as far as Claude Code's meta files (`toolUseId`) say
- * now (#179). A waiting subagent (SubagentStart couldn't tell which of several holds was its) whose meta file names a
- * pending hold is bound to it; one whose meta file names no hold of katy's (a subagent's own subagent, or its hold was
- * dropped) is forgotten. A bound hold whose subagent's meta file names another hold's call (bound by an older katy's
- * oldest-first guess) trades subagents with that hold, so each name and description goes with its own call, and a
- * release later remembers the right name for a resume. A subagent with no meta file yet stays as it is.
+ * now (#179). First, a bound hold whose subagent's meta file names another hold's call (bound by an older katy's
+ * oldest-first guess) trades that call with it: its tool, description and worktree. The subagent keeps the name it was
+ * told and any worktree that name was given, so its stop releases only its own; a release then remembers its own call
+ * for a resume. Then a waiting subagent (SubagentStart couldn't tell which of several holds was its) whose meta file
+ * names an unbound hold is bound to it (`late`: it was told no name, so no brief placed it); one whose call's hold
+ * another subagent holds keeps waiting, marked `conflict`; one whose meta file names no hold of katy's (a subagent's own
+ * subagent, or its hold was dropped) is forgotten. A subagent with no meta file yet stays as it is.
  */
-export function reconciled(value: StartedFile): { value: StartedFile; changed: boolean } {
+export function reconciled(value: StartedFile): { value: StartedFile; changed: boolean; late: StartedRecord[] } {
 	let started = value.started;
 	let changed = false;
+	// Each trade puts one more subagent on its own call, so this ends within as many passes as there are holds.
+	for (let pass = 0; pass < started.length; pass++) {
+		const trade = started.flatMap((r) => {
+			if (!r.agentId || !r.tool || !r.transcript) return [];
+			const tool = subagentMeta(r.transcript)?.toolUseId;
+			const other = tool && tool !== r.tool ? started.find((o) => o !== r && o.tool === tool) : undefined;
+			return other ? [[r, other] as const] : [];
+		})[0];
+		if (!trade) break;
+		const [r, other] = trade;
+		const call = (from: StartedRecord) => ({ tool: from.tool, description: from.description, worktree: from.worktree ?? null });
+		started = started.map((o) => (o === r ? { ...r, ...call(other) } : o === other ? { ...other, ...call(r) } : o));
+		changed = true;
+	}
 	const waiting: WaitingAgent[] = [];
+	const late: StartedRecord[] = [];
 	for (const w of value.waiting) {
 		if (started.some((r) => r.agentId === w.agentId)) {
 			changed = true;
@@ -997,24 +1025,44 @@ export function reconciled(value: StartedFile): { value: StartedFile; changed: b
 			waiting.push(w);
 			continue;
 		}
+		const hold = started.find((r) => r.tool === tool);
+		if (hold?.agentId) {
+			if (w.conflict !== tool) changed = true;
+			waiting.push({ ...w, conflict: tool });
+			continue;
+		}
 		changed = true;
-		const hold = started.find((r) => !r.agentId && r.tool === tool);
-		if (hold) started = started.map((r) => (r === hold ? { ...r, agentId: w.agentId, transcript: w.transcript } : r));
+		if (!hold) continue;
+		const taken = { ...hold, agentId: w.agentId, transcript: w.transcript };
+		started = started.map((r) => (r === hold ? taken : r));
+		late.push(taken);
 	}
-	// Each trade puts one more subagent on its own call's hold, so this ends within as many passes as there are holds.
-	for (let pass = 0; pass < started.length; pass++) {
-		const swap = started.flatMap((r) => {
-			if (!r.agentId || !r.tool || !r.transcript) return [];
-			const tool = subagentMeta(r.transcript)?.toolUseId;
-			const other = tool && tool !== r.tool ? started.find((o) => o !== r && o.tool === tool) : undefined;
-			return other ? [[r, other] as const] : [];
-		})[0];
-		if (!swap) break;
-		const [r, other] = swap;
-		started = started.map((o) => (o === r ? { ...r, agentId: other.agentId, transcript: other.transcript ?? null } : o === other ? { ...other, agentId: r.agentId, transcript: r.transcript } : o));
-		changed = true;
+	return { value: changed ? { ...value, started, waiting } : value, changed, late };
+}
+
+/**
+ * Gives `name`, bound to the subagent `agentId`, the worktree its brief gave it (`Your worktree: <path>`), as
+ * `katy:agent <name> --worktree` would; null when it isn't placed there. `place` (assign) runs many git calls, so not
+ * under started.json's lock, which goes stale by age after a few seconds; assign reads again who works where. Under the
+ * lock after, only the cheap check that the name is still this subagent's: if not (it finished, or its hold was dropped
+ * meanwhile), the placement just made is undone. A name that works somewhere already is left where it is.
+ */
+export function placeFromBrief(hero: Hero, agentId: string, name: string, worktree: string, place: (hero: Hero, name: string, worktree: string) => Assignment = assign): Assignment | null {
+	if (assignments(hero).some((a) => a.agent === name)) return null;
+	let made: Assignment;
+	try {
+		made = place(hero, name, worktree);
+	} catch {
+		// Not a work tree (yet), another agent's, or its name works elsewhere: the subagent registers it itself.
+		return null;
 	}
-	return { value: changed ? { ...value, started, waiting } : value, changed };
+	const still = withStarted(hero, (value) => ({ result: value.started.some((r) => r.agentId === agentId && r.agent === name) }));
+	if (still) return made;
+	const now = assignments(hero).find((a) => a.agent === name && a.path === made.path);
+	try {
+		if (now) unplace(hero, now);
+	} catch { /* an agents file katy can't read: left as it is */ }
+	return null;
 }
 
 /**
