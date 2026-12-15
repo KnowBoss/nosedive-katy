@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createKatyChannel, type KatyChannel, type KatyInbound } from "./channel.ts";
 import { HOLD_WINDOW_DEFAULT_MS, HOLD_WINDOW_MAX_MS, HOLD_WINDOW_MIN_MS, holdWindowFrom, parseHoldDuration } from "./hold-window.ts";
+import { tempDir } from "./test-hero.ts";
 
 /**
  * The pilot's ✓ and its hold (goal brij-thread-ack): each transition of a thread's `carried`, the refusals, the hold
@@ -14,7 +14,7 @@ const PILOT = { user: "test-pilot", via: "brij" };
 const START = Date.parse("2026-12-10T17:30:00.000Z");
 
 async function setup(o: { katyMd?: string } = {}) {
-	const local = mkdtempSync(join(tmpdir(), "katy-ack-"));
+	const local = tempDir("katy-ack-");
 	if (o.katyMd !== undefined) writeFileSync(join(local, "KATY.md"), o.katyMd);
 	let clock = START;
 	const app = { name: "brij", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };

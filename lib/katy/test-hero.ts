@@ -13,11 +13,30 @@ process.env.KATY_DOCTOR_RUN ??= "off";
 
 /** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
 const made: string[] = [];
+/** Temp dirs kept across tests (a team a file shares): removed when the process exits, or when its test removes it. */
+const kept: string[] = [];
 const removeMade = () => {
 	for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 };
+const removeAll = () => {
+	removeMade();
+	for (const dir of kept.splice(0)) rmSync(dir, { recursive: true, force: true });
+};
 afterEach(removeMade);
-process.on("exit", removeMade);
+process.on("exit", removeAll);
+// A test run stopped by a signal (a timeout, Ctrl-C) runs no exit handler unless it exits itself: clean up, then exit.
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]] as const) {
+	process.once(signal, () => {
+		removeAll();
+		process.exit(code);
+	});
+}
+
+/** Keeps `dir` until the process exits (a signal included), for a temp dir a test removes itself or shares. */
+export function removeAtExit(dir: string): string {
+	kept.push(dir);
+	return dir;
+}
 
 /** A temp dir (`<prefix>XXXXXX` in the OS temp dir) removed after the test that made it. */
 export function tempDir(prefix: string): string {

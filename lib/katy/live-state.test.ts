@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import { reminder } from "./hooks.ts";
 import { BRAIN, brainRef, checkedBrainKeys, currentBrainEffort, recordCheckedBrainKeys, editTree, freshBrain, listBrains, machineLocal, mergeFiles, migrateBrainPaths, migrateBrains, parseClaim, scrubText, switchBrain, waitingOnPilot } from "./live-state.ts";
 import { addRootsLine, effortDoc } from "./efforts.ts";
 import { compactState, saveState, stateConfig } from "./state.ts";
-import { makeHero } from "./test-hero.ts";
+import { makeHero, tempDir } from "./test-hero.ts";
 
 const sh = (dir: string, ...args: string[]) => {
 	const res = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -21,19 +21,19 @@ const REF = "refs/nosedive/pilot/test-pilot/state";
 
 /** Two clones of one hero (two machines, each with its own nosedive home) sharing a bare remote, the pilot named by env. */
 function machines() {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
-	const b = mkdtempSync(join(tmpdir(), "katy-hero-b-"));
+	const b = tempDir("katy-hero-b-");
 	assert.equal(spawnSync("git", ["clone", "-q", remote, b]).status, 0);
 	// Each machine has a git identity (a CI runner has none) for the commits these tests make themselves.
 	for (const dir of [a, b]) {
 		sh(dir, "config", "user.email", "pilot@example.com");
 		sh(dir, "config", "user.name", "Pilot");
 	}
-	const home = { a: mkdtempSync(join(tmpdir(), "katy-home-a-")), b: mkdtempSync(join(tmpdir(), "katy-home-b-")) };
+	const home = { a: tempDir("katy-home-a-"), b: tempDir("katy-home-b-") };
 	const env = (side: "a" | "b") => ({ ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: home[side] });
 	const run = (dir: string, side: "a" | "b") => async (name: string, params: Record<string, unknown> = {}) => (await runCommand(name, params, { cwd: dir, env: env(side) })) as Record<string, any>;
 	/** An ad-hoc worktree of a hero, under its nosedive home, with a CONTEXT.md. */
