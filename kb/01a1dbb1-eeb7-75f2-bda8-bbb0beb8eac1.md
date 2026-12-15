@@ -154,7 +154,7 @@ links:
 - [Inbox](01a26576-c5a1-7576-be0b-c74d05b5dde7.md): Waits until the pilot says something, then shows it as a flat list (or one line each) and marks it heard
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
-- [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described, lists open PRs, records one on an effort, or uploads an image for it
+- [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described by its effort's root doc, lists open PRs, records one on an effort, or uploads an image for it
 - [Presence](01a25d06-a838-786b-b3c0-88d4116d5530.md): The pilot's presence, here, away or stop: reading it is open; the pilot sets it through an app
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
 - [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread

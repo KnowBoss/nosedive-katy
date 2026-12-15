@@ -264,7 +264,7 @@ export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts:
 	const chosen = await heroProvider(hero, t);
 	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
 	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, root: c.effort?.path ?? null, ...(t.run ? { run: t.run } : {}), provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
-	if (r.action !== "failed" && r.action !== "refused" && !opts.dryRun) {
+	if (r.action !== "failed" && r.action !== "refused" && r.action !== "too-long" && !opts.dryRun) {
 		await lookup(hero, t, c.branch, c.trunk, true).catch(() => undefined);
 		const n = Number(r.id);
 		if (c.effort && Number.isInteger(n) && n > 0) return { ...r, heroPr: await setHeroPr(o.main, c.effort, n) };
@@ -361,6 +361,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const file = text(p, "overview");
 		const overview = file === null ? undefined : readFileSync(isAbsolute(file) ? file : resolve(t.cwd, file), "utf8").replace(/\r\n/g, "\n").trim();
 		const r = await ensureCurrent(hero, o, t, { dryRun: flag(p, "dry-run"), ...(overview !== undefined ? { overview } : {}) });
+		if (r.action === "too-long") throw new KatyRefusal(`PR not ensured: ${r.hint ?? "too long"}`, { pr: r, length: r.length, cap: r.cap, cut: r.cut }, "too-long");
 		if (r.action === "failed" || r.action === "refused") throw new KatyRefusal(`PR not ensured: ${r.hint ?? "unknown"}`, { pr: r }, r.action === "failed" ? "failed" : "refused");
 		return { pr: r };
 	}

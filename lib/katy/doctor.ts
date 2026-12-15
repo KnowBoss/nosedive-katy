@@ -4,8 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
 import { autoModeDrift } from "./automode.ts";
+import { modeOf } from "./efforts.ts";
+import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
+import { docLink, originUrl, parseOrigin } from "./pr.ts";
+import { pilotOf } from "./team.ts";
 import { harnessKey } from "./tested-setups.ts";
 
 /**
@@ -25,7 +29,9 @@ import { harnessKey } from "./tested-setups.ts";
  */
 export type DoctorStatus = "ok" | "missing" | "outdated" | "unknown";
 export type DoctorItem = { id: string; what: string; status: DoctorStatus; detail: string; fix?: string };
-export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[] };
+/** Something to fix in the hero rather than on the machine: said, but never failing. */
+export type DoctorWarning = { id: string; what: string; detail: string; fix?: string };
+export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[]; warnings?: DoctorWarning[] };
 
 /** How the doctor runs a read-only command: tests pass their own. `code` is the exit code, or ENOENT/TIMEOUT. */
 export type DoctorRun = (cmd: string, args: string[], options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<{ code: number | string; stdout: string; stderr: string }>;
@@ -385,13 +391,45 @@ async function hostChecks(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv): P
 	return (await Promise.all(checks)).flat();
 }
 
+/**
+ * The current effort's PR description, rendered from its root in the checkout (what `katy:pr --ensure` would write once
+ * it is pushed): a warning when it is over the host's cap, since `--ensure` then refuses. Its scopes' PR states are asked
+ * of gh or az within the doctor's budget; any not told count as unknown. Nothing without an effort, or an origin on
+ * GitHub or Azure DevOps.
+ */
+async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
+	try {
+		const pilot = await pilotOf(hero, env).catch(() => "");
+		const mode = await modeOf({ main: hero.dir, pilot });
+		if (mode.mode !== "effort") return [];
+		const origin = parseOrigin(await originUrl(hero.dir));
+		const file = join(hero.dir, mode.effort.path);
+		if (!origin || !existsSync(file)) return [];
+		const body = await renderEffort({
+			main: hero.dir,
+			rev: "HEAD",
+			root: mode.effort.path,
+			doc: readFileSync(file, "utf8"),
+			link: docLink(origin, mode.effort.branch),
+			run: (cmd, args, opts) => run(cmd, args, { timeoutMs: opts?.timeoutMs ?? REACH_TIMEOUT_MS }),
+			ms: REACH_TIMEOUT_MS,
+			deadline: CORE_TIMEOUT_MS,
+		});
+		const c = checkLength(body, origin.host);
+		if (!c.cut) return [];
+		return [{ id: "effort-pr", what: `${mode.effort.name}'s PR description`, detail: `its root, ${mode.effort.path}, renders to ${c.length} characters, over the ${c.cap}-character cap: katy:pr --ensure refuses it (too-long)`, fix: `cut ${c.cut} characters from ${mode.effort.path}` }];
+	} catch {
+		return [];
+	}
+}
+
 /** Runs every check (read-only), in parallel where they spawn. */
 export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<Doctor> {
 	const env = options.env ?? process.env;
 	const run = options.run ?? (env.KATY_DOCTOR_RUN === "off" ? skipped : runReadOnly);
 	const home = options.home ?? env.HOME ?? homedir();
 	const harness = harnessKey(options.harness);
-	const [core, hosts] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env)]);
+	const [core, hosts, warnings] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env), effortPrCheck(hero, run, env)]);
 	const items = [
 		nodeCheck(options.node ?? process.versions.node),
 		core,
@@ -402,5 +440,5 @@ export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<D
 		...hosts,
 	];
 	const failing = items.filter((each) => each.status !== "ok").map((each) => each.id);
-	return { ok: failing.length === 0, failing, items };
+	return { ok: failing.length === 0, failing, items, ...(warnings.length ? { warnings } : {}) };
 }
