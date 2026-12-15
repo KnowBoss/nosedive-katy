@@ -3,20 +3,27 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
+import { autoModeDrift } from "./automode.ts";
 import { DEFAULT_NOSEDIVE } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { harnessKey } from "./tested-setups.ts";
 
 /**
  * `katy:doctor`: a read-only preflight of the pilot's own machine for katy: the user-local setup katy needs to run
- * properly. Each item is `ok`, `missing` or `unknown`, with the exact
+ * properly. Each item is `ok`, `missing`, `outdated` or `unknown` (see DoctorStatus), with the exact
  * command (or edit) that fixes it; the doctor never changes anything itself. Onboard carries its result, and the
  * playbook has katy tell the pilot what fails right after the tested-setup ask.
  *
  * It never assumes a host: the gh and az checks come from the hero's own repos (not every hero has
  * its repos on az or gh); any other host gets a `git ls-remote` reachability check only.
  */
-export type DoctorStatus = "ok" | "missing" | "unknown";
+/**
+ * `ok`: as katy needs it. `missing`: the check answered no (not installed, not logged in, not set). `outdated`: there,
+ * but not what the hero commits now. `unknown`: katy can't tell, because the check didn't answer (timed out, skipped,
+ * another harness) or a file it reads can't be used (it doesn't parse, can't be read, or is a dangling symlink); its
+ * `fix`, when there is one, names what to repair by hand first. Every status but `ok` counts as failing.
+ */
+export type DoctorStatus = "ok" | "missing" | "outdated" | "unknown";
 export type DoctorItem = { id: string; what: string; status: DoctorStatus; detail: string; fix?: string };
 export type Doctor = { ok: boolean; failing: string[]; items: DoctorItem[] };
 
@@ -275,6 +282,16 @@ function userSettingsCheck(hero: Hero, harness: string, home: string): DoctorIte
 		: item("user-settings", what, "ok", `${file} holds the hero's ${declared.file} block`);
 }
 
+/** Read only: the user's Claude Code settings against the hero's committed `.claude/automode.json`; says only about `autoMode`. */
+function autoModeCheck(hero: Hero, env: NodeJS.ProcessEnv, home: string): DoctorItem {
+	const what = "autoMode drift: the hero's .claude/automode.json in the user's Claude Code settings";
+	const drift = autoModeDrift(hero.dir, env, home);
+	const fix = `NOSEDIVE_HERO=${shellQuote(hero.dir)} ${DEFAULT_NOSEDIVE} katy:hook install --automode`;
+	if (drift.status === "ok") return item("automode", what, "ok", drift.detail);
+	if (drift.status === "unknown") return item("automode", what, "unknown", drift.detail, `fix what it names by hand, then ${fix}`);
+	return item("automode", what, drift.status, drift.detail, `${fix} (then restart Claude Code)`);
+}
+
 /** The host of a git remote URL: `ssh://u@host/…`, `https://host/…`, `u@host:path`; null for a local path. */
 export function remoteHost(url: string): string | null {
 	const scheme = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/]*@)?([^/:@]+)/i.exec(url);
@@ -379,6 +396,7 @@ export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<D
 		skillCheck(hero, home),
 		...(!harness || harness === "claude-code" ? [hooksCheck(hero)] : []),
 		userSettingsCheck(hero, harness, home),
+		...(!harness || harness === "claude-code" ? [autoModeCheck(hero, env, home)] : []),
 		...hosts,
 	];
 	const failing = items.filter((each) => each.status !== "ok").map((each) => each.id);

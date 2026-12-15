@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
@@ -73,7 +73,7 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	const home = tempDir("katy-home-");
 	const { run } = machine();
 	const before = await doctor(hero, { harness: "claude-code", run, home, node: "v22.11.0", env: { PATH: "" } });
-	assert.deepEqual(status(before.items), { node: "missing", nosedive: "ok", skill: "missing", hooks: "missing", "user-settings": "ok" });
+	assert.deepEqual(status(before.items), { node: "missing", nosedive: "ok", skill: "missing", hooks: "missing", "user-settings": "ok", automode: "ok" });
 	const fix = (id: string) => before.items.find((each) => each.id === id)!.fix;
 	assert.equal(fix("node"), "nvm install 24 && nvm use 24");
 	assert.equal(fix("skill"), "npx skills add KnowBoss/nosedive-katy");
@@ -240,4 +240,28 @@ test("nits: no settings text in a parse error, URLs masked with @ in the passwor
 	await doctor(hero, { run: plink.run, home, node: "24.1.0", env: { PATH: "", GIT_SSH_COMMAND: "plink -batch" } });
 	const i = plink.ran.findIndex((line) => line.includes("ls-remote"));
 	assert.equal(plink.envs[i]?.GIT_SSH_COMMAND, undefined, "no -o for plink");
+});
+
+test("doctor's autoMode drift item: ok with no source, then missing, outdated and ok; it never writes", async () => {
+	const hero = heroWith([]);
+	const home = tempDir("katy-doctor-home-");
+	const env = { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "" };
+	const item = async () => (await doctor(hero, { run: machine().run, home, env })).items.find((each) => each.id === "automode")!;
+	assert.equal((await item()).status, "ok");
+	mkdirSync(join(hero.dir, ".claude"), { recursive: true });
+	const source = { environment: ["$defaults"], allow: ["$defaults"], soft_deny: ["$defaults"], hard_deny: [] };
+	writeFileSync(join(hero.dir, ".claude", "automode.json"), JSON.stringify(source));
+	const missing = await item();
+	assert.equal(missing.status, "missing");
+	assert.equal(missing.fix, `NOSEDIVE_HERO=${hero.dir} npx -y nosedive@dev katy:hook install --automode (then restart Claude Code)`);
+	assert.equal(existsSync(join(home, ".claude")), false, "the check wrote nothing");
+	mkdirSync(join(home, ".claude"));
+	const settings = join(home, ".claude", "settings.json");
+	writeFileSync(settings, JSON.stringify({ apiKeyHelper: "secret-helper", autoMode: { ...source, allow: [] } }));
+	const outdated = await item();
+	assert.equal(outdated.status, "outdated");
+	assert.equal(JSON.stringify(outdated).includes("secret-helper"), false);
+	writeFileSync(settings, JSON.stringify({ autoMode: source }));
+	assert.equal((await item()).status, "ok");
+	assert.equal((await doctor(hero, { run: machine().run, home, env, harness: "codex" })).items.some((each) => each.id === "automode"), false, "Claude Code's settings only");
 });
