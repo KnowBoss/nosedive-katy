@@ -10,7 +10,7 @@ import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, release, rosterLimit, subagentMeta, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -390,13 +390,31 @@ export function agentHookInput(text: string): AgentHookInput {
 	}
 }
 
-/** A name the brief gives its subagent ("You are ada-voss", any first-last name), roster or not. */
-function namedIn(prompt: string): string | null {
-	for (const m of prompt.matchAll(/\byou are ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b/gi)) {
-		const name = m[1]!.toLowerCase();
-		if (AGENT_NAME.test(name)) return name;
-	}
-	return null;
+/** The name a launch's description opens with ("ada-voss: port the roster", as the harness notes have katy write it), else null. */
+function leadName(description: string | null | undefined): string | null {
+	const lead = /^\s*([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\s*:/i.exec(description ?? "")?.[1]?.toLowerCase();
+	return lead && AGENT_NAME.test(lead) ? lead : null;
+}
+
+/** The names a brief gives its subagent ("You are ada-voss", any first-last name), roster or not, in order. */
+function namesIn(prompt: string): string[] {
+	return [...prompt.matchAll(/\byou are ([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\b/gi)].map((m) => m[1]!.toLowerCase()).filter((name) => AGENT_NAME.test(name));
+}
+
+/** The name a brief gives its subagent ("You are ada-voss"), else null. */
+const namedIn = (prompt: string): string | null => namesIn(prompt)[0] ?? null;
+
+/**
+ * The worktree a brief gives its own subagent: a line `Your worktree: <absolute path>`, only that. A bare `Worktree:`
+ * line is not enough, since a reviewer's brief (even one that names the reviewer, "You are <name>") routinely names the
+ * worktree of the agent whose work it reviews. The path is what is in backticks, else the rest of the line (a path may
+ * hold spaces), its trailing punctuation dropped. Else null.
+ */
+export function worktreeIn(prompt: string): string | null {
+	const line = /^[ \t>*-]*your worktree:[ \t]*(.+)$/im.exec(prompt)?.[1]?.trim();
+	if (!line) return null;
+	const path = (/^`([^`]+)`/.exec(line)?.[1] ?? line).trim().replace(/[.,;:)]+$/, "");
+	return path.startsWith("/") ? path : null;
 }
 
 /** How much of the session transcript's end is read for refusals: a hold is at most UNBOUND_TTL old, so its result is recent. */
@@ -519,6 +537,7 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	if (untested) return { event: "agent-start", agent: null, why: "untested-setup", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${untested}` }) };
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
 	const asked = namedIn(input.prompt);
+	const lead = leadName(input.description);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	let outcome: Outcome;
 	let soft: boolean;
@@ -533,11 +552,12 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 			const again = input.tool ? value.started.find((r) => r.tool === input.tool) : undefined;
 			if (again) return { ...(changed ? { value } : {}), result: { agent: again.agent, names, holds: value.started } };
 			const held = new Map(value.started.map((r) => [r.agent, r]));
-			const mine = asked && names.includes(asked) ? asked : null;
+			const mine = asked && names.includes(asked) ? asked : lead && names.includes(lead) ? lead : null;
 			// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
 			const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
 			if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
-			const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString() };
+			const worktree = worktreeIn(input.prompt);
+			const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString(), ...(worktree ? { worktree } : {}) };
 			return { value: { ...value, started: [...value.started, record] }, result: { agent: name, names, holds: value.started } };
 		});
 		soft = rosterLimit(read(configFile(hero))) === "soft";
@@ -586,50 +606,98 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
  * Claude Code's internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
- * so a refused call's name and task never pass to the next subagent.
+ * so a refused call's name and task never pass to the next subagent. Where Claude Code's meta file for the subagent
+ * says more: the hold of its own Agent call is its own whatever type it was held as; one a subagent started takes no
+ * name; and katy's own subagent no hold names (agent-start wasn't loaded, or ran for another type) takes the name its
+ * description opens with, else the first idle one, so the roster never shows a running subagent idle. A worktree its
+ * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
+ * agent has.
  */
 export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
 	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
-	const transcript = agentTranscriptOf(input.transcript, input.agentId);
+	const transcript = agentTranscriptOf(input.transcript, input.agentId) ?? input.agentTranscript;
+	const meta = subagentMeta(transcript);
 	const refused = refusedCalls(input.transcript);
-	const record = withStarted<StartedRecord | null>(hero, (found, now) => {
+	const record = withStarted<StartedRecord | null>(hero, (found, now, freed) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
 		// Holds and noted calls whose Agent call was refused take nobody.
 		const value = withoutRefused(found, refused);
+		// A name this very call freed (its subagent finished) is taken off its worktree once the call is done.
+		const isPlaced = (n: string) => placed.has(n) && !freed.has(n);
 		// A resumed subagent whose name was released: the same name, if nobody holds it now. Before any open hold, so a
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
-			if (value.started.some((r) => r.agent === past.agent) || placed.has(past.agent)) return { value, result: null };
+			if (value.started.some((r) => r.agent === past.agent) || isPlaced(past.agent)) return { value, result: null };
 			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
-		// The oldest pending call of this type, katy's hold or a subagent's own call, takes this subagent.
+		const take = (hold: StartedRecord) => {
+			const taken = { ...hold, agentId: input.agentId, transcript };
+			return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
+		};
+		// The hold of this subagent's own Agent call, whatever type it was held as.
+		const own = meta?.toolUseId ? value.started.find((r) => !r.agentId && r.tool === meta.toolUseId) : undefined;
+		if (own) return take(own);
+		// Started by a subagent (Claude Code says how deep): it takes the call noted for that, never a name.
+		if (meta?.spawnDepth && meta.spawnDepth > 1) {
+			const nested = value.nested.find((n) => meta.toolUseId && n.tool === meta.toolUseId) ?? value.nested.find((n) => n.type === input.type);
+			return { value: nested ? { ...value, nested: value.nested.filter((n) => n !== nested) } : value, result: null };
+		}
+		// The oldest pending call of this type, katy's hold or (depth unknown) a subagent's own call, takes this subagent.
 		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type);
-		const nested = value.nested.find((n) => n.type === input.type);
+		const nested = meta?.spawnDepth === 1 ? undefined : value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
-		if (!hold) return { value, result: null };
-		const taken = { ...hold, agentId: input.agentId, transcript };
-		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
+		if (hold) return take(hold);
+		// Katy's own subagent (Claude Code says so) that no hold names: its Agent call held none (agent-start wasn't loaded,
+		// or the roster was full then). It takes the name its description opens with, else the first idle one.
+		if (meta?.spawnDepth !== 1) return { value, result: null };
+		let names: string[];
+		try {
+			names = ensureRoster(hero).names;
+		} catch {
+			return { value, result: null };
+		}
+		const busy = (n: string) => value.started.some((r) => r.agent === n) || isPlaced(n);
+		const lead = leadName(meta.description);
+		const name = lead && names.includes(lead) && !busy(lead) ? lead : names.find((n) => !busy(n));
+		if (!name) return { value, result: null };
+		const fresh: StartedRecord = { agent: name, session: input.session!, tool: meta.toolUseId, agentId: input.agentId, description: meta.description ?? "", type: input.type, since: new Date(now).toISOString(), transcript };
+		return { value: { ...value, started: [...value.started, fresh] }, result: fresh };
 	});
 	if (!record) return { event: "agent-brief", agent: null, printed: null, why: "unheld" };
+	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
 	const effort = (await opts.effort?.().catch(() => null)) ?? null;
 	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort) } }) };
 }
 
-/** The Agent call that started a subagent, from Claude Code's own `agent-<id>.meta.json` beside its transcript (undocumented). */
-function toolOfAgent(transcript: string | null): string | null {
-	if (!transcript) return null;
+/**
+ * Gives `name`, bound to the subagent `agentId`, the worktree its brief gave it (`Your worktree: <path>`), as
+ * `katy:agent <name> --worktree` would; null when it isn't placed there. `place` (assign) runs many git calls, so not
+ * under started.json's lock, which goes stale by age after a few seconds; assign reads again who works where. Under the
+ * lock after, only the cheap check that the name is still this subagent's: if not (it finished, or its hold was dropped
+ * meanwhile), the placement just made is undone. A name that works somewhere already is left where it is.
+ */
+export function placeFromBrief(hero: Hero, agentId: string, name: string, worktree: string, place: (hero: Hero, name: string, worktree: string) => Assignment = assign): Assignment | null {
+	if (assignments(hero).some((a) => a.agent === name)) return null;
+	let made: Assignment;
 	try {
-		const meta = JSON.parse(readFileSync(transcript.replace(/\.jsonl$/, ".meta.json"), "utf8")) as { toolUseId?: unknown };
-		return typeof meta.toolUseId === "string" ? meta.toolUseId : null;
+		made = place(hero, name, worktree);
 	} catch {
+		// Not a work tree (yet), another agent's, or its name works elsewhere: the subagent registers it itself.
 		return null;
 	}
+	const still = withStarted(hero, (value) => ({ result: value.started.some((r) => r.agentId === agentId && r.agent === name) }));
+	if (still) return made;
+	const now = assignments(hero).find((a) => a.agent === name && a.path === made.path);
+	try {
+		if (now) unplace(hero, now);
+	} catch { /* an agents file katy can't read: left as it is */ }
+	return null;
 }
 
 /**
@@ -640,12 +708,17 @@ function toolOfAgent(transcript: string | null): string | null {
  */
 export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string }> {
 	if (!input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-agent" };
-	const tool = toolOfAgent(input.agentTranscript);
+	const tool = subagentMeta(input.agentTranscript)?.toolUseId ?? null;
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
-	// remembers it for a resume.
-	const held = withStarted<StartedRecord | null>(hero, (value) => {
+	// remembers it for a resume. This relies on SubagentStop running before Claude Code marks the meta file `finished`
+	// (as 2.1.x does): marked first, withStarted's prune drops the hold as finished before this sees it. So a hold this
+	// call's prune freed (in `past`, its name in `freed`) is still this subagent's: withStarted has taken it off its
+	// worktree already, and release finds nothing more to do. One an earlier call pruned was taken off then.
+	const held = withStarted<StartedRecord | null>(hero, (value, now, freed) => {
 		const bound = value.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
+		const pruned = value.past.findLast((p) => p.agentId === input.agentId);
+		if (pruned && freed.has(pruned.agent)) return { result: { ...pruned, session: "", tool: null, since: pruned.at } };
 		const hold = tool ? value.started.find((r) => r.tool === tool && !r.agentId) : undefined;
 		if (!hold) return { result: null };
 		const taken = { ...hold, agentId: input.agentId };
