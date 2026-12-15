@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
-import { KatyError, trimEndOf } from "./channel.ts";
+import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, blockedAgents, pendingApprovals, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { KATY_DIR, KatyError, trimEndOf } from "./channel.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -11,7 +11,7 @@ import { brainFile } from "./live-state.ts";
 import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, rosterView, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -627,9 +627,22 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	if (outcome.running) return { event: "agent-start", agent: null, why: "running", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${outcome.running.agent} is running already (${outcome.running.description}); name another idle one, or leave the name out and katy picks one.` }) };
 	const busy = outcome.names.map((n) => `${n} (${placed.get(n)?.path ?? (outcome.holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
 	// Tidy (katy-rpc 1.26.57): an agent blocked on an approval card counts as idle, so the team doesn't stall: this
-	// subagent fills its slot, unnamed, for Tidy work only; the card stays for the pilot.
-	const stuck = rosterView(hero).roster.filter((r) => r.blocked).map((r) => r.name);
-	if (stuck.length && (await opts.tidy?.())) return { event: "agent-start", agent: null, why: "tidy-blocked", printed: preToolUse({ additionalContext: `katy: roster full, but ${stuck.join(", ")} ${stuck.length === 1 ? "is" : "are"} blocked on an approval card for over 2 minutes; in Tidy this subagent fills the slot without a roster name, for low-risk Tidy work only. ${TIDY_BRIEF}` }) };
+	// subagent fills its slot, unnamed, for Tidy work only; the card stays for the pilot. At most one fill per blocked
+	// card, recorded under the roster's lock; freed when the card ends or the filler stops. Ship (and Wrap up's Tidy)
+	// reads nothing of it.
+	if (await opts.tidy?.()) {
+		const katyDir = join(hero.local, KATY_DIR);
+		const fill = withStarted<TidyFill | null>(hero, (value, now) => {
+			const pending = new Set(pendingApprovals(katyDir, now).map((c) => c.id));
+			const fills = value.tidyFills.filter((f) => pending.has(f.card));
+			const free = [...blockedAgents(katyDir, now)].find(([, b]) => !fills.some((f) => f.card === b.card));
+			const kept = fills.length !== value.tidyFills.length ? { value: { ...value, tidyFills: fills } } : {};
+			if (!free) return { ...kept, result: null };
+			const record: TidyFill = { card: free[1].card, blocked: free[0], tool: input.tool, agentId: null, since: new Date(now).toISOString(), description: input.description };
+			return { value: { ...value, tidyFills: [...fills, record] }, result: record };
+		});
+		if (fill) return { event: "agent-start", agent: null, why: "tidy-blocked", printed: preToolUse({ additionalContext: `katy: roster full, but ${fill.blocked} is blocked on an approval card for over 2 minutes; in Tidy this subagent fills its slot (filling for ${fill.blocked}) without a roster name, for low-risk Tidy work only. ${fillBrief(fill.blocked)} ${TIDY_BRIEF}` }) };
+	}
 	if (soft) return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
 	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire). A name held by a subagent that isn't running any more: \`katy:agent <name> --done\` frees it.` }) };
 }
@@ -673,6 +686,9 @@ export function elsewhereBriefText(name: string, effort: Pick<Effort, "name" | "
  * and stop before any merge, force push, delete or publish, leaving it as a card for Ship.
  */
 export const TIDY_BRIEF = "The pilot's presence is Tidy (they aren't watching): do only low-risk work (reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup). Stop before any merge, force push, delete or publish step: leave it as a card for the pilot to settle in Ship (ask, never do it), say so in your report, and carry on with other low-risk work or stop.";
+
+/** What a subagent filling a blocked agent's slot in Tidy is told: other Tidy work, never the blocked agent's. */
+export const fillBrief = (blocked: string) => `You fill the slot of ${blocked}, blocked on an approval card: never take its PR, branch or worktree; pick other Tidy work.`;
 
 function agentBriefBase(name: string, session: string, description: string): string {
 	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule. Write no ad-hoc scripts (a helper file in /tmp, an inline parser, a retry loop): use an existing action, or propose a canonical action in the cape that owns the data and ask. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command (not a saved script), say so in your report, and carry on. Your name is released when you stop.`;
@@ -758,8 +774,15 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	const effort = (await opts.effort?.().catch(() => null)) ?? null;
 	// Tidy at brief time: every subagent, named or not, is told to stop before merge, force push, delete or publish.
 	const tidy = (await opts.tidy?.().catch(() => false)) ?? false;
+	// A Tidy fill's subagent: bound to its fill (its Agent call's), so its stop frees the slot, and told whose slot it fills.
+	const filled = !record && meta?.toolUseId ? withStarted<TidyFill | null>(hero, (value) => {
+		const fill = value.tidyFills.find((f) => f.tool === meta.toolUseId && !f.agentId);
+		if (!fill) return { result: null };
+		const bound = { ...fill, agentId: input.agentId, transcript };
+		return { value: { ...value, tidyFills: value.tidyFills.map((f) => (f === fill ? bound : f)) }, result: bound };
+	}) : null;
 	// Every subagent of katy's session gets the command rules, named or not.
-	if (!record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: unnamedBriefText(effort, tidy) } }), why: "unheld" };
+	if (!record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: `${unnamedBriefText(effort, tidy)}${filled ? ` ${fillBrief(filled.blocked)}` : ""}` } }), why: filled ? "tidy-fill" : "unheld" };
 	// A resumed subagent whose earlier name another holds or works under: no name, and told not to use or free that one.
 	if ("elsewhere" in record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: elsewhereBriefText(record.elsewhere, effort, tidy) } }), why: "name-elsewhere" };
 	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
@@ -819,6 +842,11 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 		if (!hold) return { result: null };
 		const taken = { ...hold, agentId: input.agentId };
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
+	});
+	// A Tidy fill's subagent stopping frees its slot (katy-rpc 1.26.57). After the call above, whose prune is its own.
+	withStarted(hero, (value) => {
+		const left = value.tidyFills.filter((f) => f.agentId !== input.agentId && !(tool && f.tool === tool));
+		return left.length === value.tidyFills.length ? { result: null } : { value: { ...value, tidyFills: left }, result: null };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
 	// A hold this call's prune freed has no name left to release (see above): it winds down all the same.

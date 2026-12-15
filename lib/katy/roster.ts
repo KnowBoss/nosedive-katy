@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { blockedAgents } from "./approvals.ts";
+import { blockedAgents, pendingApprovals } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { KATY_DIR, KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
@@ -654,11 +654,15 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
  * `full`: every name is busy, so the next subagent katy starts gets none (an app says so rather than show nothing).
  */
-export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
+export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
 	const { names, generated, migrated } = ensureRoster(hero);
 	const list = assignments(hero);
 	const held = started(hero, now);
-	const blocked = blockedAgents(join(hero.local, KATY_DIR), now);
+	const katyDir = join(hero.local, KATY_DIR);
+	const blocked = blockedAgents(katyDir, now);
+	// Tidy's fillers whose card is still pending: each shown as filling for the blocked agent.
+	const pending = new Set(pendingApprovals(katyDir, now).map((c) => c.id));
+	const fillers = live(readStartedFile(hero).tidyFills, now).filter((f) => pending.has(f.card)).map((f) => ({ filling: f.blocked, label: `filling for ${f.blocked}`, card: f.card, since: f.since, description: f.description, agentId: f.agentId }));
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
@@ -668,7 +672,7 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
-	return { roster, full: roster.every((r) => r.busy), generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
+	return { roster, ...(fillers.length ? { fillers } : {}), full: roster.every((r) => r.busy), generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
 }
 
 /** A pull request's URL, as `--pr` takes it. */
@@ -801,7 +805,13 @@ type PastRecord = { agentId: string; agent: string; description: string; type: s
  * takes this, in call order, rather than one of katy's holds.
  */
 export type NestedCall = { tool: string | null; type: string; since: string };
-export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[] };
+/**
+ * A subagent started in Tidy to fill the slot of a roster agent blocked on an approval card (katy-rpc 1.26.57): at most
+ * one per card. `blocked` is the blocked agent, `tool` its Agent call, `agentId` and `transcript` once it started. Freed
+ * when the card ends (decided or expired) or the filler stops.
+ */
+export type TidyFill = { card: string; blocked: string; tool: string | null; agentId: string | null; since: string; description: string; transcript?: string | null };
+export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; tidyFills: TidyFill[] };
 
 /** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
 export const UNBOUND_TTL = 10 * 60_000;
@@ -826,9 +836,10 @@ function readStartedFile(hero: Pick<Hero, "local">): StartedFile {
 		const started = Array.isArray(value.started) ? value.started.filter((r): r is StartedRecord => Boolean(r) && typeof r.agent === "string" && typeof r.since === "string") : [];
 		const past = Array.isArray(value.past) ? value.past.filter((r): r is PastRecord => Boolean(r) && typeof r.agent === "string" && typeof r.agentId === "string") : [];
 		const nested = Array.isArray(value.nested) ? value.nested.filter((r): r is NestedCall => Boolean(r) && typeof r.since === "string") : [];
-		return { started, past, nested };
+		const tidyFills = Array.isArray(value.tidyFills) ? value.tidyFills.filter((r): r is TidyFill => Boolean(r) && typeof r.card === "string" && typeof r.blocked === "string" && typeof r.since === "string") : [];
+		return { started, past, nested, tidyFills };
 	} catch {
-		return { started: [], past: [], nested: [] };
+		return { started: [], past: [], nested: [], tidyFills: [] };
 	}
 }
 
@@ -836,7 +847,7 @@ function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
 	const file = startedFile(hero);
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
-	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested }, null, "\t")}\n`);
+	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested, ...(value.tidyFills.length ? { tidyFills: value.tidyFills } : {}) }, null, "\t")}\n`);
 	try {
 		renameBusySync(temp, file, { windowMs: STARTED_RENAME_MS });
 	} catch (error) {
@@ -858,7 +869,7 @@ const mtime = (file: string) => {
  * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent Claude Code says has
  * finished, or whose transcript hasn't been written for IDLE_TTL (its stop never came).
  */
-const live = (list: StartedRecord[], now: number) => list.filter((r) => {
+const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>(list: T[], now: number) => list.filter((r) => {
 	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
 	if (finishedAgent(r)) return false;
 	const at = r.transcript ? mtime(r.transcript) : null;
@@ -963,12 +974,14 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		const kept = live(current.started, now);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
 		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
-		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) };
+		// A Tidy fill goes as a hold does: its call never started a subagent, or its subagent finished or went quiet.
+		const fills = live(current.tidyFills, now);
+		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), tidyFills: fills };
 		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
 		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
-		else if (gone.length) writeStartedFile(hero, pruned);
+		else if (gone.length || fills.length !== current.tidyFills.length) writeStartedFile(hero, pruned);
 		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
 	});

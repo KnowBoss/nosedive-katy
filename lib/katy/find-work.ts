@@ -129,11 +129,12 @@ export const TIDY_KEYS: ReadonlySet<string> = new Set(["tidy", "tests", "gates",
 
 /**
  * `work` as Tidy narrows it: its low-risk categories (the kb tidy when it has none), marked `tidyOnly`, and `auto`: in
- * Tidy katy fills idle roster slots itself with this work, no proposal and no approval, noting each start.
+ * Tidy katy fills idle roster slots itself with this work, no proposal and no approval, noting each start. No `auto`
+ * in Wrap up's Tidy, which starts nothing new.
  */
-export function tidyOnly(work: FindWork): FindWork {
+export function tidyOnly(work: FindWork, auto = true): FindWork {
 	const low = work.categories.filter((c) => TIDY_KEYS.has(c.key));
-	return { ...work, categories: low.length ? low : [fw("tidy")], tidyOnly: true, auto: true };
+	return { ...work, categories: low.length ? low : [fw("tidy")], tidyOnly: true, ...(auto ? { auto: true as const } : {}) };
 }
 
 /**

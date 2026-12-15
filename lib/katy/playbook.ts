@@ -561,9 +561,13 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   - **No merge, force-push, delete or publish steps in Tidy**: subagents stop before such a step and leave it as a card
     for Ship. While Tidy holds, \`hook agent-brief\` tells every subagent so as it starts; say it in your briefs too.
   - **Blocked counts as idle in Tidy**: a roster agent whose approval card has waited over 2 minutes is \`blocked\`
-    (\`katy:agents\` shows \`blocked: { card, since }\`; the card stays for the pilot). Fill a free roster slot with Tidy
-    work meanwhile, so the team doesn't stall: with every name busy, \`hook agent-start\` lets the subagent run without a
-    roster name for it.
+    (\`katy:agents\` shows \`blocked: { card, since }\`, from 2 minutes until the card ends: decided, or at its expiry;
+    the card stays for the pilot). Fill its slot with Tidy work meanwhile, so the team doesn't stall: with every name
+    busy, \`hook agent-start\` lets one subagent per blocked card run without a roster name (\`katy:agents\` lists it under
+    \`fillers\`, "filling for <name>"); a second for the same card is denied \`full\`, and the slot frees when the card
+    ends or the filler stops. A filler never takes the blocked agent's PR, branch or worktree: it picks other Tidy work.
+  - **Wrap up's Tidy** (\`by: wrap-up\`) has its own rules, start nothing new and run no find-work: no \`auto\` and no
+    blocked fill there.
   - In Ship nothing of this holds: a find-work proposal waits for the pilot's approval, as always.
   - Asks still go to the app and wait there: queue a Decide (\`katy:ask --kind decide\`) and move on to other low-risk
     work, never waiting on it. Mark each finished PR as Look (\`katy:say --kind look\`: ready for you to approve).

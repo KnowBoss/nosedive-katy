@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { BLOCKED_AFTER_MS, requestApproval } from "./approvals.ts";
+import { BLOCKED_AFTER_MS, expireApproval, requestApproval } from "./approvals.ts";
 import { PRESENCE_LABELS, cleanPresence } from "./channel.ts";
 import { PRESENCE_RULES, runCommand } from "./commands.ts";
 import { FIND_WORK, TIDY_KEYS, tidyOnly } from "./find-work.ts";
@@ -173,15 +173,57 @@ test("a roster agent whose card has waited over 2 minutes is blocked; in Tidy a 
 	assert.deepEqual((await agents()).roster[0]!.blocked, { card: old.id, since: old.at });
 	assert.equal(BLOCKED_AFTER_MS, 120_000);
 
-	// In Ship the roster is full: the next subagent is denied as before.
+	// In Ship the roster is full: the next subagent is denied as before, and nothing of Tidy's fills is read or written.
 	assert.equal((await hook("agent-start", pre("t2", "write the docs"))).why, "full");
-	// In Tidy the blocked agent counts as idle: the next subagent runs, unnamed, told the Tidy rule.
+	const startedJson = () => JSON.parse(readFileSync(join(katyDir, "started.json"), "utf8")) as { tidyFills?: { card: string; blocked: string }[] };
+	assert.equal(startedJson().tidyFills, undefined, "Ship records no fill");
+	// In Tidy the blocked agent counts as idle: one subagent fills its slot, unnamed, told the Tidy rule and whose slot.
 	await runCommand("presence", { presence: "tidy", pilot: "test-pilot", via: "brij" }, cwd);
 	const filled = await hook("agent-start", pre("t3", "write the docs"));
 	assert.equal(filled.why, "tidy-blocked");
 	assert.doesNotMatch(filled.printed, /"permissionDecision":"deny"/);
-	assert.match(filled.printed, /ada-voss is blocked on an approval card for over 2 minutes; in Tidy this subagent fills the slot/);
+	assert.match(filled.printed, /ada-voss is blocked on an approval card for over 2 minutes; in Tidy this subagent fills its slot \(filling for ada-voss\)/);
+	assert.match(filled.printed, /never take its PR, branch or worktree; pick other Tidy work/);
 	assert.match(filled.printed, /Stop before any merge, force push, delete or publish step/);
+	assert.deepEqual(startedJson().tidyFills!.map((f) => [f.card, f.blocked]), [[old.id, "ada-voss"]], "recorded under the lock, by its card");
+	const shown = (await runCommand("agents", {}, cwd)) as { fillers?: { filling: string; label: string; card: string }[] };
+	assert.deepEqual(shown.fillers!.map((f) => [f.label, f.card]), [["filling for ada-voss", old.id]]);
+	// One fill per blocked card: a second Agent call with the same single blocked card is denied full.
+	assert.equal((await hook("agent-start", pre("t4", "write more docs"))).why, "full");
+	// The card ends (it expires, or the pilot decides it): its fill is freed, and the agent is no longer blocked.
+	expireApproval(katyDir, old.id);
+	assert.equal(((await runCommand("agents", {}, cwd)) as { fillers?: unknown[] }).fillers, undefined);
+	assert.equal((await agents()).roster[0]!.blocked, null, "blocked only while the card is pending");
+	// A new card blocked over 2 minutes: one fill again, then full.
+	card("ada-voss", 130_000);
+	assert.equal((await hook("agent-start", pre("t5", "tidy the kb"))).why, "tidy-blocked");
+	assert.equal((await hook("agent-start", pre("t6", "tidy more"))).why, "full");
+	assert.equal(startedJson().tidyFills!.length, 1, "the ended card's fill is gone");
+	h.done();
+});
+
+test("Wrap up's Tidy starts nothing new: no auto on find-work, and no blocked fill", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss]\n");
+	spawnSync("git", ["-C", h.dir, "switch", "-q", "-c", "side"]);
+	const cwd = { cwd: h.dir };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
+	const pre = (tool: string, description: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt: "Do it.", subagent_type: "general-purpose" } });
+	const hook = async (step: string, input: string) => (await runCommand("hook", { step, input }, cwd)) as Record<string, any>;
+	const local = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" }).local;
+	requestApproval(join(local, "katy"), { event: "PermissionRequest", tool: "Bash", command: "git push", summary: "push", label: "Bash", hint: "", grade: null, askRule: null, asker: "ada-voss", askerShort: "ada-voss", askerKind: "katy-subagent", agent: "ada-voss", cwd: h.a, session: "s1", agentId: null, agentType: null, feat: null, dive: null }, { waitMs: 400_000, now: Date.now() - 150_000 });
+	// Tidy as End of day's Wrap up for me set it (as breaktime writes it).
+	appendFileSync(join(local, "katy", "log.jsonl"), `${JSON.stringify({ kind: "signal", id: "wrap-1", at: new Date().toISOString(), type: "presence", data: { presence: "away", from: "here", by: "wrap-up" }, user: "wrap-up" })}\n`);
+	const p = (await runCommand("presence", {}, cwd)).presence as { presence: string; by: string };
+	assert.deepEqual([p.presence, p.by], ["away", "wrap-up"]);
+	const cats = (await runCommand("find-work-categories", {}, cwd)) as { tidyOnly?: boolean; auto?: boolean };
+	assert.deepEqual([cats.tidyOnly, cats.auto], [true, undefined], "low-risk only, but no auto");
+	const asked = await runCommand("find-work", { agents: ["ada-voss"], category: "tests", pilot: "test-pilot" }, cwd);
+	assert.equal(typeof asked.id, "string");
+	assert.equal(asked.auto, undefined, "no auto");
+	// ada-voss starts and its card (made 150 s ago, above) blocks it; the next subagent still finds the roster full.
+	assert.equal((await hook("agent-start", pre("t1", "ada-voss: rebase the branch"))).agent, "ada-voss");
+	assert.equal((await hook("agent-start", pre("t2", "write the docs"))).why, "full", "no blocked fill in Wrap up's Tidy");
 	h.done();
 });
 

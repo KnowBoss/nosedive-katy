@@ -388,7 +388,7 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
  */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "Ship (stored as here): the pilot is watching. The team builds and lands the focused effort, or whatever the pilot asks; serve Decides one at a time as they come, and approvals go to the pilot: ask before merges and every other step that needs their word.",
-	away: "Tidy (stored as away): the pilot isn't watching (set by hand, by their AFK timer, or by Wrap up for me); they may be elsewhere, even at the keyboard in another app. The team does only low-risk work: reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup. Nothing that needs the pilot's word (no merges, force pushes, deletes or publishing) and no new risky builds: start no build that will need their word to land. find-work picks only the low-risk categories (katy:find-work-categories shows them while Tidy holds, with auto: true; find-work refuses the rest, code tidy-only). Fill idle roster slots yourself with that work: no proposal and no approval (a find-work request in Tidy carries auto); start each subagent and post one FYI note per start in the effort's thread (the find-work thread when a request started it), \"started: <agent> on <work>\". At most 2 agents run test suites at once, and only the tester runs full suites; the others run the affected test files. Anything that would end in a merge, force push, delete or publish waits as a card (a Decide) for Ship: subagents stop before such steps and leave them as a card (agent-brief tells each one so while Tidy holds). An agent whose approval card has waited over 2 minutes is blocked (katy:agents shows it): it counts as idle, so fill a free slot with Tidy work meanwhile; its card stays for the pilot. Asks still go to the app and wait there (katy:ask --kind decide), never blocking the low-risk work; mark each finished PR as Look (ready for them to approve). Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). Any interaction of theirs with the app returns them to Ship (a Tidy set by Wrap up for me has its own rules and keeps the working day): then post one digest thread, \"Back to Ship\", that leads with the PRs awaiting their approval, then done, blocked and the Decides waiting.",
+	away: "Tidy (stored as away): the pilot isn't watching (set by hand, by their AFK timer, or by Wrap up for me); they may be elsewhere, even at the keyboard in another app. The team does only low-risk work: reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup. Nothing that needs the pilot's word (no merges, force pushes, deletes or publishing) and no new risky builds: start no build that will need their word to land. find-work picks only the low-risk categories (katy:find-work-categories shows them while Tidy holds, with auto: true; find-work refuses the rest, code tidy-only). Fill idle roster slots yourself with that work: no proposal and no approval (a find-work request in Tidy carries auto); start each subagent and post one FYI note per start in the effort's thread (the find-work thread when a request started it), \"started: <agent> on <work>\". At most 2 agents run test suites at once, and only the tester runs full suites; the others run the affected test files. Anything that would end in a merge, force push, delete or publish waits as a card (a Decide) for Ship: subagents stop before such steps and leave them as a card (agent-brief tells each one so while Tidy holds). An agent whose approval card has waited over 2 minutes is blocked (katy:agents shows it while the card is pending): it counts as idle, so one subagent may fill its slot with Tidy work meanwhile (one per blocked card, listed as filling for <name>); the filler never takes the blocked agent's PR, branch or worktree, and the card stays for the pilot. Asks still go to the app and wait there (katy:ask --kind decide), never blocking the low-risk work; mark each finished PR as Look (ready for them to approve). Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). Any interaction of theirs with the app returns them to Ship (a Tidy set by Wrap up for me has its own rules and keeps the working day): then post one digest thread, \"Back to Ship\", that leads with the PRs awaiting their approval, then done, blocked and the Decides waiting.",
 	stop: "Rest (stored as stop): katy winds its team down. Start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves Rest. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), so everything the next session needs is on disk; say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Rest closes the thread.",
 };
 
@@ -1001,9 +1001,12 @@ export const COMMANDS: Command[] = [
 				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
 			};
 			// Tidy (presence away): only the low-risk categories (find-work.ts, TIDY_KEYS).
-			const tidy = (await pilotPresenceOf(hero, channel, env)).presence === "away";
+			const now = await pilotPresenceOf(hero, channel, env);
+			const tidy = now.presence === "away";
 			// In Tidy the answer says so (`auto`): katy starts the work itself and notes each start, no proposal to approve.
-			const withAuto = (result: Record<string, unknown>) => (tidy ? { ...result, auto: true } : result);
+			// Not in Wrap up's Tidy, whose rules say start nothing new and run no find-work.
+			const auto = tidy && now.by !== BY_WRAP_UP;
+			const withAuto = (result: Record<string, unknown>) => (auto ? { ...result, auto: true } : result);
 			const categoryOf = (category: string) => {
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
 				const found = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
@@ -1013,7 +1016,7 @@ export const COMMANDS: Command[] = [
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "hero" ? " (hero mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
 				// Tidy: the request says katy starts the work itself (auto), no proposal or approval. Only here, after the Tidy
 				// filter passed the category: no request with `auto` is ever written for a category Tidy leaves out.
-				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPrUrl ?? (work.heroPr ? String(work.heroPr) : undefined), ...(tidy ? { auto: "true" } : {}) } };
+				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPrUrl ?? (work.heroPr ? String(work.heroPr) : undefined), ...(auto ? { auto: "true" } : {}) } };
 			};
 			const extra = { hint: param(params, "hint"), effort: typeof param(params, "effort") === "string" ? heroModeName(param(params, "effort") as string) : param(params, "effort"), heroPr: param(params, "hero-pr") };
 			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.
@@ -1043,7 +1046,9 @@ export const COMMANDS: Command[] = [
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			const work = findWorkIn(hero, effort || undefined, me);
 			if (!work) throw new KatyError(`There is no effort ${JSON.stringify(effort)} on this checkout's branch or the trunk.`, 404, "missing");
-			return (await pilotPresenceOf(hero, channel, env)).presence === "away" ? tidyOnly(work) : { ...work };
+			// Tidy: the low-risk categories, and auto (no proposal) except in Wrap up's Tidy, which starts nothing new.
+			const now = await pilotPresenceOf(hero, channel, env);
+			return now.presence === "away" ? tidyOnly(work, now.by !== BY_WRAP_UP) : { ...work };
 		},
 	},
 	app("proposal-approve", "proposal-approve <thread>", "The pilot approves katy's proposal in a find-work thread", (channel, params) => channel.proposal(str(params, "thread"), "approve", pilot(params))),
@@ -1273,7 +1278,8 @@ export const COMMANDS: Command[] = [
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			// The Agent call's own turn is in the transcript by now: a model switched this turn is judged before the subagent starts.
 			if (step === "agent-start") await observeModel(channel, { session: agent.session, transcript: agent.transcript, prompt: null, lastReply: null });
-			if (step === "agent-start") return agentStart(hero, channel, agent, { tidy: async () => (await pilotPresenceOf(hero, channel, env)).presence === "away", stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel), unapproved: ({ model, ...target }) => unapprovedWork(channel, "this subagent", { hero, ...target }, model ?? null) });
+			// Tidy's blocked fill: never in Wrap up's Tidy, which starts nothing new.
+			if (step === "agent-start") return agentStart(hero, channel, agent, { tidy: async () => { const p = await pilotPresenceOf(hero, channel, env); return p.presence === "away" && p.by !== BY_WRAP_UP; }, stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel), unapproved: ({ model, ...target }) => unapprovedWork(channel, "this subagent", { hero, ...target }, model ?? null) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env), tidy: async () => (await pilotPresenceOf(hero, channel, env)).presence === "away" });
 			if (step === "agent-stop") return agentStop(hero, channel, agent, { windDown: true });
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
