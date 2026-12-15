@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
-import { KatyError } from "./channel.ts";
+import { KatyError, trimEndOf } from "./channel.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -112,7 +112,7 @@ export function reminder(session: string, brain: string | null, path: string, la
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
 	else if (last?.offline) lines.push("", `The pre-compact save was kept on this machine only (${last.at}, not pushed: ${last.why}). Run \`nosedive katy:state save\` once the remote is reachable.`);
 	if (brain === null) lines.push("", `There is no BRAIN.md at ${path} yet: write it now from what you know.`);
-	else lines.push("", `Your live state, ${path}:`, "", brain.replace(/\n*$/, ""));
+	else lines.push("", `Your live state, ${path}:`, "", trimEndOf(brain, /\n/));
 	return `${lines.join("\n")}\n`;
 }
 
@@ -155,16 +155,61 @@ export function chatHookInput(text: string): ChatHookInput {
 	}
 }
 
+const JWT_CHAR = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
+const WORD_CHAR = (c: number) => c !== 45 && JWT_CHAR(c);
+
+/**
+ * Where `text` holds a JWT, as `[start, end)` ranges: exactly where `/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g`
+ * would match, in linear time. As a regex it backtracks quadratically on a run like `-eyJ-eyJ-eyJ…`: each `eyJ` rescans
+ * the whole run. Here each run of JWT characters is measured once or twice: every `eyJ` in a run ends its first part at
+ * the run's end, so a first part that fails once fails for them all.
+ */
+export function jwtSpans(text: string): Array<[number, number]> {
+	const spans: Array<[number, number]> = [];
+	const runEnd = (i: number) => {
+		let end = i;
+		while (end < text.length && JWT_CHAR(text.charCodeAt(end))) end++;
+		return end;
+	};
+	let run = -1;
+	let tried = -1;
+	for (let i = text.indexOf("eyJ"); i >= 0; i = text.indexOf("eyJ", i + 1)) {
+		if (i > 0 && WORD_CHAR(text.charCodeAt(i - 1))) continue;
+		if (i >= run) run = runEnd(i);
+		const first = run;
+		if (first - (i + 3) < 5 || text[first] !== "." || first === tried) continue;
+		tried = first;
+		const second = runEnd(first + 1);
+		if (second - (first + 1) < 5 || text[second] !== ".") continue;
+		const third = runEnd(second + 1);
+		if (third - (second + 1) < 5) continue;
+		spans.push([i, third]);
+		i = third - 1;
+	}
+	return spans;
+}
+
+/** `text` with each JWT replaced by `<redacted>`, where {@link jwtSpans} finds them. */
+function redactJwts(text: string): string {
+	let out = "";
+	let at = 0;
+	for (const [start, end] of jwtSpans(text)) {
+		out += `${text.slice(at, start)}<redacted>`;
+		at = end;
+	}
+	return at ? out + text.slice(at) : text;
+}
+
 /**
  * Credential shapes a pasted prompt or an echoed reply may carry, each value replaced by `<redacted>` before anything is
  * written: API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style pairs and PEM
  * private-key blocks.
  */
 export function redactCredentials(text: string): string {
-	return text
+	const keys = text
 		.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "<redacted private key>")
-		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>")
-		.replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "<redacted>")
+		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>");
+	return redactJwts(keys)
 		.replace(/(\bauthorization\s*[:=]\s*)(?:(bearer|basic|token|bot)\s+)?[^\s"'`,;]+/gi, (_all, lead: string, scheme?: string) => `${lead}${scheme ? `${scheme} ` : ""}<redacted>`)
 		.replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
 		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
