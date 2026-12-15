@@ -199,6 +199,11 @@ test("the playbook keeps the pilot's hero out of public tool PRs, and every brie
 	assert.match(flat, /Take proof from a synthetic hero at neutral paths/);
 	assert.match(flat, /Before you publish or push, check the outgoing diff, body and messages for these/);
 	assert.match(flat, /write the squash message yourself/);
+	assert.match(flat, /That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward/);
+	assert.match(flat, /each must match `feat\(<feat>\): …` or `root\(hero\|<effort>\): …`/);
+	assert.match(flat, /never push the trunk: a retire or a report goes up on a branch of its own with a PR into the trunk/);
+	assert.match(flat, /lines delete branches: run them only on the pilot's own word \("delete"\), never on the retire's alone/);
+	assert.match(flat, /Never push a trunk: a trunk is reached only by PR\./);
 	assert.match(flat, /The repo's required sign-off line stays/);
 	assert.match(flat, /A public tool repo is a KnowBoss nosedive-\* repo that is public on GitHub \(katy's own cape among them; a private one is not covered\)/);
 	assert.match(flat, /the hero's own git host org or project \(not KnowBoss\)/);

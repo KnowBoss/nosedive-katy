@@ -283,7 +283,7 @@ test("--assign applies a dash's meta.efforts: one commit per effort whose pilot 
 	}
 });
 
-test("--retire needs a merged PR and the root on the trunk; it builds the trunk commit and the commands, pushing nothing", async () => {
+test("--retire needs a merged PR and the root on the trunk; it builds the retire commit and its push to a branch of its own, pushing nothing and never the trunk", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
@@ -295,8 +295,69 @@ test("--retire needs a merged PR and the root on the trunk; it builds the trunk 
 		const r = await retireEffort(o, "alpha", { merged: true, pr: "7" });
 		assert.equal(sh(o.main, "ls-tree", "-r", "--name-only", r.commit!).includes("efforts/"), false, "its directory goes");
 		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\//, "and its roots line");
-		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/main`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.equal(sh(o.main, "log", "-1", "--format=%s", r.commit!), "root(alpha): retire the alpha effort, its PR merged");
+		assert.deepEqual([r.via, r.pushed], ["nosedive/katy/retire/alpha", false]);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/nosedive/katy/retire/alpha`]);
+		assert.match(r.then, /^Run the push \(a branch of its own, never main\), then katy:effort --retire alpha again: it opens the PR from nosedive\/katy\/retire\/alpha into main/);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "nothing pushed");
+		const dry = await retireEffort(o, "alpha", { merged: true, pr: "7" }, true);
+		assert.deepEqual([dry.commit, dry.pushed, dry.commands], [null, false, []]);
+		// Once pushed, a second run finds the commit there: the deletes come, the trunk still untouched.
+		sh(o.main, "push", "-q", "origin", `${r.commit}:refs/heads/${r.via}`);
+		const again = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.deepEqual([again.commit, again.pushed], [r.commit, true]);
+		assert.deepEqual(again.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "the trunk is never pushed");
+		// A branch by that name off the trunk, still holding the root, isn't a retire commit: refused, named.
+		const off = sh(o.main, "commit-tree", "-p", before, "-m", "not a retire", sh(o.main, "rev-parse", `${before}^{tree}`));
+		sh(o.main, "push", "-q", "-f", "origin", `${off}:refs/heads/${r.via}`);
+		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /still holds alpha's root, so it isn't the retire commit/);
+		// A stale branch by that name the trunk already holds (an earlier effort's): a new retire commit is built on the
+		// trunk's tip, and its plain push fast-forwards that branch.
+		sh(o.main, "push", "-q", "-f", "origin", `${before}:refs/heads/${r.via}`);
+		const stale = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.deepEqual([stale.pushed, sh(o.main, "rev-parse", `${stale.commit}^`)], [false, before]);
+		sh(o.main, "push", "-q", "origin", `${stale.commit}:refs/heads/${r.via}`);
+		// Its PR merges (rebase and fast-forward): a rerun says it landed, opens nothing, and deletes the retire branch too.
+		sh(t.remote, "update-ref", "refs/heads/main", stale.commit!, before);
+		const done = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.deepEqual([done.landed, done.pushed], [true, true]);
+		assert.match(done.then, /^main already retired alpha: its root is gone from it, so there is no PR to open/);
+		assert.deepEqual(done.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/alpha", "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		// The retire branch deleted after its merge: the trunk retired it already, not "bring the merge in".
+		sh(t.remote, "update-ref", "-d", `refs/heads/${r.via}`);
+		const gone = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.deepEqual([gone.landed, gone.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [true, ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]]);
+		// The name reused: a new alpha, its PR not merged (the provider still finds the old one merged). The old retire on
+		// the trunk was another effort's: nothing landed for this one, and no delete of its unmerged branch.
+		sh(t.remote, "update-ref", "-d", "refs/heads/nosedive/effort/alpha");
+		sh(o.main, "branch", "-D", "alpha");
+		sh(o.main, "fetch", "-q", "--prune", "origin");
+		await createEffort(o, "alpha");
+		// Even with the old retire branch still up (in the trunk) and the old effort's root path deleted there.
+		sh(o.main, "push", "-q", "origin", `${stale.commit}:refs/heads/${r.via}`);
+		await assert.rejects(retireEffort(o, "alpha", { merged: true, pr: "7" }), /doesn't hold alpha's root yet/);
+	} finally {
+		t.done();
+	}
+});
+
+test("--retire after the trunk took a rewritten copy of the retire commit (rebased with new shas, or squashed): landed, no second PR", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "bravo");
+		sh(o.main, "push", "-q", "origin", `${c.commit}:refs/heads/main`);
+		const r = await retireEffort(o, "bravo", { merged: true, pr: "9" });
+		sh(o.main, "push", "-q", "origin", `${r.commit}:refs/heads/${r.via}`);
+		// Another commit lands first, then the PR's rebase gives the retire commit a new sha (a squash would as well).
+		const trunk = sh(t.remote, "rev-parse", "main");
+		const other = sh(o.main, "commit-tree", "-p", trunk, "-m", "feat(x): other", sh(o.main, "rev-parse", `${trunk}^{tree}`));
+		const copy = sh(o.main, "commit-tree", "-p", other, "-m", "root(bravo): retire the bravo effort", sh(o.main, "rev-parse", `${r.commit}^{tree}`));
+		sh(o.main, "push", "-q", "origin", `${copy}:refs/heads/main`);
+		const after = await retireEffort(o, "bravo", { merged: true, pr: "9" });
+		assert.deepEqual([after.landed, after.commit], [true, copy]);
+		assert.deepEqual(after.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/bravo", "push origin --delete nosedive/effort/bravo", "branch -D bravo"]);
 	} finally {
 		t.done();
 	}
@@ -331,7 +392,7 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 		assert.deepEqual([dry.commit, dry.into, dry.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [null, { effort: "bravo", branch: "nosedive/effort/bravo", tip: before }, ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]]);
 		const r = await retireEffortInto(o, "alpha", "bravo");
 		assert.equal(sh(o.main, "rev-parse", `${r.commit}^`), before, "built on the target's tip");
-		assert.match(sh(o.main, "log", "-1", "--format=%s", r.commit!), /^feat\(alpha\): retire the alpha effort into bravo, its branch merged into nosedive\/effort\/bravo$/);
+		assert.match(sh(o.main, "log", "-1", "--format=%s", r.commit!), /^root\(alpha\): retire the alpha effort into bravo, its branch merged into nosedive\/effort\/bravo$/);
 		const files = sh(o.main, "ls-tree", "-r", "--name-only", r.commit!);
 		assert.equal(files.includes("efforts/alpha/"), false, "its directory goes");
 		assert.equal(files.includes("efforts/bravo/"), true, "the target's stays");

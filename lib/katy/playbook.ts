@@ -329,7 +329,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   \`katy:assessment\`) mints without \`--at\`, since an effort root wears only its own capes. In the hero mode, or with no effort, mint as before, without \`--at\`. Every brief you write while an
   effort is current names that \`--at\` (katy's agent hook adds the line too).
 - Do what can be undone and say what you did. Ask first (in the session in chat mode; in hook mode with \`katy:ask\`, then \`katy:word\`) before anything
-  that cannot: merging, pushing to a trunk, deleting, publishing, messaging anyone outside, spending money.
+  that cannot: merging, deleting, publishing, messaging anyone outside, spending money. Never push a trunk: a trunk is
+  reached only by PR.
 - Test before you open a PR, and give the pilot a way to try what you built.
 - In every PR description you or your agents write (the hero's, or an implementation repo's), prefer a mermaid diagram
   for a flow, a sequence or a state change, and a screenshot or a short video for a UI change, wherever one replaces a
@@ -348,7 +349,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   names in fixtures (\`test-pilot\`, \`example-org\`). Take proof from a synthetic hero at neutral paths, so no banner shows a
   home directory. Before you publish or push, check the outgoing diff, body and messages for these. When you
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
-  required sign-off line stays.
+  required sign-off line stays. That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's
+  branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward, every commit kept as
+  it is, so each must match \`feat(<feat>): …\` or \`root(hero|<effort>): …\` (\`katy:push\` compacts to one per
+  feat). Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
+  PR into the trunk.
 - **No ad-hoc scripts: write cape actions.** When you or a subagent catch yourself writing a helper script (a shell,
   Python or Node file in /tmp, an inline interpreter one-liner that parses command output, a retry loop), stop. Use an
   existing action, or propose a canonical action in the cape that owns the data (a new cape for a large capability) as
@@ -419,7 +424,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
-  threads there. Run the commands either prints, under the pilot's prompts.
+  threads there. Run the commands either prints, under the pilot's prompts. \`--retire\` never pushes the trunk: its
+  first run prints the push of the retire commit to its own branch (\`nosedive/katy/retire/<name>\`); run that, then
+  \`--retire\` again, which opens the PR into the trunk (a draft: publish it as any PR) and prints the deletes. Its
+  \`push --delete\` and \`branch -D\` lines delete branches: run them only on the pilot's own word ("delete"), never on the
+  retire's alone. Once the retire PR merged, \`--retire\` says \`landed\` and opens nothing.
 - Brief from this template: open with "You are a subagent doing this task yourself. Do not delegate.", then its roster
   name ("You are <name>", which the agent hook honours; leave it out and the hook picks one and tells it), the line to
   register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`,
@@ -521,8 +530,9 @@ carrying on with the work", never "I've taken over".
   marking a partial pull). From its numbers write the findings: what moved against the baseline and how much, the
   trend across windows, how sure the numbers let you be, and one to three suggestions. Prose, counts and links to the
   assessed repos only: no titles, quotes, names or secrets. Then \`katy:assess --write <file>\`: it commits the report,
-  with its link in the section's Reports, to the section's target branch (the trunk by default), for anyone who sees
-  the commit.
+  \`root(hero): quality report …\`, with its link in the section's Reports, to the section's target branch, for anyone
+  who sees the commit. For the trunk (the default) it pushes a branch of its own, \`nosedive/katy/assess/<day>\`, and
+  opens its draft PR into the trunk (\`reportPr\`), never pushing the trunk.
 - Bring the findings to the pilot in a few lines with the report's path, and name each repo it couldn't read with
   its fix (\`gh auth login\`, \`az login\`, or a bigger \`Budget\`). If the push is \`refused\` (a branch policy), tell the
   pilot and ask how they want the report pushed.

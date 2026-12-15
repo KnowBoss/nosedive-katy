@@ -920,7 +920,15 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 	return { dash: doc.path, assigned };
 }
 
-export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; commands: string[] };
+/**
+ * What `--retire` answers. `via` is the branch the retire commit goes up on, never the trunk: its PR into the trunk lands
+ * it (a hero whose trunk refuses direct pushes takes nothing else). `pushed` once origin's `via` holds the commit: then
+ * the commands delete the effort's branches, and katy opens the PR. `then` says what to run next.
+ */
+export type Retired = { effort: string; branch: string; trunk: string; pr: string | null; commit: string | null; via: string; pushed: boolean; commands: string[]; then: string; landed?: boolean };
+
+/** The branch an effort's retire commit goes up on, for its PR into the trunk. */
+export const retireBranch = (name: string) => `nosedive/katy/retire/${name}`;
 
 /**
  * What a retire deletes for a root: its own directory, only when that is `efforts/<name>` exactly; otherwise the root
@@ -929,8 +937,27 @@ export type Retired = { effort: string; branch: string; trunk: string; pr: strin
 export const rootRemoval = (path: string, name: string): string => (posix.dirname(path) === `efforts/${name}` ? `efforts/${name}` : path);
 
 /**
- * Retires an effort whose PR merged: one bookkeeping commit on the trunk's tip deleting its directory and its `roots:`
- * line, and the commands that publish it and delete its branch, for katy to run under the pilot's prompts. `merged` says
+ * The trunk commit (at `tip`) that retired effort `e`, or null: the newest commit deleting its root's path must be a
+ * retire of its name (`root(<name>): retire the <name> effort…`, or the older `feat(<name>): …`), whatever sha the merge
+ * gave it, and the root it deleted must carry `e`'s own id, so an earlier effort of the same name never counts.
+ */
+export async function retiredOnTrunk(main: string, tip: string, e: Pick<Effort, "name" | "id" | "path">): Promise<string | null> {
+	const r = await git(main, ["log", "-1", "--format=%H%x09%s", "--diff-filter=D", tip, "--", e.path]);
+	const [sha, subject] = r.code === 0 ? r.stdout.trim().split("\t") : [];
+	if (!sha) return null;
+	const n = e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	if (!new RegExp(`^(?:root|feat)\\(${n}\\): retire the ${n} effort\\b`).test(subject ?? "")) return null;
+	const was = await git(main, ["show", `${sha}^:${e.path}`]);
+	const id = /^id:[ \t]*["']?([^\s"']+)/m.exec(was.stdout)?.[1];
+	return was.code === 0 && id === e.id ? sha : null;
+}
+
+/**
+ * Retires an effort whose PR merged, in two runs, never pushing the trunk (a hero's trunk may refuse direct pushes, and
+ * takes its commits by PR only). The first run builds one bookkeeping commit, `root(<name>): …`, on the trunk's tip
+ * deleting its directory and its `roots:` line, and the plain push of it to its own branch (`retireBranch`), for katy to
+ * run under the pilot's prompts. Run again once origin has that branch: the commit is found there (`pushed`), its PR into
+ * the trunk is katy's to open (team.ts), and the commands delete the effort's branch and its local one. `merged` says
  * whether its PR merged (the PR provider asks); refused otherwise, and when the trunk doesn't hold its root yet.
  */
 export async function retireEffort(o: EffortOpts, name: string, merged: { merged: boolean | null; pr: string | null; hint?: string }, dryRun = false): Promise<Retired> {
@@ -939,23 +966,47 @@ export async function retireEffort(o: EffortOpts, name: string, merged: { merged
 	const e = (await readEfforts(o)).find((x) => x.name === name);
 	if (!e) throw new Error(`no effort named ${name}`);
 	if (merged.merged !== true) throw new Error(`${name}'s PR from ${e.branch} into ${trunk} hasn't merged${merged.hint ? ` (${merged.hint})` : ""}: an effort retires once its PR merges`);
+	const via = retireBranch(name);
+	if (via === trunk) throw new Error(`${trunk} is the trunk: katy never pushes it`);
+	const base = { effort: name, branch: e.branch, trunk, pr: merged.pr, via };
 	await must(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
-	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
-	const onTrunk = (await effortsAt(o.main, base)).find((x) => x.name === name);
-	if (!onTrunk) throw new Error(`${trunk} doesn't hold ${name}'s root yet: bring the merge in (fetch) and retire it after`);
-	const commands: string[] = [];
-	let commit: string | null = null;
-	if (!dryRun) {
-		commit = await bookkeepingCommit(o.main, base, { remove: [rootRemoval(onTrunk.path, name)], config: (c) => dropRootsLine(c, onTrunk.path), message: `feat(${name}): retire the ${name} effort, its PR merged\n` });
-		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${trunk}`);
+	const tip = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
+	const onTrunk = (await effortsAt(o.main, tip)).find((x) => x.name === name);
+	const deletes = async (more: string[] = []) => {
+		const out = [...more, `git -C ${o.main} push ${remote} --delete ${e.branch}`];
+		const local = await localBranchOf(o.main, e);
+		if (local) out.push(`git -C ${o.main} branch -D ${local}`);
+		return out;
+	};
+	const landed = async (commit: string, viaUp: boolean): Promise<Retired> => ({ ...base, commit, pushed: true, landed: true, commands: await deletes(viaUp ? [`git -C ${o.main} push ${remote} --delete ${via}`] : []), then: `${trunk} already retired ${name}: its root is gone from it, so there is no PR to open. The commands delete what is left (branch deletes): run them only on the pilot's word, in order, stopping at the first failure.` });
+	const listed = await git(o.main, ["ls-remote", "--exit-code", remote, `refs/heads/${via}`]);
+	if (listed.code !== 0 && listed.code !== 2) throw new Error(`can't read ${via} from ${remote}: ${listed.stderr.trim().split("\n").pop() || "git failed"}`);
+	if (!onTrunk) {
+		// The root is gone from the trunk. Landed only when THIS effort's retire took it: the trunk commit that deleted its
+		// root is a retire of this name (by any merge: rebase, squash, fast-forward; new shas or not) and deleted this
+		// effort's own root (its id), never an earlier effort's of the same name, nor a root the trunk never held.
+		const gone = await retiredOnTrunk(o.main, tip, e);
+		if (gone) return landed(gone, listed.code === 0);
+		throw new Error(`${trunk} doesn't hold ${name}'s root yet: bring the merge in (fetch) and retire it after`);
 	}
-	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);
-	const local = await localBranchOf(o.main, e);
-	if (local) commands.push(`git -C ${o.main} branch -D ${local}`);
-	return { effort: name, branch: e.branch, trunk, pr: merged.pr, commit, commands };
+	// Run again once pushed: origin's `via`, no longer holding the root, is the retire commit, waiting for its PR.
+	if (listed.code === 0) {
+		await must(o.main, ["fetch", "-q", remote, `+refs/heads/${via}:refs/remotes/origin/${via}`]);
+		const viaTip = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${via}^{commit}`]);
+		// In the trunk, with the root still there: a stale branch an earlier effort of this name left, which a new retire
+		// commit on the trunk's tip fast-forwards (below).
+		if ((await git(o.main, ["merge-base", "--is-ancestor", viaTip, tip])).code !== 0) {
+			if ((await effortsAt(o.main, viaTip)).some((x) => x.name === name)) throw new Error(`${via} on ${remote} still holds ${name}'s root, so it isn't the retire commit: delete it (git -C ${o.main} push ${remote} --delete ${via}) and retire again`);
+			return { ...base, commit: viaTip, pushed: true, commands: await deletes(), then: `The retire commit is on ${via}: its PR into ${trunk} lands it, merged as ${trunk}'s branch policy says (rebase and fast-forward where it allows only that). The commands delete branches: run them only on the pilot's word, in order, stopping at the first failure.` };
+		}
+	}
+	const again = `katy:effort --retire ${name} again: it opens the PR from ${via} into ${trunk} and gives the commands that delete ${e.branch}`;
+	if (dryRun) return { ...base, commit: null, pushed: false, commands: [], then: `A dry run: no commit yet. A real run builds the retire commit and its push to ${via} (a branch of its own, never ${trunk}); run that push, then ${again}.` };
+	const commit = await bookkeepingCommit(o.main, tip, { remove: [rootRemoval(onTrunk.path, name)], config: (c) => dropRootsLine(c, onTrunk.path), message: `root(${name}): retire the ${name} effort, its PR merged\n` });
+	return { ...base, commit, pushed: false, commands: [`git -C ${o.main} push ${remote} ${commit}:refs/heads/${via}`], then: `Run the push (a branch of its own, never ${trunk}), then ${again}.` };
 }
 
-export type RetiredInto = Omit<Retired, "trunk"> & { into: { effort: string; branch: string; tip: string }; run: string; warnings: string[]; hint?: string };
+export type RetiredInto = Omit<Retired, "trunk" | "via" | "pushed" | "then" | "landed"> & { into: { effort: string; branch: string; tip: string }; run: string; warnings: string[]; hint?: string };
 
 /**
  * The local branches recording to `branch` (its record target, or a branch of that very name), dive and feat homes
@@ -1004,6 +1055,9 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
 	if (!e) throw new KatyError(`no effort named ${name}`, 404, "missing");
 	const t = efforts.find((x) => x.name === into);
 	if (!t) throw new KatyError(`no effort named ${into} to retire ${name} into`, 404, "missing");
+	// Katy never pushes the trunk (it may refuse direct pushes): an effort worked on the trunk is retired into by PR.
+	const trunk = await trunkOf(o.main);
+	if (t.branch === trunk) throw new KatyError(`${into} is on the trunk, ${trunk}, which katy never pushes: retire ${name} with --retire once its PR into ${trunk} merges`, 409, "trunk");
 	// One branch for both: deleting the retiring one would delete the target's.
 	if (e.branch === t.branch) throw new KatyError(`${name} and ${into} are both on ${e.branch}: retiring ${name} into it would delete ${into}'s own branch. Drop ${name}'s root from it by hand (one commit), or give one of them its own branch`, 400, "invalid");
 	const mode = await modeOf(o, efforts);
@@ -1033,7 +1087,7 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
 	const commands: string[] = [];
 	let commit: string | null = null;
 	if (!dryRun) {
-		commit = await bookkeepingCommit(o.main, tip, { remove: [rootRemoval(root.path, name)], config: (c) => dropRootsLine(c, root.path), message: `feat(${name}): retire the ${name} effort into ${into}, its branch merged into ${t.branch}\n` });
+		commit = await bookkeepingCommit(o.main, tip, { remove: [rootRemoval(root.path, name)], config: (c) => dropRootsLine(c, root.path), message: `root(${name}): retire the ${name} effort into ${into}, its branch merged into ${t.branch}\n` });
 		commands.push(`git -C ${o.main} push ${remote} ${commit}:refs/heads/${t.branch}`);
 	}
 	commands.push(`git -C ${o.main} push ${remote} --delete ${e.branch}`);

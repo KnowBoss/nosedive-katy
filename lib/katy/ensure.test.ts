@@ -93,7 +93,8 @@ test("katy:pr --ensure creates the PR as a draft on Azure DevOps when none is op
 		assert.equal(r.url, "https://dev.azure.com/example-org/example-project/_git/nosedive/pullrequest/41");
 		const create = host.calls.find((c) => c[3] === "create")!;
 		assert.deepEqual(create.slice(0, 15), ["az", "repos", "pr", "create", "--organization", "https://dev.azure.com/example-org", "--project", "example-project", "--repository", "nosedive", "--source-branch", BRANCH, "--target-branch", "main", "--title"]);
-		assert.deepEqual(create.slice(-6), ["--draft", "true", "--squash", "true", "-o", "json"], "a draft, squashed on merge");
+		assert.deepEqual(create.slice(-4), ["--draft", "true", "-o", "json"], "a draft");
+		assert.ok(!create.some((a) => /^--(squash|merge-strategy|auto-complete)$/.test(a)), "no merge strategy forced: the trunk's branch policy decides it (rebase and fast-forward only, on a hero whose trunk refuses direct pushes)");
 		assert.equal(host.prs[0]!.title, `${BRANCH}: chat, state`);
 		assert.match(host.prs[0]!.body, /#### chat\n- a chat\n/);
 		assert.ok(!/draft/i.test(host.prs[0]!.body));

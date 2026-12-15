@@ -11,6 +11,7 @@ import { primaryRoot } from "./commands.ts";
 import { parseLog, pushFailure, secretsOf } from "./state.ts";
 import { addReport, branchName, configText, DEFAULT_BUDGET_MS, findSection, parseConfig, parseReports, TEMPLATE, TEMPLATE_HELP, type QualityConfig, type ReportLink } from "./assess-config.ts";
 import { effortsAt } from "./efforts.ts";
+import { heroProvider, openPr } from "./team.ts";
 
 // Katy's quality assessment (goal katy-quality-assessment): every 14 days, whether relying on katy
 // improves the hero's implementation repos, against a pre-katy baseline from their own history. The pull is a script, no
@@ -699,7 +700,32 @@ export type Newest = { id: string; path: string; assessed: string; repos: string
 export async function newestAssessment(heroDir: string, trunk?: string, target?: string): Promise<Newest | null> {
 	const t = trunk ?? (await trunkOf(heroDir));
 	const to = target ?? (await qualityOf(heroDir, t).then((q) => (q ? targetOf(heroDir, q.config, t) : null)).catch(() => null))?.branch ?? t;
-	return newestOn(heroDir, [...new Set([`refs/remotes/origin/${to}`, `refs/remotes/origin/${t}`]), "HEAD"]);
+	return newestOn(heroDir, [...new Set([`refs/remotes/origin/${to}`, `refs/remotes/origin/${t}`]), ...(await pendingReportRefs(heroDir)), "HEAD"]);
+}
+
+/** Where a report for the trunk goes up: a branch of its own, its PR into the trunk (katy never pushes the trunk). */
+export const REPORT_BRANCH = "nosedive/katy/assess/";
+export const reportBranch = (assessed: string) => `${REPORT_BRANCH}${assessed}`;
+
+/** Where `--write` records the report branches whose PR it found abandoned, so `due` skips them without the network. */
+const abandonedFile = (heroDir: string) => join(heroDir, ".nosedive", "local", "katy", "assess", "abandoned.json");
+
+/** The report branches `--write` found abandoned (their PR closed unmerged), as last recorded. */
+function readAbandoned(heroDir: string): Set<string> {
+	const v = parseJson<unknown>(existsSync(abandonedFile(heroDir)) ? readFileSync(abandonedFile(heroDir), "utf8") : "");
+	return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+}
+
+/**
+ * The report branches as origin last had them, read with no network (`due` never reaches out): the remote-tracking
+ * refs `--write` fetches with `--prune` (so a branch deleted on origin is gone after its next run), but for those
+ * `--write` found abandoned. Reports waiting in their PRs into the trunk.
+ */
+async function pendingReportRefs(heroDir: string): Promise<string[]> {
+	const r = await git(heroDir, ["for-each-ref", "--format=%(refname)", `refs/remotes/origin/${REPORT_BRANCH}`]);
+	if (r.code !== 0) return [];
+	const skip = readAbandoned(heroDir);
+	return r.stdout.split("\n").filter((ref) => ref && !skip.has(ref.slice("refs/remotes/origin/".length)));
 }
 
 /** The newest `katy:assessment` doc on any of `refs`, by `meta.assessed`. */
@@ -1332,8 +1358,13 @@ export function renderReport(p: Pull, writeUp: string, ids: { id: string; heroRo
 
 export type WriteResult = {
 	id: string; path: string; name: string; trunk: string; commit: string | null; pushed: boolean; retried: boolean; text?: string;
-	/** The branch the report landed on (the trunk unless KATY.md's section names another), and the effort it is, if one. */
+	/**
+	 * The branch the report landed on, and the effort it is, if one: KATY.md's section's target, or, for the trunk (the
+	 * default), a branch of its own (`nosedive/katy/assess/<day>`) whose PR into the trunk lands it, as `into` says.
+	 */
 	branch: string; effort: string | null;
+	/** The trunk, when the report goes into it by PR from `branch`; null when the target is a branch of its own. */
+	into: string | null;
 	/** Set when this run made the branch, from the trunk's tip. */
 	created?: boolean;
 	/** KATY.md as the commit leaves it on `branch`, when the section is there to link the report from (dry run: as it would). */
@@ -1392,15 +1423,18 @@ export function latestDraft(hero: Hero, now = Date.now()): Pull {
 }
 
 /**
- * Commits the report on its target branch: the trunk, or the branch KATY.md's section names (`Reports to`, a branch or
- * an effort's), made from the trunk's tip when origin has none. With the section, the same commit puts the report's dated
+ * Commits the report, `root(hero): quality report …`, on its target branch: the branch KATY.md's section names (`Reports
+ * to`, a branch or an effort's), or for the trunk (the default) a branch of its own, `nosedive/katy/assess/<day>`, whose
+ * PR into the trunk lands it (`into`; katy:assess opens it): the trunk itself is never pushed, since a hero's trunk may
+ * refuse direct pushes. A branch is made from the trunk's tip when origin has none. A report for this period already on
+ * another such branch, its PR not merged yet, is `existing` too. With the section, the same commit puts the report's dated
  * link first in the target branch's KATY.md section's Reports list (the trunk's section copied there when that KATY.md
  * has none): the trunk's section is the config, the links live with the reports. Origin's tips are fetched first; if the
  * target (or the trunk) already holds this period's report, that one is returned as `existing` and nothing is written.
  * Built with git plumbing (the pilot's checkout, branch and index untouched), pushed, never forced. A rejected push is
  * rebuilt on the fetched new tip and pushed once more; then it fails `rejected`. A refusal fails `refused`.
  */
-export async function writeReport(hero: Hero, writeUp: string, opts: { now?: number; dryRun?: boolean; secrets?: readonly string[]; quality?: Quality | null } = {}): Promise<WriteResult> {
+export async function writeReport(hero: Hero, writeUp: string, opts: { now?: number; dryRun?: boolean; secrets?: readonly string[]; quality?: Quality | null; abandoned?: (branch: string, target: string) => Promise<boolean | null> } = {}): Promise<WriteResult> {
 	const now = opts.now ?? Date.now();
 	const p = latestDraft(hero, now);
 	const bad = unsafeLines(writeUp, { hosts: p.hosts, ...(opts.secrets ? { secrets: opts.secrets } : {}) });
@@ -1413,11 +1447,52 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	if (whole.length) throw Object.assign(new KatyError(`The report can't be written: ${whole.map((b) => `line ${b.line}: ${b.why}`).join("; ")}.`, 400, "unsafe"), { details: { lines: whole } });
 	const trunk = await trunkOf(hero.dir);
 	const quality = opts.quality !== undefined ? opts.quality : await qualityOf(hero.dir, trunk).catch(() => null);
-	const { branch, effort } = quality ? await targetOf(hero.dir, quality.config, trunk) : { branch: trunk, effort: null };
+	const target = quality ? await targetOf(hero.dir, quality.config, trunk) : { branch: trunk, effort: null };
+	// Never the trunk itself (it may refuse direct pushes): a report for it goes up on its own branch, its PR into it.
+	const into = target.branch === trunk ? trunk : null;
+	// A report branch whose PR was abandoned is never built on nor counted: recorded locally, so `due` skips it too
+	// without the network (a dry run records nothing).
+	const known = readAbandoned(hero.dir);
+	const isAbandoned = async (b: string): Promise<boolean> => {
+		if (known.has(b)) return true;
+		if (!opts.abandoned || (await opts.abandoned(b, trunk).catch(() => null)) !== true) return false;
+		known.add(b);
+		if (!opts.dryRun) {
+			mkdirSync(dirname(abandonedFile(hero.dir)), { recursive: true });
+			writeFileSync(abandonedFile(hero.dir), JSON.stringify([...known].sort()) + "\n");
+		}
+		return true;
+	};
+	// The day's own branch, or, its PR abandoned, the next free suffix (`<day>-2`, …).
+	let branch = target.branch;
+	if (into) for (let n = 1; ; n++) if (!(await isAbandoned((branch = n === 1 ? reportBranch(p.assessed) : `${reportBranch(p.assessed)}-${n}`)))) break;
+	const effort = target.effort;
 	const every = quality?.config.cadenceDays ?? EVERY_DAYS;
 	const item = reportItem(p, doc);
-	const base = { id, path: doc.path, name: doc.name, trunk, branch, effort };
-	const already = (found: Newest, commit: string | null, retried: boolean): WriteResult => ({ ...base, id: found.id, path: found.path, name: `quality-${found.assessed}`, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });
+	const base = { id, path: doc.path, name: doc.name, trunk, branch, effort, into };
+	/** This period's report found already, on `where` (the branch it is on, or the trunk): nothing new is written. */
+	const already = (found: Newest, where: string, commit: string | null, retried: boolean): WriteResult => ({ ...base, branch: where, ...(where === trunk ? { into: null } : {}), id: found.id, path: found.path, name: `quality-${found.assessed}`, commit, pushed: false, retried, existing: { id: found.id, path: found.path, assessed: found.assessed } });
+	/**
+	 * This period's report waiting on another report branch (its PR into the trunk not merged yet), with the branch, as
+	 * origin's report branches were last fetched (each run fetches them with `--prune` first; a dry run reads the last
+	 * fetch); a branch whose PR was abandoned is skipped, its report never landing.
+	 */
+	const pending = async (): Promise<{ found: Newest; on: string } | null> => {
+		if (!into) return null;
+		const refs = await git(hero.dir, ["for-each-ref", "--format=%(refname)", `refs/remotes/origin/${REPORT_BRANCH}`]);
+		for (const ref of refs.stdout.split("\n").filter((r) => r && r !== `refs/remotes/origin/${branch}`)) {
+			const name = ref.slice("refs/remotes/origin/".length);
+			if (await isAbandoned(name)) continue;
+			const found = await periodReport(hero.dir, ref, p.assessed, every).catch(() => null);
+			if (found) return { found, on: name };
+		}
+		return null;
+	};
+	/** Whether every commit of `tip` the trunk lacks has a patch-equivalent there (a merge by rebase or squash). */
+	const inTrunk = async (tip: string, trunkTip: string): Promise<boolean> => {
+		const cherry = await git(hero.dir, ["cherry", trunkTip, tip]);
+		return cherry.code === 0 && !/^\+/m.test(cherry.stdout);
+	};
 	/** KATY.md at `rev` with the report's link, or undefined when there is no section to link from. */
 	const katyAt = async (rev: string) => {
 		const shown = await git(hero.dir, ["show", `${rev}:KATY.md`]);
@@ -1428,7 +1503,7 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 	if (opts.dryRun) {
 		const ref = `refs/remotes/origin/${branch}`;
 		const has = (await git(hero.dir, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code === 0;
-		const found = (has ? await periodReport(hero.dir, ref, p.assessed, every).catch(() => null) : null) ?? (await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed, every).catch(() => null));
+		const found = (has ? await periodReport(hero.dir, ref, p.assessed, every).catch(() => null) : null) ?? (await periodReport(hero.dir, `refs/remotes/origin/${trunk}`, p.assessed, every).catch(() => null)) ?? (await pending())?.found;
 		const katyMd = await katyAt(has ? ref : `refs/remotes/origin/${trunk}`).catch(() => undefined);
 		return { ...base, commit: null, pushed: false, retried: false, text: doc.text, ...(katyMd ? { katyMd } : {}), ...(found ? { existing: { id: found.id, path: found.path, assessed: found.assessed } } : {}) };
 	}
@@ -1438,6 +1513,9 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		const fetched = await git(hero.dir, ["fetch", "-q", "origin", `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
 		if (fetched.code !== 0) throw new KatyError(`couldn't fetch origin's ${trunk}: ${why(fetched)}`, 503, "offline");
 		const trunkTip = (await out1(hero.dir, ["rev-parse", `refs/remotes/origin/${trunk}`]))!;
+		// Origin's report branches, pruned: one deleted on origin is gone here, for `pending` and for `due`, which reads
+		// this last fetch and never the network.
+		if (into) await git(hero.dir, ["fetch", "-q", "--prune", "origin", `+refs/heads/${REPORT_BRANCH}*:refs/remotes/origin/${REPORT_BRANCH}*`]);
 		let tip = trunkTip;
 		let create = false;
 		if (branch !== trunk) {
@@ -1453,11 +1531,18 @@ export async function writeReport(hero: Hero, writeUp: string, opts: { now?: num
 		}
 		// Idempotent per period: a second run, or another machine's, finds this period's report on the target (or the
 		// trunk, where reports went before a target was named) and writes none.
-		const found = (await periodReport(hero.dir, tip, p.assessed, every)) ?? (tip !== trunkTip ? await periodReport(hero.dir, trunkTip, p.assessed, every) : null);
-		if (found) return already(found, tip, retried);
+		// The trunk first: a report merged there (by any merge) is on the trunk, and gets no PR again.
+		const onTrunk = await periodReport(hero.dir, trunkTip, p.assessed, every);
+		if (onTrunk) return already(onTrunk, trunk, trunkTip, retried);
+		const onTarget = tip !== trunkTip ? await periodReport(hero.dir, tip, p.assessed, every) : null;
+		// A branch whose commits the trunk holds (an ancestor, or patch-equivalent after a rebase or squash) counts as the trunk.
+		if (onTarget) return already(onTarget, into && (await inTrunk(tip, trunkTip)) ? trunk : branch, tip, retried);
+		const waiting = await pending();
+		if (waiting) return already(waiting.found, waiting.on, null, retried);
 		const katyMd = await katyAt(tip);
 		const tree = await editTree(hero.dir, tip, [{ path: doc.path, text: doc.text }, ...(katyMd ? [{ path: "KATY.md", text: katyMd }] : [])]);
-		const message = `katy(assess): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}${p.partial ? "; partial (the pull's time budget ran out)" : ""}.${katyMd ? " Linked from KATY.md's Quality assessment section." : ""}\n`;
+		// `root(hero)`: a hero's trunk may take only `feat(<feat>)` and `root(hero|<effort>)` subjects.
+		const message = `root(hero): quality report ${p.period.from}..${p.period.to}\n\n${p.repos.length} repo${p.repos.length === 1 ? "" : "s"} against the baseline ${p.baseline.from}..${p.baseline.until}${shownUnread ? `; ${shownUnread} unread` : ""}${p.partial ? "; partial (the pull's time budget ran out)" : ""}.${katyMd ? " Linked from KATY.md's Quality assessment section." : ""}\n`;
 		const made = await git(hero.dir, [...(await identity(hero.dir)), "commit-tree", tree, "-p", tip], message);
 		if (made.code !== 0) throw new KatyError(`couldn't commit the report: ${why(made)}`, 500, "error");
 		const commit = made.stdout.trim();
@@ -1495,10 +1580,17 @@ export async function assessCommand(params: Params, env: { cwd: string; hero: He
 			throw new KatyError(`can't read the write-up ${file}: ${(error as Error).message}`, 400, "read");
 		}
 		const dryRun = param(params, "dry-run") === true || param(params, "dry-run") === "true";
-		const written = await writeReport(env.hero, text, { now, dryRun, secrets: secretsOf(env.hero), quality });
+		const chosen = dryRun ? null : await heroProvider(env.hero, { cwd: env.cwd, ...(env.run ? { run: env.run } : {}) });
+		const abandoned = chosen?.provider ? chosen.provider.abandoned.bind(chosen.provider) : undefined;
+		const written = await writeReport(env.hero, text, { now, dryRun, secrets: secretsOf(env.hero), quality, ...(abandoned ? { abandoned } : {}) });
 		const warnings = quality.config.warnings.length ? { warnings: quality.config.warnings } : {};
-		if (written.existing) return { written, ...warnings, say: `This period's quality report is already on ${written.branch}: ${written.existing.path} (${written.existing.assessed}). Nothing new was written; bring its findings to the pilot.` };
-		return { written, ...warnings, ...(written.pushed ? { say: `Quality report ${written.path} is on ${written.branch}${written.created ? ` (made from ${written.trunk})` : ""} (${written.commit?.slice(0, 7)})${written.katyMd ? ", linked from KATY.md's Reports there" : ""}: bring its findings to the pilot.` } : {}) };
+		// A report for the trunk reaches it by PR from its own branch; a draft, never published or merged by katy. Opened
+		// for a report already on such a branch too, so a PR that failed to open on an earlier run is opened now.
+		const opened = chosen && written.into && (written.pushed || written.existing) ? await openPr(chosen, written.branch, written.into, `root(hero): katy's quality report (${written.name})`, `Katy's quality report, \`${written.path}\`${written.katyMd ? ", linked from KATY.md's Reports" : ""}.\n\nMerge as ${written.into}'s branch policy says (rebase and fast-forward where it allows only that).\n\nOpened by \`katy:assess --write\`.`) : null;
+		const prSay = !opened ? "" : opened.action === "failed" ? `; its PR into ${written.into} couldn't be opened (${opened.hint}): open one from ${written.branch}` : `; its PR into ${written.into}: ${opened.url ?? opened.id ?? "open"}`;
+		if (written.existing) return { written, ...(opened ? { reportPr: opened } : {}), ...warnings, say: `This period's quality report is already on ${written.branch}: ${written.existing.path} (${written.existing.assessed})${prSay}. Nothing new was written; bring its findings to the pilot.` };
+		if (!written.pushed) return { written, ...warnings };
+		return { written, ...(opened ? { reportPr: opened } : {}), ...warnings, say: `Quality report ${written.path} is on ${written.branch}${written.created ? ` (made from ${written.trunk})` : ""} (${written.commit?.slice(0, 7)})${written.katyMd ? ", linked from KATY.md's Reports there" : ""}${prSay}: bring its findings to the pilot.` };
 	}
 	// `--repos a,b` (or a list over rpc): repo docs' names or ids.
 	const raw = param(params, "repos");
