@@ -15,12 +15,29 @@ process.env.KATY_DOCTOR_RUN ??= "off";
 const made: string[] = [];
 /** Temp dirs kept across tests (a team a file shares): removed when the process exits, or when its test removes it. */
 const kept: string[] = [];
+type Rm = (dir: string, options: { recursive: true; force: true; maxRetries: number }) => void;
+/** Removes and forgets every dir in `dirs`, each in its own try (a busy or half-emptied dir is retried), so one that fails leaves none of the rest behind. Returns the failures. */
+export function removeDirs(dirs: string[], rm: Rm = rmSync): Error[] {
+	const failed: Error[] = [];
+	for (const dir of dirs.splice(0)) {
+		try {
+			rm(dir, { recursive: true, force: true, maxRetries: 3 });
+		} catch (err) {
+			failed.push(err instanceof Error ? err : new Error(String(err)));
+		}
+	}
+	return failed;
+}
+const removalFailed = (failed: Error[]) => new AggregateError(failed, `could not remove ${failed.length} temp dir(s): ${failed.map((err) => err.message).join("; ")}`);
+// After a test, a dir that won't go fails it, once, with every failure named.
 const removeMade = () => {
-	for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+	const failed = removeDirs(made);
+	if (failed.length) throw removalFailed(failed);
 };
+// At exit (a signal included), every dir is tried and the failures are written out: a throw here would skip the exit.
 const removeAll = () => {
-	removeMade();
-	for (const dir of kept.splice(0)) rmSync(dir, { recursive: true, force: true });
+	const failed = [...removeDirs(made), ...removeDirs(kept)];
+	if (failed.length) process.stderr.write(`${removalFailed(failed).message}\n`);
 };
 afterEach(removeMade);
 process.on("exit", removeAll);
