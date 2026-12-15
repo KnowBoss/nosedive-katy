@@ -168,6 +168,10 @@ test("katy:rpc writes an effort event when the main checkout's effort changes", 
 		input.end();
 		await done;
 		clearInterval(hold);
+		// The long wait can't hide a hung or failed switch.
+		const end = lines.find(ended);
+		assert.ok(end, `the switch never ended: ${JSON.stringify(lines.filter((l) => l.event === "effort-switch"))}`);
+		assert.equal(end.state, "ready", `the switch failed: ${JSON.stringify(end)}`);
 		const effort = lines.find((l) => l.event === "effort");
 		assert.ok(effort, JSON.stringify(lines));
 		assert.deepEqual([effort.effort, effort.branch, effort.via], ["alpha", "alpha", "katy"]);
