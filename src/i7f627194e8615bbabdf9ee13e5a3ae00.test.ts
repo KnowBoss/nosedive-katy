@@ -120,3 +120,14 @@ withStarted({ local: ${JSON.stringify(h.local)} }, (value, now) => {
 	assert.equal(names.length, 6);
 	assert.equal(new Set(names).size, 6, `distinct: ${names.join(", ")}`);
 });
+
+test("hook agent-start: a description opening with a roster name (\"<name>: <task>\") holds that name; another first-last word holds the first idle one", async () => {
+	const hero = makeHero();
+	roster(hero, "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const named = (tool: string, description: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt: "Do it.", subagent_type: "general-purpose" } });
+	assert.match((await out(hero, named("t1", "milo-hart: port the roster"))).additionalContext, /this subagent is milo-hart/);
+	assert.match((await out(hero, named("t2", "katy-rpc: bump it"))).additionalContext, /this subagent is ada-voss on the pilot's roster \(katy:agents\); its name is released when it stops\.$/);
+	assert.deepEqual(started(h).map((r) => r.agent), ["milo-hart", "ada-voss"]);
+});

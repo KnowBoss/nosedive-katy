@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { started } from "../lib/katy/roster.ts";
-import { makeHero, runHook } from "../lib/katy/test-hero.ts";
+import type { KatyChannel } from "../lib/katy/channel.ts";
+import { agentHookInput, agentStop as stopHook, placeFromBrief, worktreeIn } from "../lib/katy/hooks.ts";
+import { assign, assignments, rosterView, started, startedFile, unhold } from "../lib/katy/roster.ts";
+import { makeHero, rosterHero, runHook } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
 import { i98939627a9d3510eaa05d3958a7e159c as agentBrief } from "./i98939627a9d3510eaa05d3958a7e159c.ts";
 import { i4a58b1c47088512db0c025dde9c75953 as agentStop } from "./i4a58b1c47088512db0c025dde9c75953.ts";
@@ -115,4 +117,227 @@ test("hook agent-brief: a background launch's own result (no is_error) comes bef
 	assert.match(a2, /^You are milo-hart/);
 	assert.match(a3, /^You are iris-quill/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "bg-1", "a1"], ["milo-hart", "bg-2", "a2"], ["iris-quill", "bg-3", "a3"]]);
+});
+
+/** Claude Code's own record of a subagent, beside its transcript: `<session>/subagents/agent-<id>.meta.json`. */
+const writeMeta = (hero: string, agent: string, meta: Record<string, unknown>) => {
+	const dir = join(hero, "s1", "subagents");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, `agent-${agent}.meta.json`), JSON.stringify(meta));
+	return { transcript: join(dir, `agent-${agent}.jsonl`), meta: join(dir, `agent-${agent}.meta.json`) };
+};
+
+test("hook agent-brief: katy's own subagent whose launch held no name (no agent-start, or another type) still takes an idle roster name (#120)", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(hero, "s1.jsonl") });
+	// PreToolUse never ran (its hook wasn't loaded yet): only SubagentStart, and Claude Code's meta file for the launch.
+	writeMeta(hero, "a1", { agentType: "general-purpose", description: "build the signed plan", toolUseId: "t1", spawnDepth: 1 });
+	const told = await brief(hero, withTranscript(sub("SubagentStart", "a1")));
+	assert.match(told?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(build the signed plan\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "t1", "a1"]]);
+	assert.deepEqual(rosterView(h).roster.filter((r) => r.busy).map((r) => r.name), ["ada-voss"], "the pilot's roster shows it busy");
+	// A description opening with a roster name ("<name>: <task>") gets that name.
+	writeMeta(hero, "a2", { agentType: "general-purpose", description: "iris-quill: port it", toolUseId: "t2", spawnDepth: 1 });
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a2"))))?.additionalContext ?? "", /^You are iris-quill/);
+	// SubagentStop frees it again.
+	await runHook(agentStop, hero, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: join(hero, "s1", "subagents", "agent-a1.jsonl") }));
+	assert.deepEqual(started(h).map((r) => r.agent), ["iris-quill"]);
+
+	// A hold made for another type than the subagent starts as: the hold of its own Agent call (by tool id), not a second name.
+	await runHook(agentStart, hero, withTranscript(pre("t3")));
+	writeMeta(hero, "a3", { agentType: "claude", description: "task t3", toolUseId: "t3", spawnDepth: 1 });
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a3", "claude"))))?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(task t3\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["iris-quill", "a2"], ["ada-voss", "a3"]]);
+
+	// A subagent's own subagent (spawnDepth 2) takes nothing.
+	writeMeta(hero, "inner", { agentType: "general-purpose", description: "inner", toolUseId: "n1", spawnDepth: 2 });
+	assert.equal(await brief(hero, withTranscript(sub("SubagentStart", "inner"))), null);
+	// The last idle name, then the roster is full: nothing to take, and the roster says so.
+	assert.equal(rosterView(h).full, false);
+	writeMeta(hero, "a4", { agentType: "general-purpose", description: "four", toolUseId: "t4", spawnDepth: 1 });
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a4"))))?.additionalContext ?? "", /^You are milo-hart/);
+	writeMeta(hero, "a5", { agentType: "general-purpose", description: "five", toolUseId: "t5", spawnDepth: 1 });
+	assert.equal(await brief(hero, withTranscript(sub("SubagentStart", "a5"))), null);
+	assert.equal(rosterView(h).full, true);
+});
+
+test("hook agent-brief: a brief's `Your worktree: <path>` gives the subagent's name that worktree when it starts (#120)", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const call = JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "t1", tool_input: { description: "fix it", prompt: `You are ada-voss. Fix the bug.\n\nYour worktree: ${h.a}\nBranch: a.\n`, subagent_type: "general-purpose" } });
+	await runHook(agentStart, h.dir, call);
+	assert.match((await brief(h.dir, sub("SubagentStart", "a1")))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a);
+	// A brief naming a path that isn't a work tree: the name stays held, with no worktree, and nothing fails.
+	await runHook(agentStart, h.dir, JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "t2", tool_input: { description: "milo-hart: other", prompt: "Your worktree: /nowhere/at/all.", subagent_type: "general-purpose" } }));
+	assert.match((await brief(h.dir, sub("SubagentStart", "a2")))?.additionalContext ?? "", /^You are milo-hart/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "milo-hart")?.worktree, null);
+});
+
+test("hook agent-brief: a reviewer's brief naming another agent's `Worktree:` gives the reviewer no worktree, even one naming the reviewer; only `Your worktree:` places; a path with spaces is the rest of the line", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const call = (tool: string, description: string, prompt: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt, subagent_type: "general-purpose" } });
+	// The reviewer's brief names the worktree of the agent whose work it reviews, not its own.
+	await runHook(agentStart, h.dir, call("t1", "review the fix", `Review ada-voss's fix.\n\nWorktree: ${h.b}\n`));
+	assert.match((await brief(h.dir, sub("SubagentStart", "r1")))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null, "the reviewer isn't placed in it");
+	assert.equal(started(hero)[0]?.worktree, undefined);
+	// A reviewer its brief names, sent to re-check another agent's fix there: still not placed.
+	await runHook(agentStart, h.dir, call("t3", "re-check the fix", `You are milo-hart, re-check ada-voss's fix.\nWorktree: ${h.b}\n`));
+	assert.match((await brief(h.dir, sub("SubagentStart", "r2")))?.additionalContext ?? "", /^You are milo-hart/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "milo-hart")?.worktree, null, "the named reviewer isn't placed in it");
+	await stopHook(hero, {} as KatyChannel, agentHookInput(sub("SubagentStop", "r2")));
+	// A worktree whose path has a space, for the agent the description names.
+	const spaced = join(h.dir, ".nosedive", "local", "feats", "with space");
+	h.git(h.dir, "worktree", "add", "-q", "-b", "c", spaced);
+	await runHook(agentStart, h.dir, call("t2", "milo-hart: port it", `Port it.\nYour worktree: ${spaced}\n`));
+	assert.match((await brief(h.dir, sub("SubagentStart", "m1")))?.additionalContext ?? "", /^You are milo-hart/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "milo-hart")?.worktree?.path, spaced);
+	// Read as the line says: what is in backticks, else the whole rest of it; only an explicit `Your worktree:` line.
+	assert.equal(worktreeIn("Your worktree: /a b/c."), "/a b/c");
+	assert.equal(worktreeIn("You are ada-voss.\n- Your worktree: `/a b/c`, branch x"), "/a b/c");
+	assert.equal(worktreeIn(`Your worktree: ${h.a}, branch a.`), `${h.a}, branch a`, "no first-word fallback");
+	assert.equal(worktreeIn("You are ada-voss.\nWorktree: /a/b"), null);
+	assert.equal(worktreeIn("Your worktree: somewhere"), null);
+	// A hero reached through a symlink: its main checkout is still katy's, never an agent's worktree.
+	const link = `${h.dir}-link`;
+	symlinkSync(h.dir, link);
+	const linked = findHero(link, { ...process.env, NOSEDIVE_HERO: "" });
+	assert.throws(() => assign(linked, "ada-voss", h.dir), /the hero's main checkout/);
+	assert.ok(!assignments(linked).some((a) => a.path === h.dir), "the main checkout isn't listed as a worktree");
+	rmSync(link);
+});
+
+test("a name its finished subagent held is taken off its worktree too, so the resumed subagent gets the name back and can be placed again", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+	const call = (tool: string, prompt: string) => withTranscript(JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description: `task ${tool}`, prompt, subagent_type: "general-purpose" } }));
+	await runHook(agentStart, h.dir, call("t1", `You are ada-voss.\nYour worktree: ${h.a}\n`));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a);
+	// It finished with no SubagentStop; the next hook to touch the roster frees its name and its worktree.
+	const old = new Date(Date.now() - 60_000);
+	utimesSync(files.transcript, old, old);
+	writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true });
+	await runHook(agentStart, h.dir, call("t2", "Do it."));
+	assert.deepEqual(started(hero).map((r) => r.agent), ["milo-hart"]);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null, "taken off its worktree");
+	// Resumed: its name back (no worktree holds it now), and it can be placed again.
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.equal(assign(hero, "ada-voss", h.b).path, h.b);
+});
+
+test("a worktree a finished subagent's name was given after it finished stays its when the prune frees the name", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+	const call = (tool: string, prompt: string) => withTranscript(JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description: `task ${tool}`, prompt, subagent_type: "general-purpose" } }));
+	await runHook(agentStart, h.dir, call("t1", "You are ada-voss."));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	// It finished with no SubagentStop, and nothing has pruned it yet.
+	const old = new Date(Date.now() - 60_000);
+	utimesSync(files.transcript, old, old);
+	writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true });
+	await new Promise((done) => setTimeout(done, 20));
+	// Then katy gives its name a worktree for the next one, after the finish mark.
+	assert.equal(assign(hero, "ada-voss", h.b).path, h.b);
+	// The next hook's prune frees the finished hold, and leaves the worktree assigned after it.
+	await runHook(agentStart, h.dir, call("t2", "Do it."));
+	assert.ok(!started(hero).some((r) => r.agent === "ada-voss"), "the finished hold is gone");
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.b, "still placed");
+});
+
+test("placeFromBrief runs assign outside started.json's lock, and undoes the placement when the name is no longer the subagent's", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	await runHook(agentStart, h.dir, pre("t1"));
+	await brief(h.dir, sub("SubagentStart", "a1"));
+	const lock = `${startedFile(hero)}.lock`;
+	// Still bound: placed, and the lock was free while assign ran.
+	let locked: boolean | null = null;
+	const placed = placeFromBrief(hero, "a1", "ada-voss", h.a, (hr, name, wt) => {
+		locked = existsSync(lock);
+		return assign(hr, name, wt);
+	});
+	assert.equal(locked, false, "assign runs outside the lock");
+	assert.equal(placed?.path, h.a);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a);
+	// Its hold dropped while assign ran (the subagent stopped): the placement just made is undone.
+	await runHook(agentStart, h.dir, pre("t2"));
+	await brief(h.dir, sub("SubagentStart", "a2"));
+	const undone = placeFromBrief(hero, "a2", "milo-hart", h.b, (hr, name, wt) => {
+		const made = assign(hr, name, wt);
+		unhold(hr, (r) => r.agentId === "a2");
+		return made;
+	});
+	assert.equal(undone, null);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "milo-hart")?.worktree, null, "not left placed");
+});
+
+test("hook agent-stop after Claude Code marked the meta file finished: the subagent's name is still found, and its worktree released", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+	await runHook(agentStart, h.dir, withTranscript(JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: "t1", tool_input: { description: "ada-voss: fix it", prompt: `Your worktree: ${h.a}`, subagent_type: "general-purpose" } })));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "ada-voss: fix it", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	await brief(h.dir, withTranscript(sub("SubagentStart", "a1")));
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a);
+	const old = new Date(Date.now() - 60_000);
+	utimesSync(files.transcript, old, old);
+	writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "ada-voss: fix it", toolUseId: "t1", spawnDepth: 1, finished: true });
+	const stop = await stopHook(hero, {} as KatyChannel, agentHookInput(JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: files.transcript })));
+	assert.equal(stop.agent, "ada-voss");
+	assert.deepEqual(started(hero), []);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null);
+});
+
+test("a name held for a subagent Claude Code's meta file says finished is free, though no SubagentStop came; a resume gets it back", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(hero, "s1.jsonl") });
+	await runHook(agentStart, hero, withTranscript(pre("t1")));
+	const files = writeMeta(hero, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.deepEqual(started(h).map((r) => r.agent), ["ada-voss"], "running: busy");
+	// It finished (its stop hook wasn't loaded in that session): Claude Code marks its meta file, after its last write.
+	const past = new Date(Date.now() - 60_000);
+	utimesSync(files.transcript, past, past);
+	writeMeta(hero, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true });
+	assert.deepEqual(started(h), [], "finished: idle on the roster");
+	assert.equal(rosterView(h).roster.find((r) => r.name === "ada-voss")?.busy, false);
+	// Resumed (SendMessage): its SubagentStart comes before its transcript is written, the meta file still says finished
+	// from the first run. The same name back, and it stays busy: the mark is older than this hold.
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"]], "resumed, transcript not written yet: busy");
+	writeFileSync(files.transcript, "{}\n{}\n");
+	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"]]);
+	// It finishes again: marked after this hold began, after its last write. Idle.
+	utimesSync(files.transcript, past, past);
+	writeMeta(hero, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true });
+	assert.deepEqual(started(h), [], "finished again: idle");
 });

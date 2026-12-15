@@ -575,12 +575,22 @@ const originOf = (dir: string) => {
 /** An outside record as an assignment: its branch and repo read now, the recorded ones when it can't be read. */
 const fromExternal = (r: ExternalRecord): Assignment => ({ path: r.path, branch: branchOf(r.path) ?? r.branch, repo: originOf(r.path) ?? r.repo, pr: r.pr, external: true, agent: r.agent, feat: r.feat, dive: r.dive, since: r.since });
 
+/** A path with its symlinks resolved (git reports real paths; a hero may be reached through a link), else resolved as is. */
+const realPath = (path: string) => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+};
+
 /** Every worktree of the hero but its main checkout, with its assignment, then the work trees outside the hero an agent works in. */
 export function assignments(hero: Pick<Hero, "dir" | "local">): Assignment[] {
 	const on = worktreeConfigOn(hero.dir);
 	const list = git(hero.dir, "worktree", "list", "--porcelain");
+	const main = realPath(hero.dir);
 	const own = (list.ok ? parseWorktrees(list.out) : [])
-		.filter((w) => resolve(w.path) !== resolve(hero.dir))
+		.filter((w) => realPath(w.path) !== main)
 		.map((w) => {
 			const here = on && existsSync(w.path);
 			const pr = here ? git(w.path, "config", "--worktree", "--get", "nosedive.pr") : { ok: false, out: "" };
@@ -634,8 +644,9 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
+ * `full`: every name is busy, so the next subagent katy starts gets none (an app says so rather than show nothing).
  */
-export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
+export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
 	const { names, generated, migrated } = ensureRoster(hero);
 	const list = assignments(hero);
 	const held = started(hero, now);
@@ -648,7 +659,7 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
-	return { roster, generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
+	return { roster, full: roster.every((r) => r.busy), generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
 }
 
 /** A pull request's URL, as `--pr` takes it. */
@@ -671,7 +682,7 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	const top = git(asked, "rev-parse", "--show-toplevel");
 	if (!top.ok || !top.out) throw new KatyError(`${worktree} isn't a git work tree.`, 400, "not-a-worktree");
 	const path = resolve(top.out);
-	if (path === resolve(hero.dir)) throw new KatyError(`${worktree} is the hero's main checkout, which is katy's.`, 400, "not-a-worktree");
+	if (realPath(path) === realPath(hero.dir)) throw new KatyError(`${worktree} is the hero's main checkout, which is katy's.`, 400, "not-a-worktree");
 	const list = assignments(hero);
 	const w = list.find((a) => !a.external && resolve(a.path) === path);
 	const other = list.find((a) => a.external && resolve(a.path) === path);
@@ -711,12 +722,17 @@ export function release(hero: Hero, name: string): Assignment | null {
 	const w = assignments(hero).find((a) => a.agent === name) ?? null;
 	const held = unhold(hero, (r) => r.agent === name);
 	if (!w && !held && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
-	if (w?.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
-	else if (w) {
+	if (w) unplace(hero, w);
+	return w;
+}
+
+/** Takes a worktree's agent off it: `nosedive.agent` and `nosedive.agentSince` unset in a hero worktree, its record dropped from `agents.json` outside. */
+export function unplace(hero: Pick<Hero, "local">, w: Assignment): void {
+	if (w.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
+	else {
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agentSince");
 	}
-	return w;
 }
 
 // ---- names katy's agent hooks hold (goal katy-agent-hooks: mechanical, not left to the model)
@@ -729,7 +745,42 @@ export function release(hero: Hero, name: string): Assignment | null {
  * A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId` and its
  * own transcript (`transcript`, where Claude Code keeps it), whose writes say it is still alive.
  */
-export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null };
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null; worktree?: string | null };
+
+/**
+ * What Claude Code keeps about a subagent in `agent-<id>.meta.json` beside its transcript (undocumented): the Agent call
+ * that started it (`toolUseId`), its description and type, how deep it was spawned (1: by the session itself, 2: by a
+ * subagent) and, once it has stopped, `finished`.
+ */
+export type SubagentMeta = { toolUseId: string | null; description: string | null; agentType: string | null; spawnDepth: number | null; finished: boolean };
+
+const metaFile = (transcript: string) => transcript.replace(/\.jsonl$/, ".meta.json");
+
+/** A subagent's meta file, from its transcript's path; null when it can't be read. */
+export function subagentMeta(transcript: string | null | undefined): SubagentMeta | null {
+	if (!transcript) return null;
+	try {
+		const meta = JSON.parse(readFileSync(metaFile(transcript), "utf8")) as Record<string, unknown>;
+		const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+		return { toolUseId: s(meta.toolUseId), description: s(meta.description), agentType: s(meta.agentType), spawnDepth: typeof meta.spawnDepth === "number" ? meta.spawnDepth : null, finished: meta.finished === true };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether a subagent has stopped though no SubagentStop said so (its session had no stop hook loaded): its meta file says
+ * `finished`, marked at or after its hold began (`since`: a resumed subagent's meta file says `finished` from its first
+ * run until it stops again, and its SubagentStart can come before its transcript is written), and its transcript
+ * wasn't written after that (a resume writes it again).
+ */
+export function finishedAgent(record: Pick<StartedRecord, "transcript" | "since">): boolean {
+	const { transcript } = record;
+	if (!transcript || !subagentMeta(transcript)?.finished) return false;
+	const marked = mtime(metaFile(transcript)) ?? 0;
+	if (marked < (Date.parse(record.since) || 0)) return false;
+	return (mtime(transcript) ?? 0) <= marked;
+}
 /** A subagent a name was released from, so a resumed subagent gets the same name back. */
 type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string };
 /**
@@ -786,11 +837,12 @@ const mtime = (file: string) => {
 };
 
 /**
- * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent's transcript hasn't been
- * written for IDLE_TTL (its stop never came).
+ * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent Claude Code says has
+ * finished, or whose transcript hasn't been written for IDLE_TTL (its stop never came).
  */
 const live = (list: StartedRecord[], now: number) => list.filter((r) => {
 	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
+	if (finishedAgent(r)) return false;
 	const at = r.transcript ? mtime(r.transcript) : null;
 	return Math.max(at ?? 0, Date.parse(r.since) || 0) > now - IDLE_TTL;
 });
@@ -871,15 +923,44 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
 	}
 }
 
-/** Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same name. */
-export function withStarted<T>(hero: Pick<Hero, "local">, work: (value: StartedFile, now: number) => { value?: StartedFile; result: T }): T {
-	return withLock(`${startedFile(hero)}.lock`, "roster", () => {
+/**
+ * Runs `work` on started.json under its lock, so parallel Agent calls, each its own hook process, never take the same
+ * name. A bound hold no longer live is remembered as released (so a resumed subagent gets its name back) and dropped.
+ * `freed`: the names this call dropped because Claude Code's meta file says their subagent finished (no SubagentStop
+ * came). Once `work` is done, each of those `work` didn't hold again is taken off its worktree (with `hero.dir`), as
+ * SubagentStop's release would have, so a resumed subagent can be placed again; not one its name was given after its
+ * subagent was marked finished (the assignment's `since` is newer), which is the name's next work.
+ */
+export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlySet<string>) => { value?: StartedFile; result: T }): T {
+	let off: (readonly [string, number])[] = [];
+	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
 		const current = readStartedFile(hero);
-		const { value, result } = work({ started: live(current.started, now), past: current.past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) }, now);
+		const kept = live(current.started, now);
+		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
+		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
+		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) };
+		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
+		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
+		const freed = new Set(finishedAt.keys());
+		const { value, result } = work(pruned, now, freed);
 		if (value) writeStartedFile(hero, value);
+		else if (gone.length) writeStartedFile(hero, pruned);
+		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
 	});
+	if (off.length && hero.dir) {
+		const list = assignments(hero as Pick<Hero, "dir" | "local">);
+		for (const [name, at] of off) {
+			const w = list.find((a) => a.agent === name);
+			// A worktree the name was given after its subagent finished (katy:agent for the next one) stays its.
+			if (!w || (Date.parse(w.since ?? "") || 0) > at) continue;
+			try {
+				unplace(hero, w);
+			} catch { /* an agents file katy can't read: left as it is */ }
+		}
+	}
+	return out;
 }
 
 /** Every name busy now: in a worktree (`katy:agent`) or held by katy's hooks. */
