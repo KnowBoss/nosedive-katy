@@ -240,6 +240,41 @@ test("the playbook bans ad-hoc scripts, routes cape gaps to an issue then a prov
 	assert.match(agentBriefText("test-agent", "s1", "t1"), /Write no ad-hoc scripts \(a helper file in \/tmp, an inline parser, a retry loop\): use an existing action, or propose a canonical action in the cape that owns the data and ask\. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command \(not a saved script\), say so in your report, and carry on\./);
 });
 
+test("the playbook keeps katy's own session prompt-free: prompting commands go to subagents, hook-mode questions to the app, and the command rules reach every subagent", async () => {
+	const { PLAYBOOK, COMMAND_RULES } = await import("./playbook.ts");
+	const flat = PLAYBOOK.replace(/\s+/g, " ");
+	assert.match(flat, /### Never block on a prompt/);
+	assert.match(flat, /So, in both modes, \*\*your own session never runs a command that can prompt\*\*/);
+	assert.match(flat, /a hook that waits on the app's approval card/);
+	assert.match(flat, /Run yourself only any `katy:` command, and nosedive's own bookkeeping actions the hero's allow rules cover \(`pass --turn`, `pack`\), except `state compact`, `land` and `bail`, plus reads/);
+	assert.match(flat, /if a `katy:` command prompts you, ask the pilot in the app to add those allow rules, and hand that command off meanwhile\./);
+	assert.doesNotMatch(flat, /recommended permission rules|#132/);
+	assert.match(flat, /`git fetch`, `git status`, `git log` and `git diff`, and the hero's status actions/);
+	assert.match(flat, /only while the hero's allow rules cover `npx -y nosedive@dev \*` and `KATY_SESSION=\* npx -y nosedive@dev \*` \(`katy:hook install` adds only the `state compact` ask rule, not these\)/);
+	assert.match(flat, /Anything that might prompt goes to a short-lived subagent, briefed with the exact command \(literal paths\) and the pilot's word quoted with who and when: a land, a bail, a merge, a push to the trunk, a force push/);
+	assert.match(flat, /an abort, if the hero guards it,/);
+	assert.match(flat, /A land, bail or push that waits on an app's Allow\/Deny card goes the same way\. Starting a difit \(a server that keeps running\) too, unless the hero's allow rules cover it\./);
+	assert.match(flat, /start a difit for each of `worktrees` \(through a subagent unless the hero's allow rules cover it/);
+	assert.match(flat, /Only that subagent waits on the prompt; you keep answering the pilot/);
+	assert.match(flat, /When the roster is full and a prompting step needs a hand-off, reuse an idle roster name if the harness allows it .*; otherwise tell the pilot in the app what waits and queue it until a name is free\. Never run it yourself\./);
+	assert.match(flat, /Questions for the pilot in hook mode go through the app \(`katy:ask`\), never the harness's own question dialog/);
+	assert.match(flat, /hand the one push command it answers to a short-lived subagent/);
+	assert.match(flat, /Hand the commands either prints to a short-lived subagent, which runs them in order under the pilot's prompts and stops at the first failure\./);
+	assert.doesNotMatch(flat, /run the one push command it answers yourself/);
+	// Wrap-up: the lease push katy:push prints goes to a subagent too, never katy's own session.
+	assert.match(flat, /push only the pilot branch: hand the command `katy:push` prints to a short-lived subagent, quoting their Wrap up for me as the pilot's word/);
+	assert.doesNotMatch(flat, /push only what needs no ask/);
+	// Approvals: a card's wait blocks katy's session as much as a subagent's, so no "from you".
+	assert.doesNotMatch(flat, /from you or a subagent, waits on an Approve\/Deny card/);
+	assert.match(flat, /The wait on a card blocks whoever runs the call, as the prompt does, so a call that may be carded goes through a subagent too \(\*\*Never block on a prompt\*\*\)/);
+	assert.ok(COMMAND_RULES.includes("(a literal env prefix your brief gives, such as `NOSEDIVE_HERO=<path>` or `KATY_SESSION=<id>`, is fine)"));
+	assert.ok(COMMAND_RULES.includes("A guarded command (push, land, merge, delete, kill, …) may raise a permission prompt that waits on the pilot: run one only as your brief gives it"));
+	assert.ok(flat.includes(`elsewhere copy them into each brief, word for word: "${COMMAND_RULES}"`));
+	assert.match(flat, /the command rules where katy's agent hooks don't give them \(\*\*Never block on a prompt\*\*\)/);
+	const { agentBriefText } = await import("./hooks.ts");
+	assert.ok(agentBriefText("test-agent", "s1", "t1").includes(COMMAND_RULES));
+});
+
 test("the playbook keeps one feat per merge ask, gates merges on a full Checklist, puts each Decide in its own thread, and delegates to an idle agent", async () => {
 	const { PLAYBOOK } = await import("./playbook.ts");
 	const flat = PLAYBOOK.replace(/\s+/g, " ");

@@ -8,8 +8,8 @@ import { DIVE_BRANCH, git, parseWorktreeList, recordTargets, trunkOf } from "./g
 // history since main locally, then push, then update the PR description): it checks that nothing is on deck,
 // refuses landed dives not yet dropped (katy condenses them first), rebuilds the effort branch's history on the trunk as
 // one commit per feat (in memory: git merge-tree and commit-tree, never a working tree), checks the compacted tree equals
-// the rebased one, and prints the one plain force push with a lease for katy to run (the force-push ask rule prompts the
-// pilot). Run again once pushed, it ensures the PR's text and realigns the hero's clean worktrees on the new tip.
+// the rebased one, and prints the one plain force push with a lease for a subagent of katy's to run (the force-push
+// ask rule prompts the pilot). Run again once pushed, it ensures the PR's text and realigns the hero's clean worktrees on the new tip.
 
 const parseWorktrees = parseWorktreeList;
 
@@ -168,7 +168,7 @@ export type Plan = {
 	tree: { rebased: string | null; compacted: string | null; equal: boolean; branch?: string } | null;
 	/** The compacted tip, when the plan is clean. */
 	tip: string | null;
-	/** The one plain push command katy runs, with literal values. */
+	/** The one plain push command katy hands to a subagent to run with the pilot's word, with literal values. */
 	command: string | null;
 	/** How the feat commits were built: by replaying each feat's commits, or by files when feats' commits interleave. */
 	how: "by-commits" | "by-files";

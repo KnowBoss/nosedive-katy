@@ -1345,7 +1345,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "push", side: "katy", usage: "push [--dry-run]",
-		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for katy to run; run again once pushed, describes the PR and realigns worktrees",
+		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees",
 		run: (params, env) => pushCommand(params, env),
 	},
 	{

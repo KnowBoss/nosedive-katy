@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { createEffort, effortAt, effortAtText, switchEffort } from "./efforts.ts";
-import { agentBriefText } from "./hooks.ts";
-import { PLAYBOOK, playbookFor } from "./playbook.ts";
+import { agentBriefText, unnamedBriefText } from "./hooks.ts";
+import { COMMAND_RULES, PLAYBOOK, playbookFor } from "./playbook.ts";
 import { team } from "./test-team.ts";
 
 // While an effort is current, katy and its delegates mint new docs with core's `--at` naming the effort's root (its
@@ -55,6 +55,9 @@ test("a subagent's brief names the effort's --at while one is current, and nothi
 	assert.equal(agentBriefText("ada-voss", "s1", "task", null), plain);
 	assert.ok(!plain.includes("--at"));
 	assert.equal(agentBriefText("ada-voss", "s1", "task", ALPHA), `${plain} ${effortAtText(ALPHA)}`);
+	const unnamed = unnamedBriefText();
+	assert.ok(!unnamed.includes("--at"));
+	assert.equal(unnamedBriefText(ALPHA), `${unnamed} ${effortAtText(ALPHA)}`, "an unnamed subagent gets the --at too");
 });
 
 test("onboard, status, efforts and the agent-brief hook give the current effort's --at, and none in main mode", async () => {
@@ -87,6 +90,11 @@ test("onboard, status, efforts and the agent-brief hook give the current effort'
 		assert.match(text, /^You are milo-hart/);
 		assert.ok(text.endsWith(` ${line}`), text);
 		assert.ok(text.includes(`--at ${id} crud`));
+		// A subagent of katy's session with no hold (a subagent's own): no name, the command rules and the effort's --at.
+		const r = await runCommand("hook", { step: "agent-brief", input: JSON.stringify({ session_id: "s1", agent_id: "nested", agent_type: "general-purpose" }) }, env);
+		const unnamed = JSON.parse(String(r.printed)).hookSpecificOutput.additionalContext as string;
+		assert.equal(unnamed, `You are a subagent in a katy session's tree, with no roster name. ${COMMAND_RULES} ${line}`);
+		assert.ok(unnamed.includes(`--at ${id} crud`));
 	} finally {
 		t.done();
 	}

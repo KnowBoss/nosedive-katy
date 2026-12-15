@@ -259,7 +259,7 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 	assert.equal(findWorkFor({ mode: "none", branch: "x" }).categories.length, 6);
 });
 
-test("--assign applies a dash's meta.efforts: one commit per effort whose pilot differs, on its branch, and the plain push for katy to run", async () => {
+test("--assign applies a dash's meta.efforts: one commit per effort whose pilot differs, on its branch, and the plain push for a subagent to run with the pilot's word", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;

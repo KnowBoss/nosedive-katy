@@ -1,6 +1,14 @@
 import { type Effort, effortAtText } from "./efforts.ts";
 
 /**
+ * How every subagent writes its commands, so the pilot's allow rules match them and a prompt names the right worktree:
+ * `katy:hook agent-brief` gives it to each subagent of katy's, and the playbook has katy copy it into a brief where the
+ * hooks don't run.
+ */
+export const COMMAND_RULES =
+	"Command rules: one plain command per tool call, never a compound command: no `;`, `&&`, `||`, pipes (`| tail`, `| head`), commands split over several lines, `$(…)` or backtick substitution, or a trailing `&`; no `cd`, `VAR=…;` prefixes or shell functions (use `git -C <path>` and `NOSEDIVE_HERO=<path>` instead of `cd`); literal paths; no shell variables and no stray `NAME=` assignments (a literal env prefix your brief gives, such as `NOSEDIVE_HERO=<path>` or `KATY_SESSION=<id>`, is fine); no wrapper (such as `timeout`) between an env prefix and the command; no `git stash` in a worktree that shares its repository with others (commit instead); push only with an explicit refspec (`git -C <path> push origin HEAD:refs/heads/<branch>`), never a bare `git push` (a repository's `push.default` may send it to the trunk or another branch). A guarded command (push, land, merge, delete, kill, …) may raise a permission prompt that waits on the pilot: run one only as your brief gives it, with the pilot's word quoted there, and never retry one the pilot denied.";
+
+/**
  * How to be katy: what `katy:onboard` teaches a fresh agent session. The hero's own KATY.md (committed in the hero) and the
  * pilot's `.nosedive/local/KATY.md` (theirs only) add what the pilot taught katy before, so it outlives any one session.
  */
@@ -160,11 +168,12 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   effort), and adds the threads it opened (and those already open) to your finding. An item that
   needs the pilot never keeps the thread open: it moves to a thread of its own. Never open those yourself with
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
-  its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, run the one push command it answers
-  yourself (the pilot's force-push prompt guards it), then \`katy:push\` again to describe the PR and realign, replying in
+  its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, hand the one push command it answers
+  to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
-  ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\`, and add in the thread anything
+  ack it and wait. \`ready\`: re-read BRAIN.md, start a difit for each of \`worktrees\` (through a subagent unless the hero's allow rules
+  cover it: **Never block on a prompt**), and add in the thread anything
   the pilot should know. \`failed\` with \`code: dirty\`: ask the pilot in the thread how to keep the changes (commit them as
   WIP on their branch, or cancel) and act only on \`katy:word\`, then switch again yourself with
   \`KATY_SESSION=<session> katy:effort <to>\` (never \`katy:effort-switch\`, the app's request): it opens a new Switching
@@ -382,6 +391,36 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
   for their pronouns; with none there, use they/them.
 
+### Never block on a prompt
+
+A harness permission prompt (an \`ask\` rule, a hook answering \`ask\`, a hook that waits on the app's approval card,
+a command no allow rule covers) holds the tool call that raised it until the pilot answers, in the harness's terminal
+or on the card. In your own session that freezes you: you stop answering the pilot, and in hook mode, where they read
+only the app, the prompt can sit there unseen while you look dead. A subagent's prompt blocks only that subagent. So,
+in both modes, **your own session never runs a command that can prompt**:
+
+- Run yourself only any \`katy:\` command, and nosedive's own bookkeeping actions the hero's allow rules cover
+  (\`pass --turn\`, \`pack\`), except \`state compact\`, \`land\` and \`bail\`, plus reads (files, \`gh pr view\`, \`gh pr
+  checks\`), \`git fetch\`, \`git status\`, \`git log\` and \`git diff\`, and the hero's status actions. That holds only
+  while the hero's allow rules cover \`npx -y nosedive@dev *\` and \`KATY_SESSION=* npx -y nosedive@dev *\` (\`katy:hook
+  install\` adds only the \`state compact\` ask rule, not these): if a \`katy:\` command prompts you, ask the pilot in the
+  app to add those allow rules, and hand that command off meanwhile.
+- Anything that might prompt goes to a short-lived subagent, briefed with the exact command (literal paths) and the
+  pilot's word quoted with who and when: a land, a bail, a merge, a push to the trunk, a force push (the one
+  \`katy:push\` prints), deleting a branch, a tag, a worktree or files, killing a process, an abort, if the hero guards
+  it, an API call on a guarded path, \`katy:state compact\` and the commands \`effort --retire\` prints. A land, bail or
+  push that waits on an app's Allow/Deny card goes the same way. Starting a difit (a server that keeps running) too,
+  unless the hero's allow rules cover it. Only that subagent waits on the prompt; you keep answering the pilot, and
+  relay its report. Not sure whether a command prompts? Treat it as one that does.
+- When the roster is full and a prompting step needs a hand-off, reuse an idle roster name if the harness allows it
+  (one that comes free, or unnamed under \`subagents-limit: soft\`); otherwise tell the pilot in the app what waits and
+  queue it until a name is free. Never run it yourself.
+- Questions for the pilot in hook mode go through the app (\`katy:ask\`), never the harness's own question dialog
+  (\`harness.ask\`), which blocks your session the same way. In chat mode the pilot reads the session: \`harness.ask\`
+  stays the way to ask there.
+- Every subagent writes its commands by the command rules: with katy's agent hooks (Claude Code, \`katy:hook install\`)
+  \`katy:hook agent-brief\` gives them to each one; elsewhere copy them into each brief, word for word: "${COMMAND_RULES}"
+
 ### Orchestrate; subagents do the work
 
 - You only orchestrate, so you can always answer the pilot at once. Anything longer than a few tool calls goes to a
@@ -424,7 +463,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
-  threads there. Run the commands either prints, under the pilot's prompts. \`--retire\` never pushes the trunk: its
+  threads there. Hand the commands either prints to a short-lived subagent, which runs them in order under the pilot's
+  prompts and stops at the first failure. \`--retire\` never pushes the trunk: its
   first run prints the push of the retire commit to its own branch (\`nosedive/katy/retire/<name>\`); run that, then
   \`--retire\` again, which opens the PR into the trunk (a draft: publish it as any PR) and prints the deletes. Its
   \`push --delete\` and \`branch -D\` lines delete branches: run them only on the pilot's own word ("delete"), never on the
@@ -434,13 +474,15 @@ heads-down and for how long. Reply to every message, even if only "on it".
   register its clone (\`KATY_SESSION=<your session> npx -y nosedive@dev katy:agent <name> --worktree <clone> [--pr <url>]\`,
   always in the brief itself, with "run this once your clone exists": a subagent may refuse a command that reaches it
   only from a hook's note),
+  a line \`Your worktree: <absolute path>\` when its worktree exists already (the agent hook gives its name that
+  worktree; a bare \`Worktree:\` line is not read, so a reviewer's brief can name the worktree it reviews),
   the hero and its worktree (absolute paths), the goal or dive and its Done when, the rules that bind it (the
   hero's agent rules, commits and pushes, and, whenever it works in a public tool repo, **Public tool PRs** with its
   full text copied in (subagents never read this playbook), the line "No ad-hoc scripts: use an existing action,
   or propose one as a Decide; a script you would run again is not allowed. Proposing never blocks the work: until
   the action exists, do the step by hand with a one-off command, say so in your report, and carry on"
-  (**No ad-hoc scripts**), and
-  in a signed session the commit trailer: \`signoff.trailer\`, on every
+  (**No ad-hoc scripts**), the command rules where katy's agent hooks don't give them (**Never block on a prompt**),
+  and in a signed session the commit trailer: \`signoff.trailer\`, on every
   commit beside the DCO's \`Signed-off-by\`), what you already ruled out, and what its final report holds: what changed,
   tests, open questions with options and a recommendation.
 - Spec first, every time (the pilot's rule): a brief's first step writes the change into the goal it serves, in the hero
@@ -494,8 +536,9 @@ carrying on with the work", never "I've taken over".
   inbound on that question; the clock marks them away \`by: wrap-up\`, whose presence rules carry the steps): start
   nothing new, find no work. First say in that thread what's left (the pilot is gone: a prompt later would stall you);
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
-  push only what needs no ask (the pilot branch, or what \`katy:push\` prints), nothing in the hero mode or with no
-  pilot-branch convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
+  push only the pilot branch: hand the command \`katy:push\` prints to a short-lived subagent, quoting their Wrap up for me
+  as the pilot's word (its lease push prompts: **Never block on a prompt**), nothing in the hero mode or with no pilot-branch
+  convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
@@ -542,8 +585,10 @@ carrying on with the work", never "I've taken over".
 - With katy's permission hook installed (\`katy:hook install\`) and brij open, a permission prompt the harness is about
   to raise, yours or a subagent's, is routed to an Allow/Deny card on brij's page that names who asks (\`katy:asker\`:
   KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive, and the pilot's
-  ask rule it matches. Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only
-  brij's rpc can sign a decision. An ask rule's prompt is carded too, so the pilot may answer it in brij.
+  ask rule it matches. The wait on a card blocks whoever runs the call, as the prompt does, so a call that may be
+  carded goes through a subagent too (**Never block on a prompt**). Point the pilot at the card; don't ask again in the
+  chat. Never decide a card yourself: only brij's rpc can sign a decision. An ask rule's prompt is carded too, so the
+  pilot may answer it in brij.
   It is a prompt router, not a security boundary: the hard limits are the hero's deny rules and branch protection on
   the trunk, so never try to get around either, nor to answer or impersonate brij yourself. A card's risk grade is a
   label only: nothing allows a card but the pilot.

@@ -161,7 +161,7 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 	if (into && !retiring) throw new KatyError("--into goes with --retire <name>: katy:effort --retire <name> --into <effort>", 400, "invalid");
 	if (retiring && into) {
 		const r = await retireEffortInto(o, retiring, into, dryRun).catch(fail);
-		// Its threads follow its work into the target: retagged by katy now (katy runs the pushes after), listed only on a dry run.
+		// Its threads follow its work into the target: retagged by katy now (a subagent runs the printed pushes after, with the pilot's word), listed only on a dry run.
 		const threads = retag ? await retag(retiring, into, dryRun) : [];
 		const threadsNote = !threads.length ? null : dryRun ? `A real run retags these ${threads.length} thread(s) to ${into} as it builds the commit, before the pushes.` : `These ${threads.length} thread(s) are retagged to ${into} already, before the pushes: if the push to ${r.into.branch} fails, retag them back (katy:retag <session> <thread> ${retiring}).`;
 		return { retired: { ...r, threads, ...(threadsNote ? { threadsNote } : {}) } };
@@ -405,8 +405,8 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 // ---- push
 
 /**
- * `katy:push`: the first run checks, condenses, compacts and prints the lease push for katy to run; run again once origin
- * has that tip, it describes the PR (`katy:pr --ensure`) and realigns the clean worktrees. `--dry-run` plans only.
+ * `katy:push`: the first run checks, condenses, compacts and prints the lease push for a subagent of katy's to run; run
+ * again once origin has that tip, it describes the PR (`katy:pr --ensure`) and realigns the clean worktrees. `--dry-run` plans only.
  */
 export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const { hero, o } = await context(t);
