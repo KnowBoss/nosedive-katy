@@ -752,9 +752,66 @@ export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
 
-/** The Claude Code hook entries, each command ending `2>/dev/null || true` so a hero without katy or a pilot sees no error. */
+/**
+ * The launcher every katy hook command starts with, `node -e "<this>" <command…>`: it reads the hook's JSON from stdin,
+ * finds the hero (the nearest directory up with a `.nosedive/config.yaml`) from CLAUDE_PROJECT_DIR (the checkout the
+ * harness opened, where nosedive has built the hero's capes), else the JSON's `cwd` when it sits in a hero (the session's
+ * own, for a harness that sets no CLAUDE_PROJECT_DIR: an exported NOSEDIVE_HERO naming another hero doesn't win over it),
+ * else NOSEDIVE_HERO or its own cwd, and runs `<command…>` there with NOSEDIVE_HERO set, the same JSON on its stdin and its
+ * stdout passed through. A feat worktree holds its own `.nosedive/config.yaml`, so a session opened in one finds that
+ * worktree, as Claude Code's CLAUDE_PROJECT_DIR does. It always exits 0, whatever happens (no hero, no node module, the
+ * command missing or failing), so a harness that runs hooks fail-closed is never blocked by one; a hook's deliberate
+ * answer is its stdout, which passes. It runs the command without a shell on POSIX, and on Windows as one command line
+ * through the shell (so `npx.cmd` resolves; hookCommand admits only plain words). It needs no shell feature, no
+ * environment variable and no cwd: it holds no `$`, backtick, double quote, backslash, `!` or `%`, so sh, bash, zsh,
+ * PowerShell and cmd all pass it to node as is.
+ */
+export const HOOK_LAUNCHER = [
+	"process.on('uncaughtException',()=>process.exit(0));",
+	"const f=require('fs'),p=require('path'),c=require('child_process'),e=process.env,a=process.argv.slice(1);",
+	"let s='';process.stdin.on('error',()=>{});process.stdin.on('data',d=>{s+=d});",
+	"process.stdin.on('end',()=>{let j={};try{j=JSON.parse(s)||{}}catch(x){}let h=null;",
+	"for(const t of [e.CLAUDE_PROJECT_DIR,j.cwd,e.NOSEDIVE_HERO,process.cwd()]){let d=typeof t=='string'&&t?p.resolve(t):null;",
+	"while(d&&h==null){if(f.existsSync(p.join(d,'.nosedive','config.yaml')))h=d;else{const u=p.dirname(d);d=u==d?null:u}}}",
+	"if(h==null||a.length==0)process.exit(0);",
+	"const o={cwd:h,env:Object.assign({},e,{NOSEDIVE_HERO:h}),stdio:['pipe','inherit','ignore']};",
+	"const k=process.platform=='win32'?c.spawn(a.join(' '),Object.assign(o,{shell:true})):c.spawn(a[0],a.slice(1),o);",
+	"k.on('error',()=>process.exit(0));k.on('exit',()=>process.exit(0));k.stdin.on('error',()=>{});k.stdin.end(s);",
+	"for(const g of ['SIGTERM','SIGINT','SIGHUP'])process.on(g,()=>{k.kill(g);process.exit(0)})});",
+].join("");
+
+/** A word hookCommand admits in the nosedive command: nothing a shell (sh, PowerShell or cmd) would read. */
+const PLAIN_WORD = /^[\w@:./-]+$/;
+
+/**
+ * One katy hook's command: the launcher, then `<nosedive> katy:hook <event>` (the nosedive command split on spaces).
+ * Every word of `nosedive` must be plain (letters, digits, `_ @ : . / -`): the harness's shell reads the line, and the
+ * launcher runs it through cmd on Windows. Anything else is refused.
+ */
+export function hookCommand(event: string, nosedive = DEFAULT_NOSEDIVE): string {
+	const words = nosedive.trim().split(/\s+/);
+	const bad = words.find((word) => !PLAIN_WORD.test(word));
+	if (bad !== undefined) throw new KatyError(`--nosedive ${JSON.stringify(nosedive)} holds ${bad ? `the word ${JSON.stringify(bad)}` : "no command"}: each word may hold only letters, digits and _ @ : . / - (a shell would read anything else). Give a plain command, such as "npx -y nosedive@dev" or "nosedive"; katy changed nothing.`, 400, "bad-nosedive");
+	return `node -e "${HOOK_LAUNCHER}" ${words.join(" ")} katy:hook ${event}`;
+}
+
+/** Whether a hook command is katy's for `kind`, in any form katy:hook install ever wrote: `katy:hook <kind>` as whole words. */
+export function isKatyHook(command: string, kind: string): boolean {
+	return new RegExp(`katy:hook ${kind.replace(/[-]/g, "\\-")}(?![\\w-])`).test(command);
+}
+
+/** An older katy's hook command: shell-specific (an env prefix, a redirect, `|| true`), so it fails under another shell. */
+export function isShellSpecificKatyHook(command: string): boolean {
+	return /katy:hook /.test(command) && !command.startsWith('node -e "');
+}
+
+/**
+ * The Claude Code hook entries: each command shell-neutral (see HOOK_LAUNCHER), so it runs the same under Claude Code
+ * and under any other harness that runs these settings (GitHub Copilot CLI among them), from any cwd and shell, with
+ * CLAUDE_PROJECT_DIR set or not; and it exits 0, so a hero without katy or a pilot sees no error.
+ */
 export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
-	const run = (event: string) => `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" ${nosedive} katy:hook ${event} 2>/dev/null || true`;
+	const run = (event: string) => hookCommand(event, nosedive);
 	return {
 		PreCompact: { hooks: [{ type: "command", command: run("pre-compact") }] },
 		SessionStart: { matcher: "compact", hooks: [{ type: "command", command: run("session-start") }] },
@@ -763,7 +820,7 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE) {
 		PreToolUse: { matcher: "Agent|Task", hooks: [{ type: "command", command: run("agent-start") }] },
 		SubagentStart: { hooks: [{ type: "command", command: run("agent-brief") }] },
 		SubagentStop: { hooks: [{ type: "command", command: run("agent-stop") }] },
-		// Not `|| true` alone: a timed-out or failed permission hook prints nothing, and the harness prompts as before.
+		// A timed-out or failed permission hook prints nothing, and the harness prompts as before.
 		PermissionRequest: { hooks: [{ type: "command", command: run("permission"), timeout: HOOK_TIMEOUT_S }] },
 	};
 }
@@ -795,10 +852,14 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 	const others: string[] = [];
 	for (const [event, entry] of Object.entries(claudeHooks(options.nosedive)) as [string, { matcher?: string; hooks: HookEntry[] }][]) {
 		const kind = HOOK_STEPS[event]!;
-		// Katy's own entry for this event is replaced; an older katy's per-call `katy:hook floor` entry is dropped (it's gone).
-		const list = (hooks[event] ?? []).filter((each) => !(each.hooks ?? []).some((hook) => (hook.command ?? "").includes(`katy:hook ${kind} `) || (hook.command ?? "").includes("katy:hook floor ")));
+		// Katy's own entry for this event, in any form an older katy wrote (the shell-specific one too), is replaced in place,
+		// where it stood among the event's hooks; an older katy's per-call `katy:hook floor` entry is dropped (it's gone).
+		const current = hooks[event] ?? [];
+		const katys = (each: { hooks?: HookEntry[] }) => (each.hooks ?? []).some((hook) => isKatyHook(hook.command ?? "", kind) || isKatyHook(hook.command ?? "", "floor"));
+		const at = current.findIndex(katys);
+		const list = current.filter((each) => !katys(each));
 		for (const each of list) for (const hook of each.hooks ?? []) if (/bridge --save-state|bridge --onboard|bridge --approve-hook|CONTEXT\.md/.test(hook.command ?? "") && !others.includes(`${event}: ${hook.command}`)) others.push(`${event}: ${hook.command}`);
-		hooks[event] = [...list, entry];
+		hooks[event] = at < 0 ? [...list, entry] : [...list.slice(0, at), entry, ...list.slice(at)];
 		if (!added.includes(event)) added.push(event);
 	}
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];
