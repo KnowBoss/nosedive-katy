@@ -9,6 +9,7 @@ import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
+import { windDownReport, windDownStep } from "./winddown.ts";
 import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
@@ -232,6 +233,17 @@ export function finalReply(entries: readonly Entry[]): { text: string; uuid: str
 	return null;
 }
 
+/** A subagent's last words: the last assistant text in its own transcript (sidechain entries included), else null. */
+export function lastWords(entries: readonly Entry[]): string | null {
+	for (let at = entries.length - 1; at >= 0; at--) {
+		const entry = entries[at]!;
+		if (entry.type !== "assistant") continue;
+		const text = entryText(entry);
+		if (text) return text;
+	}
+	return null;
+}
+
 const hash = (...parts: string[]) => createHash("sha256").update(parts.join("\u0000")).digest("hex");
 /** The key prefix of one session's chat prompts, so its Stop hook finds the turn's prompt. */
 const promptPrefix = (session: string) => `chat-p:${hash(session).slice(0, 12)}:`;
@@ -347,7 +359,7 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 // ---- the roster, kept by hooks (goal katy-agent-hooks: mechanical, not left to the model)
 
 /** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
-export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null };
+export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null; lastReply?: string | null };
 
 /**
  * An agent hook's input. On PreToolUse `agent_id` is the caller's (a subagent's own Agent call) and a missing
@@ -370,6 +382,8 @@ export function agentHookInput(text: string): AgentHookInput {
 			agentId: pre ? null : s(value.agent_id),
 			agentTranscript: s(value.agent_transcript_path),
 			transcript: s(value.transcript_path),
+			// SubagentStop's last words (Claude Code's `last_assistant_message`), the subagent's report.
+			lastReply: s(value.last_assistant_message) ?? s(value.lastAssistantMessage),
 		};
 	} catch {
 		return { session: null, tool: null, callerAgent: null, description: "", prompt: "", type: "", agentId: null, agentTranscript: null, transcript: null };
@@ -624,7 +638,7 @@ function toolOfAgent(transcript: string | null): string | null {
  * only katy's session ever made a hold, and one left after a takeover would stay busy. Prints nothing: a SubagentStop's
  * output would keep the subagent running.
  */
-export async function agentStop(hero: Hero, _channel: KatyChannel, input: AgentHookInput): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string }> {
+export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string }> {
 	if (!input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-agent" };
 	const tool = toolOfAgent(input.agentTranscript);
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
@@ -638,8 +652,24 @@ export async function agentStop(hero: Hero, _channel: KatyChannel, input: AgentH
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
+	if (!opts.windDown) {
+		const w = release(hero, held.agent);
+		return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
+	}
+	// Stop winds down (lib/katy/winddown.ts): the subagent's report goes in the Winding down thread while its name is
+	// still held, so no step (another subagent's stop, the rpc clock) can post Safe to switch before it; then the name is
+	// released, and once none runs, Safe to switch. Never fails the hook.
+	let reported: string | null = null;
+	try {
+		const words = input.lastReply ?? lastWords(transcriptEntries(input.agentTranscript));
+		reported = await windDownReport(channel, held.agent, words ? chatText(words, secretsOf(hero)) : null);
+	} catch { /* the name is released all the same */ }
 	const w = release(hero, held.agent);
-	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
+	let safe: string | undefined;
+	try {
+		safe = (await windDownStep(hero, channel)).safe;
+	} catch { /* the rpc clock posts it on its next tick */ }
+	return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null, ...(reported ? { reported } : {}), ...(safe ? { safe } : {}) };
 }
 
 // ---- approvals: a prompt the harness is about to raise, routed to the pilot's brij page (goal brij-approve-hook)

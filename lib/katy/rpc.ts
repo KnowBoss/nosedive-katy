@@ -10,6 +10,7 @@ import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
 import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
+import { windDownStep } from "./winddown.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
@@ -28,7 +29,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.36";
+export const RPC_VERSION = "1.26.37";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -152,13 +153,16 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
 		} catch { /* gone */ }
 	};
-	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow.
-	let lastPresence = (await channel.pilotPresence().catch(() => null))?.presence;
+	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow;
+	// and (1.26.37) whenever Stop's wind-down moves (`windDown`: winding-down, then safe; gone once Stop is left).
+	const presenceKey = (p: { presence: string; windDown?: { state: string; thread: string } } | null | undefined) => (p ? JSON.stringify([p.presence, p.windDown?.state ?? null, p.windDown?.thread ?? null]) : undefined);
+	let lastPresence = presenceKey(await channel.pilotPresence().catch(() => null));
 	const unwatchChannel = await watchKatyChannel(channel, () => {
 		void channel.presence().then((katy) => write({ event: "changed", katy }), () => undefined);
 		void channel.pilotPresence().then((now) => {
-			if (now.presence === lastPresence) return;
-			lastPresence = now.presence;
+			const key = presenceKey(now);
+			if (key === lastPresence) return;
+			lastPresence = key;
 			write({ event: "presence", ...now });
 		}, () => undefined);
 	});
@@ -232,6 +236,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 				.then(async (claim) => {
 					const session = claim?.session ?? "katy-clock";
 					await takeoverTick(channel, takeoverConfig(hero.local), session).catch(() => undefined);
+					// Stop's wind-down (lib/katy/winddown.ts): Safe to switch once a hold expired or a SubagentStop never came.
+					await windDownStep(hero, channel).catch(() => undefined);
 					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats (by name) are what's in flight.
 					// Every step of the reminder follows a pilot action, so it reads the log only when the log changed (or every 5 min).
 					const mtime = (() => { try { return statLog(`${channel.dir}/log.jsonl`).mtimeMs; } catch { return 0; } })();

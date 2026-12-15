@@ -1,0 +1,271 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, relative } from "node:path";
+import { SCRIPTED, openDecidesOf, presenceOf, stopSignalOf, windDownMarks, windDownOf, type KatyChannel, type KatyEvent, type PilotPresenceValue, type WindDown, type WindDownMark } from "./channel.ts";
+import { git, type Hero } from "./hero.ts";
+import { brainFile } from "./live-state.ts";
+import { assignments, started } from "./roster.ts";
+
+/**
+ * Stop winds down (katy-rpc 1.26.37): Stop stays the kill switch (lib/katy/commands.ts, `publishes`), and katy also
+ * tells the pilot when it is safe to leave, writes down what's in flight, and says how to carry on in a fresh chat.
+ *
+ * - **Stop** opens one "Winding down" thread (an FYI) that lists the subagents still running, and writes a braindump
+ *   into the brain: a section of BRAIN.md between WIND_DOWN_START and WIND_DOWN_END (what's in flight, what waits on
+ *   the pilot, each PR and dive with its state), which katy's session adds to from its chat.
+ * - **Each subagent** that stops while it winds down (katy's SubagentStop hook) has its safe-point report, its last
+ *   words, recorded in the thread.
+ * - **Safe to switch** is posted once no subagent runs (none of katy's hooks holds a name), with how to start a new chat
+ *   in the harness, or to compact this one when it is still recent. The braindump is refreshed then.
+ * - **Leaving Stop** (Here or Away) closes the thread with a last word; katy resumes.
+ *
+ * Every step is idempotent and runs under the log's lock: from the presence command (Stop pressed, or left), from the
+ * agent-stop hook, and on an app's rpc clock (a hold that expired, a hook that never came). All of it is in katy's log,
+ * so it travels with the state ref, and `windDownOf` reads it back (`presence.windDown`).
+ */
+
+export const WIND_DOWN_TITLE = "Winding down";
+/**
+ * The presences by the names the pilot sees on an app's switch: the wind-down's words name a presence only through
+ * these, so renaming the switch's labels is one change here.
+ */
+export const PRESENCE_LABELS: Record<PilotPresenceValue, string> = { here: "Here", away: "Away", stop: "Stop" };
+const L = PRESENCE_LABELS;
+export const WIND_DOWN_START = "<!-- katy:wind-down -->";
+export const WIND_DOWN_END = "<!-- /katy:wind-down -->";
+/** A chat connected within this long is still recent: compacting it is enough. */
+export const RECENT_CHAT_MS = 2 * 3_600_000;
+/** How much of a subagent's report the thread keeps. */
+export const REPORT_CHARS = 1500;
+
+/** A subagent katy's hooks hold a name for: its name and what it was asked to do. */
+export type Running = { name: string; description: string };
+
+/** Where the brain is, as the thread names it: relative to the hero, so no machine's path goes into the log. */
+export const brainShown = (hero: Hero) => relative(hero.dir, brainFile(hero)).replace(/\\/g, "/");
+
+/** The subagents running now: the names katy's hooks hold (a SubagentStop releases one). */
+export function runningAgents(hero: Pick<Hero, "local">, now = Date.now()): Running[] {
+	// An Agent call's description often leads with the name it was given ("ada-voss: build …"): the name is shown already.
+	return started(hero, now).map((r) => ({ name: r.agent, description: withoutName(r.agent, r.description) }));
+}
+
+/** `description` without a leading "`name`:" (any case, spaces around the colon). */
+export function withoutName(name: string, description: string): string {
+	const text = (description ?? "").trim();
+	if (text.slice(0, name.length).toLowerCase() !== name.toLowerCase()) return text;
+	const rest = text.slice(name.length);
+	const match = /^\s*:\s*/.exec(rest);
+	return match ? rest.slice(match[0].length) : text;
+}
+
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const ago = (ms: number) => {
+	const minutes = Math.max(0, Math.round(ms / 60_000));
+	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+};
+
+/** How to start a new chat in `harness` and bring katy back into `app`. */
+export function newChatSteps(harness: string | null, app: string | null): string {
+	const join = `then say "katy, join ${app ?? "brij"}" and accept the take-over`;
+	if ((harness ?? "").toLowerCase().replace(/^claude$/, "claude-code") === "claude-code") {
+		return `In VS Code, start a new conversation with the New chat (+) button in the Claude Code panel; in a terminal, type /exit, then run claude in the hero. ${join[0]!.toUpperCase()}${join.slice(1)}.`;
+	}
+	return `Start a new chat in ${harness ? harness : "your harness"}, in the hero; ${join}.`;
+}
+
+/**
+ * The Safe to switch message: nothing runs, where the braindump is, and the recommendation: a new chat (the harness's
+ * steps), or compacting this chat when it connected within RECENT_CHAT_MS.
+ */
+export function safeText(o: { harness: string | null; connectedAt: string | null; app: string | null; now: number; brain: string }): string {
+	const age = o.connectedAt ? o.now - Date.parse(o.connectedAt) : NaN;
+	const recent = Number.isFinite(age) && age >= 0 && age < RECENT_CHAT_MS;
+	const compact = (o.harness ?? "").toLowerCase().startsWith("claude") ? "compact it (/compact)" : "compact it";
+	const steps = newChatSteps(o.harness, o.app);
+	const lines = [
+		`Safe to switch: no subagent is running, and the braindump is in the brain (${o.brain}).`,
+		"",
+		recent
+			? `Recommended: this chat is still small and recent (katy connected ${ago(age)} ago), so ${compact} and carry on in it. Or start a new chat: ${steps}`
+			: `Recommended: start a new chat. ${steps} Or, to keep this one, ${compact}.`,
+		"",
+		`${L.stop} holds until you choose ${L.here} or ${L.away}, which resumes the work and closes this thread.`,
+	];
+	return lines.join("\n");
+}
+
+
+/**
+ * The braindump katy writes at Stop (and refreshes at Safe to switch): what's in flight (the running subagents, each
+ * agent's worktree), what waits on the pilot (open Decides), and each PR and dive with its state, as markdown.
+ */
+export function braindump(hero: Hero, events: readonly KatyEvent[], o: { running: Running[]; stopAt: string; safe: boolean; now: number }): string {
+	const work = assignments(hero);
+	const state = (path: string) => {
+		if (!existsSync(path)) return "its worktree is gone";
+		const dirty = git(path, "status", "--porcelain").out.length > 0;
+		const head = git(path, "rev-parse", "--short", "HEAD").out || null;
+		return `${dirty ? "uncommitted changes" : "clean"}${head ? ` at ${head}` : ""}`;
+	};
+	const out = [
+		WIND_DOWN_START,
+		`## ${WIND_DOWN_TITLE} (${L.stop} at ${o.stopAt})`,
+		"",
+		`Katy wrote this when the pilot pressed ${L.stop}${o.safe ? `, and refreshed it when it was safe to switch (${new Date(o.now).toISOString()})` : ""}. Katy's session adds below it what only its chat knows.`,
+		"",
+		"### In flight",
+		"",
+	];
+	const flight = [
+		...o.running.map((r) => `- ${r.name}: running${r.description ? ` (${oneLine(r.description)})` : ""}, told to stop at a safe point and report`),
+		...work.filter((w) => w.agent && !o.running.some((r) => r.name === w.agent)).map((w) => `- ${w.agent}: placed in ${w.path}${w.branch ? ` on ${w.branch}` : ""}, no subagent running`),
+	];
+	out.push(...(flight.length ? flight : ["- Nothing: no subagent runs and no agent holds a worktree."]), "", "### Waiting on the pilot", "");
+	const decides = openDecidesOf(events);
+	out.push(...(decides.length ? decides.map((d) => `- Decide: ${clip(oneLine(d.text), 200)} (thread ${d.thread})`) : ["- No open Decide."]), "", "### PRs and dives", "");
+	const prs = work.filter((w) => w.pr).map((w) => `- PR ${w.pr}: ${w.agent ?? "no agent"}${w.branch ? `, branch ${w.branch}` : ""}, ${state(w.path)}; check it with katy:pr --ready-check ${w.pr}`);
+	const dives = work.filter((w) => w.dive).map((w) => `- Dive ${w.dive}: ${w.agent ?? "no agent"} in ${w.path}${w.branch ? ` on ${w.branch}` : ""}, ${state(w.path)}`);
+	const branches = work.filter((w) => !w.pr && !w.dive && w.branch).map((w) => `- Branch ${w.branch}: ${w.agent ?? "no agent"} in ${w.path}, ${state(w.path)}, no PR yet`);
+	const rows = [...prs, ...dives, ...branches];
+	out.push(...(rows.length ? rows : ["- None recorded (katy:agent records each agent's worktree, PR and dive)."]), WIND_DOWN_END);
+	return out.join("\n");
+}
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/**
+ * A wind-down section exactly as `braindump` writes it, from its start marker to its end marker: its title, its line,
+ * and its three headings, each over bullets. Anything else between two markers (an orphan start before the pilot's
+ * notes, a marker of their own) is not katy's to replace.
+ */
+const SECTION = new RegExp(
+	`${escape(WIND_DOWN_START)}\\n## ${escape(WIND_DOWN_TITLE)} \\(${escape(L.stop)} at [^)\\n]*\\)\\n\\nKaty wrote this[^\\n]*\\n\\n`
+		+ ["In flight", "Waiting on the pilot", "PRs and dives"].map((heading) => `### ${heading}\\n\\n(?:- [^\\n]*\\n)+`).join("\\n")
+		+ escape(WIND_DOWN_END),
+	"y",
+);
+
+/** Where in `text` an earlier wind-down section is, whole and well formed: its first, else null. */
+function sectionIn(text: string): { start: number; end: number } | null {
+	for (let start = text.indexOf(WIND_DOWN_START); start >= 0; start = text.indexOf(WIND_DOWN_START, start + 1)) {
+		SECTION.lastIndex = start;
+		const match = SECTION.exec(text);
+		if (match) return { start, end: start + match[0].length };
+	}
+	return null;
+}
+
+/**
+ * Puts `section` into BRAIN.md in place of an earlier wind-down section (else at its end), written whole at once. Only a
+ * well-formed section is replaced: a stray or mismatched marker leaves the text around it as it is, and the new section
+ * goes at the end.
+ */
+export function writeBraindump(hero: Hero, section: string): string {
+	const file = brainFile(hero);
+	let text = "";
+	try {
+		text = readFileSync(file, "utf8");
+	} catch { /* no brain yet */ }
+	const at = sectionIn(text);
+	const next = at
+		? `${text.slice(0, at.start)}${section}${text.slice(at.end)}`
+		: `${text}${text && !text.endsWith("\n") ? "\n" : ""}${text ? "\n" : ""}${section}\n`;
+	mkdirSync(dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.wind-down.tmp`;
+	writeFileSync(temp, next);
+	renameSync(temp, file);
+	return file;
+}
+
+export type WindDownStep = { opened?: string; safe?: string; closed?: string[]; brain?: string; windDown: WindDown | null };
+
+/** What the wind-down owes the log now: threads to close, one to open, Safe to switch to post. */
+function owed(events: readonly KatyEvent[], running: number) {
+	const stop = stopSignalOf(events);
+	const marks = windDownMarks(events);
+	const closed = new Set(marks.flatMap((m) => (m.winddown.step === "closed" ? [m.winddown.stop] : [])));
+	const stale = marks.filter((m) => m.winddown.step === "open" && !closed.has(m.winddown.stop) && m.winddown.stop !== stop?.id);
+	const head = stop ? marks.find((m) => m.winddown.step === "open" && m.winddown.stop === stop.id) : undefined;
+	const open = Boolean(stop && !head && !closed.has(stop.id));
+	const safe = Boolean(stop && !closed.has(stop.id) && (head || open) && running === 0 && !marks.some((m) => m.winddown.step === "safe" && m.winddown.stop === stop.id));
+	return { stop, stale, head, open, safe };
+}
+
+/**
+ * One step of Stop's wind-down: closes the Winding down thread of a stop the pilot left, opens the current stop's (and
+ * writes the braindump), and posts Safe to switch once no subagent runs (and refreshes the braindump). Reads the log
+ * first and takes its lock only when something is owed, so the rpc clock can run it every tick.
+ */
+export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: () => number; running?: () => Running[] } = {}): Promise<WindDownStep> {
+	const runningNow = o.running ?? (() => runningAgents(hero));
+	const before = owed(await channel.events(), runningNow().length);
+	if (!before.stale.length && !before.open && !before.safe) return { windDown: windDownOf(await channel.events()) };
+	const claim = await channel.claim().catch(() => null);
+	const done = await channel.transact<{ opened?: string; safe?: string; closed: string[]; brain?: string }>(async (events, { mint, iso, now }) => {
+		const running = runningNow();
+		const s = owed(events, running.length);
+		const append: KatyEvent[] = [];
+		const say = (text: string, thread: string, winddown: WindDownMark, extra: { title?: string } = {}): Extract<KatyEvent, { kind: "message" }> =>
+			({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session: SCRIPTED, attention: "fyi", winddown, ...extra });
+		const closed: string[] = [];
+		const presence = presenceOf(events);
+		for (const head of s.stale) {
+			const thread = head.thread ?? head.id;
+			append.push(
+				say(`You left ${L.stop} (now ${L[presence.presence]}): katy resumes the work. Closing this thread.`, thread, { stop: head.winddown.stop, step: "closed" }),
+				{ kind: "thread", id: mint(), at: iso(), thread, action: "closed", by: "katy", session: SCRIPTED },
+			);
+			closed.push(thread);
+		}
+		let opened: string | undefined;
+		let thread = s.head ? s.head.thread ?? s.head.id : undefined;
+		if (s.open && s.stop) {
+			const list = running.map((r) => `- ${r.name}${r.description ? `: ${oneLine(r.description)}` : ""}`);
+			const head = say([
+				`${L.stop}: katy starts nothing new and publishes nothing, and winds down.`,
+				"",
+				running.length ? `Still running, each told to stop at a safe point and report here:\n${list.join("\n")}` : "No subagent is running.",
+				"",
+				`The braindump (what's in flight, what waits on you, each PR and dive) is in the brain (${brainShown(hero)}). Safe to switch comes here once nothing runs.`,
+			].join("\n"), "", { stop: s.stop.id, step: "open" }, { title: WIND_DOWN_TITLE });
+			// The head starts its own thread (its id), as a titled message does.
+			delete head.thread;
+			append.push(head);
+			opened = thread = head.id;
+		}
+		let safe: string | undefined;
+		if (s.safe && s.stop && thread) {
+			const app = typeof s.stop.via === "string" && s.stop.via ? s.stop.via : null;
+			const message = say(safeText({ harness: claim?.harness ?? null, connectedAt: claim?.connectedAt ?? null, app, now: now(), brain: brainShown(hero) }), thread, { stop: s.stop.id, step: "safe" });
+			append.push(message);
+			safe = message.id;
+		}
+		// The braindump is written under the log's lock, from the log as it will stand, so an earlier step's ("running")
+		// never lands after a later one's (Safe to switch's refresh).
+		let brain: string | undefined;
+		if ((opened || safe) && s.stop) {
+			try {
+				brain = writeBraindump(hero, braindump(hero, [...events, ...append], { running, stopAt: s.stop.at, safe: Boolean(safe), now: o.now?.() ?? now() }));
+			} catch { /* the thread says where it goes; a brain that can't be written leaves the thread as it is */ }
+		}
+		return { append, result: { opened, safe, closed, brain } };
+	});
+	const { opened, safe, closed, brain } = done;
+	return { ...(opened ? { opened } : {}), ...(safe ? { safe } : {}), ...(closed.length ? { closed } : {}), ...(brain ? { brain } : {}), windDown: windDownOf(await channel.events()) };
+}
+
+/**
+ * A subagent stopped (katy's SubagentStop hook) while Stop winds down: its safe-point report, its last words clipped to
+ * REPORT_CHARS, goes in the Winding down thread. Nothing when no wind-down is open, or Safe to switch was posted.
+ */
+export async function windDownReport(channel: KatyChannel, agent: string, report: string | null): Promise<string | null> {
+	return channel.transact<string | null>(async (events, { mint, iso }) => {
+		const w = windDownOf(events);
+		if (!w || w.state !== "winding-down") return { append: [], result: null };
+		const text = report?.trim()
+			? `${agent} stopped at its safe point and reported:\n\n${clip(report.trim(), REPORT_CHARS).split("\n").map((line) => `> ${line}`).join("\n")}`
+			: `${agent} stopped (no report in its last words).`;
+		const message: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, thread: w.thread, session: SCRIPTED, attention: "fyi", winddown: { stop: w.stop, step: "report", agent } };
+		return { append: [message], result: message.id };
+	});
+}

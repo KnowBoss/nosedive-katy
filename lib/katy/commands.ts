@@ -32,6 +32,7 @@ import { checkSetup, confirms, modelView, TESTED_SETUPS_FILE, workingModel } fro
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
+import { windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 
 /**
@@ -368,7 +369,7 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
 	away: "The pilot is away from the keyboard (they said so, or their idle timer ran out): your cue to carry on with the work. Run find-work, pick work their rules allow and send subagents to build it; open draft PRs with Proof, run moots and checks, merge only where their rules allow; mark each finished PR as Look (ready for them to approve) and queue a Decide (katy:ask --kind decide) for anything only they can settle. Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). When they come back to here, post one digest thread, \"While you were away\", that leads with the PRs awaiting their approval, then done, merged, blocked and the Decides waiting.",
-	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point. Reads stay allowed. Only the pilot leaves stop.",
+	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves stop. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Stop closes the thread.",
 };
 
 /** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down and start nothing new. */
@@ -731,7 +732,10 @@ export const COMMANDS: Command[] = [
 				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" })
 				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
 			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
-			return { presence: presenceView(result), ...rest };
+			// Stop winds down (lib/katy/winddown.ts): Stop opens the Winding down thread and writes the braindump; leaving
+			// it closes the thread. The switch itself is written first, so a wind-down that fails never undoes it.
+			const wound = await windDownStep(hero, channel, { now: env.now }).catch(() => null);
+			return { presence: presenceView(wound ? await channel.pilotPresence() : result), ...rest, ...(wound?.opened || wound?.closed ? { windDownStep: { ...(wound.opened ? { opened: wound.opened } : {}), ...(wound.safe ? { safe: wound.safe } : {}), ...(wound.closed ? { closed: wound.closed } : {}) } } : {}) };
 		},
 	},
 	{
@@ -1219,7 +1223,7 @@ export const COMMANDS: Command[] = [
 			if (step === "agent-start") await observeModel(channel, { session: agent.session, transcript: agent.transcript, prompt: null, lastReply: null });
 			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel) });
 			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env) });
-			if (step === "agent-stop") return agentStop(hero, channel, agent);
+			if (step === "agent-stop") return agentStop(hero, channel, agent, { windDown: true });
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
 			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission or install, not ${JSON.stringify(step)}.`, 400, "invalid");

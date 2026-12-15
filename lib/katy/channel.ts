@@ -149,7 +149,18 @@ export type SignalType = "request" | "roster" | "effort" | "approval" | "presenc
  */
 export type PilotPresenceValue = "here" | "away" | "stop";
 export const PRESENCES: readonly PilotPresenceValue[] = ["here", "away", "stop"];
-export type PilotPresence = { presence: PilotPresenceValue; since: string | null; by: string | null; from: PilotPresenceValue | null };
+export type PilotPresence = { presence: PilotPresenceValue; since: string | null; by: string | null; from: PilotPresenceValue | null; windDown?: WindDown };
+/**
+ * Stop's wind-down (katy-rpc 1.26.37), marked on each of katy's messages in its "Winding down" thread: `stop` is the id
+ * of the presence signal that set stop; `open` heads the thread, `report` is a subagent's safe-point report (`agent`),
+ * `safe` is Safe to switch, `closed` is katy's last word as the pilot leaves stop.
+ */
+export type WindDownMark = { stop: string; step: "open" | "report" | "safe" | "closed"; agent?: string };
+/**
+ * Where Stop's wind-down stands while the pilot's presence is stop: `winding-down` until no subagent runs, then `safe`
+ * (Safe to switch posted, `safeAt`); `thread` is the Winding down thread, `reported` the subagents that reported in it.
+ */
+export type WindDown = { state: "winding-down" | "safe"; thread: string; since: string; stop: string; reported: string[]; safeAt: string | null };
 /** What a message of katy's asks of the pilot: a decision (Decide), a look at something (Look), or nothing (FYI). */
 export type Attention = "decide" | "look" | "fyi";
 export const ATTENTIONS: readonly Attention[] = ["decide", "look", "fyi"];
@@ -163,7 +174,7 @@ export type KatyEvent =
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
-	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark }
+	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
@@ -352,8 +363,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 		for (const [id, at] of waited) if (at.thread === thread) waited.delete(id);
 	};
 	/** Katy's own word, not its clocks' or scripted work's (an effort switch's notes, the idle timer, the End of day). */
-	const ownWord = (event: { session?: string; takeover?: unknown; breaktime?: unknown }) =>
-		event.session !== SCRIPTED && !event.takeover && !event.breaktime;
+	const ownWord = (event: { session?: string; takeover?: unknown; breaktime?: unknown; winddown?: unknown }) =>
+		event.session !== SCRIPTED && !event.takeover && !event.breaktime && !event.winddown;
 
 	const touchThread = (id: string | undefined, at: string, title?: string, titleDerived?: boolean) => {
 		if (!id) return undefined;
@@ -843,6 +854,59 @@ export function presenceOf(events: readonly KatyEvent[]): PilotPresence {
 		}
 	}
 	return { presence: "here", since: null, by: null, from: null };
+}
+
+/** The presence signal that set the pilot's current stop, or null when the presence isn't stop. */
+export function stopSignalOf(events: readonly KatyEvent[]): Extract<KatyEvent, { kind: "signal" }> | null {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const event = events[i]!;
+		if (event.kind === "signal" && event.type === "presence" && (PRESENCES as readonly string[]).includes(event.data.presence ?? "")) return event.data.presence === "stop" ? event : null;
+	}
+	return null;
+}
+
+/** Katy's wind-down messages, oldest first. */
+export function windDownMarks(events: readonly KatyEvent[]): (Extract<KatyEvent, { kind: "message"; from: "katy" }> & { winddown: WindDownMark })[] {
+	return events.filter((event): event is Extract<KatyEvent, { kind: "message"; from: "katy" }> & { winddown: WindDownMark } => event.kind === "message" && event.from === "katy" && Boolean(event.winddown));
+}
+
+/** Stop's wind-down as the log has it (katy-rpc 1.26.37): null unless the presence is stop and its thread is open. */
+export function windDownOf(events: readonly KatyEvent[]): WindDown | null {
+	const stop = stopSignalOf(events);
+	if (!stop) return null;
+	const marks = windDownMarks(events).filter((event) => event.winddown.stop === stop.id);
+	const head = marks.find((event) => event.winddown.step === "open");
+	if (!head || marks.some((event) => event.winddown.step === "closed")) return null;
+	const safe = marks.find((event) => event.winddown.step === "safe");
+	const reported = [...new Set(marks.flatMap((event) => (event.winddown.step === "report" && event.winddown.agent ? [event.winddown.agent] : [])))];
+	return { state: safe ? "safe" : "winding-down", thread: head.id, since: head.at, stop: stop.id, reported, safeAt: safe?.at ?? null };
+}
+
+/** The pilot's presence with Stop's wind-down on it, while there is one (katy-rpc 1.26.37). */
+export function presenceWithWindDown(events: readonly KatyEvent[]): PilotPresence {
+	const presence = presenceOf(events);
+	const windDown = windDownOf(events);
+	return windDown ? { ...presence, windDown } : presence;
+}
+
+/**
+ * The Decides open in the log, as the pilot's apps fold it: katy's questions of kind decide neither answered nor
+ * expired, and katy's messages of kind decide the pilot hasn't spoken after in their thread, each in a thread still
+ * open. Not its clocks' (the idle takeover, a break).
+ */
+export function openDecidesOf(events: readonly KatyEvent[]): { id: string; text: string; thread: string }[] {
+	const clocks = new Set(events.flatMap((event) => ((event.kind === "question" || (event.kind === "message" && event.from === "katy")) && (event.takeover || event.breaktime) ? [event.id] : [])));
+	const { items, threads } = fold(events);
+	const open = (thread: string) => (threads.get(thread)?.state ?? "open") === "open";
+	const pilotSpokeAfter = (thread: string, index: number) => items.slice(index + 1).some((item) => ((item.kind === "message" && item.from === "pilot") || item.kind === "answer") && (item.thread ?? ("id" in item ? item.id : "")) === thread);
+	return items.flatMap((item, index) => {
+		if (!("id" in item) || clocks.has(item.id)) return [];
+		const thread = ("thread" in item && item.thread) || item.id;
+		if (!open(thread)) return [];
+		if (item.kind === "question" && (item.attention ?? "decide") === "decide" && !item.answer && !item.expired) return [{ id: item.id, text: item.title ?? item.text, thread }];
+		if (item.kind === "message" && item.from === "katy" && item.attention === "decide" && !pilotSpokeAfter(thread, index)) return [{ id: item.id, text: item.title ?? item.text, thread }];
+		return [];
+	});
 }
 
 function extras(values: Record<string, unknown>, max = 300): Record<string, string> {
@@ -2323,7 +2387,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/** The pilot's presence: here, away or stop (the last presence signal; here when none). */
 		async pilotPresence(): Promise<PilotPresence> {
-			return presenceOf(await events());
+			return presenceWithWindDown(await events());
 		},
 
 		/**
