@@ -170,10 +170,16 @@ function singular(w: string): string {
  * (ui, ci, db, qa) only when `short` holds it (an effort name's own 2-letter segments).
  */
 export function matchWords(text: string, short: ReadonlySet<string> = new Set()): Set<string> {
-	const words = new Set<string>();
+	return new Set(spokenWords(text, short).keys());
+}
+
+/** `matchWords`' words, each with the word as written (its first form): a typo's budget goes by what the pilot typed ("oders", 5 letters, not "oder"). */
+function spokenWords(text: string, short: ReadonlySet<string>): Map<string, string> {
+	const words = new Map<string, string>();
 	for (const raw of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
 		if (FILLER.has(raw)) continue;
-		if (raw.length === 2 ? short.has(raw) : raw.length > 2) words.add(raw.length === 2 ? raw : singular(raw));
+		const word = raw.length === 2 ? (short.has(raw) ? raw : null) : raw.length > 2 ? singular(raw) : null;
+		if (word !== null && !words.has(word)) words.set(word, raw);
 	}
 	return words;
 }
@@ -207,8 +213,9 @@ export function editDistance(a: string, b: string, max: number): number {
 }
 
 /**
- * The typos a pilot's word may carry and still match: none under 5 letters, 1 edit from 5, 2 from 7 ("martixc" is a
- * swap and a stray letter from "matrix"). None in a word with a digit: 238644 is another work item, not a typo of 238645.
+ * The typos a pilot's word may carry and still match, by its length as typed (before it is made singular): none under 5
+ * letters, 1 edit from 5, 2 from 7 ("martixc" is a swap and a stray letter from "matrix"). None in a word with a digit:
+ * 238644 is another work item, not a typo of 238645.
  */
 export const typoBudget = (word: string) => (/\d/.test(word) ? 0 : word.length >= 7 ? 2 : word.length >= 5 ? 1 : 0);
 
@@ -222,23 +229,25 @@ export type EffortMatch = { name: string; score: number; words: string[]; weak: 
  * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: strong before
  * weak, then each word shared counts 1, 2 more when the effort's name holds it, then fewer typo matches first. Ties go
  * by name. A pilot's word no effort word equals, in any effort, matches the nearest within its `typoBudget` (the name's
- * words first, then alphabetical), counted the same and listed in `fuzzy`, unless the effort matches that word exactly
- * already. Efforts sharing no word are left out.
+ * words first, then alphabetical), counted the same and listed in `fuzzy` as typed, unless the effort matches that word
+ * exactly already. An effort word with a digit is never a typo's target ("release" is not "release2"). Efforts sharing
+ * no word are left out.
  */
 export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
 	const read = efforts.map((e) => {
 		const short = shortSegments(e.name);
-		return { e, want: matchWords(text, short), named: matchWords(e.name.replace(/-/g, " "), short), told: matchWords(e.gist) };
+		return { e, want: spokenWords(text, short), named: matchWords(e.name.replace(/-/g, " "), short), told: matchWords(e.gist) };
 	});
 	// A word some effort holds exactly is what the pilot meant: "order" is orders-api's, not a typo of border-api's "border".
-	const held = new Set(read.flatMap(({ want, named, told }) => [...want].filter((w) => named.has(w) || told.has(w))));
+	const held = new Set(read.flatMap(({ want, named, told }) => [...want.keys()].filter((w) => named.has(w) || told.has(w))));
 	const out: EffortMatch[] = [];
 	for (const { e, want, named, told } of read) {
-		const exact = [...want].filter((w) => named.has(w) || told.has(w));
-		const candidates = [...named, ...[...told].filter((v) => !named.has(v)).sort()];
+		const exact = [...want.keys()].filter((w) => named.has(w) || told.has(w));
+		// A number names one thing: "release2" is no typo's target.
+		const candidates = [...named, ...[...told].filter((v) => !named.has(v)).sort()].filter((v) => !/\d/.test(v));
 		const fuzzy: [string, string][] = [];
-		for (const w of want) {
-			const budget = typoBudget(w);
+		for (const [w, typed] of want) {
+			const budget = typoBudget(typed);
 			if (!budget || held.has(w)) continue;
 			let best: string | null = null;
 			let bestD = budget + 1;
@@ -247,7 +256,7 @@ export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], 
 				if (d < bestD) { best = v; bestD = d; }
 			}
 			// "matrix martixc": matrix is matched already, martixc adds nothing to it.
-			if (best !== null && !exact.includes(best)) fuzzy.push([w, best]);
+			if (best !== null && !exact.includes(best)) fuzzy.push([typed, best]);
 		}
 		const words = [...exact, ...fuzzy.map(([, v]) => v).filter((v) => !exact.includes(v))].filter((v, i, a) => a.indexOf(v) === i);
 		if (!words.length) continue;

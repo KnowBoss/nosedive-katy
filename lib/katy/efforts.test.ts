@@ -523,3 +523,12 @@ test("matchEfforts: a word some effort holds exactly is never a typo, exact befo
 	assert.deepEqual(matchEfforts([{ name: "billing", gist: "Work item 238645" }], "work item 238644"), [{ name: "billing", score: 1, words: ["item"], weak: true, fuzzy: [] }], "238644 is not 238645");
 	assert.deepEqual(matchEfforts([{ name: "device-matrix", gist: "" }], "matrix martixc"), [{ name: "device-matrix", score: 3, words: ["matrix"], weak: false, fuzzy: [] }], "matrix is matched exactly: no martixc→matrix");
 });
+
+test("matchEfforts: a typo's budget goes by the word as typed, not its singular; an effort word with a digit is never a typo's target", () => {
+	const apis = [{ name: "border-api", gist: "" }, { name: "orders-api", gist: "" }];
+	assert.deepEqual(matchEfforts(apis, "oders api"), [{ name: "orders-api", score: 6, words: ["api", "order"], weak: false, fuzzy: ["oders→order"] }, { name: "border-api", score: 3, words: ["api"], weak: false, fuzzy: [] }], "oders: 5 letters as typed, 1 edit from order");
+	assert.deepEqual(matchEfforts(apis, "ordrs api").map((m) => [m.name, m.score, m.fuzzy]), [["orders-api", 6, ["ordrs→order"]], ["border-api", 3, []]], "ordrs: 5 letters as typed");
+	assert.deepEqual(matchEfforts([{ name: "e2e-tests", gist: "" }], "tsets"), [{ name: "e2e-tests", score: 3, words: ["test"], weak: true, fuzzy: ["tsets→test"] }], "tsets: a swap from tests");
+	assert.deepEqual(matchEfforts([{ name: "release2", gist: "" }], "release"), [], "release is not a typo of release2");
+	assert.deepEqual(matchEfforts([{ name: "ship", gist: "The release2 train" }], "release"), [], "nor of a gist's release2");
+});
