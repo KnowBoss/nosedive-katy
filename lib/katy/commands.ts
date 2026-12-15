@@ -21,6 +21,7 @@ import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
+import { adopt, agentPush, homesOf, setupHome } from "./agent-branches.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -448,6 +449,8 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
 		case "agent": return !flag(params, "done");
+		case "agent-push": return true;
+		case "adopt": return !dry;
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
@@ -1048,12 +1051,15 @@ export const COMMANDS: Command[] = [
 		name: "agents", side: "both", usage: "agents",
 		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced",
 		async run(_params, env) {
-			return rosterView(open(env).hero, env.now?.() ?? Date.now());
+			const hero = open(env).hero;
+			const view = rosterView(hero, env.now?.() ?? Date.now());
+			// Each name's own worktrees (katy:agent --own), kept between jobs.
+			return { ...view, roster: view.roster.map((r) => ({ ...r, homes: homesOf(hero, r.name).map(({ repo, slug, path, branch, target }) => ({ repo, slug, path, branch, target })) })) };
 		},
 	},
 	{
-		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done",
-		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, or releases it on the subagent's final report",
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --own <repo> [--target <branch>] [--private] [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done",
+		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, or its own worktree and agent branch in a repo, made on first use and kept between jobs (--own), or releases it on the subagent's final report",
 		async run(params, env) {
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
@@ -1062,10 +1068,51 @@ export const COMMANDS: Command[] = [
 				const released = release(hero, name);
 				return { agent: name, released: released?.path ?? null, ...(held ? { held: true } : {}) };
 			}
+			const ids = { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null, pr: str(params, "pr", false) || null };
+			const repo = str(params, "own", false);
+			if (repo) {
+				const vars = env.env ?? process.env;
+				const pilot = await pilotOf(hero, vars);
+				// The current effort's branch, with --target too: an effort's branch other than it is never a target.
+				const effort = await currentEffort(hero.dir, pilot);
+				const home = await setupHome(hero, { name, repo, target: str(params, "target", false) || null, effortBranch: effort?.branch ?? null, private: flag(params, "private"), pilot, cwd: env.cwd, env: vars });
+				// The job: the name gets its home, unless it is busy elsewhere (one job at a time).
+				let w: ReturnType<typeof assign> | null = null;
+				let busyIn: string | null = null;
+				try {
+					w = assign(hero, name, home.path, ids);
+				} catch (error) {
+					if ((error as KatyError).code !== "busy") throw error;
+					busyIn = assignments(hero).find((a) => a.agent === name)?.path ?? null;
+				}
+				return { agent: name, home, assigned: Boolean(w), ...(busyIn ? { busyIn } : {}), worktree: home.path, branch: home.branch, target: home.target, since: w?.since ?? null };
+			}
 			const worktree = str(params, "worktree", false) || str(params, "path", false);
-			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");
-			const w = assign(hero, name, resolve(env.cwd, worktree), { feat: str(params, "feat", false) || null, dive: str(params, "dive", false) || null, pr: str(params, "pr", false) || null });
+			if (!worktree) throw new KatyError("Give --worktree <path>, --own <repo>, or --done.", 400, "invalid");
+			const w = assign(hero, name, resolve(env.cwd, worktree), ids);
 			return { agent: name, worktree: w.path, branch: w.branch, repo: w.repo, pr: w.pr, external: w.external, feat: w.feat, dive: w.dive, since: w.since };
+		},
+	},
+	{
+		name: "agent-push", side: "both", usage: "agent-push [--worktree <path>] [--allow-dirty]",
+		gist: "An agent pushes its own worktree to its own agent branch, and only there: checked, scanned for secrets (and hero details on a public repo), pushed with a lease and an explicit refspec, and logged for katy's review",
+		async run(params, env) {
+			const { hero } = open(env);
+			const vars = env.env ?? process.env;
+			// --allow-dirty is accepted and changes nothing: katy reads only the branch's commits, never the work tree.
+			return agentPush(hero, { worktree: resolve(env.cwd, str(params, "worktree", false) || "."), pilot: await pilotOf(hero, vars), env: vars, ...(env.now ? { now: new Date(env.now()) } : {}) });
+		},
+	},
+	{
+		name: "adopt", side: "katy", usage: "adopt <agent> --reviewed <sha> [--repo <repo>] [--ff] [--dry-run]",
+		gist: "Katy brings an agent's reviewed branch into its target (the effort's branch, a dive's work branch; never the trunk): one squashed commit, or --ff, pushed with an explicit refspec; the agent branch then starts over from the new tip",
+		async run(params, env) {
+			const { hero } = open(env);
+			const vars = env.env ?? process.env;
+			const pilot = await pilotOf(hero, vars);
+			// Checked again at adopt: a target that is an effort's branch must be the current effort's.
+			const effort = await currentEffort(hero.dir, pilot);
+			return adopt(hero, { agent: str(params, "agent"), repo: str(params, "repo", false) || null, reviewed: str(params, "reviewed", false), ff: flag(params, "ff"), dryRun: flag(params, "dry-run"), effortBranch: effort?.branch ?? null, pilot, env: vars, cwd: env.cwd, ...(env.now ? { now: new Date(env.now()) } : {}) });
 		},
 	},
 	{

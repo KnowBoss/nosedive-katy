@@ -509,14 +509,29 @@ export function worktreeConfigOn(dir: string): boolean {
 
 export type WorktreeAgent = { agent: string | null; feat: string | null; dive: string | null; since: string | null };
 
-/** A worktree's own `nosedive.agent`, `nosedive.feat`, `nosedive.dive` and `nosedive.agentSince` (ISO); null when unset. */
+/**
+ * A worktree's own `nosedive.agent`, `nosedive.feat`, `nosedive.dive` and `nosedive.agentSince` (ISO); null when unset.
+ * An agent's own worktree (`nosedive.agent-branch` set: lib/katy/agent-branches.ts) keeps `nosedive.agent` between
+ * jobs, so it names its agent only while a job holds it (`nosedive.agentSince` set): idle, it is no one's assignment.
+ */
 export function worktreeAgent(dir: string): WorktreeAgent {
 	const get = (key: string) => {
 		const r = git(dir, "config", "--worktree", "--get", key);
 		return r.ok ? r.out || null : null;
 	};
-	const agent = get("nosedive.agent");
-	return { agent, feat: get("nosedive.feat"), dive: get("nosedive.dive"), since: agent ? get("nosedive.agentSince") : null };
+	const named = get("nosedive.agent");
+	const since = named ? get("nosedive.agentSince") : null;
+	const agent = named && get("nosedive.agent-branch") && !since ? null : named;
+	return { agent, feat: get("nosedive.feat"), dive: get("nosedive.dive"), since: agent ? since : null };
+}
+
+/** The agent whose own worktree `dir` is (`nosedive.agent` with `nosedive.agent-branch`), else null. */
+export function homeOwner(dir: string): string | null {
+	const get = (key: string) => {
+		const r = git(dir, "config", "--worktree", "--get", key);
+		return r.ok ? r.out || null : null;
+	};
+	return get("nosedive.agent-branch") ? get("nosedive.agent") : null;
 }
 
 /**
@@ -692,6 +707,8 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	if (holder && holder !== name) throw new KatyError(`${holder} already works in ${path}: one subagent per worktree.`, 409, "taken");
 	// A live hold of the name: its subagent still runs.
 	const running = started(hero).some((r) => r.agent === name);
+	const owner = homeOwner(path);
+	if (owner && owner !== name) throw new KatyError(`${path} is ${owner}'s own worktree (katy:agent ${owner} --own): give ${name} its own.`, 409, "taken");
 	if (!w) {
 		// Outside the hero: kept in agents.json, its repo and branch read now.
 		const since = (running && other?.since) || new Date().toISOString();
@@ -716,7 +733,7 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 }
 
 /**
- * Releases a roster name: unsets `nosedive.agent` and `nosedive.agentSince` in the hero worktree it works in (its feat,
+ * Releases a roster name: unsets `nosedive.agent` (not in the agent's own worktree, which keeps it) and `nosedive.agentSince` in the hero worktree it works in (its feat,
  * dive and pull request stay, for the next one), or drops its record of a work tree outside the hero, and drops the
  * hold katy's agent hooks have on it (remembered, so a resumed subagent gets the name back). An idle name is a no-op
  * (null); a name neither on the roster nor busy fails.
@@ -730,11 +747,14 @@ export function release(hero: Hero, name: string): Assignment | null {
 	return w;
 }
 
-/** Takes a worktree's agent off it: `nosedive.agent` and `nosedive.agentSince` unset in a hero worktree, its record dropped from `agents.json` outside. */
+/**
+ * Takes a worktree's agent off it: `nosedive.agent` and `nosedive.agentSince` unset in a hero worktree (an agent's own
+ * worktree keeps `nosedive.agent`: only the job ends), its record dropped from `agents.json` outside.
+ */
 export function unplace(hero: Pick<Hero, "local">, w: Assignment): void {
 	if (w.external) writeExternal(hero, readExternal(hero, true).filter((r) => resolve(r.path) !== resolve(w.path)));
 	else {
-		git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
+		if (!homeOwner(w.path)) git(w.path, "config", "--worktree", "--unset", "nosedive.agent");
 		git(w.path, "config", "--worktree", "--unset", "nosedive.agentSince");
 	}
 }

@@ -155,16 +155,21 @@ export function chatHookInput(text: string): ChatHookInput {
 	}
 }
 
+/** A PEM private-key block, to its END line (or the text's end). */
+export const PRIVATE_KEY_SHAPE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+/** API keys and tokens by their prefixes (GitHub, GitLab, Slack, OpenAI-style, AWS, Google, npm), and JWTs: shapes code rarely holds by chance. */
+export const TOKEN_SHAPES = [
+	/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g,
+	/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g,
+];
+
 /**
  * Credential shapes a pasted prompt or an echoed reply may carry, each value replaced by `<redacted>` before anything is
  * written: API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style pairs and PEM
  * private-key blocks.
  */
 export function redactCredentials(text: string): string {
-	return text
-		.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "<redacted private key>")
-		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>")
-		.replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "<redacted>")
+	return TOKEN_SHAPES.reduce((out, shape) => out.replace(shape, "<redacted>"), text.replace(PRIVATE_KEY_SHAPE, "<redacted private key>"))
 		.replace(/(\bauthorization\s*[:=]\s*)(?:(bearer|basic|token|bot)\s+)?[^\s"'`,;]+/gi, (_all, lead: string, scheme?: string) => `${lead}${scheme ? `${scheme} ` : ""}<redacted>`)
 		.replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
 		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
@@ -1001,10 +1006,29 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 // ---- installing them
 
 export const DEFAULT_NOSEDIVE = "npx -y nosedive@dev";
-/** What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the rpc slots and the apps' serve.json. */
-export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"];
+/**
+ * What `katy:hook install` denies the harness's file tools (Edit, Write and the like): the approval cards, the rpc slots,
+ * the apps' serve.json, katy's record of the agents' homes (homes.json, what agent-push and adopt go by) and katy's own
+ * repos for them (agent-git/), anywhere on the machine (`//` anchors a rule at the file system's root; a pattern with no
+ * leading `/` would be relative to the session's cwd), so a hero planted elsewhere is covered too, and npm's config files
+ * (any `.npmrc`, a global `<prefix>/etc/npmrc`) and the npx cache (`~/.npm/_npx/`): the allowed `npx -y nosedive@dev
+ * katy:agent-push` resolves its package through npm's config and runs what that cache holds, so a config an agent wrote
+ * could point it at another registry, and a planted cache entry runs as is. An `npm_config_*` variable, a userconfig
+ * or cache moved elsewhere by config isn't covered. Claude Code matches Write against `Edit` rules (a `Write(path)`
+ * rule matches nothing), so `Edit` covers both. The rest of `.nosedive/local/katy/` stays open: katy keeps its own
+ * brains there. A deny stops the file tools, not a shell.
+ */
+export const APPROVAL_DENY = ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)", "Edit(//**/.nosedive/local/katy/homes.json)", "Edit(//**/.nosedive/local/katy/agent-git/**)", "Edit(//**/.npmrc)", "Edit(//**/etc/npmrc)", "Edit(~/.npm/_npx/**)"];
 /** The `ask` rule that makes the harness prompt before `katy:state compact`, the one command that force-pushes. */
 export const COMPACT_ASK = "Bash(*katy:state compact*)";
+/**
+ * The `allow` rule for a subagent pushing its own agent branch: `katy:agent-push` pushes only the branch the home's
+ * record in homes.json names, a `nosedive/katy/agent/<name>.<sig>` one, after its checks and scans. Those are tripwires,
+ * not a boundary: the record is read from the hero the command was run for, and an agent with a shell can write files
+ * the deny rules keep from its file tools; the server's branch rules are the boundary. A raw `git push` stays gated. The settings rule allows it; auto mode may still prompt (unverified until tried in a real session), and an
+ * earlier finding is that auto mode may ignore `Bash(npx …)` allows.
+ */
+export const agentPushAllow = (nosedive = DEFAULT_NOSEDIVE) => `Bash(${nosedive} katy:agent-push *)`;
 
 /**
  * The launcher every katy hook command starts with, `node -e "<this>" <command…>`: it reads the hook's JSON from stdin,
@@ -1088,10 +1112,10 @@ export function claudeHooks(nosedive = DEFAULT_NOSEDIVE): Record<string, { match
 export const HOOK_STEPS: Record<string, string[]> = { PreCompact: ["pre-compact"], SessionStart: ["session-start"], UserPromptSubmit: ["user-prompt"], Stop: ["stop"], PreToolUse: ["agent-start", "katy-only"], SubagentStart: ["agent-brief"], SubagentStop: ["agent-stop"], PermissionRequest: ["permission"] };
 
 type HookEntry = { type?: string; command?: string; if?: string; timeout?: number };
-type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { ask?: string[]; deny?: string[] } } & Record<string, unknown>;
+type Settings = { hooks?: Record<string, { matcher?: string; hooks?: HookEntry[] }[]>; permissions?: { allow?: string[]; ask?: string[]; deny?: string[] } } & Record<string, unknown>;
 
 /**
- * Adds katy's compaction hooks and the compact `ask` rule to a Claude Code settings file (`.claude/settings.json`, or
+ * Adds katy's compaction hooks, the compact `ask` rule and the agent-push `allow` rule to a Claude Code settings file (`.claude/settings.json`, or
  * `settings.local.json` with `local`), keeping everything else; an entry already running `katy:hook <event>` is replaced,
  * so running it again changes nothing. Names the team bridge's own compaction entries it finds, which do the same job.
  */
@@ -1122,9 +1146,10 @@ export function installClaudeHooks(hero: Hero, options: { local?: boolean; nosed
 		hooks[event] = at < 0 ? [...list, ...entries] : [...list.slice(0, at), ...entries, ...list.slice(at)];
 		if (!added.includes(event)) added.push(event);
 	}
+	const allow = [...new Set([...(settings.permissions?.allow ?? []), agentPushAllow(options.nosedive)])];
 	const ask = [...new Set([...(settings.permissions?.ask ?? []), COMPACT_ASK])];
 	const deny = [...new Set([...(settings.permissions?.deny ?? []), ...APPROVAL_DENY])];
-	const next: Settings = { ...settings, permissions: { ...(settings.permissions ?? {}), ask, deny }, hooks };
+	const next: Settings = { ...settings, permissions: { ...(settings.permissions ?? {}), allow, ask, deny }, hooks };
 	const changed = JSON.stringify(next) !== before;
 	if (changed) {
 		// The file's own indentation, tabs or spaces, kept.
