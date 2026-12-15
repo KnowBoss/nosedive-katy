@@ -30,7 +30,7 @@ export const APPROVER = "brij";
 export type ApprovalCard = {
 	id: string;
 	at: string;
-	/** When the hook stops waiting and the harness's own prompt shows. */
+	/** When the hook stops waiting; from then the harness's own prompt, open alongside the card all along, is the only place to answer. */
 	expiresAt: string;
 	event: string;
 	tool: string;
@@ -90,7 +90,7 @@ export const HOOK_TIMEOUT_S = 600;
 /**
  * The pilot's approval settings from KATY.md, each optional:
  *
- *     - **Approve wait**: 5m          how long a card waits (5 s to 8 min; default 5 min)
+ *     - **Approve wait**: 5m          how long a card waits (5 s to 500 s; default 5 min)
  *     - **Risk grade**: on            katy grades each card low, mid or high (default off)
  *     - **Risk grader**: <command>    an independent grader too (default none)
  *

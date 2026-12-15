@@ -672,7 +672,7 @@ export function abandonWaitingCard(): void {
  * Allow or Deny there (up to the pilot's `Approve wait`, default 5 min, at most 500 s) and answers it. Only a decision
  * signed by the brij rpc whose key the hook read when it made the card, over this card's own id, expiry and digest (from
  * this hook's stdin), counts: a grade is an advisory label and never allows a card. No brij, no presence, brij gone meanwhile, any failure or no answer in time: it prints
- * nothing, so the harness prompts. A router, not a boundary (README, "Approvals").
+ * nothing, and the harness's own prompt, open alongside the card all along, is the only place to answer. A router, not a boundary (README, "Approvals").
  */
 export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: { app: string; pub: string } | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void } = {}): Promise<PermissionResult> {
 	const silent = (why: string, extra: Partial<PermissionResult> = {}): PermissionResult => ({ event: "permission", decision: null, printed: null, why, ...extra });
