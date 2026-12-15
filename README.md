@@ -773,8 +773,8 @@ On a switch to an effort (never to the hero mode), katy also reads the effort (`
 the feats its `goals.feat` links name and every doc under them by `parent.feat` or a feat's `child.feat` (memos,
 questions, gates and dives aside), their dives (by the feats' `planned`, `jumped` (on deck), `packed`, `landed` and
 `bailed` `.dive` links and their `dives.feat` links, a dive's own `meta.feat` and `meta.outcome`, and a worktree on its
-dive branch; a dive linked only by `dives.feat` takes its state from its own meta: `meta.outcome`, else packed with a
-`meta.packer`, else on deck with a `meta.diver`; its owner is `meta.diver`, else `meta.packer`), the open questions (no
+dive branch; a dive linked only by `dives.feat` takes its state from its own meta: `meta.outcome`, else on deck with a
+`meta.diver`, else packed with a `meta.packer`; its owner is `meta.diver`, else `meta.packer`), the open questions (no
 `meta.chosen`) linked to or from any of them, and
 `npx -y nosedive@dev --at <root id> next` (only the lines naming the tree's docs: `--at` doesn't narrow it; a hero behind
 its trunk still gets the list, marked "behind trunk"; `next` may fetch origin, so offline it can take up to its 20 s
@@ -787,7 +787,9 @@ last here" follows it: feats and dives added, landed, bailed or dropped, dives o
 change (or "Nothing in the tree changed."), against the snapshot (a `<!-- katy:tree … -->` line) the block holds from
 the last switch (a brain without one gets the overview alone). The snapshot is capped at 40 feats and 40 dives: the
 open dives first, then the newest closed ones; past a cap it names the newest id it left out (`f<:` / `d<:`), and an
-older id missing from it is never reported as new. A brain from before the block (a summary or since section ending in
+older id missing from it is never reported as new: an open dive missing from it is, when it left no open dive out (it
+recorded a closed one). So an older feat newly linked into the tree, its id at or below the `f<:` one, is not reported
+as added past the cap; the overview still counts it. A brain from before the block (a summary or since section ending in
 a snapshot line) migrates on its next switch: katy's lines in that section go, anything else in it (the pilot's) stays
 where it was, and its snapshot carries. Only facts with ids and links; no doc is ever edited, and a tree that can't be
 read leaves the brain as it was. The block is `treeBlock`, which the fresh brain's text (`freshBrain`) puts above its

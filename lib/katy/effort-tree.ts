@@ -198,6 +198,9 @@ const BLOCK = /^<!-- katy:tree-begin\b[^\n]*-->[ \t]*\n(?:(?!<!-- katy:tree-(?:b
 /** How many feats, and dives, a snapshot records at most. */
 export const MARKER_CAP = 40;
 
+/** A brain's text with `\n` line ends: the patterns here read no `\r` (a BRAIN.md saved with CRLF ends). */
+const lf = (text: string) => text.replace(/\r\n/g, "\n");
+
 /** A snapshot line: only at a line's start (a gist quoting one mid-line is not one). */
 const MARKER_LINE = /^<!-- katy:tree (\S+) stage:(\S+)((?: [fd]<?:\S+)*)[ \t]*-->[ \t]*$/m;
 /** A snapshot line as katy wrote it before the block, anywhere at a line's start, with its newline. */
@@ -238,7 +241,8 @@ export function treeMarker(tree: EffortTree): string {
 }
 
 /** The snapshot a brain holds: its block's, else (a brain from before the block) its first line-start snapshot; null when it has none. */
-export function readMarker(text: string): Snapshot | null {
+export function readMarker(raw: string): Snapshot | null {
+	const text = lf(raw);
 	const block = text.match(new RegExp(BLOCK.source, "m"))?.[0];
 	const m = (block ?? text).match(MARKER_LINE);
 	if (!m) return null;
@@ -280,7 +284,8 @@ export function treeSummary(tree: EffortTree): string {
 /**
  * The dated "Since you were last here" section, against the snapshot the last switch left (`old`): feats and dives added,
  * landed, bailed or dropped, dives on deck or packed since, the stage. `changed` is false when none of that moved (the
- * section then says so). An id the old snapshot lacks but may have left out past its cap is never reported as new.
+ * section then says so). An id the old snapshot lacks but may have left out past its cap is never reported as new: an
+ * open dive is, when that snapshot left no open dive out; an older feat newly linked into the tree, below its cut-off, is not.
  */
 export function treeSince(old: Snapshot, tree: EffortTree): { section: string; changed: boolean } {
 	const name = (id: string) => {
@@ -290,13 +295,16 @@ export function treeSince(old: Snapshot, tree: EffortTree): { section: string; c
 	};
 	const newFeat = (id: string) => !old.feats.has(id) && !(old.featFloor && id <= old.featFloor);
 	const knownDive = (id: string) => old.dives.has(id) || !(old.diveFloor && id <= old.diveFloor);
+	// The snapshot records open dives first: one that recorded a closed dive (or left nothing out) left no open dive out, so
+	// an open dive missing from it is new, however old its id.
+	const keptAllOpen = !old.diveFloor || [...old.dives.values()].some((s) => !OPEN.includes(s));
 	const now = new Map(tree.dives.map((d) => [d.id, d.state]));
 	const featsNow = new Set(tree.feats.map((f) => f.id));
 	const ids = [...now.keys()];
 	const rows: [string, string[]][] = [
 		["Feats added", [...featsNow].filter(newFeat)],
 		["Feats dropped", [...old.feats].filter((id) => !featsNow.has(id))],
-		["Dives added", ids.filter((id) => !old.dives.has(id) && knownDive(id) && OPEN.includes(now.get(id)!))],
+		["Dives added", ids.filter((id) => !old.dives.has(id) && OPEN.includes(now.get(id)!) && (keptAllOpen || knownDive(id)))],
 		["Dives landed", ids.filter((id) => now.get(id) === "landed" && knownDive(id) && old.dives.get(id) !== "landed")],
 		["Dives bailed", ids.filter((id) => now.get(id) === "bailed" && knownDive(id) && old.dives.get(id) !== "bailed")],
 		["Dives dropped", [...old.dives.keys()].filter((id) => !now.has(id))],
@@ -366,10 +374,14 @@ function pilotLines(section: string): string {
  * pilot wrote in it stays where it was, and any stray snapshot line goes; the block then opens the brain. A block whose
  * begin or end line was deleted is no block: its katy lines go the same way, and its other delimiter with them.
  */
-export function withTree(kept: string, tree: EffortTree): { text: string; how: "summary" | "since" | "unchanged" } {
+export function withTree(text: string, tree: EffortTree): { text: string; how: "summary" | "since" | "unchanged" } {
+	// A CRLF brain is read with `\n` ends and written back with CRLF ones.
+	const crlf = text.includes("\r\n");
+	const kept = crlf ? lf(text) : text;
+	const out = (t: string) => (crlf ? t.replace(/\n/g, "\r\n") : t);
 	const { block, how } = treeBlock(tree, readMarker(kept));
 	let n = 0;
-	if (new RegExp(BLOCK.source, "m").test(kept)) return { text: kept.replace(BLOCK, () => (n++ ? "" : block)), how };
+	if (new RegExp(BLOCK.source, "m").test(kept)) return { text: out(kept.replace(BLOCK, () => (n++ ? "" : block))), how };
 	const rest = kept
 		.replace(OLD_SECTION, (section) => {
 			const own = pilotLines(section);
@@ -377,5 +389,5 @@ export function withTree(kept: string, tree: EffortTree): { text: string; how: "
 		})
 		.replace(MARKER_LINES, "")
 		.replace(DELIMITERS, "");
-	return { text: `${block}\n${rest}`, how };
+	return { text: out(`${block}\n${rest}`), how };
 }

@@ -311,6 +311,53 @@ test("the snapshot is capped: the open dives first, then the newest closed ones;
 	assert.doesNotMatch(moved.text, /Dives added|Dives dropped|Feats dropped/);
 });
 
+test("an open dive missing from a capped snapshot that left no open dive out is new, however old its id; an older feat below the cut-off is not", () => {
+	const id = (n: number) => `01a26000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+	const feats = Array.from({ length: 60 }, (_, i) => ({ id: id(0x100 + i), name: `f${i}`, kind: "goal", path: null, parent: null, owner: null }));
+	const open = Array.from({ length: 5 }, (_, i) => ({ id: id(0x300 + i), name: `o${i}`, path: null, feat: feats[0]!.id, state: "open" as const, owner: null }));
+	const closed = Array.from({ length: 100 }, (_, i) => ({ id: id(0x200 + i), name: `c${i}`, path: null, feat: feats[0]!.id, state: "landed" as const, owner: null }));
+	const tree: EffortTree = { ...EMPTY, feats, dives: [...closed, ...open] };
+	const brain = withTree("", tree).text;
+	const snap = readMarker(brain)!;
+	// An older dive (its id below the cut-off) newly linked as open, and an older feat newly linked into the tree.
+	const older = { id: id(0x1f0), name: "older-dive", path: null, feat: feats[0]!.id, state: "packed" as const, owner: null };
+	const olderFeat = { id: id(0x0ff), name: "older-feat", kind: "goal", path: null, parent: null, owner: null };
+	assert.ok(snap.diveFloor && older.id <= snap.diveFloor && !snap.dives.has(older.id));
+	assert.ok(snap.featFloor && olderFeat.id <= snap.featFloor);
+	const moved = withTree(brain, { ...tree, at: "2026-12-12T10:00:00.000Z", feats: [...feats, olderFeat], dives: [...closed, ...open, older] });
+	assert.equal(moved.how, "since");
+	assert.match(moved.text, new RegExp(`- Dives added \\(1\\):\n  - \`${older.id}\`\n`));
+	assert.doesNotMatch(moved.text, /Feats added/, "an older feat below the cut-off goes unreported (README)");
+	// A snapshot full of open dives may have left some out: an older open dive missing from it is not reported.
+	const many = Array.from({ length: MARKER_CAP + 5 }, (_, i) => ({ id: id(0x400 + i), name: `p${i}`, path: null, feat: feats[0]!.id, state: "packed" as const, owner: null }));
+	const full = withTree("", { ...tree, dives: many }).text;
+	assert.ok(![...readMarker(full)!.dives.values()].some((s) => s === "landed"));
+	const after = withTree(full, { ...tree, at: "2026-12-12T10:00:00.000Z", dives: [...many, older] });
+	assert.equal(after.how, "unchanged");
+});
+
+test("a CRLF brain keeps its line ends, one block and the pilot's text across switches: no stale sections pile up", () => {
+	const crlf = (t: string) => t.replace(/\n/g, "\r\n");
+	let text = crlf(`# My notes\n\n${withTree("", BETA).text}\nthe pilot's line\n`);
+	for (const day of ["12", "13", "14"]) {
+		const out = withTree(text, { ...BETA, at: `2026-12-${day}T10:00:00.000Z`, root: { ...BETA.root, stage: `s${day}` } });
+		assert.equal(out.how, "since");
+		text = out.text;
+	}
+	assert.doesNotMatch(text, /[^\r]\n/, "CRLF kept");
+	const lf = text.replace(/\r\n/g, "\n");
+	for (const [what, re] of [["block", /katy:tree-begin/g], ["overview", /what katy read on the switch/g], ["since", /Since you were last here/g], ["snapshot", /<!-- katy:tree /g]] as const) assert.equal(lf.match(re)!.length, 1, what);
+	assert.match(lf, /- Stage: s13 to s14\n/);
+	assert.deepEqual([parts(lf).before, parts(lf).after], ["# My notes\n\n", "\n\nthe pilot's line\n"]);
+	assert.equal(readMarker(text)!.stage, "s14");
+	// A CRLF brain from before the block migrates the same way.
+	const old = crlf(`## Since you were last here (2026-12-09 to 2026-12-10)\n\n- Nothing in the tree changed.\n<!-- katy:tree 2026-12-10T10:00:00.000Z stage:design f:${GOAL} d:${DIVE}:on-deck -->\n\nnotes\n`);
+	const migrated = withTree(old, { ...BETA, at: "2026-12-12T10:00:00.000Z" });
+	assert.equal(migrated.how, "unchanged");
+	assert.equal(parts(migrated.text.replace(/\r\n/g, "\n")).after, "\nnotes\n");
+	assert.doesNotMatch(migrated.text, /[^\r]\n/);
+});
+
 test("next names only this tree's docs, behind trunk noted; nothing of it says so", () => {
 	const at = (next: string[] | null, nextBehind?: boolean) => treeSummary({ ...EMPTY, next, ...(nextBehind ? { nextBehind } : {}) });
 	assert.match(at([]), new RegExp(`- nosedive next \\(\`--at ${EMPTY.root.id}\`\\): no next steps name this effort's docs\n`));

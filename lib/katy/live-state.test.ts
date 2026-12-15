@@ -9,6 +9,7 @@ import { findHero, heroChannel } from "./hero.ts";
 import { reminder } from "./hooks.ts";
 import { BRAIN, brainRef, checkedBrainKeys, currentBrainEffort, recordCheckedBrainKeys, editTree, freshBrain, listBrains, machineLocal, mergeFiles, migrateBrainPaths, migrateBrains, parseClaim, scrubText, switchBrain, waitingOnPilot } from "./live-state.ts";
 import { addRootsLine, effortDoc } from "./efforts.ts";
+import type { EffortTree } from "./effort-tree.ts";
 import { compactState, saveState, stateConfig } from "./state.ts";
 import { makeHero } from "./test-hero.ts";
 
@@ -312,6 +313,34 @@ test("a switch parks and reads brains by effort id, and renaming the effort keep
 		{ key: ALPHA, effortId: ALPHA, effort: "beta", current: true, orphaned: false },
 		{ key: "hero", effortId: null, effort: "hero", current: false, orphaned: false },
 	]);
+});
+
+test("a switch reads the tree before it parks BRAIN.md: an edit the pilot saves while the tree is read is parked, never lost", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	writeBrain(dir, "the hero's brain\n");
+	const tree: EffortTree = {
+		at: "2026-12-11T10:00:00.000Z",
+		root: { id: ALPHA, name: "alpha", path: `kb/${ALPHA}.md`, gist: "Alpha", stage: "design", branch: "nosedive/effort/alpha", heroPr: null },
+		feats: [],
+		dives: [],
+		questions: [],
+		next: null,
+		names: new Map(),
+	};
+	const out = await switchBrain(hero, "hero", { key: ALPHA, name: "alpha" }, {
+		// The pilot saves BRAIN.md while the tree (and `next`) is read.
+		tree: async () => {
+			writeBrain(dir, "the hero's brain\nthe pilot's edit, saved mid-switch\n");
+			return tree;
+		},
+	});
+	assert.deepEqual([out.swapped, out.tree], [true, "summary"]);
+	assert.equal(readFileSync(join(brainDir(dir, "hero"), "BRAIN.md"), "utf8"), "the hero's brain\nthe pilot's edit, saved mid-switch\n", "the edit is parked");
+	assert.match(brainOf(dir), /alpha: what katy read on the switch/);
+	const back = await switchBrain(hero, { key: ALPHA, name: "alpha" }, "hero");
+	assert.equal(back.source, "local");
+	assert.equal(brainOf(dir), "the hero's brain\nthe pilot's edit, saved mid-switch\n");
 });
 
 test("a new brain links the brain it replaced and carries its Waiting on the pilot, marked as carried", async () => {
