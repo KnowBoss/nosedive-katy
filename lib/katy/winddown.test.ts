@@ -237,6 +237,63 @@ test("a step between a subagent's stop and its report can't post Safe to switch 
 	w.h.done();
 });
 
+test("the braindump reads git before the log's lock: a worktree changed while the lock is held doesn't show", async () => {
+	const w = await windingHero();
+	const real = heroChannel(w.hero);
+	// Under the lock, ada-voss's worktree gets an uncommitted file: git read there would say so.
+	const dirtying: KatyChannel = { ...real, transact: (async (work: Parameters<KatyChannel["transact"]>[0]) => real.transact(async (events, tools) => {
+		writeFileSync(join(w.h.a, "under-the-lock.txt"), "x");
+		return work(events, tools);
+	})) as KatyChannel["transact"] };
+	await real.setPresence("stop", { user: "test-pilot", via: "brij" });
+	const step = await windDownStep(w.hero, dirtying);
+	assert.ok(step.opened && step.brain, JSON.stringify(step));
+	assert.match(readFileSync(brainFile(w.hero), "utf8"), /- PR https:\/\/github\.com\/example\/demo\/pull\/7: ada-voss, branch a, clean at [0-9a-f]{7,}/);
+	w.h.done();
+});
+
+test("a subagent that stops after Stop is written but before its thread opens: its report opens the thread, and lands in it", async () => {
+	const w = await windingHero();
+	const channel = heroChannel(w.hero);
+	// The presence command's first write: the switch, its thread not opened yet.
+	await channel.setPresence("stop", { user: "test-pilot", via: "brij" });
+	assert.equal((await w.presence()).windDown, undefined);
+	const out = await w.hook("agent-stop", sub("SubagentStop", "a1", { last_assistant_message: "Login page committed." }));
+	assert.ok(out.reported, JSON.stringify(out));
+	const wd = (await w.presence()).windDown;
+	assert.deepEqual([wd.state, wd.reported], ["winding-down", ["ada-voss"]]);
+	const thread = await w.inThread(wd.thread);
+	assert.equal(thread[0]!.title, WIND_DOWN_TITLE);
+	assert.match(thread[0]!.text!, /Still running, each told to stop at a safe point and report here:\n- ada-voss: build the login page\n- milo-hart: fix the flaky test/);
+	assert.match(thread[1]!.text!, /^ada-voss stopped at its safe point and reported:\n\n> Login page committed\./);
+	assert.match(readFileSync(brainFile(w.hero), "utf8"), /### In flight\n\n- ada-voss: running/, "the braindump is written with the thread");
+	// The presence command's own step comes next: the thread is open already, so it opens no other.
+	assert.equal((await windDownStep(w.hero, channel)).opened, undefined);
+	assert.equal((await w.items()).filter((item) => item.title === WIND_DOWN_TITLE).length, 1);
+	w.h.done();
+});
+
+test("outside Stop, a subagent's stop takes no lock on the log and records no report", async () => {
+	const w = await windingHero();
+	const real = heroChannel(w.hero);
+	let locked = 0;
+	const counting: KatyChannel = { ...real, transact: (async (work: Parameters<KatyChannel["transact"]>[0]) => {
+		locked++;
+		return real.transact(work);
+	}) as KatyChannel["transact"] };
+	const out = await agentStop(w.hero, counting, agentHookInput(sub("SubagentStop", "a1", { last_assistant_message: "done" })), { windDown: true });
+	assert.equal(out.agent, "ada-voss");
+	assert.equal(out.reported, undefined);
+	assert.equal(locked, 0, "no transact outside Stop");
+	assert.deepEqual(started(w.hero).map((r) => r.agent), ["milo-hart"], "the name is released all the same");
+	// In Stop, the same stop reports, under the lock.
+	await w.set("stop");
+	const second = await agentStop(w.hero, counting, agentHookInput(sub("SubagentStop", "a2", { last_assistant_message: "Flaky test noted." })), { windDown: true });
+	assert.ok(second.reported && second.safe, JSON.stringify(second));
+	assert.ok(locked > 0);
+	w.h.done();
+});
+
 test("the braindump replaces only a well-formed section: a stray or mismatched marker leaves the pilot's notes as they are", async () => {
 	const w = await windingHero();
 	const events = await heroChannel(w.hero).events();

@@ -9,7 +9,7 @@ import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
-import { windDownReport, windDownStep } from "./winddown.ts";
+import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
 import { AGENT_NAME, assignments, configFile, ensureRoster, release, rosterLimit, withStarted, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
@@ -652,7 +652,9 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 		return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
-	if (!opts.windDown) {
+	// Outside Stop (or once Safe to switch is posted) a stop owes the wind-down nothing: read the log without its lock,
+	// as windDownStep does, and take the lock, and read the transcript, only when a report is owed.
+	if (!opts.windDown || !(await channel.events().then(reportOwed, () => false))) {
 		const w = release(hero, held.agent);
 		return { event: "agent-stop", agent: held.agent, printed: null, released: w?.path ?? null };
 	}
@@ -662,7 +664,7 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 	let reported: string | null = null;
 	try {
 		const words = input.lastReply ?? lastWords(transcriptEntries(input.agentTranscript));
-		reported = await windDownReport(channel, held.agent, words ? chatText(words, secretsOf(hero)) : null);
+		reported = await windDownReport(hero, channel, held.agent, words ? chatText(words, secretsOf(hero)) : null);
 	} catch { /* the name is released all the same */ }
 	const w = release(hero, held.agent);
 	let safe: string | undefined;

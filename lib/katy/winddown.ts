@@ -3,7 +3,7 @@ import { dirname, relative } from "node:path";
 import { SCRIPTED, openDecidesOf, presenceOf, stopSignalOf, windDownMarks, windDownOf, type KatyChannel, type KatyEvent, type PilotPresenceValue, type WindDown, type WindDownMark } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
-import { assignments, started } from "./roster.ts";
+import { assignments, started, type Assignment } from "./roster.ts";
 
 /**
  * Stop winds down (katy-rpc 1.26.37): Stop stays the kill switch (lib/katy/commands.ts, `publishes`), and katy also
@@ -96,23 +96,41 @@ export function safeText(o: { harness: string | null; connectedAt: string | null
 }
 
 
+/** A worktree's state as the braindump shows it: gone, clean or with uncommitted changes, and its head. */
+function worktreeState(path: string): string {
+	if (!existsSync(path)) return "its worktree is gone";
+	const dirty = git(path, "status", "--porcelain").out.length > 0;
+	const head = git(path, "rev-parse", "--short", "HEAD").out || null;
+	return `${dirty ? "uncommitted changes" : "clean"}${head ? ` at ${head}` : ""}`;
+}
+
+/** What the braindump reads from git: each agent's worktree (`assignments`), and the state of each one it lists. */
+export type Placements = { work: Assignment[]; states: Map<string, string> };
+
+/**
+ * The braindump's git reads (git worktree list, config, status, rev-parse: no timeout), gathered before the log's lock
+ * is taken: a lock held past its staleness (channel.ts, LOCK_STALE) is broken by the next writer.
+ */
+export function placements(hero: Hero): Placements {
+	const work = assignments(hero);
+	const states = new Map<string, string>();
+	for (const w of work) if ((w.pr || w.dive || w.branch) && !states.has(w.path)) states.set(w.path, worktreeState(w.path));
+	return { work, states };
+}
+
 /**
  * The braindump katy writes at Stop (and refreshes at Safe to switch): what's in flight (the running subagents, each
- * agent's worktree), what waits on the pilot (open Decides), and each PR and dive with its state, as markdown.
+ * agent's worktree), what waits on the pilot (open Decides), and each PR and dive with its state, as markdown. It reads
+ * git only for `placed` when not given: under the log's lock, give it `placements` gathered before.
  */
-export function braindump(hero: Hero, events: readonly KatyEvent[], o: { running: Running[]; stopAt: string; safe: boolean; now: number }): string {
-	const work = assignments(hero);
-	const state = (path: string) => {
-		if (!existsSync(path)) return "its worktree is gone";
-		const dirty = git(path, "status", "--porcelain").out.length > 0;
-		const head = git(path, "rev-parse", "--short", "HEAD").out || null;
-		return `${dirty ? "uncommitted changes" : "clean"}${head ? ` at ${head}` : ""}`;
-	};
+export function braindump(hero: Hero, events: readonly KatyEvent[], o: { running: Running[]; stopAt: string; safe: boolean; now: number; placed?: Placements }): string {
+	const { work, states } = o.placed ?? placements(hero);
+	const state = (path: string) => states.get(path) ?? worktreeState(path);
 	const out = [
 		WIND_DOWN_START,
 		`## ${WIND_DOWN_TITLE} (${L.stop} at ${o.stopAt})`,
 		"",
-		`Katy wrote this when the pilot pressed ${L.stop}${o.safe ? `, and refreshed it when it was safe to switch (${new Date(o.now).toISOString()})` : ""}. Katy's session adds below it what only its chat knows.`,
+		`Katy wrote this when the pilot pressed ${L.stop}${o.safe ? `, and refreshed it when it was safe to switch (${new Date(o.now).toISOString()})` : ""}. Katy's session adds below it what only its chat knows. Should the brain hold more than one such section, trust the one with the newest ${L.stop} time.`,
 		"",
 		"### In flight",
 		"",
@@ -201,12 +219,13 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 	const before = owed(await channel.events(), runningNow().length);
 	if (!before.stale.length && !before.open && !before.safe) return { windDown: windDownOf(await channel.events()) };
 	const claim = await channel.claim().catch(() => null);
+	// git before the lock; the lock reads only the log (and the roster's own file).
+	let placed = before.open || before.safe ? placements(hero) : undefined;
 	const done = await channel.transact<{ opened?: string; safe?: string; closed: string[]; brain?: string }>(async (events, { mint, iso, now }) => {
 		const running = runningNow();
 		const s = owed(events, running.length);
 		const append: KatyEvent[] = [];
-		const say = (text: string, thread: string, winddown: WindDownMark, extra: { title?: string } = {}): Extract<KatyEvent, { kind: "message" }> =>
-			({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session: SCRIPTED, attention: "fyi", winddown, ...extra });
+		const say = sayer(mint, iso);
 		const closed: string[] = [];
 		const presence = presenceOf(events);
 		for (const head of s.stale) {
@@ -220,16 +239,7 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 		let opened: string | undefined;
 		let thread = s.head ? s.head.thread ?? s.head.id : undefined;
 		if (s.open && s.stop) {
-			const list = running.map((r) => `- ${r.name}${r.description ? `: ${oneLine(r.description)}` : ""}`);
-			const head = say([
-				`${L.stop}: katy starts nothing new and publishes nothing, and winds down.`,
-				"",
-				running.length ? `Still running, each told to stop at a safe point and report here:\n${list.join("\n")}` : "No subagent is running.",
-				"",
-				`The braindump (what's in flight, what waits on you, each PR and dive) is in the brain (${brainShown(hero)}). Safe to switch comes here once nothing runs.`,
-			].join("\n"), "", { stop: s.stop.id, step: "open" }, { title: WIND_DOWN_TITLE });
-			// The head starts its own thread (its id), as a titled message does.
-			delete head.thread;
+			const head = openingOf(hero, say, s.stop.id, running);
 			append.push(head);
 			opened = thread = head.id;
 		}
@@ -244,9 +254,9 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 		// never lands after a later one's (Safe to switch's refresh).
 		let brain: string | undefined;
 		if ((opened || safe) && s.stop) {
-			try {
-				brain = writeBraindump(hero, braindump(hero, [...events, ...append], { running, stopAt: s.stop.at, safe: Boolean(safe), now: o.now?.() ?? now() }));
-			} catch { /* the thread says where it goes; a brain that can't be written leaves the thread as it is */ }
+			// Stop pressed between the read above and the lock: git, this once, under it.
+			placed ??= placements(hero);
+			brain = brainWritten(hero, [...events, ...append], { running, stopAt: s.stop.at, safe: Boolean(safe), now: o.now?.() ?? now(), placed });
 		}
 		return { append, result: { opened, safe, closed, brain } };
 	});
@@ -254,18 +264,79 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 	return { ...(opened ? { opened } : {}), ...(safe ? { safe } : {}), ...(closed.length ? { closed } : {}), ...(brain ? { brain } : {}), windDown: windDownOf(await channel.events()) };
 }
 
+type Say = (text: string, thread: string, winddown: WindDownMark, extra?: { title?: string }) => Extract<KatyEvent, { kind: "message" }>;
+
+/** Katy's wind-down message, an FYI from the scripted session, minted under the log's lock. */
+const sayer = (mint: () => string, iso: () => string): Say => (text, thread, winddown, extra = {}) =>
+	({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session: SCRIPTED, attention: "fyi", winddown, ...extra });
+
+/** The Winding down thread's head for the stop `stop`: what katy does now, and the subagents still running. */
+function openingOf(hero: Hero, say: Say, stop: string, running: Running[]): Extract<KatyEvent, { kind: "message" }> {
+	const list = running.map((r) => `- ${r.name}${r.description ? `: ${oneLine(r.description)}` : ""}`);
+	const head = say([
+		`${L.stop}: katy starts nothing new and publishes nothing, and winds down.`,
+		"",
+		running.length ? `Still running, each told to stop at a safe point and report here:\n${list.join("\n")}` : "No subagent is running.",
+		"",
+		`The braindump (what's in flight, what waits on you, each PR and dive) is in the brain (${brainShown(hero)}). Safe to switch comes here once nothing runs.`,
+	].join("\n"), "", { stop, step: "open" }, { title: WIND_DOWN_TITLE });
+	// The head starts its own thread (its id), as a titled message does.
+	delete head.thread;
+	return head;
+}
+
+/** Writes the braindump into the brain; undefined when it can't (the thread says where it goes, and stays as it is). */
+function brainWritten(hero: Hero, events: readonly KatyEvent[], o: Parameters<typeof braindump>[2]): string | undefined {
+	try {
+		return writeBraindump(hero, braindump(hero, events, o));
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Whether a subagent's stop owes the Winding down thread its report: the presence is stop and Safe to switch isn't
+ * posted (its thread open, or not yet: the presence is written before its thread is opened). Read without the lock, so
+ * the SubagentStop hook takes it, and reads the transcript, only then.
+ */
+export function reportOwed(events: readonly KatyEvent[]): boolean {
+	return Boolean(stopSignalOf(events)) && windDownOf(events)?.state !== "safe";
+}
+
 /**
  * A subagent stopped (katy's SubagentStop hook) while Stop winds down: its safe-point report, its last words clipped to
- * REPORT_CHARS, goes in the Winding down thread. Nothing when no wind-down is open, or Safe to switch was posted.
+ * REPORT_CHARS, goes in the Winding down thread. When the presence is stop but its thread isn't open yet (the presence
+ * command writes the switch, then takes the lock again to open it), the report opens it, as windDownStep would, and
+ * writes the braindump. Nothing outside Stop, or once Safe to switch was posted.
  */
-export async function windDownReport(channel: KatyChannel, agent: string, report: string | null): Promise<string | null> {
-	return channel.transact<string | null>(async (events, { mint, iso }) => {
-		const w = windDownOf(events);
-		if (!w || w.state !== "winding-down") return { append: [], result: null };
+export async function windDownReport(hero: Hero, channel: KatyChannel, agent: string, report: string | null, o: { now?: () => number; running?: () => Running[] } = {}): Promise<string | null> {
+	const runningNow = o.running ?? (() => runningAgents(hero));
+	const before = await channel.events();
+	if (!reportOwed(before)) return null;
+	let placed = owed(before, 1).open ? placements(hero) : undefined;
+	return channel.transact<string | null>(async (events, { mint, iso, now }) => {
+		if (!reportOwed(events)) return { append: [], result: null };
+		const say = sayer(mint, iso);
+		const append: KatyEvent[] = [];
+		// Its name is still held, so a head it opens lists it as running; Safe to switch is the step's, after the release.
+		const running = runningNow();
+		const s = owed(events, running.length);
+		let thread = s.head ? s.head.thread ?? s.head.id : undefined;
+		if (s.open && s.stop) {
+			const head = openingOf(hero, say, s.stop.id, running);
+			append.push(head);
+			thread = head.id;
+		}
+		if (!thread || !s.stop) return { append: [], result: null };
 		const text = report?.trim()
 			? `${agent} stopped at its safe point and reported:\n\n${clip(report.trim(), REPORT_CHARS).split("\n").map((line) => `> ${line}`).join("\n")}`
 			: `${agent} stopped (no report in its last words).`;
-		const message: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, thread: w.thread, session: SCRIPTED, attention: "fyi", winddown: { stop: w.stop, step: "report", agent } };
-		return { append: [message], result: message.id };
+		const message = say(text, thread, { stop: s.stop.id, step: "report", agent });
+		append.push(message);
+		if (s.open) {
+			placed ??= placements(hero);
+			brainWritten(hero, [...events, ...append], { running, stopAt: s.stop.at, safe: false, now: o.now?.() ?? now(), placed });
+		}
+		return { append, result: message.id };
 	});
 }
