@@ -344,9 +344,14 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - In every PR description you or your agents write (the hero's, or an implementation repo's), prefer a mermaid diagram
   for a flow, a sequence or a state change, and a screenshot or a short video for a UI change, wherever one replaces a
   paragraph; never add one that only decorates. A feat's diagram goes in its doc's \`## Diagram\` and its proof in
-  \`## Proof\`: \`katy:pr --ensure\` puts both under the feat's heading. Azure DevOps renders no mermaid in a PR
-  description: there \`--ensure\` uploads each diagram as an image (mermaid-cli, \`mmdc\`), and \`katy:pr --upload\`
-  takes any other image; a video goes in as a link, never inline.
+  \`## Proof\`: on a branch with no effort root, \`katy:pr --ensure\` puts both under the feat's heading. Azure DevOps
+  renders no mermaid in a PR description: there \`--ensure\` uploads each diagram as an image (mermaid-cli,
+  \`mmdc\`), and \`katy:pr --upload\` takes any other image; a video goes in as a link, never inline.
+- **An effort's PR description is its root doc.** \`katy:pr --ensure\` writes the effort root's body as it stands on
+  the pushed branch, relative links made absolute, then one line per scope with its PRs' counts by state; it trims
+  nothing and adds nothing. So write the effort's story in its root, summarise its PRs there rather than list them,
+  and keep the root under the host's cap (3950 characters on Azure DevOps): over it, \`--ensure\` refuses
+  (\`too-long\`, saying how much to cut) and the PR keeps its old description. \`katy:doctor\` warns when it is over.
 - **Public tool PRs carry nothing from the pilot's hero.** A public tool repo is a KnowBoss nosedive-* repo that is
   public on GitHub (katy's own cape among them; a private one is not covered): it serves every user of the tools. In its
   PR bodies, commit messages, code comments, docs, tests, fixtures and proof screenshots, never name the hero's

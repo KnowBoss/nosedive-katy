@@ -125,6 +125,29 @@ test("katy:pr --ensure makes the effort's PR on gh and records it as the effort'
 	}
 });
 
+test("katy:pr --ensure refuses an effort root too long to describe the PR: code too-long, with its length, the cap and the cut; nothing made or recorded", async () => {
+	const { t, o } = await onAlpha();
+	try {
+		const root = sh(o.main, "ls-files", "efforts");
+		commit(o.main, "feat(alpha): its story", { [root]: `${readFileSync(join(o.main, root), "utf8")}\n${"x".repeat(70_000)}\n` });
+		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha");
+		const host = fakeHost();
+		const env = { cwd: o.main, run: host.run };
+		for (const dry of [true, false]) {
+			const e = (await runCommand("pr", { ensure: true, ...(dry ? { "dry-run": true } : {}) }, env).catch((x: unknown) => x)) as { code: string; details: { length: number; cap: number; cut: number; pr: { action: string } } };
+			assert.equal(e.code, "too-long");
+			assert.equal(e.details.pr.action, "too-long");
+			assert.equal(e.details.cap, 65486);
+			assert.equal(e.details.cut, e.details.length - 65486);
+			assert.ok(e.details.cut > 4000, `${e.details.cut}`);
+		}
+		assert.equal(host.prs.length, 0, "no PR made");
+		assert.doesNotMatch(readFileSync(join(o.main, root), "utf8"), /hero-pr:/, "nothing recorded");
+	} finally {
+		t.done();
+	}
+});
+
 test("katy:pr --attach records an existing PR from the effort's branch, refusing one from another branch; --list adds the feats' work-branch PRs", async () => {
 	const { t, o } = await onAlpha();
 	try {

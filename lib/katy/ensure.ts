@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { basename, posix } from "node:path";
 import { git, trunkOf, why } from "./gitx.ts";
 import { type DiagramRenderer, mmdcRenderer } from "./diagram.ts";
-import { docUrl, type Pr, type PrProvider, runCmd, type Runner } from "./pr.ts";
+import { docLink, docUrl, type Pr, type PrProvider, runCmd, type Runner } from "./pr.ts";
 
 // katy:pr --ensure (ported from an earlier bridge cape's --ensure-pr): the current effort's PR into the trunk
-// exists, and its title and description say what the branch holds now: the orchestrator's overview first, kept between
-// its markers, then the branch's feats under nested headers along their parent chain, under the host's cap (3950 characters on Azure DevOps, 65486 on GitHub).
+// exists, and its title and description say what the branch holds now. An effort's description is its root doc's body,
+// links made absolute, with a count line per scope, refused when over the host's cap (3950 characters on Azure DevOps,
+// 65486 on GitHub); a branch with no effort root gets the orchestrator's overview, kept between its markers, then the
+// branch's feats under nested headers along their parent chain, trimmed to the cap.
 
-export type EnsureAction = "created" | "updated" | "unchanged" | "would-create" | "would-update" | "nothing-to-merge" | "hero-mode" | "refused" | "failed";
+export type EnsureAction = "created" | "updated" | "unchanged" | "would-create" | "would-update" | "nothing-to-merge" | "hero-mode" | "refused" | "too-long" | "failed";
 export type EnsureResult = {
 	status: Pr["status"];
 	action: EnsureAction;
@@ -25,6 +27,10 @@ export type EnsureResult = {
 	hint?: string;
 	/** On a dry run, the description it would write. */
 	body?: string;
+	/** An effort's description: its length, the host's cap, and how much to cut from the root doc (`too-long` when over). */
+	length?: number;
+	cap?: number;
+	cut?: number;
 };
 export type EnsureOpts = {
 	/** The hero's main checkout. */
@@ -32,7 +38,7 @@ export type EnsureOpts = {
 	/** The branch the PR comes from, and the effort it is (the title names it); absent effort: the branch alone. */
 	branch: string;
 	effort?: string | null;
-	/** The effort root's path: its gist, `## Goals` and scopes' `prs:` (as on the pushed branch) go above the changes. */
+	/** The effort root's path: its body (as on the pushed branch) and its scopes' PR counts are the description. */
 	root?: string | null;
 	/** Runs gh and az for the scope PRs' states (tests pass a fake); else the real CLIs. */
 	run?: Runner;
@@ -42,7 +48,7 @@ export type EnsureOpts = {
 	dryRun?: boolean;
 	/** Where git fetches from; else origin. */
 	remote?: string;
-	/** The overview to put at the top of the description (`""` clears it); absent, the PR's current one is kept. */
+	/** The overview to put at the top of a description with no effort root (`""` clears it); absent, the PR's current one is kept. */
 	overview?: string;
 	/** Draws a diagram for Azure DevOps (tests pass a fake); else mermaid-cli. */
 	renderer?: DiagramRenderer;
@@ -233,15 +239,6 @@ function render(list: Entry[], d: Draw): Item[] {
 
 /** A PR the effort drives in one of its scopes' repos: its URL, and its state where the host could tell. */
 export type ScopePr = { url: string; state?: "merged" | "open" | "draft" | "closed" };
-/**
- * What the effort root adds above the changes: its gist, its goals section, and its scopes' PRs by repo; `doc` is where
- * the root opens. A repo's `shown` is how many of its PRs are listed (open and drafts first), the rest cut to fit the cap;
- * `repos` is how many repos are listed at all, the rest one "…and N more repos" line.
- */
-export type EffortAbout = { root: string; doc?: string | null; gist?: string; goals?: string; prs: { repo: string; links: ScopePr[]; shown?: number }[]; repos?: number };
-
-/** How much of the root's goals section the description carries. */
-const GOALS_MAX = 1500;
 /** How long a provider may take to say a scope PR's state before its link goes alone (the CLI is killed then). */
 export const STATE_TIMEOUT_MS = 15_000;
 /** How many scope PRs' states are asked at once, and at most in all: the rest go as links alone. */
@@ -287,107 +284,6 @@ export function scopePrs(front: string): { key: string; prs: string[] }[] {
 		else at = null;
 	}
 	return out.filter((e) => e.prs.length);
-}
-
-/** The HTML blocks a cut must not leave open. */
-const BLOCK_TAGS = /<(\/?)(details|summary|table|div|pre|ul|ol|blockquote)\b[^>]*>/gi;
-
-/** A line's indent in columns, a tab to the next multiple of 4. */
-const indentOf = (l: string) => {
-	let col = 0;
-	for (const c of l) {
-		if (c === " ") col++;
-		else if (c === "\t") col += 4 - (col % 4);
-		else break;
-	}
-	return col;
-};
-
-/**
- * Whether line `i` is indented as a fence may be: at most 3 columns past the content of the list item it sits in (the
- * nearest line above that starts a list item at or left of it), else past the margin. Deeper, it is indented code.
- */
-function fenceIndent(lines: string[], i: number): boolean {
-	const at = indentOf(lines[i]!);
-	if (at <= 3) return true;
-	for (let j = i - 1; j >= 0; j--) {
-		const l = lines[j]!;
-		if (!l.trim()) continue;
-		const item = l.match(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?=\S)/);
-		const from = indentOf(l);
-		if (item && from <= at) return at - (from + item[0].trimStart().length) <= 3;
-		if (from === 0) return false;
-	}
-	return false;
-}
-
-/**
- * The first `n` lines, cut back further, before its opener, wherever that leaves a ``` or ~~~ fence or an HTML block
- * (`<details>`, `<table>` and the like) open, so the rest of the description never renders inside it. A fence indented
- * 4 or more columns (past its list item's content) is indented code, never a fence.
- */
-export function closedCut(lines: string[], n: number): string {
-	let kept = lines.slice(0, Math.max(0, n));
-	for (;;) {
-		// A fence closes only on its own character, at least as long as its opener, with nothing after it.
-		let fence = null as { at: number; mark: string } | null;
-		const open: { tag: string; at: number }[] = [];
-		kept.forEach((l, i) => {
-			const f = l.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
-			const m = f && fenceIndent(kept, i) ? f : null;
-			if (fence) {
-				if (m && m[1]![0] === fence.mark[0] && m[1]!.length >= fence.mark.length && !m[2]!.trim()) fence = null;
-			} else if (m && !(m[1]![0] === "`" && m[2]!.includes("`"))) fence = { at: i, mark: m[1]! };
-			else
-				for (const m of l.matchAll(BLOCK_TAGS)) {
-					const tag = m[2]!.toLowerCase();
-					if (!m[1]) open.push({ tag, at: i });
-					else {
-						const j = open.map((o) => o.tag).lastIndexOf(tag);
-						if (j >= 0) open.splice(j, 1);
-					}
-				}
-		});
-		const at = Math.min(...[fence?.at ?? -1, ...open.map((o) => o.at)].filter((x) => x >= 0));
-		if (!Number.isFinite(at)) return kept.join("\n").trimEnd();
-		kept = kept.slice(0, at);
-	}
-}
-
-/**
- * The root's goals section as written: `## Goals`, else `## What we want`. Seed writes a root's body once it links a
- * `.feat`: its title, then a heading per link group, named after the rel (`goals.feat` → `## Goals`, a tree of those
- * feats, each a link relative to the root). Relative links become the doc's URL on the branch (`link`), their `#fragment`
- * kept, so they open from the PR; absolute ones stay. Cut at a line, never inside a fence or an HTML block, and an HTML
- * comment opener shown as text, as everywhere in the description. Null without one, or an empty one.
- */
-export function goalsOf(doc: string, root: string, link: (path: string) => string | null): string | null {
-	const body = doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---\n/, "");
-	const text = (section(body, "Goals") ?? section(body, "What we want"))?.trim();
-	if (!text) return null;
-	// A link's text may hold one level of brackets (an image in a link); an image's own relative link is left as written,
-	// since the doc's page URL would not render as an image.
-	const linked = text.replace(/<!--/g, "&lt;!--").replace(/(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\((?![a-z][\w+.-]*:|#|\/)([^)\s]+)\)/gi, (all, bang: string, label: string, rel: string) => {
-		const m = rel.match(/^([^?#]*)(?:\?[^#]*)?(#.*)?$/);
-		if (bang || !m?.[1]) return all;
-		const path = posix.normalize(posix.join(posix.dirname(root), m[1]));
-		const to = path.startsWith("..") ? null : link(path);
-		return to ? `[${label}](${to}${m[2] ?? ""})` : all;
-	});
-	return clipLines(linked, GOALS_MAX);
-}
-
-/** Text cut to at most `max` characters at a line, never inside a fence or HTML block, with an ellipsis line. */
-function clipLines(text: string, max: number): string {
-	if (text.length <= max) return text;
-	const lines = text.split("\n");
-	let n = 0;
-	for (let len = -1; n < lines.length && len + 1 + lines[n]!.length + 2 <= max; n++) len += 1 + lines[n]!.length;
-	const cut = closedCut(lines, n);
-	if (cut) return `${cut}\n…`;
-	// Not even the first line fits: clipped, unless it opens a fence or a block, which would stay open: then an ellipsis.
-	const first = clip(lines[0]!, max);
-	return closedCut([first], 1) ? first : "…";
 }
 
 /** A github.com PR URL's owner, repo and number. */
@@ -562,38 +458,8 @@ async function scopeName(main: string, rev: string, key: string): Promise<string
 	return listed || id?.toLowerCase() === key.toLowerCase() ? "hero" : key;
 }
 
-/**
- * What the effort root at `root` on `rev` adds to the description: its gist, its goals section and its scopes' `prs:`,
- * each group named as `scopeName` says, each PR with its state where the host tells. Null
- * when the root has neither goals nor PRs, or can't be read: the description is then as it always was.
- */
-export async function effortAbout(main: string, rev: string, root: string, link: (path: string) => string | null, run: Runner = runCmd): Promise<EffortAbout | null> {
-	const doc = await git(main, ["show", `${rev}:${root}`]);
-	if (doc.code !== 0) return null;
-	const text = doc.stdout.replace(/\r\n/g, "\n");
-	const front = text.match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
-	const goals = goalsOf(text, root, link);
-	const scopes = scopePrs(front);
-	if (!goals && !scopes.length) return null;
-	// Asked a scope at a time, round the scopes, so the lookups left after each repo's own call reach every scope.
-	const longest = Math.max(0, ...scopes.map((s) => s.prs.length));
-	const states = await prStates(Array.from({ length: longest }, (_, i) => scopes.flatMap((s) => s.prs[i] ?? [])).flat(), run);
-	const prs = await Promise.all(
-		scopes.map(async (s) => ({ repo: await scopeName(main, rev, s.key), links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) })),
-	);
-	// A YAML scalar: double-quoted (`\"` inside), single-quoted (`''` inside) or plain.
-	const raw = front.match(/^gist:\s*(.+)$/m)?.[1]?.trim();
-	const gist = raw && (/^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\"/g, '"') : /^'.*'$/.test(raw) ? raw.slice(1, -1).replace(/''/g, "'") : raw);
-	return { root, doc: link(root), ...(gist ? { gist: clip(gist, 300) } : {}), ...(goals ? { goals } : {}), prs };
-}
-
 /** A repo name as plain text in a bold label: markdown's own characters escaped. */
 const mdText = (s: string) => s.replace(/[\\`*_[\]<>#|~]/g, "\\$&");
-
-/** How much a PR in a state needs the reader: open and drafts first, then those of no known state, then the settled. */
-const need = (s: ScopePr["state"]) => (s === "open" || s === "draft" ? 0 : s === undefined ? 1 : 2);
-/** A repo's PRs in the order they are listed: by need, as written within it. */
-const byNeed = (links: ScopePr[]) => links.map((l, i) => ({ l, i })).sort((x, y) => need(x.l.state) - need(y.l.state) || x.i - y.i).map(({ l }) => l);
 
 /** A repo's header: its name and its PRs' count by state (unknown ones last), or just their count with no state known. */
 function repoHeader(repo: string, links: ScopePr[]): string {
@@ -603,73 +469,256 @@ function repoHeader(repo: string, links: ScopePr[]): string {
 	return `**${mdText(repo)}**: ${counts.length ? counts.join(" · ") : `${links.length} PR${links.length === 1 ? "" : "s"}`}`;
 }
 
+/** A scope's line under an effort's description: its name, and its PRs with each one's state where the host told. */
+export type ScopeCount = { repo: string; links: ScopePr[] };
+
+/** The cap a description is held to on a host: 50 below its limit (3950 on Azure DevOps, 65486 on GitHub). */
+export const capOf = (host: "github" | "ado") => (host === "ado" ? BODY_MAX : GITHUB_BODY_MAX);
+
+/** A description's length against the host's cap: `cut`, how many characters to cut for it to fit (0 when it fits). */
+export type LengthCheck = { length: number; cap: number; cut: number };
+
+/** Whether a description fits the host's cap, in UTF-16 units (JavaScript's length, what the hosts count). */
+export function checkLength(body: string, host: "github" | "ado"): LengthCheck {
+	const cap = capOf(host);
+	return { length: body.length, cap, cut: Math.max(0, body.length - cap) };
+}
+
 /**
- * The lines the effort root adds above the changes: its gist, `## Goals`, then `## Pull requests`: per repo a header
- * with its counts by state, then its PRs (each a full link, open and drafts first) as far as `shown`, "…and N more"
- * for the rest (with their state, or states when mixed); the repos past `repos`, one "…and N more repos" line; with
- * any cut, a pointer to the root, which lists them all.
+ * Where a doc in the repo opens on the PR's host: its page (`fragment` without its `#`, the heading to open at; `query`
+ * without its `?`, kept as written, such as `plain=1`), or,
+ * with `raw`, its bytes, for an image; null to leave the link as written.
  */
-function aboutLines(a: EffortAbout): string[] {
-	const out: string[] = [];
-	if (a.gist) out.push(a.gist, "");
-	if (a.goals) out.push("## Goals", "", a.goals, "");
-	if (a.prs.length) {
-		out.push("## Pull requests", "");
-		let cut = false;
-		const listed = a.prs.slice(0, a.repos ?? a.prs.length);
-		for (const g of listed) {
-			const links = byNeed(g.links);
-			const shown = links.slice(0, g.shown ?? links.length);
-			const rest = links.slice(shown.length);
-			cut ||= rest.length > 0;
-			// One state: "…and N more merged"; mixed: each of them, "…and N more (merged/closed)", in the order listed.
-			const states = [...new Set(rest.map((l) => l.state ?? "unknown"))];
-			const kind = states.length === 1 ? (states[0] === "unknown" ? "" : ` ${states[0]}`) : ` (${states.join("/")})`;
-			out.push(repoHeader(g.repo, links), ...shown.map((l) => `- [${l.url}](${l.url})${l.state ? ` (${l.state})` : ""}`), ...(rest.length ? [`- …and ${rest.length} more${kind}`] : []), "");
+export type DocLink = (path: string, o?: { fragment?: string; query?: string; raw?: boolean }) => string | null;
+
+/** A link destination as the host should open it: a relative path made the doc's URL on the branch; null to leave it. */
+function absoluteTarget(target: string, root: string, link: DocLink, raw = false): string | null {
+	if (/^[a-z][\w+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("//")) return null;
+	const m = target.match(/^([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/);
+	if (!m?.[1]) return null;
+	let file = m[1];
+	try {
+		file = decodeURI(file);
+	} catch {}
+	const path = file.startsWith("/") ? posix.normalize(file.slice(1)) : posix.normalize(posix.join(posix.dirname(root), file));
+	if (path === "." || path.startsWith("../") || path === "..") return null;
+	return link(path, { ...(m[3] ? { fragment: m[3] } : {}), ...(m[2] ? { query: m[2] } : {}), ...(raw ? { raw } : {}) });
+}
+
+/** A destination fit to write bare: one with whitespace, angle brackets or unbalanced parentheses goes in `<…>`. */
+function destination(url: string): string {
+	let depth = 0;
+	for (const c of url) {
+		if (c === "(") depth++;
+		else if (c === ")" && --depth < 0) break;
+	}
+	return /[\s<>]/.test(url) || depth !== 0 ? `<${url.replace(/[<>]/g, (c) => encodeURIComponent(c))}>` : url;
+}
+
+/** The end of a link's `(destination "title")` that opens at `at` (just past its `(`), with the destination; null when it isn't one. */
+function linkTail(t: string, at: number): { dest: string; end: number; destAt: number; destEnd: number } | null {
+	let i = at;
+	while (t[i] === " " || t[i] === "\t") i++;
+	const destAt = i;
+	let dest: string;
+	if (t[i] === "<") {
+		const close = t.indexOf(">", i);
+		if (close < 0 || /[\n<]/.test(t.slice(i + 1, close))) return null;
+		dest = t.slice(i + 1, close);
+		i = close + 1;
+	} else {
+		let depth = 0;
+		while (i < t.length && !/\s/.test(t[i]!)) {
+			if (t[i] === "\\") i++;
+			else if (t[i] === "(") depth++;
+			else if (t[i] === ")") {
+				if (depth === 0) break;
+				depth--;
+			}
+			i++;
 		}
-		const hidden = a.prs.length - listed.length;
-		if (hidden > 0) {
-			cut = true;
-			const repos = `${hidden} ${listed.length ? "more " : ""}repo${hidden === 1 ? "" : "s"}`;
-			out.push(`${listed.length ? "…and " : ""}${repos} (see the effort's root)`, "");
+		if (depth) return null;
+		dest = t.slice(destAt, i);
+	}
+	const destEnd = i;
+	while (t[i] === " " || t[i] === "\t") i++;
+	const close = { '"': '"', "'": "'", "(": ")" }[t[i] as '"' | "'" | "("];
+	if (close && i > destEnd) {
+		const e = t.indexOf(close, i + 1);
+		if (e < 0) return null;
+		i = e + 1;
+		while (t[i] === " " || t[i] === "\t") i++;
+	}
+	return t[i] === ")" ? { dest, end: i + 1, destAt, destEnd } : null;
+}
+
+/** Where the code span opening at `at` (a run of backticks) ends: past its closing run, else past the opening run alone. */
+function codeSpanEnd(line: string, at: number): number {
+	const run = line.slice(at).match(/^`+/)![0];
+	const close = line.slice(at + run.length).search(new RegExp(`(?<!\`)${run}(?!\`)`));
+	return close < 0 ? at + run.length : at + run.length + close + run.length;
+}
+
+/** A line's inline links and images (code spans left alone) with each relative destination rewritten by `to`. */
+function inlineLinks(line: string, to: (dest: string, image: boolean) => string | null): string {
+	let out = "";
+	let i = 0;
+	while (i < line.length) {
+		const c = line[i]!;
+		if (c === "`") {
+			const end = codeSpanEnd(line, i);
+			out += line.slice(i, end);
+			i = end;
+			continue;
 		}
-		if (cut) out.push(`Every pull request is listed in ${a.doc ? `[the effort's root](${a.doc})` : `the effort's root, \`${a.root}\``}.`, "");
+		if (c === "<") {
+			// An HTML tag: its `href` (a page) and `src` (the file's bytes), never one in a code span (skipped above).
+			const tag = line.slice(i).match(/^<(?:a|img|source|video|audio)\b[^>]*>/i);
+			if (tag) {
+				out += tag[0].replace(HTML_ATTR, (all, head: string, attr: string, eq: string, _q: string, dq?: string, sq?: string) => {
+					const url = to(dq ?? sq ?? "", attr.toLowerCase() === "src");
+					return url === null ? all : `${head}${attr}${eq}"${url.replace(/"/g, "%22")}"`;
+				});
+				i += tag[0].length;
+				continue;
+			}
+		}
+		if (c === "\\") {
+			out += line.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
+		if (c === "[") {
+			// The label: brackets nest, and a code span or an escape inside it is skipped over.
+			let depth = 0;
+			let j = i;
+			for (; j < line.length; j++) {
+				if (line[j] === "\\") j++;
+				else if (line[j] === "`") j = codeSpanEnd(line, j) - 1;
+				else if (line[j] === "[") depth++;
+				else if (line[j] === "]" && --depth === 0) break;
+			}
+			if (j < line.length && line[j + 1] === "(") {
+				const tail = linkTail(line, j + 2);
+				if (tail) {
+					const image = line[i - 1] === "!";
+					const label = inlineLinks(line.slice(i + 1, j), to);
+					const url = to(tail.dest, image);
+					out += `[${label}](${line.slice(j + 2, tail.destAt)}${url === null ? line.slice(tail.destAt, tail.destEnd) : destination(url)}${line.slice(tail.destEnd, tail.end)}`;
+					i = tail.end;
+					continue;
+				}
+			}
+		}
+		out += c;
+		i++;
 	}
 	return out;
 }
 
+/** A line's indent in columns, a tab to the next multiple of 4. */
+const indentOf = (l: string) => {
+	let col = 0;
+	for (const c of l) {
+		if (c === " ") col++;
+		else if (c === "\t") col += 4 - (col % 4);
+		else break;
+	}
+	return col;
+};
+
+/** A list item's opener, and the column its content starts at. */
+const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(?=\S)/;
+
+/** The HTML attributes that point somewhere: `href` opens a page, `src` loads the file itself. */
+const HTML_ATTR = /(<(?:a|img|source|video|audio)\b[^>]*?\s)(href|src)(\s*=\s*)("([^"]*)"|'([^']*)')/gi;
+
 /**
- * Ever smaller versions of the effort's part, for a description over the cap, in order: PRs cut one at a time, the
- * settled (merged, closed) first, then those of no known state, then open and drafts, each from the repo listing the
- * most (every repo keeps its header and counts); then goals lines from the end (never inside a fence or HTML block),
- * then the goals altogether; last, the repos' headers from the end, one at a time, into a single "…and N more repos"
- * line (an effort scoped to dozens of repos overflows on its headers alone).
+ * A markdown body's relative links made absolute on the branch (`link`), resolved from the doc at `root`, `/path` from
+ * the repo's top: inline links (a destination in `<…>` too, spaces and all; balanced parentheses; a title in quotes or
+ * parentheses), reference definitions (`[id]: path`, never a footnote's `[^id]:`), and `href`/`src` in inline HTML.
+ * A page link opens the doc's page at its `#fragment`; an image (`![…](…)`, `src`) loads the file's raw bytes, where
+ * the host has a URL for them (`link` answers null to leave it). Absolute links (any scheme), in-page `#` links and
+ * paths outside the repo stay as written, as does everything in a fence (one inside a list item too), indented code
+ * or a code span.
  */
-function* shrink(a: EffortAbout): Generator<EffortAbout> {
-	let last: EffortAbout = { ...a, prs: a.prs.map((g) => ({ ...g, links: byNeed(g.links), shown: g.shown ?? g.links.length })) };
-	for (const rank of [2, 1, 0]) {
-		for (;;) {
-			let at = -1;
-			last.prs.forEach((g, i) => {
-				if (g.shown! > 0 && need(g.links[g.shown! - 1]!.state) === rank && (at < 0 || g.shown! >= last.prs[at]!.shown!)) at = i;
-			});
-			if (at < 0) break;
-			last = { ...last, prs: last.prs.map((g, i) => (i === at ? { ...g, shown: g.shown! - 1 } : g)) };
-			yield last;
-		}
-	}
-	const { goals, ...none } = last;
-	// Goals already clipped end in an ellipsis line: cutting that alone would change nothing.
-	const lines = (goals ?? "").replace(/\n…$/, "").split("\n");
-	let prev = goals;
-	for (let n = lines.length - 1; n > 0; n--) {
-		const cut = closedCut(lines, n);
-		const next = cut ? `${cut}\n…` : "";
-		if (cut && next !== prev) yield { ...last, goals: next };
-		prev = next;
-	}
-	if (goals) yield none;
-	for (let k = none.prs.length - 1; k >= 0; k--) yield { ...none, repos: k };
+export function absoluteLinks(body: string, root: string, link: DocLink): string {
+	const text = body.replace(/\r\n?/g, "\n");
+	const to = (dest: string, image: boolean) => absoluteTarget(dest, root, link, image);
+	// Reference definitions only images use (`![alt][id]`, `![id][]`, `![id]`) load the file's bytes, as inline images do.
+	const label = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+	const used = { image: new Set<string>(), link: new Set<string>() };
+	for (const m of text.matchAll(/(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\](?:\[([^[\]\n]*)\])?(?![(:])/g)) used[m[1] ? "image" : "link"].add(label(m[3] || m[2]!));
+	let fence: { mark: string } | null = null;
+	let item = 0; // the content column of the list item lines sit in, 0 outside one
+	let prev: "blank" | "text" | "code" = "blank";
+	return text
+		.split("\n")
+		.map((l) => {
+			const at = indentOf(l);
+			if (fence) {
+				const f = l.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+				if (f && f[1]![0] === fence.mark[0] && f[1]!.length >= fence.mark.length) fence = null;
+				return l;
+			}
+			if (!l.trim()) {
+				if (prev !== "code") prev = "blank";
+				return l;
+			}
+			const li = l.match(LIST_ITEM);
+			const from = li ? indentOf(li[1]!) : at;
+			// A line left of the list item's content, not an item itself, ends it (a lazy continuation stays in it).
+			if (!li && item && at < item && prev === "blank") item = 0;
+			const base = item && from >= item ? item : 0;
+			if (!li && at >= base + 4 && prev !== "text") {
+				prev = "code";
+				return l;
+			}
+			if (li) item = from + li[2]!.length + Math.min(li[3]!.length, 4);
+			const rest = li ? l.slice(li[0].length) : l;
+			const f = rest.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+			if (f && (li || at - base <= 3) && !(f[1]![0] === "`" && f[2]!.includes("`"))) {
+				fence = { mark: f[1]! };
+				prev = "text";
+				return l;
+			}
+			prev = "text";
+			const def = l.match(/^( {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*)(<[^>\n]*>|\S+)(.*)$/);
+			if (def) {
+				const id = label(def[1]!.replace(/^ *\[|\]:[ \t]*$/g, ""));
+				const url = to(def[2]!.replace(/^<(.*)>$/, "$1"), used.image.has(id) && !used.link.has(id));
+				return url === null ? l : `${def[1]}${destination(url)}${def[3]}`;
+			}
+			return inlineLinks(l, to);
+		})
+		.join("\n");
+}
+
+/**
+ * An effort PR's description: the effort root's markdown body as written, its front matter dropped and its relative
+ * links made absolute (`absoluteLinks`), then one line per scope that lists PRs, its name and its PRs' counts by state
+ * (`**tool**: 31 merged · 4 open · 2 draft`). Nothing is trimmed and nothing added: `checkLength` says whether it fits.
+ */
+export function effortDescription(doc: string, o: { root: string; link: DocLink; scopes?: ScopeCount[] }): string {
+	const body = doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "").trim();
+	const counts = (o.scopes ?? []).filter((s) => s.links.length).map((s) => repoHeader(s.repo, s.links));
+	return [absoluteLinks(body, o.root, o.link), ...counts].filter(Boolean).join("\n\n");
+}
+
+/**
+ * Renders the effort root `doc` (the file at `root`) as its PR's description: its scopes' `prs:` asked of their hosts
+ * (`prStates`, each call given up after `ms`, all after `deadline`), each scope named as `scopeName` says from `rev`.
+ */
+export async function renderEffort(o: { main: string; rev: string; root: string; doc: string; link: DocLink; run?: Runner; ms?: number; deadline?: number }): Promise<string> {
+	const front = o.doc.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+	const scopes = scopePrs(front);
+	// Asked a scope at a time, round the scopes, so the lookups left after each repo's own call reach every scope.
+	const longest = Math.max(0, ...scopes.map((s) => s.prs.length));
+	const states = scopes.length ? await prStates(Array.from({ length: longest }, (_, i) => scopes.flatMap((s) => s.prs[i] ?? [])).flat(), o.run ?? runCmd, o.ms, o.deadline) : new Map<string, ScopePr["state"]>();
+	const counted = await Promise.all(
+		scopes.map(async (s) => ({ repo: await scopeName(o.main, o.rev, s.key), links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) })),
+	);
+	return effortDescription(o.doc, { root: o.root, link: o.link, scopes: counted });
 }
 
 /** What trimming took to keep the description under the cap. */
@@ -691,13 +740,11 @@ function trimNote(t: Trimmed, feats: number, limit = ADO_LIMIT): string | null {
  * headings along its parent chain (`## dev-workflow`, `### bridge`, `#### orchestrate`; deeper, bold lead-ins on
  * bullets). Under each feat: its doc's gist, a bullet per commit of its own, its doc's `## Diagram` (mermaid on GitHub;
  * an uploaded image, from `images`, on Azure DevOps, which renders no mermaid) and its `## Proof` images. Commits under
- * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. Over the cap, the
- * effort root's part (`about`) gives way first, before any change is trimmed: its PRs, merged first, from the repo
- * listing the most (each repo's header and counts stay), then its goals' lines, then its goals, then the repos'
- * headers into one "…and N more repos" line, down to its gist. Then it trims: commit lines, then gists (from the end), then
- * each diagram and proof becomes a link to the doc holding it; headings stay. Only if that still won't fit are whole feats cut from
- * the end (`truncated`). Never the overview: an overview (or an effort's gist) that leaves no room is an `overflow`, with why. Never says
- * "draft": the pilot publishes the PR as it is.
+ * no feat go last, as Other. The cap is the host's: 3950 characters on Azure DevOps, 65486 on GitHub. Over the cap, it
+ * trims: commit lines, then gists (from the end), then each diagram and proof becomes a link to the doc holding it;
+ * headings stay. Only if that still won't fit are whole feats cut from the end (`truncated`). Never the overview: an
+ * overview that leaves no room is an `overflow`, with why. Never says "draft": the pilot publishes the PR as it is. An
+ * effort's PR takes only its title from here: its description is the effort's root (`effortDescription`).
  */
 export function compose(o: {
 	effort?: string | null;
@@ -716,8 +763,6 @@ export function compose(o: {
 	/** The host: `ado` shows diagrams as the uploaded `images` (by source hash), else links to their docs. */
 	host?: "github" | "ado";
 	images?: Record<string, string>;
-	/** The effort root's gist, goals and scope PRs: above the changes when it has goals or PRs. */
-	about?: EffortAbout | null;
 	/** The host's limit on a description (tests set a small one); else Azure DevOps's or GitHub's. The cap is 50 below. */
 	limit?: number;
 }): Composed {
@@ -739,7 +784,6 @@ export function compose(o: {
 
 	const overview = (o.overview ?? "").trim();
 	const ov = overview ? [OVERVIEW_OPEN, overview, OVERVIEW_CLOSE, ""] : [];
-	let top = [...ov, ...(o.about ? aboutLines(o.about) : [])];
 	const head = [`Changes on \`${o.branch}\` not yet on \`${o.target}\`${o.shortstat.trim() ? ` (${o.shortstat.trim()})` : ""}, by feat:`, ""];
 	if (!groups.size) head.push(`Nothing to merge: \`${o.branch}\` holds no change that \`${o.target}\` lacks.`, "");
 	// Each feat under its parent chain's headings, in the order feats first appear; commits under no feat last, as Other.
@@ -767,33 +811,21 @@ export function compose(o: {
 		.map((l) => l.trim().match(/^([\d.]+%)\s+(.+)$/))
 		.filter((m): m is RegExpMatchArray => !!m);
 	if (where.length) tail.push(`Where: ${where.map((m) => `\`${m[2]}\` ${m[1]}`).join(", ")} of the files changed.`, "");
-	tail.push(`${overview ? "Everything below the overview is updated" : "Updated"} by \`katy:pr --ensure\` whenever \`${o.branch}\` is pushed.${o.about ? ` The goals and pull requests come from the effort's root, \`${o.about.root}\`: edit them there.` : ""}`);
+	tail.push(`${overview ? "Everything below the overview is updated" : "Updated"} by \`katy:pr --ensure\` whenever \`${o.branch}\` is pushed.`);
 
 	const trimmed: Trimmed = { lines: 0, gists: 0, diagrams: 0, proofs: 0 };
 	const join = (items: Item[], cut = 0) => {
 		const note = trimNote(trimmed, cut, limit);
-		return [...top, ...head, ...items.map((i) => i.text), ...(note ? [note, ""] : []), ...tail].join("\n");
+		return [...ov, ...head, ...items.map((i) => i.text), ...(note ? [note, ""] : []), ...tail].join("\n");
 	};
 	let items = render(entries, d);
-	// The changes are the PR's core: over the cap, the effort's part gives way before any of them is trimmed, in its own
-	// order (`shrink`: PRs, merged first, then goals lines, then goals), down to its gist if need be.
-	if (o.about && join(items).length > max)
-		for (const a of shrink(o.about)) {
-			top = [...ov, ...aboutLines(a)];
-			if (join(items).length <= max) break;
-		}
 	let body = join(items);
 	let truncated = 0;
 	if (body.length > max) {
 		const fixed = join([]).length;
 		if (fixed + 80 > max) {
-			// Name what takes the room: the overview, unless shortening it alone can't make room; then the effort's part.
 			const over = fixed + 80 - max;
-			const part = top.slice(ov.length).join("\n").length;
-			const overflow =
-				!o.about || overview.length >= over
-					? `the overview is ${overview.length} characters, leaving no room for the changes under the ${max}-character cap: shorten it to at most ${Math.max(0, overview.length - over)}`
-					: `the effort's part (its gist and pull requests, from \`${o.about.root}\`) is ${part} characters${overview ? ` and the overview ${overview.length}` : ""}, leaving no room for the changes under the ${max}-character cap: shorten the effort's gist${overview ? " or the overview" : ""} by ${over} characters`;
+			const overflow = `the overview is ${overview.length} characters, leaving no room for the changes under the ${max}-character cap: shorten it to at most ${Math.max(0, overview.length - over)}`;
 			return { title: title.slice(0, 250), body, truncated: 0, overflow };
 		}
 		// Trim by kind, each from the end: prose first (commit lines, then gists), then diagrams and proof become links.
@@ -864,10 +896,13 @@ export async function mostlyOther(o: { main: string; remote: string; target: str
 }
 
 /**
- * Makes sure the branch's PR into the trunk exists and says what the branch holds: fetches both, composes the title and
- * description from the branch's commits and diff against the trunk (the overview kept, or set), then creates the PR as a
- * draft when none is open (unless there is nothing to merge, or most of it is another shared branch's), or sets an open
- * one's title and description when they differ. Never merges, closes or publishes a PR, and never pushes.
+ * Makes sure the branch's PR into the trunk exists and says what the branch holds: fetches both, composes the title from
+ * the branch's commits and the description from the effort's root on the pushed branch (`renderEffort`), or, with no
+ * root to read, from the branch's commits and diff against the trunk (the overview kept, or set). Then it creates the PR
+ * as a draft when none is open (unless there is nothing to merge, or most of it is another shared branch's), or sets an
+ * open one's title and description when they differ. An effort's description over the host's cap is `too-long`, with its
+ * `length`, the `cap` and how much to `cut`, and the PR is left as it is. Never merges, closes or publishes a PR, and
+ * never pushes.
  */
 export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const p = o.provider;
@@ -885,7 +920,12 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const pictures = await featPictures(o.main, `origin/${branch}`, paths, subjects);
 	const commits = subjects.length;
 	const ado = p.origin.host === "ado";
-	const about = o.root ? await effortAbout(o.main, `origin/${branch}`, o.root, (path) => docUrl(p.origin, branch, path), o.run ?? runCmd) : null;
+	const link = (path: string) => docUrl(p.origin, branch, path);
+	const host = ado ? "ado" : "github";
+	// An effort's description is its root's body as written (a root that can't be read, or renders to nothing, leaves
+	// the description to the changes).
+	const rootDoc = o.root ? await git(o.main, ["show", `origin/${branch}:${o.root}`]) : null;
+	const effortBody = o.root && rootDoc?.code === 0 ? (await renderEffort({ main: o.main, rev: `origin/${branch}`, root: o.root, doc: rootDoc.stdout, link: docLink(p.origin, branch), run: o.run ?? runCmd })) || null : null;
 
 	const pr = await p.find(branch, target);
 	// Azure DevOps's PR list cuts a description at 400 characters: read the whole one, for its overview and to compare.
@@ -894,22 +934,28 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 		if (!whole.ok) return { ...base, status: "open", id: pr.id, hint: whole.hint };
 		pr.body = whole.body;
 	}
-	const given = o.overview ?? overviewOf(pr.body);
+	const given = effortBody === null ? (o.overview ?? overviewOf(pr.body)) : null;
 	// Azure DevOps renders no mermaid: each diagram (a feat's, or one in the overview) is drawn and uploaded to the PR
 	// once, and found again by its source's hash in the description's image alt text on every later run.
 	const images = diagramImages(pr.body);
 	const notes = new Set<string>();
-	const sources = () => [...Object.values(pictures).flatMap((x) => (x.diagram ? [x.diagram] : [])), ...mermaidBlocks(given ?? "").map((b) => b.source)];
+	if (effortBody !== null && o.overview !== undefined) notes.add(`an effort's PR description is its root, \`${o.root}\`: --overview is left unused, so write it there`);
+	// An effort root's mermaid goes as written on both hosts (code on Azure DevOps): its length is what is checked.
+	const sources = () => effortBody !== null ? [] : [...Object.values(pictures).flatMap((x) => (x.diagram ? [x.diagram] : [])), ...mermaidBlocks(given ?? "").map((b) => b.source)];
 	/**
 	 * The diagrams the description will show as images: composed with a stand-in upload URL (of the real one's length)
 	 * for each one not drawn yet, those still images after the cap's trimming. A diagram trimmed to a link is never drawn.
 	 */
+	const guessed = (id: string) => {
+		const guess = { ...images };
+		if (p.origin.host !== "ado") return guess;
+		const at = `https://dev.azure.com/${encodeURIComponent(p.origin.org)}/${encodeURIComponent(p.origin.project)}/_apis/git/repositories/${encodeURIComponent(p.origin.repo)}/pullRequests/${id}/attachments/`;
+		for (const source of sources()) guess[diagramHash(source)] ??= `${at}00000000-diagram-${diagramHash(source)}.png`;
+		return guess;
+	};
 	const kept = (id: string) => {
 		if (p.origin.host !== "ado") return [];
-		const at = `https://dev.azure.com/${encodeURIComponent(p.origin.org)}/${encodeURIComponent(p.origin.project)}/_apis/git/repositories/${encodeURIComponent(p.origin.repo)}/pullRequests/${id}/attachments/`;
-		const guess = { ...images };
-		for (const source of sources()) guess[diagramHash(source)] ??= `${at}00000000-diagram-${diagramHash(source)}.png`;
-		const { body } = describe(guess);
+		const { body } = describe(guessed(id));
 		return [...new Set(sources())].filter((source) => body.includes(`d-${diagramHash(source)}](`));
 	};
 	const draw = async (id: string | undefined) => {
@@ -934,9 +980,14 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 		return drew;
 	};
 	/** The overview as the host shows it: on Azure DevOps, each mermaid block an uploaded image once there is one. */
-	const shown = (imgs: Record<string, string>) => (ado && given ? mermaidBlocks(given).reduce((t, b) => (imgs[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${imgs[diagramHash(b.source)]})`) : t), given) : given);
-	const describe = (imgs = images) => compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: (path) => docUrl(p.origin, branch, path), host: ado ? "ado" : "github", images: imgs, about });
-	if (pr.status === "open") await draw(pr.id);
+	const imaged = (text: string, imgs: Record<string, string>) => mermaidBlocks(text).reduce((t, b) => (imgs[diagramHash(b.source)] ? t.replace(b.fence, `![diagram d-${diagramHash(b.source)}](${imgs[diagramHash(b.source)]})`) : t), text);
+	const shown = (imgs: Record<string, string>) => (ado && given ? imaged(given, imgs) : given);
+	const describe = (imgs = images): Composed => {
+		const c = compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: link, host: ado ? "ado" : "github", images: imgs });
+		return effortBody === null ? c : { title: c.title, body: effortBody, truncated: 0 };
+	};
+	const length = effortBody === null ? null : checkLength(effortBody, host);
+	if (pr.status === "open" && effortBody === null) await draw(pr.id);
 	let { title, body, truncated, trimmed, overflow } = describe();
 	const out = (r: Pr, action: EnsureAction, hint?: string): EnsureResult => {
 		const said = [hint, ...notes].filter(Boolean).join("; ");
@@ -954,10 +1005,21 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 			...(truncated ? { truncated } : {}),
 			...(said ? { hint: said } : {}),
 			...(o.dryRun ? { body } : {}),
+			...(final ?? length ?? {}),
 		};
+	};
+	/** The last word before any write: the very body sent is held to the host's cap, whatever path made it. */
+	let final: LengthCheck | null = null;
+	const over = (b: string) => {
+		const c = checkLength(b, host);
+		if (!c.cut) return null;
+		final = c;
+		return `the description is ${c.length} characters, over the ${c.cap}-character cap on ${ado ? "Azure DevOps" : "GitHub"}: cut ${c.cut}${o.root && effortBody !== null ? ` from its root, \`${o.root}\`` : ""}; the PR is left as it is`;
 	};
 	if (pr.status === "unknown") return out(pr, "failed", pr.hint);
 	if (overflow) return out(pr, "failed", overflow);
+	if (length?.cut)
+		return out(pr, "too-long", `the effort's description is ${length.length} characters, over the ${length.cap}-character cap on ${ado ? "Azure DevOps" : "GitHub"}: cut ${length.cut} from its root, \`${o.root}\`; the PR is left as it is`);
 	const cutOf = () => {
 		const t = trimmed ? trimNote(trimmed, truncated, ado ? ADO_LIMIT : GITHUB_LIMIT) : truncated ? trimNote({ lines: 0, gists: 0, diagrams: 0, proofs: 0 }, truncated, ado ? ADO_LIMIT : GITHUB_LIMIT) : null;
 		return t ? t.replace(/^Trimmed to keep the description under (\d+) characters: (.*)\.$/, "trimmed to keep the description under $1 characters: $2") : undefined;
@@ -969,13 +1031,20 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 		if (other)
 			return out(pr, "refused", `${other.shared} of ${branch}'s ${other.total} commits not on ${target} are ${other.branch}'s, whose own PR into ${target} carries them: no PR made, so it won't duplicate that one. Run it again once that PR merges (and the trunk is brought in).`);
 		if (o.dryRun) return out({ ...pr, title, draft: true }, "would-create", cutOf());
+		const big = over(body);
+		if (big) return out(pr, "too-long", big);
 		const made = await p.create(branch, target, title, body);
 		if (!made.ok) return out(pr, "failed", made.hint);
 		// Azure DevOps uploads to a PR: only now can its diagrams be drawn, then the description set with them.
 		if (await draw(made.id)) {
-			({ title, body, truncated, trimmed } = describe());
-			const done = await p.update(made.id ?? "", title, body);
-			if (!done.ok) notes.add(done.hint);
+			const next = describe();
+			const big = over(next.body);
+			if (big) notes.add(`its diagrams not set: ${big}`);
+			else {
+				({ title, body, truncated, trimmed } = next);
+				const done = await p.update(made.id ?? "", title, body);
+				if (!done.ok) notes.add(done.hint);
+			}
 		}
 		const again = await p.find(branch, target);
 		if (again.status === "open") return out(again, "created", cutOf());
@@ -985,6 +1054,8 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 
 	if (norm(pr.title) === norm(title) && norm(pr.body) === norm(body)) return out(pr, "unchanged", cutOf());
 	if (o.dryRun) return out({ ...pr, title }, "would-update", cutOf());
+	const big = over(body);
+	if (big) return out(pr, "too-long", big);
 	const done = await p.update(pr.id ?? "", title, body);
 	if (!done.ok) return out(pr, "failed", done.hint);
 	return out({ ...pr, title }, "updated", cutOf());

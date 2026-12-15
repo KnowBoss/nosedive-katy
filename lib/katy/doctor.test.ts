@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
 import { installClaudeHooks } from "./hooks.ts";
+import { createEffort, switchEffort } from "./efforts.ts";
+import { effortDescription, GITHUB_BODY_MAX } from "./ensure.ts";
+import { PILOT, team } from "./test-team.ts";
 import { findHero } from "./hero.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
@@ -284,4 +287,28 @@ test("doctor's autoMode drift item: ok with no source, then missing, outdated an
 	writeFileSync(settings, JSON.stringify({ autoMode: source }));
 	assert.equal((await item()).status, "ok");
 	assert.equal((await doctor(hero, { run: machine().run, home, env, harness: "codex" })).items.some((each) => each.id === "automode"), false, "Claude Code's settings only");
+});
+
+test("doctor warns, never fails, when the current effort's root renders a PR description over the host's cap", async () => {
+	const t = team(1, "git@github.com:o/hero.git");
+	const o = t.machines[0]!;
+	try {
+		await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: PILOT };
+		const hero = findHero(o.main, env);
+		const { run } = machine();
+		const fits = await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") });
+		assert.equal(fits.warnings, undefined, "a short root: no warning");
+		const root = join(o.main, spawnSync("git", ["-C", o.main, "ls-files", "efforts"], { encoding: "utf8" }).stdout.trim());
+		const doc = `${readFileSync(root, "utf8")}\n${"x".repeat(GITHUB_BODY_MAX)}\n`;
+		writeFileSync(root, doc);
+		const over = await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") });
+		const want = effortDescription(doc, { root: "x", link: () => null }).length;
+		assert.deepEqual(over.warnings?.map((w) => [w.id, w.fix]), [["effort-pr", `cut ${want - GITHUB_BODY_MAX} characters from ${root.slice(o.main.length + 1)}`]]);
+		assert.match(over.warnings![0]!.detail, new RegExp(`renders to ${want} characters, over the ${GITHUB_BODY_MAX}-character cap`));
+		assert.ok(!over.failing.includes("effort-pr"), "a warning, not a failing item");
+	} finally {
+		t.done();
+	}
 });

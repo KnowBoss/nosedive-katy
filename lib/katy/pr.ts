@@ -78,6 +78,24 @@ export function docUrl(origin: Origin, branch: string, path: string): string {
 	return `https://${origin.hostname ?? "github.com"}/${origin.owner}/${origin.repo}/blob/${enc(branch)}/${enc(file)}`;
 }
 
+/**
+ * Where a file on a branch opens from a PR description: its page (`docUrl`) at `fragment`, the heading the link names
+ * (`#<fragment>` on both hosts: Azure DevOps documents no other heading parameter for a file URL), its `query` kept;
+ * or, with `raw`, its
+ * bytes for an image: GitHub's blob URL with `?raw=true`. Azure DevOps has no image URL here (null: the image stays
+ * as written): its items API serves a file's bytes only with a format its docs don't list for that (`$format` takes
+ * json or zip), and nothing confirms a PR description renders it.
+ */
+export function docLink(origin: Origin, branch: string): (path: string, o?: { fragment?: string; query?: string; raw?: boolean }) => string | null {
+	return (path, o = {}) => {
+		const url = docUrl(origin, branch, path);
+		// A link's own query (`plain=1`) is kept: after GitHub's blob URL, or after Azure DevOps's own `?path=…`.
+		const query = o.query ? `${origin.host === "github" ? "?" : "&"}${o.query}` : "";
+		if (o.raw) return origin.host === "github" ? `${url}?${o.query ? `${o.query}&` : ""}raw=true` : null;
+		return `${url}${query}${o.fragment ? `#${o.fragment}` : ""}`;
+	};
+}
+
 export type PrState = "open" | "merged" | "closed";
 export type Pr = { status: "open" | "none" | "unknown"; id?: string; title?: string; body?: string; draft?: boolean; url?: string; branch?: string; target?: string; hint?: string; provider?: string; checkedAt: string };
 /** One PR read by its id. */

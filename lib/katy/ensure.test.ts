@@ -3,8 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { ADO_LIMIT, BODY_MAX, closedCut, compose, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, goalsOf, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
-import { providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
+import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
+import { docLink, providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
@@ -543,13 +543,6 @@ test("scopePrs reads each scope entry's prs:, block or flow, and skips entries w
 	assert.deepEqual(scopePrs("kind: x\nmeta: {}\n"), []);
 });
 
-test("goalsOf reads ## Goals, seed's tree or the pilot's own, links made full URLs on the branch", () => {
-	const g = goalsOf(rootDoc({ goals: true }), ROOT, (p) => `https://example.test/blob/b/${p}`)!;
-	assert.equal(g, "- [Faster proof](https://example.test/blob/b/kb/01a2-proof.md): proof in one step\n  - [Preview](https://example.test/blob/b/kb/01a2-preview.md): a preview per PR\n- Fewer prompts &lt;!-- not hidden -->");
-	assert.equal(goalsOf(rootDoc(), ROOT, () => null), null);
-	assert.ok(goalsOf(`# X\n\n## Goals\n\n${"- a goal said at some length\n".repeat(200)}`, ROOT, () => null)!.endsWith("\n…"), "clipped at a line");
-});
-
 test("prStates asks every host in parallel and gives up after the timeout: the link goes alone", async () => {
 	const hang: Runner = (cmd, args) => (args[2] === GH_DRAFT ? new Promise(() => {}) : states(cmd, args));
 	const s = await prStates([GH_PR, GH_DRAFT, ADO_PR, "https://example.test/pr/1"], hang, 50);
@@ -573,108 +566,6 @@ function withRoot(a: { main: string }, doc: string) {
 	sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
 }
 
-test("katy:pr --ensure puts the effort's gist, goals and its scopes' PRs, state-marked, above the changes", async () => {
-	const { t, a } = hero();
-	try {
-		withRoot(a, rootDoc({ goals: true, prs: true }));
-		const host = fakeHost();
-		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run), dryRun: true });
-		assert.equal(r.action, "would-create");
-		const body = r.body!;
-		const blob = `https://github.com/o/hero/blob/${BRANCH}`;
-		assert.ok(
-			body.startsWith(
-				[
-					"Smoother day-to-day work",
-					"",
-					"## Goals",
-					"",
-					`- [Faster proof](${blob}/kb/01a2-proof.md): proof in one step`,
-					`  - [Preview](${blob}/kb/01a2-preview.md): a preview per PR`,
-					"- Fewer prompts &lt;!-- not hidden -->",
-					"",
-					"## Pull requests",
-					"",
-					"**tool**: 1 merged · 1 draft",
-					`- [${GH_DRAFT}](${GH_DRAFT}) (draft)`,
-					`- [${GH_PR}](${GH_PR}) (merged)`,
-					"",
-					"**other-app**: 1 PR",
-					`- [${ADO_PR}](${ADO_PR})`,
-					"",
-					`Changes on \`${BRANCH}\` not yet on \`main\``,
-				].join("\n"),
-			),
-			body,
-		);
-		assert.ok(!/\b[\w-]+\/[\w-]+#\d+/.test(body), "never owner/repo#n shorthand");
-		assert.match(body, new RegExp(`whenever \`${BRANCH}\` is pushed\\. The goals and pull requests come from the effort's root, \`${ROOT}\`: edit them there\\.$`));
-		assert.ok(!host.calls.some((c) => c.includes("create")), "a dry run creates nothing");
-	} finally {
-		t.done();
-	}
-});
-
-test("katy:pr --ensure renders as before for a root with no goals or scopes' PRs, or none at all", async () => {
-	const { t, a } = hero();
-	try {
-		withRoot(a, rootDoc());
-		const plain = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", provider: prov(GH, fakeHost().run), dryRun: true });
-		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: async () => assert.fail("no PR to ask about"), provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.equal(bare.body, plain.body);
-		assert.match(bare.body!, /^Changes on /);
-		const gone = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: "efforts/devex/missing.md", provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.equal(gone.body, plain.body, "a root that can't be read adds nothing");
-	} finally {
-		t.done();
-	}
-});
-
-test("compose with an effort root's about puts it below the overview and above the changes", () => {
-	const about = { root: ROOT, gist: "The gist", prs: [{ repo: "tool", links: [{ url: GH_PR, state: "open" as const }] }] };
-	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", overview: "Read me first.", about });
-	assert.ok(c.body.startsWith(`${OVERVIEW_OPEN}\nRead me first.\n${OVERVIEW_CLOSE}\n\nThe gist\n\n## Pull requests\n\n**tool**: 1 open\n- [${GH_PR}](${GH_PR}) (open)\n\nChanges on \`b\``), c.body);
-	assert.equal(overviewOf(c.body), "Read me first.", "the overview is still read back");
-});
-
-test("compose makes the effort's part give way over the cap: merged PRs, then open ones, then goals; only the overview fails it", () => {
-	const urls = Array.from({ length: 60 }, (_, i) => `https://github.com/o/tool/pull/${1000 + i}`);
-	const goals = Array.from({ length: 30 }, (_, i) => `- goal ${i}, said at some length so the lines add up`).join("\n");
-	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
-	const about = (n: number, g?: string, merged = 0) => ({ root: ROOT, doc: "https://example.test/root.md", gist: "The gist", ...(g ? { goals: g } : {}), prs: [{ repo: "tool", links: urls.slice(0, n).map((url, i) => ({ url, state: i < merged ? ("merged" as const) : ("open" as const) })) }] });
-	const pointer = "\nEvery pull request is listed in [the effort's root](https://example.test/root.md).\n";
-	// Merged PRs go first, open ones listed first and kept: "…and N more merged".
-	const merged = compose({ ...base, about: about(45, undefined, 40) });
-	assert.equal(merged.overflow, undefined);
-	assert.ok(merged.body.length <= BODY_MAX, `${merged.body.length}`);
-	assert.match(merged.body, /\n\*\*tool\*\*: 40 merged · 5 open\n- \[https:\/\/github\.com\/o\/tool\/pull\/1040\]\([^)]+\) \(open\)\n/, "the header counts them all, open first");
-	assert.ok(urls.slice(40, 45).every((u) => merged.body.includes(`- [${u}](${u}) (open)\n`)), "every open PR kept");
-	assert.match(merged.body, /\n- …and \d+ more merged\n/);
-	assert.ok(merged.body.includes(pointer));
-	// Then open PRs from the end, once no merged one is left; goals untouched while PRs can go.
-	const cut = compose({ ...base, about: about(60, goals) });
-	assert.equal(cut.overflow, undefined);
-	assert.ok(cut.body.length <= BODY_MAX);
-	const more = Number(cut.body.match(/\n- …and (\d+) more open\n/)?.[1]);
-	assert.ok(more > 0 && more < 60, `${more} cut`);
-	assert.ok(cut.body.includes(pointer));
-	assert.ok(cut.body.includes(urls[0]!) && !cut.body.includes(urls[59]!), "the first kept, the last cut");
-	assert.ok(cut.body.includes(goals), "goals untouched while PRs can go");
-	assert.match(cut.body, /\nChanges on `b`/);
-	// Then goals lines, never inside a fence (one too long to keep whole).
-	const fenced = `${goals}\n\n\`\`\`\n${"code line\n".repeat(300)}\`\`\`\n${goals}`;
-	const g = compose({ ...base, about: about(5, fenced) });
-	assert.equal(g.overflow, undefined);
-	assert.ok(g.body.length <= BODY_MAX);
-	assert.match(g.body, /\n- …and 5 more open\n/);
-	assert.match(g.body, /\n\*\*tool\*\*: 5 open\n/, "the header stays");
-	assert.match(g.body, /- goal 29, said at some length so the lines add up\n…\n/, "cut before the fence, which is never left open");
-	assert.ok(!g.body.includes("```"), "no fence left open");
-	// Only an overview that leaves no room fails, and the hint names it alone.
-	const huge = compose({ ...base, overview: "x".repeat(BODY_MAX), about: about(60, goals) });
-	assert.match(huge.overflow!, new RegExp(`^the overview is ${BODY_MAX} characters, leaving no room for the changes under the ${BODY_MAX}-character cap: shorten it to at most \\d+$`));
-});
-
 test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its own", () => {
 	const many = Array.from({ length: 400 }, (_, i) => `feat(f${i % 60}.x): change number ${i} with a fairly long line of text to fill it up`);
 	const gh = compose({ branch: "b", target: "main", subjects: many, shortstat: "", dirstat: "" });
@@ -685,24 +576,10 @@ test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its
 	assert.match(ado.body, new RegExp(`Trimmed to keep the description under ${ADO_LIMIT} characters`));
 });
 
-test("goalsOf falls back to ## What we want, keeps a link's #fragment and leaves absolute links alone", () => {
-	const doc = "---\nkind: katy:effort\n---\n\n# X\n\n## What we want\n\n- [a](../../kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)\n";
-	assert.equal(goalsOf(doc, ROOT, (p) => `https://example.test/blob/b/${p}`), "- [a](https://example.test/blob/b/kb/a.md#why) and [b](/kb/b.md) and [c](https://example.test/c)");
-	assert.equal(goalsOf("# X\n\n## Goals\n\n- seed's\n\n## What we want\n\n- mine\n", ROOT, () => null), "- seed's", "## Goals first");
-});
-
-test("closedCut never leaves a fence or an HTML block open", () => {
-	const lines = ["- a", "<details><summary>More</summary>", "", "- b", "</details>", "- c", "```", "code", "```", "- d"];
-	assert.equal(closedCut(lines, 10), lines.join("\n"));
-	assert.equal(closedCut(lines, 8), "- a\n<details><summary>More</summary>\n\n- b\n</details>\n- c", "cut before the open fence");
-	assert.equal(closedCut(lines, 4), "- a", "cut before the open details");
-	assert.equal(closedCut(["<table>", "<tr><td>x</td></tr>"], 2), "");
-});
-
-test("scope PRs: https only, nothing that breaks a link; repo names escaped in their label", () => {
+test("scope PRs: https only, nothing that breaks a link; repo names escaped in their count line", () => {
 	assert.deepEqual(scopePrs("scopes:\n  - a:\n      prs:\n        - http://example.test/1\n        - https://example.test/2)x\n        - https://example.test/<3>\n        - https://example.test/[4]\n        - https://example.test/5\n"), [{ key: "a", prs: ["https://example.test/5"] }]);
-	const c = compose({ branch: "b", target: "main", subjects: [], shortstat: "", dirstat: "", about: { root: ROOT, prs: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] } });
-	assert.ok(c.body.includes("**a\\_b\\*\\[c\\]\\<d\\>**: 1 PR\n"), c.body);
+	const body = effortDescription("# X\n", { root: ROOT, link: () => null, scopes: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] });
+	assert.equal(body, "# X\n\n**a\\_b\\*\\[c\\]\\<d\\>**: 1 PR");
 });
 
 test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to the CLI", async () => {
@@ -724,24 +601,6 @@ test("prStates asks at most 6 at a time and 40 in all, and passes the timeout to
 	assert.ok(timeouts.every((t) => t === 1234));
 	assert.equal(s.get(urls[0]!), "open");
 	assert.equal(s.get(urls[49]!), undefined, "past the cap: a link alone");
-});
-
-test("closedCut closes a fence only on its own character, at least as long: nested and mixed fences", () => {
-	const nested = ["- a", "````", "```", "inner", "```", "````", "- b"];
-	assert.equal(closedCut(nested, 7), nested.join("\n"), "```` holds ``` inside it");
-	assert.equal(closedCut(nested, 5), "- a", "the inner ``` never closes the ```` opened before it");
-	const mixed = ["- a", "```", "~~~", "still code", "```", "- b"];
-	assert.equal(closedCut(mixed, 6), mixed.join("\n"), "~~~ inside ``` is code");
-	assert.equal(closedCut(mixed, 4), "- a", "~~~ never closes ```");
-	assert.equal(closedCut(["- a", "~~~~", "~~~", "x"], 4), "- a");
-});
-
-test("goalsOf never ends on a lone opener when not even its first line fits: an ellipsis instead", () => {
-	const at = (first: string) => goalsOf(`# X\n\n## Goals\n\n${first}\n${"x".repeat(2000)}\n`, ROOT, () => null);
-	assert.equal(at("<details>"), "…");
-	assert.equal(at("```"), "…");
-	assert.equal(at("~~~~ js"), "…");
-	assert.equal(at(`- ${"y".repeat(1600)}`)!.length, 1500, "a plain first line is clipped");
 });
 
 test("katy:pr --ensure on GitHub hands gh the body on stdin (--body-file -), never on argv", async () => {
@@ -784,25 +643,6 @@ test("runCmd writes input to the CLI's stdin", async () => {
 	assert.deepEqual([none.code, none.stdout], [0, ""], "no input: stdin is closed, never left waiting");
 });
 
-test("compose on Azure DevOps shrinks the effort's part before it trims any change: 12 feats stay whole", () => {
-	const subjects = Array.from({ length: 12 }, (_, i) => [`feat(feat-${i}): the first change of feat ${i}, said in a full line`, `feat(feat-${i}): the second change of feat ${i}, said in a full line`]).flat();
-	const goals = Array.from({ length: 20 }, (_, i) => `- [Goal ${i}](https://example.test/kb/goal-${i}.md): what goal ${i} wants, at length`).join("\n");
-	const urls = Array.from({ length: 12 }, (_, i) => `https://dev.azure.com/example-org/example-project/_git/app/pullrequest/${100 + i}`);
-	const about = { root: ROOT, doc: "https://example.test/root.md", gist: "The gist", goals, prs: [{ repo: "app", links: urls.map((url) => ({ url, state: "open" as const })) }] };
-	const c = compose({ branch: "b", target: "main", subjects, shortstat: "", dirstat: "", host: "ado", about });
-	assert.equal(c.overflow, undefined);
-	assert.ok(c.body.length <= BODY_MAX, `${c.body.length}`);
-	assert.equal(c.truncated, 0, "no feat cut");
-	assert.equal(c.trimmed, undefined, "no commit line or gist trimmed");
-	for (const s of subjects) assert.ok(c.body.includes(`- ${s.replace(/^feat\([^)]*\): /, "")}\n`), s);
-	assert.ok(c.body.startsWith("The gist\n"), "the gist stays");
-	assert.ok(/\n- …and \d+ more open\n/.test(c.body) && c.body.includes("\nEvery pull request is listed in"), "the effort's part gave way");
-	// And, with the changes too long to fit whole, the effort's part is down to its gist before they are trimmed.
-	const long = compose({ branch: "b", target: "main", subjects: [...subjects, ...subjects, ...subjects], shortstat: "", dirstat: "", host: "ado", about });
-	assert.ok(long.trimmed, "the changes trimmed too");
-	assert.ok(!long.body.includes("## Goals") && !long.body.includes(urls[0]!), "only once goals and PRs are gone");
-});
-
 test("prStates gives up on them all after the overall deadline: what's unresolved is a link alone", async () => {
 	const slow: Runner = async (_cmd, args) => {
 		if (args[0] === "api") return { code: 1, stdout: "", stderr: "GraphQL refused" };
@@ -816,30 +656,6 @@ test("prStates gives up on them all after the overall deadline: what's unresolve
 	assert.equal(s.get(urls[0]!), "open", "the first round answered");
 	assert.equal(s.get(urls[39]!), undefined, "the last never asked");
 	assert.equal(STATE_DEADLINE_MS, 30_000);
-});
-
-test("closedCut takes a fence indented 4 or more columns past its list item as indented code", () => {
-	const code = ["para", "", "    ```", "    code", "- b"];
-	assert.equal(closedCut(code, 3), "para\n\n    ```", "indented code opens no fence");
-	assert.equal(closedCut(["- a", "    ```", "    x"], 3), "- a", "a fence in a list item is still one");
-	assert.equal(closedCut(["- a", "      ```", "x"], 3), "- a\n      ```\nx", "6 columns in a 2-column item is code");
-	assert.equal(closedCut(["\t```", "x"], 2), "\t```\nx", "a tab is 4 columns");
-});
-
-test("goalsOf leaves relative images as written, rewrites the link around one", () => {
-	const doc = "# X\n\n## Goals\n\n- ![shot](shot.png) and [![badge](b.png)](../../kb/a.md)\n";
-	assert.equal(goalsOf(doc, ROOT, (p) => `https://example.test/blob/b/${p}`), "- ![shot](shot.png) and [![badge](b.png)](https://example.test/blob/b/kb/a.md)");
-});
-
-test("katy:pr --ensure reads a single-quoted gist, its quotes gone", async () => {
-	const { t, a } = hero();
-	try {
-		withRoot(a, rootDoc({ goals: true }).replace('gist: "Smoother day-to-day work"', "gist: 'It''s smoother'"));
-		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.ok(r.body!.startsWith("It's smoother\n\n## Goals"), r.body!.slice(0, 80));
-	} finally {
-		t.done();
-	}
 });
 
 /** A synthetic effort's scope PRs: 15 in each of 7 scopes (the hero's own id among them), on GitHub and Azure DevOps. */
@@ -895,68 +711,22 @@ test("prStates asks each repo once first, GitHub for every state and Azure DevOp
 	assert.deepEqual([p.get(GH_PR), p.get(GH_DRAFT)], ["merged", undefined], "a PR GraphQL can't find leaves the others' states");
 });
 
-test("katy:pr --ensure on Azure DevOps fits an effort with 105 PRs in 7 scopes: every repo's header, every open and draft PR", async () => {
-	const { t, a } = hero();
-	try {
-		withRoot(a, manyRoot());
-		const { run } = manyHosts();
-		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(ADO, fakeHost().run), dryRun: true });
-		const body = r.body!;
-		assert.ok(body.length <= BODY_MAX, `${body.length}`);
-		for (const name of ["tool", "testhero", "web", "api", "infra", "docs", "mobile"]) assert.match(body, new RegExp(`\\n\\*\\*${name}\\*\\*: \\d+ merged · 1 open · 1 draft(?: · \\d+ unknown)?\\n`), name);
-		assert.ok(!body.includes(HERO_ID), "the hero's scope is named by its root, never its bare id");
-		for (const [u, st] of MANY_STATE) if (st !== "merged") assert.ok(body.includes(`- [${u}](${u}) (${st})\n`), u);
-		assert.match(body, /\n- …and \d+ more merged\n/);
-		assert.match(body, /\nEvery pull request is listed in \[the effort's root\]\(/);
-		assert.match(body, /\nChanges on `/);
-		assert.equal(r.truncated ?? 0, 0, "no change cut for the effort's part");
-		// On GitHub, everything fits: every PR listed, nothing cut.
-		const gh = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(GH, fakeHost().run), dryRun: true });
-		for (const u of MANY_STATE.keys()) assert.ok(gh.body!.includes(`- [${u}](${u})`), u);
-		assert.ok(!gh.body!.includes("Every pull request is listed in"), "nothing cut on GitHub");
-	} finally {
-		t.done();
-	}
-});
-
 test("a scope keyed by the hero's own id is named by its root doc, else \"hero\"", async () => {
 	const { t, a } = hero();
 	try {
 		const doc = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nscopes:\n  - ${HERO_ID}:\n      prs: [${GH_PR}]\n---\n\n# Devex\n`;
 		withRoot(a, doc);
 		const named = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.match(named.body!, /\n\*\*testhero\*\*: 1 merged\n/);
+		assert.equal(named.body, "# Devex\n\n**testhero**: 1 merged");
 		sh(a.main, "rm", "-q", `kb/${HERO_ID}.md`);
 		sh(a.main, "commit", "-q", "-m", "feat(devex): no root doc");
 		sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
 		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.match(bare.body!, /\n\*\*hero\*\*: 1 merged\n/);
+		assert.equal(bare.body, "# Devex\n\n**hero**: 1 merged");
 		assert.ok(!bare.body!.includes(HERO_ID));
 	} finally {
 		t.done();
 	}
-});
-
-test("compose on Azure DevOps fits an effort scoped to 60 repos: the headers past the cap become one \"…and N more repos\" line", () => {
-	const prs = Array.from({ length: 60 }, (_, i) => ({
-		repo: `a-repository-of-the-effort-${i}`,
-		links: [0, 1, 2].map((k) => ({ url: `https://dev.azure.com/example-org/example-project/_git/repo-${i}/pullrequest/${100 + k}`, state: k ? ("merged" as const) : ("open" as const) })),
-	}));
-	const about = { root: ROOT, doc: "https://example.test/root.md", gist: "The gist", goals: "- a goal", prs };
-	const c = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", host: "ado", about });
-	assert.equal(c.overflow, undefined, c.overflow);
-	assert.ok(c.body.length <= BODY_MAX, `${c.body.length}`);
-	const more = Number(c.body.match(/\n…and (\d+) more repos \(see the effort's root\)\n/)?.[1]);
-	const listed = c.body.split("\n").filter((l) => /^\*\*a-repository-of-the-effort-\d+\*\*: 2 merged · 1 open$/.test(l)).length;
-	assert.ok(more > 0 && listed > 0, `${listed} listed, ${more} more`);
-	assert.equal(listed + more, 60, "every repo listed or counted");
-	assert.ok(c.body.includes("\n**a-repository-of-the-effort-0**: ") && !c.body.includes("**a-repository-of-the-effort-59**"), "cut from the end");
-	assert.ok(c.body.includes("\nEvery pull request is listed in [the effort's root](https://example.test/root.md).\n"));
-	assert.ok(c.body.includes("\n- a change\n") && c.truncated === 0 && c.trimmed === undefined, "the changes stay whole");
-	// With no room even for its gist, the hint names the effort's part, never "the overview is 0 characters".
-	const tight = compose({ branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: 1000, about: { ...about, gist: "g".repeat(1200) } });
-	assert.match(tight.overflow!, /^the effort's part \(its gist and pull requests, from `efforts\/devex\/[^`]+`\) is \d+ characters, leaving no room for the changes under the 950-character cap: shorten the effort's gist by \d+ characters$/);
-	assert.ok(!tight.overflow!.includes("overview"));
 });
 
 test("prStates asks GraphQL for a PR number as an Int: a leading zero dropped, one too big left to the one-by-one lookups", async () => {
@@ -981,15 +751,269 @@ test("prStates asks GraphQL for a PR number as an Int: a leading zero dropped, o
 	assert.equal(queries.length, 0, "no query with no number GraphQL can take");
 });
 
-test("compose says which states a cut tail holds: one, \"…and N more merged\"; mixed, \"…and N more (merged/closed)\"", () => {
-	const links = Array.from({ length: 80 }, (_, i) => ({ url: `https://github.com/o/tool/pull/${1000 + i}`, state: i % 2 ? ("closed" as const) : ("merged" as const) }));
-	const base = { branch: "b", target: "main", subjects: ["feat(x): a change"], shortstat: "", dirstat: "", limit: ADO_LIMIT };
-	const mixed = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links }] } });
-	assert.match(mixed.body, /\n- …and \d+ more \(merged\/closed\)\n/);
-	const unknown = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l, i) => (i % 8 ? { url: l.url } : { ...l, state: "merged" as const })) }] } });
-	assert.match(unknown.body, /\n- …and \d+ more \(unknown\/merged\)\n/, "those of no known state listed before the settled, and cut after them");
-	const one = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l) => ({ ...l, state: "merged" as const })) }] } });
-	assert.match(one.body, /\n- …and \d+ more merged\n/);
-	const none = compose({ ...base, about: { root: ROOT, prs: [{ repo: "tool", links: links.map((l) => ({ url: l.url })) }] } });
-	assert.match(none.body, /\n- …and \d+ more\n/);
+
+/** A synthetic effort root whose body links relatively, absolutely, in-page, in a fence and in a code span. */
+const linkedRoot = () =>
+	rootDoc({ prs: true }) +
+	[
+		"",
+		"Smoother work, day to day.",
+		"",
+		"## Goals",
+		"",
+		"- [Faster proof](../../kb/01a2-proof.md#why): proof in one step",
+		"- [Spec](/docs/spec.md \"the spec\") and [site](https://example.test/x) and [top](#goals)",
+		"- ![shot](shot.png) stays, `[code](../../kb/x.md)` too",
+		"- [outside](../../../elsewhere.md) stays",
+		"",
+		"```sh",
+		"see [not a link](../../kb/x.md)",
+		"```",
+		"",
+		"[ref]: ../../kb/01a2-ref.md",
+		"",
+	].join("\n");
+
+test("katy:pr --ensure renders an effort's PR description as its root's body, links made absolute, then a count line per scope", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, linkedRoot());
+		const host = fakeHost();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run), dryRun: true });
+		assert.equal(r.action, "would-create");
+		const blob = `https://github.com/o/hero/blob/${BRANCH}`;
+		const want = [
+			"# Devex",
+			"",
+			"Smoother work, day to day.",
+			"",
+			"## Goals",
+			"",
+			`- [Faster proof](${blob}/kb/01a2-proof.md#why): proof in one step`,
+			`- [Spec](${blob}/docs/spec.md "the spec") and [site](https://example.test/x) and [top](#goals)`,
+			`- ![shot](${blob}/efforts/devex/shot.png?raw=true) stays, \`[code](../../kb/x.md)\` too`,
+			"- [outside](../../../elsewhere.md) stays",
+			"",
+			"```sh",
+			"see [not a link](../../kb/x.md)",
+			"```",
+			"",
+			`[ref]: ${blob}/kb/01a2-ref.md`,
+			"",
+			"**tool**: 1 merged · 1 draft",
+			"",
+			"**other-app**: 1 PR",
+		].join("\n");
+		assert.equal(r.body, want);
+		assert.deepEqual([r.length, r.cap, r.cut], [want.length, GITHUB_BODY_MAX, 0]);
+		assert.equal(r.title, "effort devex: chat, state, devex", "the title still names the feats");
+		assert.ok(!/katy:pr|Updated by|Changes on|overview -->/.test(r.body!), "no footer, no changes, no overview");
+		assert.ok(!host.calls.some((c) => c.includes("create")), "a dry run creates nothing");
+		// On Azure DevOps the links open the doc's page on the effort branch.
+		const ado = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(ADO, fakeHost().run), dryRun: true });
+		const page = `https://dev.azure.com/example-org/example-project/_git/nosedive?path=${encodeURIComponent("/kb/01a2-proof.md")}&version=GB${encodeURIComponent(BRANCH)}#why`;
+		assert.ok(ado.body!.includes(`- [Faster proof](${page}): proof`), ado.body);
+		assert.ok(ado.body!.includes("- ![shot](shot.png) stays"), "Azure DevOps has no image URL to give: the image stays as written");
+		assert.equal(ado.cap, BODY_MAX);
+		// Made for real, the PR carries that body.
+		const made = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run) });
+		assert.equal(made.action, "created");
+		assert.equal(host.prs[0]!.body, want);
+		const again = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, host.run), overview: "ignored" });
+		assert.equal(again.action, "unchanged");
+		assert.match(again.hint!, /--overview is left unused/);
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure refuses an effort description over the cap, too-long with its length, the cap and the cut, and leaves the PR as it is; a dry run says the same", async () => {
+	const { t, a } = hero();
+	try {
+		const long = `${rootDoc()}\n${"A line of the effort's story, said at some length.\n".repeat(80)}`;
+		withRoot(a, long);
+		const want = effortDescription(long, { root: ROOT, link: () => null });
+		assert.ok(want.length > BODY_MAX && want.length < GITHUB_BODY_MAX, `${want.length}`);
+		const host = fakeHost([{ id: "7", title: "old", body: "the old description", draft: true, branch: BRANCH, target: "main", state: "open" }], {});
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, host.run) });
+		assert.equal(r.action, "too-long");
+		assert.deepEqual([r.length, r.cap, r.cut], [want.length, BODY_MAX, want.length - BODY_MAX]);
+		assert.match(r.hint!, new RegExp(`is ${want.length} characters, over the ${BODY_MAX}-character cap on Azure DevOps: cut ${want.length - BODY_MAX} from its root, \`${ROOT}\``));
+		assert.deepEqual([host.prs[0]!.title, host.prs[0]!.body], ["old", "the old description"], "the PR is left as it is");
+		assert.ok(!host.calls.some((c) => c.includes("update")), "nothing written");
+		const dry = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, host.run), dryRun: true });
+		assert.deepEqual([dry.action, dry.length, dry.cap, dry.cut, dry.hint], [r.action, r.length, r.cap, r.cut, r.hint]);
+		assert.equal(dry.body!.length, want.length, "the dry run answers the body it would have written");
+		// None open: none made either.
+		const none = fakeHost();
+		const n = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, none.run) });
+		assert.equal(n.action, "too-long");
+		assert.equal(none.prs.length, 0);
+		// GitHub's cap is its own: the same doc fits there.
+		const gh = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.deepEqual([gh.action, gh.cut], ["would-create", 0]);
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure describes the changes as before when the effort root can't be read", async () => {
+	const { t, a } = hero();
+	try {
+		const plain = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", provider: prov(GH, fakeHost().run), dryRun: true });
+		const gone = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: "efforts/devex/missing.md", provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(gone.body, plain.body);
+		assert.match(gone.body!, /^Changes on /);
+		assert.equal(gone.length, undefined, "no effort length on the changes' description");
+	} finally {
+		t.done();
+	}
+});
+
+test("checkLength holds a description to its host's cap; absoluteLinks leaves what isn't a relative link", () => {
+	assert.deepEqual(checkLength("x".repeat(BODY_MAX), "ado"), { length: BODY_MAX, cap: BODY_MAX, cut: 0 });
+	assert.deepEqual(checkLength("x".repeat(BODY_MAX + 7), "ado"), { length: BODY_MAX + 7, cap: BODY_MAX, cut: 7 });
+	assert.deepEqual([capOf("ado"), capOf("github")], [ADO_LIMIT - 50, GITHUB_BODY_MAX]);
+	assert.equal(absoluteLinks("[a](mailto:x@example.test) [b](HTTPS://x.test) [c](//x.test/y) [d](#e)", ROOT, LINK), "[a](mailto:x@example.test) [b](HTTPS://x.test) [c](//x.test/y) [d](#e)");
+	assert.equal(absoluteLinks("[a](./b%20c.md?x=1#d) [![i](i.png)](e.md)", ROOT, LINK), "[a](https://example.test/page/efforts/devex/b%20c.md#d) [![i](https://example.test/raw/efforts/devex/i.png)](https://example.test/page/efforts/devex/e.md)");
+	assert.equal(absoluteLinks("~~~\n[a](b.md)\n```\n[c](d.md)\n~~~\n[e](f.md)", ROOT, LINK), "~~~\n[a](b.md)\n```\n[c](d.md)\n~~~\n[e](https://example.test/page/efforts/devex/f.md)", "a fence closes only on its own character");
+	assert.equal(effortDescription("---\nkind: x\n---\n", { root: ROOT, link: LINK }), "", "a root with no body and no PRs renders nothing");
+});
+
+/** A link that says what it was asked: a page (`#fragment` kept) or a file's raw bytes, each path URL-encoded. */
+const LINK = (path: string, o: { fragment?: string; raw?: boolean } = {}) => `https://example.test/${o.raw ? "raw" : "page"}/${path.split("/").map(encodeURIComponent).join("/")}${o.fragment ? `#${o.fragment}` : ""}`;
+const P = "https://example.test/page/";
+
+test("absoluteLinks takes a destination in angle brackets, spaces and all: unwrapped, resolved and URL-encoded", () => {
+	assert.equal(absoluteLinks("[c](<../../kb/c.md>) and [s](<../../kb/a b.md#part> \"t\")", ROOT, LINK), `[c](${P}kb/c.md) and [s](${P}kb/a%20b.md#part "t")`);
+	assert.equal(absoluteLinks("[ref]: <../../kb/a b.md>", ROOT, LINK), `[ref]: ${P}kb/a%20b.md`);
+	assert.equal(absoluteLinks("[keep](<https://example.test/a b>)", ROOT, LINK), "[keep](<https://example.test/a b>)", "an absolute one stays");
+});
+
+test("absoluteLinks leaves a footnote's definition alone: only reference definitions are links", () => {
+	assert.equal(absoluteLinks("Said.[^1]\n\n[^1]: ../../kb/a.md is where\n[ref]: ../../kb/b.md", ROOT, LINK), `Said.[^1]\n\n[^1]: ../../kb/a.md is where\n[ref]: ${P}kb/b.md`);
+});
+
+test("absoluteLinks reads balanced parentheses in a destination and a title in single quotes or parentheses", () => {
+	assert.equal(absoluteLinks("[a](a_(b).md) [t](c.md 'one') [u](d.md (two)) [v](e.md \"three\")", ROOT, LINK), `[a](${P}efforts/devex/a_%28b%29.md) [t](${P}efforts/devex/c.md 'one') [u](${P}efforts/devex/d.md (two)) [v](${P}efforts/devex/e.md "three")`.replace(/%28/g, "(").replace(/%29/g, ")"));
+	assert.equal(absoluteLinks("[x](a(b.md)", ROOT, LINK), "[x](a(b.md)", "unbalanced: no link, left as written");
+});
+
+test("absoluteLinks leaves indented code and fences inside list items as written", () => {
+	const doc = [
+		"- item",
+		"",
+		"      [code](a.md)",
+		"",
+		"  - nested",
+		"",
+		"    ```sh",
+		"    see [fenced](b.md)",
+		"    ```",
+		"",
+		"Text",
+		"",
+		"    [top code](c.md)",
+		"",
+		"- [real](d.md)",
+		"  lazy [more](e.md)",
+	].join("\n");
+	const want = doc.replace("[real](d.md)", `[real](${P}efforts/devex/d.md)`).replace("[more](e.md)", `[more](${P}efforts/devex/e.md)`);
+	assert.equal(absoluteLinks(doc, ROOT, LINK), want);
+	assert.equal(absoluteLinks("Text\n    [continued](a.md)", ROOT, LINK), `Text\n    [continued](${P}efforts/devex/a.md)`, "four spaces can't start code inside a paragraph");
+});
+
+test("absoluteLinks rewrites href and src in inline HTML; images load the file's raw bytes", () => {
+	assert.equal(
+		absoluteLinks('<a href="../../kb/a.md#x">a</a> <img src=\'shot.png\' alt="s"> <a href="https://example.test/">b</a> ![p](p.png)', ROOT, LINK),
+		`<a href="${P}kb/a.md#x">a</a> <img src="https://example.test/raw/efforts/devex/shot.png" alt="s"> <a href="https://example.test/">b</a> ![p](https://example.test/raw/efforts/devex/p.png)`,
+	);
+	const noRaw = (path: string, o: { raw?: boolean } = {}) => (o.raw ? null : LINK(path));
+	assert.equal(absoluteLinks('![p](p.png) <img src="q.png">', ROOT, noRaw), '![p](p.png) <img src="q.png">', "a host with no image URL leaves images as written");
+});
+
+test("docLink: GitHub's image is the blob with ?raw=true; Azure DevOps links a heading with #fragment and has no image URL", () => {
+	const gh = docLink({ host: "github", owner: "o", repo: "hero" }, "nosedive/effort/x");
+	assert.equal(gh("kb/a b.md", { fragment: "why" }), "https://github.com/o/hero/blob/nosedive/effort/x/kb/a%20b.md#why");
+	assert.equal(gh("img/s.png", { raw: true }), "https://github.com/o/hero/blob/nosedive/effort/x/img/s.png?raw=true");
+	const ado = docLink({ host: "ado", org: "example-org", project: "example-project", repo: "hero" }, "nosedive/effort/x");
+	assert.equal(ado("kb/a.md", { fragment: "why" }), "https://dev.azure.com/example-org/example-project/_git/hero?path=%2Fkb%2Fa.md&version=GBnosedive%2Feffort%2Fx#why");
+	assert.equal(ado("img/s.png", { raw: true }), null);
+});
+
+test("katy:pr --ensure sends an effort root's mermaid as written on both hosts: no drawing or upload, its length the one checked", async () => {
+	const { t, a } = hero();
+	try {
+		const doc = `${rootDoc()}\n\`\`\`mermaid\ngraph LR\n  A --> B\n\`\`\`\n`;
+		withRoot(a, doc);
+		const host = fakeHost([{ id: "7", title: "old", body: "old", draft: true, branch: BRANCH, target: "main", state: "open" }]);
+		const provider = prov(ADO, host.run);
+		provider.upload = async () => assert.fail("nothing uploaded for an effort root");
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider, renderer: async () => assert.fail("nothing drawn for an effort root") });
+		assert.equal(r.action, "updated");
+		const want = effortDescription(doc, { root: ROOT, link: () => null });
+		assert.equal(host.prs[0]!.body, want);
+		assert.match(want, /```mermaid\ngraph LR\n {2}A --> B\n```$/);
+		assert.equal(r.length, want.length, "the length checked is the body sent");
+	} finally {
+		t.done();
+	}
+});
+
+test("katy:pr --ensure checks the very body it sends: diagrams that would take it over the cap are not set, and the hint says so", async () => {
+	const { t, a } = hero();
+	try {
+		const host = fakeHost();
+		const provider = prov(ADO, host.run);
+		provider.upload = async (_id, name) => ({ name, url: `https://dev.azure.com/example-org/_apis/attachments/${"x".repeat(4000)}.png`, markdown: "" });
+		const overview = "Read me.\n\n```mermaid\ngraph LR\n  A --> B\n```";
+		const r = await ensurePr({ main: a.main, branch: BRANCH, provider, overview, renderer: async () => ({ ok: true, bytes: Buffer.from("png") }) });
+		assert.equal(r.action, "created");
+		assert.match(r.hint!, /its diagrams not set: the description is \d+ characters, over the 3950-character cap on Azure DevOps: cut \d+; the PR is left as it is/);
+		assert.deepEqual(host.calls.filter((c) => c[3] === "create" || c[3] === "update").map((c) => c[3]), ["create"], "no update with the over-long body");
+		assert.ok(host.prs[0]!.body.length <= BODY_MAX);
+	} finally {
+		t.done();
+	}
+});
+
+test("absoluteLinks leaves href and src in a code span as written, and a label's code span may hold brackets", () => {
+	assert.equal(absoluteLinks('`<a href="a.md">` and <a href="b.md">b</a>', ROOT, LINK), `\`<a href="a.md">\` and <a href="${P}efforts/devex/b.md">b</a>`);
+	assert.equal(absoluteLinks("[see `x]` here](c.md) and ``[d](e.md)``", ROOT, LINK), `[see \`x]\` here](${P}efforts/devex/c.md) and \`\`[d](e.md)\`\``);
+});
+
+test("absoluteLinks loads a reference-style image's file: a definition only images use gets the raw URL", () => {
+	const doc = "![shot][s] ![logo] ![pic][] [page][p] ![both][b] [both][b]\n\n[s]: shot.png\n[logo]: logo.png\n[pic]: pic.png\n[p]: page.md\n[b]: both.png";
+	const want = `![shot][s] ![logo] ![pic][] [page][p] ![both][b] [both][b]\n\n[s]: https://example.test/raw/efforts/devex/shot.png\n[logo]: https://example.test/raw/efforts/devex/logo.png\n[pic]: https://example.test/raw/efforts/devex/pic.png\n[p]: ${P}efforts/devex/page.md\n[b]: ${P}efforts/devex/both.png`;
+	assert.equal(absoluteLinks(doc, ROOT, LINK), want);
+	const gh = docLink({ host: "github", owner: "o", repo: "hero" }, "b");
+	assert.equal(absoluteLinks("![s][s]\n\n[s]: shot.png", ROOT, gh), "![s][s]\n\n[s]: https://github.com/o/hero/blob/b/efforts/devex/shot.png?raw=true");
+});
+
+test("absoluteLinks keeps a link's query: after GitHub's blob URL, after Azure DevOps's own ?path=", () => {
+	const gh = docLink({ host: "github", owner: "o", repo: "hero" }, "b");
+	assert.equal(absoluteLinks("[a](a.md?plain=1#L3) ![i](i.png?v=2)", ROOT, gh), "[a](https://github.com/o/hero/blob/b/efforts/devex/a.md?plain=1#L3) ![i](https://github.com/o/hero/blob/b/efforts/devex/i.png?v=2&raw=true)");
+	const ado = docLink({ host: "ado", org: "example-org", project: "example-project", repo: "hero" }, "b");
+	assert.equal(absoluteLinks("[a](a.md?_a=preview#x)", ROOT, ado), "[a](https://dev.azure.com/example-org/example-project/_git/hero?path=%2Fefforts%2Fdevex%2Fa.md&version=GBb&_a=preview#x)");
+});
+
+test("absoluteLinks reads CRLF line endings as LF itself: fences and definitions still found", () => {
+	assert.equal(absoluteLinks("```\r\n[a](a.md)\r\n```\r\n[b](b.md)\r\n[r]: r.md", ROOT, LINK), `\`\`\`\n[a](a.md)\n\`\`\`\n[b](${P}efforts/devex/b.md)\n[r]: ${P}efforts/devex/r.md`);
+});
+
+test("katy:pr --ensure on Azure DevOps sums 105 PRs in 7 scopes to one count line each: no PR listed", async () => {
+	const { t, a } = hero();
+	try {
+		withRoot(a, manyRoot());
+		const { run } = manyHosts();
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(ADO, fakeHost().run), dryRun: true });
+		const lines = r.body!.split("\n\n");
+		assert.equal(lines[0], "# Devex");
+		assert.deepEqual(lines.slice(1).map((l) => l.replace(/^\*\*([^*]+)\*\*: .*$/, "$1")), ["tool", "testhero", "web", "api", "infra", "docs", "mobile"]);
+		for (const l of lines.slice(1)) assert.match(l, /^\*\*[^*]+\*\*: \d+ merged · 1 open · 1 draft(?: · \d+ unknown)?$/, l);
+		assert.ok(!r.body!.includes("https://"), "no PR listed, no link");
+		assert.ok(r.cut === 0 && r.length! < 600, `${r.length}`);
+	} finally {
+		t.done();
+	}
 });
