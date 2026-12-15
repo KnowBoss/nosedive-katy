@@ -9,7 +9,8 @@ import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of the effort kind (`katy:effort`; the bridge cape's `bridge:effort` reads the same), wherever it
-// lives. Its meta.branch is the branch its hero PR comes from, meta.hero-pr that PR, meta.stage where it is (design,
+// lives. Its meta.hero-branch is the branch its hero PR comes from (meta.branch before, still read), meta.hero-pr that
+// PR's URL (a bare number before, still read), meta.stage where it is (design,
 // implement, verify, evaluate). The current effort is the one whose branch the main checkout's HEAD records to; on the
 // trunk there is none: hero mode ("Focus on the hero": no PR in context, kb cleanup only; `main` before katy-rpc 1.26.22).
 // Branches only find roots (a root rides its own
@@ -104,7 +105,26 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 /** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
-export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[]; goals: string[] };
+/**
+ * An effort: `branch` is its meta.hero-branch (else the deprecated meta.branch); `heroPr` its PR's number and
+ * `heroPrUrl` its URL, from meta.hero-pr (a bare number, deprecated, gives no URL); `deprecated` names the meta keys
+ * written in a deprecated form (`branch`, `hero-pr`).
+ */
+export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[] };
+
+/**
+ * An effort's meta.hero-pr: a PR's URL (GitHub's `/pull/<n>`, Azure DevOps's `/pullrequest/<n>`), its number read from
+ * it; or, deprecated, the bare number alone (`bare`). Nothing for anything else.
+ */
+export function heroPrOf(raw: string): { heroPr: number | null; heroPrUrl: string | null; bare: boolean } {
+	const v = raw.trim();
+	// The kind's schema pattern, the same case-sensitive one: ^https://\S+/(pull|pullrequest)/[0-9]+/?$
+	const url = v.match(/^https:\/\/\S+\/(?:pull|pullrequest)\/(\d+)\/?$/);
+	const digits = url ? url[1]! : /^\d+$/.test(v) ? v : "";
+	const n = Number(digits);
+	const heroPr = digits && Number.isSafeInteger(n) && n > 0 ? n : null;
+	return { heroPr, heroPrUrl: url && heroPr ? v : null, bare: !url && heroPr !== null };
+}
 
 /**
  * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
@@ -141,15 +161,17 @@ export function parseEffort(text: string, path: string): Effort | null {
 	const top = (k: string) => unq(fm.match(new RegExp(`^${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const meta = (k: string) => unq(fm.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const name = top("name");
-	const branch = meta("branch");
+	// meta.hero-branch; meta.branch is its deprecated name, read while a root still has it.
+	const branch = meta("hero-branch") || meta("branch");
 	const pilot = meta("pilot");
 	if (!name || !branch || !pilot) return null;
-	const pr = Number(meta("hero-pr"));
+	const pr = heroPrOf(meta("hero-pr"));
+	const deprecated = [...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals };
 }
 
 /**
@@ -331,7 +353,7 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	return { mode: "none", branch };
 }
 
-export type FindWork = { effort: string | null; heroPr: number | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
+export type FindWork = { effort: string | null; heroPr: number | null; heroPrUrl?: string | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
 
 /**
  * The Find work categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has
@@ -342,7 +364,7 @@ export function findWorkFor(mode: Mode): FindWork {
 	if (mode.mode === "hero") return { effort: null, heroPr: null, stage: null, mode: "hero", categories: FIND_WORK.filter((c) => c.key === "tidy") };
 	if (mode.mode === "effort") {
 		const own = mode.effort.findWork;
-		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
+		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, heroPrUrl: mode.effort.heroPrUrl, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
 	}
 	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
 }
@@ -443,7 +465,7 @@ export function dropRootsLine(config: string, line: string): string {
 
 /** The effort root's text, of katy's kind. */
 export function effortDoc(e: { id: string; name: string; pilot: string; branch: string; gist: string }): string {
-	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
+	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  hero-branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
 }
 
 /** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */

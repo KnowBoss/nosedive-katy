@@ -352,6 +352,10 @@ heads-down and for how long. Reply to every message, even if only "on it".
   nothing and adds nothing. So write the effort's story in its root, summarise its PRs there rather than list them,
   and keep the root under the host's cap (3950 characters on Azure DevOps): over it, \`--ensure\` refuses
   (\`too-long\`, saying how much to cut) and the PR keeps its old description. \`katy:doctor\` warns when it is over.
+- **An effort root names its PR by URL and its branch as \`hero-branch\`.** \`meta.hero-pr\` is the PR's full URL and
+  \`meta.hero-branch\` the branch it comes from; \`katy:pr --ensure\` and \`--attach\` write both. \`meta.branch\` and a bare
+  \`hero-pr\` number are deprecated forms, still read: when \`katy:doctor\` warns of one, run \`katy:pr --attach\` on that
+  effort (or \`--ensure\`), which rewrites both; never write the old forms in a new root.
 - **Public tool PRs carry nothing from the pilot's hero.** A public tool repo is a KnowBoss nosedive-* repo that is
   public on GitHub (katy's own cape among them; a private one is not covered): it serves every user of the tools. In its
   PR bodies, commit messages, code comments, docs, tests, fixtures and proof screenshots, never name the hero's

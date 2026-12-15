@@ -4,11 +4,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
-import { currentEffortName } from "./team.ts";
+import { currentEffortName, withHeroPr } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
 
@@ -246,9 +246,9 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 });
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
-	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", pilot: "p", branch: "b", heroPr: 5, stage, findWork, goals: [] });
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", pilot: "p", branch: "b", heroPr: 5, heroPrUrl: null, deprecated: [], stage, findWork, goals: [] });
 	const own = [{ key: "a", label: "A", hint: "h" }];
-	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
+	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, heroPrUrl: null, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
 	assert.deepEqual(keys("design"), ["shape", "tidy", "pick"]);
 	assert.deepEqual(keys("implement"), ["finish", "bugs", "tests", "tidy", "pick"]);
@@ -519,14 +519,17 @@ test("effortOfFeat: the effort whose root links the feat, or an ancestor, goals.
 // The effort kind katy declares, checked as text: katy has no YAML parser, and core enforces the kind's schema.
 const capeDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const front = (text: string) => text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? "";
-test("katy declares the effort kind: pilot and branch required, hero-pr, stage and find-work optional, with Drop when; the cape root links it", () => {
+test("katy declares the effort kind: pilot and hero-branch (or its deprecated branch) required, hero-pr a URL (or a deprecated number), stage and find-work optional, with Drop when; the cape root links it", () => {
 	const dir = join(capeDir, ".nosedive", "kinds");
 	const f = readdirSync(dir).find((n) => /^name: effort$/m.test(front(readFileSync(join(dir, n), "utf8"))));
 	assert.ok(f, "katy declares a kind named effort");
 	const doc = readFileSync(join(dir, f), "utf8");
 	const fm = front(doc);
 	assert.match(fm, /^kind: kind$/m);
-	assert.match(fm, /required:\n\s+- pilot\n\s+- branch\n/);
+	assert.match(fm, /required:\n\s+- pilot\n\s+anyOf:\n\s+- required:\n\s+- hero-branch\n\s+- required:\n\s+- branch\n/);
+	assert.match(fm, /hero-branch:\n\s+type: string\n/);
+	assert.match(fm, /branch:\n\s+description: "Deprecated: /);
+	assert.match(fm, /hero-pr:\n\s+anyOf:\n\s+- type: string\n\s+pattern: .*pullrequest.*\n\s+- description: "Deprecated: [^"]*"\n\s+type: integer\n/);
 	for (const p of ["hero-pr:", "find-work:", "key:", "label:", "hint:"]) assert.ok(fm.includes(p), p);
 	assert.match(fm, /stage:\n\s+type: string\n\s+enum:\n\s+- design\n\s+- implement\n\s+- verify\n\s+- evaluate\n\s+default: design\n/);
 	assert.match(doc, /^## Drop when$/m);
@@ -557,4 +560,28 @@ test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-le
 	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
+});
+
+test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecated branch and bare number still read", () => {
+	const doc = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000000e9\nname: alpha\ngist: "a"\nmeta:\n  pilot: test-pilot\n${meta}---\n\n# Alpha\n`;
+	const gh = "https://github.com/example-owner/example-hero/pull/41";
+	const ado = "https://dev.azure.com/example-org/example-project/_git/hero/pullrequest/77";
+	const now = parseEffort(doc(`  hero-branch: nosedive/effort/alpha\n  hero-pr: ${gh}\n`), "p")!;
+	assert.deepEqual([now.branch, now.heroPr, now.heroPrUrl, now.deprecated], ["nosedive/effort/alpha", 41, gh, []]);
+	const az = parseEffort(doc(`  hero-branch: b\n  hero-pr: "${ado}"\n`), "p")!;
+	assert.deepEqual([az.heroPr, az.heroPrUrl], [77, ado]);
+	const old = parseEffort(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n"), "p")!;
+	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl, old.deprecated], ["nosedive/effort/alpha", 12, null, ["branch", "hero-pr"]]);
+	const both = parseEffort(doc("  hero-branch: new\n  branch: old\n"), "p")!;
+	assert.deepEqual([both.branch, both.heroPr, both.deprecated], ["new", null, []], "hero-branch wins; no PR yet");
+	assert.equal(parseEffort(doc("  hero-pr: 3\n"), "p"), null, "no branch at all: not an effort");
+	assert.deepEqual(heroPrOf("https://example.test/not-a-pr"), { heroPr: null, heroPrUrl: null, bare: false });
+	assert.deepEqual(heroPrOf("0"), { heroPr: null, heroPrUrl: null, bare: false });
+	// The same case-sensitive pattern as the kind's schema, so what katy reads as a URL is what the schema accepts.
+	const pattern = new RegExp(readFileSync(join(capeDir, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8").match(/^ +pattern: (\^https:.*)$/m)![1]!);
+	for (const v of [gh, ado, `${gh}/`, "HTTPS://github.com/o/r/pull/1", "https://github.com/o/r/PULL/1", "https://dev.azure.com/o/p/_git/r/pullRequest/1", "https://example.test/x"]) assert.equal(heroPrOf(v).heroPrUrl !== null, pattern.test(v), v);
+	assert.match(effortDoc({ id: "i", name: "alpha", pilot: "p", branch: "nosedive/effort/alpha", gist: "g" }), /^ {2}hero-branch: nosedive\/effort\/alpha$/m, "a new root writes hero-branch");
+	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n  stage: design\n"), gh);
+	assert.match(upgraded, new RegExp(`meta:\\n  pilot: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  hero-pr: ${gh}\\n  stage: design\\n`), "renamed and rewritten where they stand");
+	assert.deepEqual(parseEffort(upgraded, "p")!.deprecated, []);
 });

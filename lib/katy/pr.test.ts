@@ -109,7 +109,8 @@ test("katy:pr --ensure makes the effort's PR on gh and records it as the effort'
 		assert.deepEqual([made.action, made.id, made.heroPr.written], ["created", "41", true]);
 		assert.equal(host.prs[0]!.title, "effort alpha: alpha, chat");
 		const root = sh(o.main, "ls-files", "efforts");
-		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-pr: 41$/m);
+		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/41$/m, "the PR's URL");
+		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-branch: nosedive\/effort\/alpha$/m, "a new effort's hero-branch");
 		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "feat(alpha): record its hero PR 41");
 		assert.equal(sh(o.main, "status", "--porcelain"), "", "only that file, committed");
 		const n = host.calls.length;
@@ -252,4 +253,28 @@ test("KATY_MMDC may hold a command with args, split without a shell; on Windows 
 	assert.deepEqual(unsafe, { ok: false, hint: "can't run mmdc.cmd safely through cmd.exe: an argument holds a quote, % or !" });
 	assert.equal(calls.length, 3, "never run");
 	assert.match((await mmdcRenderer({ run, command: `mmdc "x` })("x") as { hint: string }).hint, /KATY_MMDC isn't a command katy can run/);
+});
+
+test("katy:pr --attach rewrites a root in the deprecated forms: meta.branch becomes hero-branch, a bare hero-pr the PR's URL", async () => {
+	const { t, o } = await onAlpha();
+	try {
+		const root = sh(o.main, "ls-files", "efforts");
+		const old = readFileSync(join(o.main, root), "utf8").replace("  hero-branch:", "  branch:").replace(/\n---\n/, "\n  hero-pr: 12\n---\n");
+		commit(o.main, "feat(alpha): an older root", { [root]: old });
+		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}branch: nosedive\/effort\/alpha\n {2}hero-pr: 12$/m);
+		const host = fakeHost([pr({ id: "12", branch: "nosedive/effort/alpha" })]);
+		const env = { cwd: o.main, run: host.run };
+		const before = await runCommand("efforts", {}, env);
+		const row = (before.efforts as { name: string; heroPr: number; heroPrUrl: string | null; deprecated: string[] }[]).find((e) => e.name === "alpha")!;
+		assert.deepEqual([row.heroPr, row.heroPrUrl, row.deprecated], [12, null, ["branch", "hero-pr"]], "still read");
+		const a = await runCommand("pr", { attach: "12" }, env);
+		assert.equal((a.heroPr as { written: boolean }).written, true);
+		const now = readFileSync(join(o.main, root), "utf8");
+		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m);
+		assert.doesNotMatch(now, /^ {2}branch:/m);
+		const again = await runCommand("pr", { attach: "12" }, env);
+		assert.equal((again.heroPr as { written: boolean }).written, false, "nothing left to rewrite");
+	} finally {
+		t.done();
+	}
 });

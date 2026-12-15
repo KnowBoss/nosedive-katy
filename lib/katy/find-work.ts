@@ -1,3 +1,4 @@
+import { heroPrOf } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -48,7 +49,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 };
 
 /** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, pilot, branch, stage and own list. */
-export type Effort = { name: string; pilot: string; branch: string; heroPr: number | null; stage: Stage; findWork: Category[] };
+export type Effort = { name: string; pilot: string; branch: string; heroPr: number | null; heroPrUrl: string | null; stage: Stage; findWork: Category[] };
 
 const unq = (value: string) => value.replace(/^["']|["']$/g, "");
 
@@ -59,12 +60,13 @@ export function parseEffort(text: string): Effort | null {
 	const top = (key: string) => unq(fm.match(new RegExp(`^${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const meta = (key: string) => unq(fm.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const name = top("name");
-	const branch = meta("branch");
+	// meta.hero-branch, else its deprecated name meta.branch; meta.hero-pr a PR's URL, else (deprecated) its bare number.
+	const branch = meta("hero-branch") || meta("branch");
 	if (!name || !branch) return null;
-	const pr = Number(meta("hero-pr"));
+	const pr = heroPrOf(meta("hero-pr"));
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\r?\n {6}label: (.+)\r?\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
-	return { name, pilot: meta("pilot"), branch, heroPr: Number.isInteger(pr) && pr > 0 ? pr : null, stage: stageOf(meta("stage")), findWork };
+	return { name, pilot: meta("pilot"), branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, stage: stageOf(meta("stage")), findWork };
 }
 
 /** The trunk: origin/HEAD's branch, else main. */
@@ -114,7 +116,7 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	return { mode: "none", branch };
 }
 
-export type FindWork = { effort: string | null; heroPr: number | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
+export type FindWork = { effort: string | null; heroPr: number | null; heroPrUrl?: string | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
 
 /**
  * The categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has none), only
@@ -124,7 +126,7 @@ export function findWorkFor(mode: Mode): FindWork {
 	if (mode.mode === "hero") return { effort: null, heroPr: null, stage: null, mode: "hero", categories: FIND_WORK.filter((c) => c.key === "tidy") };
 	if (mode.mode === "effort") {
 		const own = mode.effort.findWork;
-		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
+		return { effort: mode.effort.name, heroPr: mode.effort.heroPr, heroPrUrl: mode.effort.heroPrUrl, stage: mode.effort.stage, mode: "effort", categories: own.length ? own : [...STAGE_FIND_WORK[mode.effort.stage]] };
 	}
 	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
 }

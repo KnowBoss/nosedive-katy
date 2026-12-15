@@ -9,9 +9,9 @@ import { makeHero } from "./test-hero.ts";
 // Ported from an earlier bridge cape (findWorkFor), plus katy's own effort reading.
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode, the default six with no effort", () => {
-	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", pilot: "p", branch: "b", heroPr: 5, stage, findWork });
+	const e = (findWork: Effort["findWork"], stage: Stage = "design"): Effort => ({ name: "x", pilot: "p", branch: "b", heroPr: 5, heroPrUrl: null, stage, findWork });
 	const own = [{ key: "a", label: "A", hint: "h" }];
-	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
+	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, heroPrUrl: null, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: Stage) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
 	assert.deepEqual(keys("design"), ["shape", "tidy", "pick"]);
 	assert.deepEqual(keys("implement"), ["finish", "bugs", "tests", "tidy", "pick"]);
@@ -25,7 +25,7 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 const EFFORT = (name: string, stage: string | null, own = "") => `---\nkind: bridge:effort\nid: 01a25720-0000-7000-8000-0000000000ef\nname: ${name}\ngist: "a"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/${name}\n  hero-pr: 12\n${stage ? `  stage: ${stage}\n` : ""}${own}---\n\n# ${name}\n`;
 
 test("parseEffort reads an effort root's name, branch, stage (design by default) and own find-work list", () => {
-	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", heroPr: 12, stage: "design", findWork: [] });
+	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", heroPr: 12, heroPrUrl: null, stage: "design", findWork: [] });
 	assert.equal(parseEffort(EFFORT("alpha", "verify"))!.stage, "verify");
 	assert.equal(parseEffort(EFFORT("alpha", "nonsense"))!.stage, "design");
 	const own = "  find-work:\n    - key: docs\n      label: Docs\n      hint: \"Write the docs\"\n";
@@ -59,4 +59,13 @@ test("the checkout's mode: an effort on its branch (its stage's categories), mai
 	git("switch", "-q", "nosedive/effort/alpha");
 	assert.equal(findWorkIn({ dir: hero }, "main")!.mode, "hero");
 	assert.equal(findWorkIn({ dir: hero }, "alpha")!.stage, "implement");
+});
+
+test("find work's parseEffort reads hero-branch and hero-pr's URL, and the deprecated branch and bare number", () => {
+	const url = "https://github.com/example-owner/example-hero/pull/12";
+	const now = parseEffort(EFFORT("alpha", null).replace("  branch:", "  hero-branch:").replace("hero-pr: 12", `hero-pr: ${url}`))!;
+	assert.deepEqual([now.branch, now.heroPr, now.heroPrUrl], ["nosedive/effort/alpha", 12, url]);
+	const old = parseEffort(EFFORT("alpha", null))!;
+	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl], ["nosedive/effort/alpha", 12, null]);
+	assert.equal(findWorkFor({ mode: "effort", effort: now, branch: "b" }).heroPrUrl, url);
 });

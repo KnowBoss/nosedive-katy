@@ -229,12 +229,23 @@ async function lookup(hero: Hero, t: TeamEnv, branch: string, trunk: string, ref
 }
 
 /**
- * Records `n` as the effort's `meta.hero-pr`: a commit on the local branch recording to the effort's branch, in the main
- * checkout when it has that branch out (that file only), else with plumbing on the branch (never one another worktree has
- * out). Null with why when it can't.
+ * An effort doc with its `meta.hero-pr` set to `value` (the PR's URL), and a deprecated `meta.branch` renamed
+ * `meta.hero-branch` where it stands.
  */
-export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ written: boolean; commit?: string; hint?: string }> {
-	if (e.heroPr === n) return { written: false };
+export function withHeroPr(doc: string, value: string): string {
+	const set = setMeta(doc, "hero-pr", value);
+	return /^ {2}hero-branch:/m.test(set) ? set : set.replace(/^ {2}branch:/m, "  hero-branch:");
+}
+
+/**
+ * Records PR `n` as the effort's `meta.hero-pr`, as its `url` (the number alone, deprecated, only when the host gave no
+ * URL): a commit on the local branch recording to the effort's branch, in the main checkout when it has that branch out
+ * (that file only), else with plumbing on the branch (never one another worktree has out). A deprecated `meta.branch`
+ * is renamed `meta.hero-branch` in the same commit. Null with why when it can't.
+ */
+export async function setHeroPr(main: string, e: Effort, n: number, url?: string | null): Promise<{ written: boolean; commit?: string; hint?: string }> {
+	const value = url || String(n);
+	if ((e.heroPrUrl ?? (e.heroPr ? String(e.heroPr) : null)) === value && !e.deprecated.includes("branch")) return { written: false };
 	const local = await localBranchOf(main, e);
 	if (!local) return { written: false, hint: `no local branch records to ${e.branch}: switch to ${e.name} and run it again to record PR ${n}` };
 	const message = `feat(${e.name}): record its hero PR ${n}\n`;
@@ -242,7 +253,7 @@ export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ w
 		const path = join(main, e.path);
 		if (!existsSync(path)) return { written: false, hint: `${e.path} isn't on ${local}` };
 		if ((await out1(main, ["status", "--porcelain", "--", e.path])) !== "") return { written: false, hint: `${e.path} has uncommitted changes: PR ${n} not recorded` };
-		writeFileSync(path, setMeta(readFileSync(path, "utf8"), "hero-pr", String(n)));
+		writeFileSync(path, withHeroPr(readFileSync(path, "utf8"), value));
 		const r = await git(main, ["commit", "-q", "-m", message, "--", e.path]);
 		if (r.code !== 0) return { written: false, hint: `git commit: ${r.stderr.trim().split("\n").pop()}` };
 		return { written: true, commit: (await out1(main, ["rev-parse", "HEAD"])) ?? "" };
@@ -252,7 +263,7 @@ export async function setHeroPr(main: string, e: Effort, n: number): Promise<{ w
 	const tip = await out1(main, ["rev-parse", "-q", "--verify", `refs/heads/${local}^{commit}`]);
 	const doc = tip ? await out1(main, ["show", `${tip}:${e.path}`]) : null;
 	if (!tip || doc === null) return { written: false, hint: `${e.path} isn't on ${local}` };
-	const commit = await bookkeepingCommit(main, tip, { files: new Map([[e.path, `${setMeta(doc, "hero-pr", String(n)).replace(/\n*$/, "")}\n`]]), message });
+	const commit = await bookkeepingCommit(main, tip, { files: new Map([[e.path, `${withHeroPr(doc, value).replace(/\n*$/, "")}\n`]]), message });
 	const r = await git(main, ["update-ref", `refs/heads/${local}`, commit, tip]);
 	return r.code === 0 ? { written: true, commit } : { written: false, hint: `update-ref ${local}: ${r.stderr.trim()}` };
 }
@@ -267,7 +278,7 @@ export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts:
 	if (r.action !== "failed" && r.action !== "refused" && r.action !== "too-long" && !opts.dryRun) {
 		await lookup(hero, t, c.branch, c.trunk, true).catch(() => undefined);
 		const n = Number(r.id);
-		if (c.effort && Number.isInteger(n) && n > 0) return { ...r, heroPr: await setHeroPr(o.main, c.effort, n) };
+		if (c.effort && Number.isInteger(n) && n > 0) return { ...r, heroPr: await setHeroPr(o.main, c.effort, n, r.url) };
 	}
 	return r;
 }
@@ -382,7 +393,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const got = await chosen.provider.get(String(n));
 		if (!got.ok) throw new KatyError(got.hint, 404, "missing");
 		if (got.pr.branch && got.pr.branch !== e.branch) throw new KatyError(`PR ${n} comes from ${got.pr.branch}, not ${e.name}'s branch ${e.branch}: an effort's hero PR comes from its branch`, 409, "refused");
-		return { effort: e.name, pr: got.pr.id, state: got.pr.state, url: got.pr.url, heroPr: await setHeroPr(o.main, e, n) };
+		return { effort: e.name, pr: got.pr.id, state: got.pr.state, url: got.pr.url, heroPr: await setHeroPr(o.main, e, n, got.pr.url) };
 	}
 	const upload = text(p, "upload");
 	if (upload) {
