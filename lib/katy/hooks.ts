@@ -736,12 +736,13 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 	const gone = { event: "agent-stop" as const, agent: held.agent, printed: null, released: null, why: "pruned" };
 	// Released by this agent's id, in a second lock: if Claude Code marked the meta file finished meanwhile, that lock's
 	// prune has dropped the hold (and taken it off its worktree), and a parallel agent-start or agent-brief may hold the
-	// name again for a new call. Its hold and worktree are its own, so nothing is released by name: "pruned" then.
+	// name again for a new call. Its hold and worktree are its own, so nothing is released by name: "pruned" then. The
+	// worktree is read before the hold is dropped: while this agent holds the name nobody else is placed under it, so a
+	// worktree read then is this agent's if the hold is still there; read after, the freed name may be a new call's.
 	const releaseMine = async (): Promise<Assignment | null | "pruned"> => {
 		await opts.beforeRelease?.();
-		const mine = unhold(hero, (r) => r.agentId === input.agentId);
-		if (!mine) return "pruned";
-		const w = assignments(hero).find((a) => a.agent === mine.agent) ?? null;
+		const w = assignments(hero).find((a) => a.agent === held.agent) ?? null;
+		if (!unhold(hero, (r) => r.agentId === input.agentId)) return "pruned";
 		if (w) unplace(hero, w);
 		return w;
 	};

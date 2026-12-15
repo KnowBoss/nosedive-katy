@@ -448,16 +448,21 @@ for (const windDown of [false, true]) test(`hook agent-stop${windDown ? " in Sto
 	}
 });
 
-test("hook agent-stop with its hold still there releases it by agent id, and its worktree (#171)", async () => {
+test("hook agent-stop with its hold still there drops the hold with its agent id, not another of the same name, and frees its worktree (#171)", async () => {
 	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
 	await runHook(agentStart, h.dir, call("t1", `You are ada-voss.\nYour worktree: ${h.a}\n`));
 	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
 	writeFileSync(files.transcript, "{}\n");
 	await brief(h.dir, withTranscript(sub("SubagentStart", "a1")));
 	await runHook(agentStart, h.dir, call("t2", "You are milo-hart."));
+	// Another subagent's hold of the same name, first in the file, where a match by name would find it before a1's.
+	const file = startedFile(hero);
+	const value = JSON.parse(readFileSync(file, "utf8")) as { started: Record<string, unknown>[] };
+	value.started.unshift({ agent: "ada-voss", session: "s1", tool: "t9", agentId: "a9", description: "task t9", type: "general-purpose", since: new Date().toISOString() });
+	writeFileSync(file, JSON.stringify(value));
 	const stop = await stopHook(hero, {} as KatyChannel, agentHookInput(JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: files.transcript })));
 	assert.deepEqual([stop.agent, stop.released, stop.why], ["ada-voss", h.a, undefined]);
-	assert.deepEqual(started(hero).map((r) => r.agent), ["milo-hart"], "only a1's hold is dropped");
+	assert.deepEqual(started(hero).map((r) => [r.agent, r.agentId]).sort(), [["ada-voss", "a9"], ["milo-hart", null]], "only a1's hold is dropped");
 	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree, null);
 });
 
