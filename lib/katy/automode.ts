@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { KatyError } from "./channel.ts";
@@ -222,8 +223,8 @@ export type AutoModeInstall = {
 	note: string;
 };
 
-/** The file calls the install makes, replaceable so a test can fail the write. */
-export type AutoModeIo = { rename?: (from: string, to: string) => void; now?: () => Date };
+/** The file calls the install makes, replaceable so a test can fail the write or know the temp file's random part. */
+export type AutoModeIo = { rename?: (from: string, to: string) => void; now?: () => Date; random?: () => string };
 
 const stamp = (date: Date): string => date.toISOString().replace(/\.\d+Z$/, "Z").replace(/[-:]/g, "");
 
@@ -285,7 +286,8 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 	// Only the autoMode's own text changes: every other byte (layout, key order, a big integer's digits) stays as it was.
 	const nextText = original === null ? `${JSON.stringify({ autoMode: source }, null, "  ")}\n` : spliceAutoMode(original, source);
 	mkdirSync(dirname(file), { recursive: true });
-	const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${now.getTime()}`);
+	// A random part keeps two writes in one process and millisecond apart; `wx` still refuses a name that's taken.
+	const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${now.getTime()}-${(options.io?.random ?? (() => randomBytes(6).toString("hex")))()}`);
 	try {
 		// The new file keeps the old one's mode (settings may hold secrets), else owner only; `wx` never follows a planted file.
 		const mode = original === null ? 0o600 : statSync(file).mode & 0o777;
