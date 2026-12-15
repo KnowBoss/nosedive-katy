@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
@@ -94,6 +94,15 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	const legacy = await doctor(hero, { run: machine({ "npx -y nosedive@dev --help": { code: 1, stdout: "Usage: nosedive <command>\n" } }).run, home, node: "24.1.0", env: { PATH: "" } });
 	assert.equal(status(legacy.items).nosedive, "missing");
 	assert.equal(status((await doctor(hero, { harness: "codex", run, home, node: "24.1.0", env: { PATH: "" } })).items).hooks, undefined, "katy's hooks are Claude Code's");
+
+	// An older katy's shell-specific entries: outdated, fixed by install, which migrates them.
+	const settingsFile = join(hero.dir, ".claude", "settings.json");
+	const current = readFileSync(settingsFile, "utf8");
+	writeFileSync(settingsFile, current.replace(/node -e \\"[^"]*?\\" npx -y nosedive@dev katy:hook stop/, 'NOSEDIVE_HERO=\\"$CLAUDE_PROJECT_DIR\\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true'));
+	const outdated = (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "hooks")!;
+	assert.deepEqual([outdated.status, outdated.fix], ["outdated", `NOSEDIVE_HERO=${hero.dir} npx -y nosedive@dev katy:hook install`]);
+	installClaudeHooks(hero);
+	assert.equal(readFileSync(settingsFile, "utf8"), current);
 });
 
 test("user settings: the hero declares them in a katy-user-settings block, and katy checks the pilot's file holds them", async () => {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { hookCommand } from "../lib/katy/hooks.ts";
 import { makeHero, rosterHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i8403b1577b9759d08b6090986e653347 as install } from "./i8403b1577b9759d08b6090986e653347.ts";
 
@@ -18,16 +19,16 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	const settings = JSON.parse(text);
 	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
-	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] });
+	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] });
 	assert.equal(settings.hooks.PreToolUse.length, 2, "no per-call Bash hook of katy's");
-	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook permission 2>/dev/null || true", timeout: 600 }] }]);
-	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }]);
-	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }]);
+	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: hookCommand("permission"), timeout: 600 }] }]);
+	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: hookCommand("agent-brief") }] }]);
+	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: hookCommand("agent-stop") }] }]);
 	assert.equal(settings.hooks.PreCompact.length, 2, "the bridge's entry is left for the pilot to drop");
-	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true");
-	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }]);
-	assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook user-prompt 2>/dev/null || true" }] }]);
-	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true" }] }]);
+	assert.equal(settings.hooks.PreCompact[1].hooks[0].command, hookCommand("pre-compact"));
+	assert.deepEqual(settings.hooks.SessionStart, [{ matcher: "compact", hooks: [{ type: "command", command: hookCommand("session-start") }] }]);
+	assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: "command", command: hookCommand("user-prompt") }] }]);
+	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: hookCommand("stop") }] }]);
 	// Again: nothing changes.
 	assert.equal((await runImpl(install, hero)).json.changed, false);
 	assert.equal(readFileSync(file, "utf8"), text);
@@ -35,11 +36,58 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	// --local, with another nosedive command: settings.local.json, made from nothing.
 	const local = (await runImpl(install, hero, { local: true, nosedive: "nosedive" })).json;
 	assert.equal(local.file, join(hero, ".claude", "settings.local.json"));
-	assert.match(readFileSync(local.file, "utf8"), /"NOSEDIVE_HERO=\\"\$CLAUDE_PROJECT_DIR\\" nosedive katy:hook session-start 2>\/dev\/null \|\| true"/);
+	const written = JSON.parse(readFileSync(local.file, "utf8"));
+	assert.equal(written.hooks.SessionStart[0].hooks[0].command, hookCommand("session-start", "nosedive"));
+	assert.ok(written.hooks.SessionStart[0].hooks[0].command.endsWith('" nosedive katy:hook session-start'));
 
 	writeFileSync(file, "{ not json");
 	assert.equal((await runImpl(install, hero)).json.ok, false);
 	assert.equal(readFileSync(file, "utf8"), "{ not json");
+
+	// A --nosedive a shell would read is refused, and nothing is written.
+	const before = readFileSync(local.file, "utf8");
+	const refused = await runImpl(install, hero, { local: true, nosedive: "nosedive; rm -rf ~" });
+	assert.deepEqual([refused.failed, refused.json.ok, refused.json.code], [true, false, "bad-nosedive"]);
+	assert.match(refused.json.error, /^--nosedive "nosedive; rm -rf ~" holds the word "nosedive;": .*Give a plain command/);
+	assert.equal(readFileSync(local.file, "utf8"), before);
+});
+
+test("hook install writes shell-neutral commands: no env prefix, no redirect, no `|| true`, no shell variable", async () => {
+	const hero = makeHero();
+	await runImpl(install, hero);
+	const settings = JSON.parse(readFileSync(join(hero, ".claude", "settings.json"), "utf8"));
+	const commands = Object.values(settings.hooks as Record<string, { hooks: { command: string }[] }[]>).flat().flatMap((each) => each.hooks).map((hook) => hook.command);
+	assert.equal(commands.length, 8);
+	for (const command of commands) {
+		assert.match(command, /^node -e "[^"]+" npx -y nosedive@dev katy:hook [a-z-]+$/, command);
+		assert.doesNotMatch(command, /NOSEDIVE_HERO=|2>|\|\| true|\$|`|\\|!|%/, command);
+	}
+});
+
+test("hook install migrates an older katy's shell-specific entries in place, and keeps others where they stand", async () => {
+	const hero = makeHero();
+	const file = join(hero, ".claude", "settings.json");
+	mkdirSync(join(hero, ".claude"), { recursive: true });
+	const old = (event: string) => `NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" npx -y nosedive@dev katy:hook ${event} 2>/dev/null || true`;
+	const gate = { matcher: "Bash", hooks: [{ type: "command", command: "node gate.mjs" }] };
+	const after = { matcher: "Bash", hooks: [{ type: "command", command: "node after.mjs" }] };
+	writeFileSync(file, JSON.stringify({ hooks: {
+		PreToolUse: [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: old("agent-start") }] }, after],
+		Stop: [{ hooks: [{ type: "command", command: old("stop") }] }, { hooks: [{ type: "command", command: "echo mine" }] }],
+		SubagentStop: [{ hooks: [{ type: "command", command: old("agent-stop") }] }],
+		PermissionRequest: [{ hooks: [{ type: "command", command: old("permission"), timeout: 600 }] }],
+	} }, null, "\t") + "\n");
+	assert.equal((await runImpl(install, hero)).json.changed, true);
+	const settings = JSON.parse(readFileSync(file, "utf8"));
+	assert.deepEqual(settings.hooks.PreToolUse, [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] }, after], "katy's entry replaced where it stood");
+	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: hookCommand("stop") }] }, { hooks: [{ type: "command", command: "echo mine" }] }]);
+	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: hookCommand("agent-stop") }] }], "stop's migration leaves agent-stop to its own");
+	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: hookCommand("permission"), timeout: 600 }] }]);
+	assert.doesNotMatch(readFileSync(file, "utf8"), /CLAUDE_PROJECT_DIR\\"|2>\/dev\/null/);
+	// Again: nothing changes.
+	const text = readFileSync(file, "utf8");
+	assert.equal((await runImpl(install, hero)).json.changed, false);
+	assert.equal(readFileSync(file, "utf8"), text);
 });
 
 test("hook install writes the settings of the worktree it runs for, never the main checkout's", async () => {

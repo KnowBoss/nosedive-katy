@@ -721,7 +721,7 @@ A harness that compacts a long conversation would leave katy without its context
 
 - `katy:hook pre-compact`: before a compaction, reads the hook's JSON on stdin (`session_id`) and, only for the session
   katy's claim names, saves katy's state (`katy:state save --reason pre-compact`). Silent for any other session (a
-  subagent's, another window's), with no pilot known, nothing changed, or katy not worn (the `2>/dev/null || true`).
+  subagent's, another window's), with no pilot known, nothing changed, or katy not worn (the hook launcher, below).
   How the save went is kept in `.nosedive/local/katy/pre-compact.json`.
 - `katy:hook session-start`: after a compaction, reads the hook's JSON on stdin (`session_id`, `source`) and, only for
   the session katy's claim names, prints a reminder to run `katy:onboard --session <id>` first and BRAIN.md, saying so
@@ -732,40 +732,55 @@ A harness that compacts a long conversation would leave katy without its context
 
 **Claude Code.** `nosedive katy:hook install` adds this to the `.claude/settings.json` of the checkout it runs in, a worktree's own (`--local` for
 `settings.local.json`; `--nosedive nosedive` if nosedive core is installed globally), keeping everything else, and names
-any earlier bridge cape's compaction and approve-hook entries it finds (drop those once katy runs the day), and drops an
-older katy's `katy:hook floor` entry:
+any earlier bridge cape's compaction and approve-hook entries it finds (drop those once katy runs the day), drops an
+older katy's `katy:hook floor` entry, and replaces an older katy's shell-specific entries
+(`NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" … 2>/dev/null || true`) in place, where they stood (`katy:doctor` calls those
+outdated):
 
 ```json
 {
   "permissions": { "ask": ["Bash(*katy:state compact*)"], "deny": ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] },
   "hooks": {
     "PreCompact": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook pre-compact 2>/dev/null || true" }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook pre-compact" }] }
     ],
     "SessionStart": [
-      { "matcher": "compact", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook session-start 2>/dev/null || true" }] }
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook session-start" }] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook user-prompt 2>/dev/null || true" }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook user-prompt" }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook stop 2>/dev/null || true" }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook stop" }] }
     ],
     "PreToolUse": [
-      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] }
+      { "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook agent-start" }] }
     ],
     "SubagentStart": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook agent-brief" }] }
     ],
     "SubagentStop": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook agent-stop" }] }
     ],
     "PermissionRequest": [
-      { "hooks": [{ "type": "command", "command": "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook permission 2>/dev/null || true", "timeout": 600 }] }
+      { "hooks": [{ "type": "command", "command": "node -e \"<HOOK_LAUNCHER>\" npx -y nosedive@dev katy:hook permission", "timeout": 600 }] }
     ]
   }
 }
 ```
+
+`<HOOK_LAUNCHER>` is a few lines of JavaScript (`HOOK_LAUNCHER` in `lib/katy/hooks.ts`), written out in full in each
+command. Each command is shell-neutral, so it runs the same under Claude Code and under any other harness that runs a
+repo's `.claude/settings.json` hooks (GitHub Copilot CLI among them, which runs them fail-closed): with any shell (sh,
+bash, zsh, PowerShell, cmd), from any cwd, with `CLAUDE_PROJECT_DIR` set or not. The launcher reads the hook's JSON on
+stdin, finds the hero (the nearest directory up with a `.nosedive/config.yaml`) from `CLAUDE_PROJECT_DIR`, else the
+JSON's `cwd` when it sits in a hero (so an exported `NOSEDIVE_HERO` naming another hero doesn't win over the session's
+own), else `NOSEDIVE_HERO` or its own cwd, and runs `npx -y nosedive@dev katy:hook <event>` there with
+`NOSEDIVE_HERO` set and the same JSON on stdin (without a shell; on Windows as one command line through it). Its stdout
+(a hook's answer) passes through, its stderr is dropped, and it always exits 0: no hero, no node, a missing or failing
+command never blocks the harness. It holds no `$`, backtick, double quote, backslash, `!` or `%`, so no shell rewrites
+it, and `--nosedive` is refused unless each of its words holds only letters, digits and `_ @ : . / -`. nosedive core finds a hero's capes from its cwd, so the
+plain `npx -y nosedive@dev katy:hook <event>` can't run from a harness that starts hooks outside the hero.
 
 A `SessionStart` hook's stdout joins the session's context, so the compacted session reads the reminder and BRAIN.md
 first.
