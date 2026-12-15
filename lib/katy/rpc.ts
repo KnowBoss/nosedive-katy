@@ -28,7 +28,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.28";
+export const RPC_VERSION = "1.26.34";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 export type RpcOptions = {
@@ -164,7 +164,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
 	const unwatchEffort = watchEffort(hero.dir, (e) => write({ event: "effort", ...e }));
-	// Approval cards (1.26.28): brij's named rpc (only brij's: `APPROVER`) sends the pending ones whenever they change, so
+	// Approval cards (1.26.34): brij's named rpc (only brij's: `APPROVER`) sends the pending ones whenever they change, so
 	// its page shows and drops them, but only once brij is qualified (running, this rpc's app pid its serve.json's, and a
 	// page open: `hello` with `approvals: true`). The rpc signs the decisions brij makes with a key it keeps in memory
 	// (`approval-decide`); the public half goes in its slot with that hello. Cards made for an earlier rpc's key can never
@@ -311,7 +311,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			const params = request?.params && typeof request.params === "object" && !Array.isArray(request.params) ? request.params as Record<string, unknown> : {};
 			if (request?.method === "hello") {
 				const why = versionMismatch(params.version);
-				// 1.26.28: a named app says whether a page is open to show approval cards (`approvals: true` or false), recorded in
+				// 1.26.34: a named app says whether a page is open to show approval cards (`approvals: true` or false), recorded in
 				// its slot with this rpc's public key, so katy's permission hook holds a harness prompt only for an app that shows it.
 				let approvals: boolean | undefined;
 				if (!why && lock && signer && typeof params.approvals === "boolean") {

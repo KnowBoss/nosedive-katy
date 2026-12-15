@@ -305,7 +305,7 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	// `--app aaa`: running (its serve.json), a page it says is open; still no card, no key, and decide is refused.
 	const fake = await session("aaa", true);
 	assert.ok(await fake.until((l) => l.event === "ready"));
-	fake.input.write(`${JSON.stringify({ id: 1, method: "hello", params: { version: "1.26.28", approvals: true } })}\n`);
+	fake.input.write(`${JSON.stringify({ id: 1, method: "hello", params: { version: "1.26.34", approvals: true } })}\n`);
 	assert.ok(await fake.until((l) => l.id === 1));
 	assert.equal(await fake.until((l) => l.event === "approvals", 1500), null, "no card for an app that isn't brij");
 	assert.equal(qualifiedApp(local, dir), null);
@@ -321,7 +321,7 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	assert.deepEqual(pendingApprovals(dir), [], "the old key's card is no longer waiting");
 	assert.equal(JSON.parse(readFileSync(join(dir, "approvals", `${old.id}.json`), "utf8")).by, "stale");
 	assert.equal(await app.until((l) => l.event === "approvals", 1500), null, "no page open yet: no card");
-	app.input.write(`${JSON.stringify({ id: 1, method: "hello", params: { version: "1.26.28", approvals: true } })}\n`);
+	app.input.write(`${JSON.stringify({ id: 1, method: "hello", params: { version: "1.26.34", approvals: true } })}\n`);
 	assert.equal((await app.until((l) => l.id === 1))!.result.approvals, true);
 	const told = await app.until((l) => l.event === "approvals");
 	assert.match(told!.note, /^brij restarted: a waiting prompt went back to the terminal/);
@@ -340,14 +340,14 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	// The last page closes: the slot says so, the card still waiting falls back now, and brij is told its list is empty,
 	// so a page opening again doesn't show the ended card.
 	const closing = app.lines.length;
-	app.input.write(`${JSON.stringify({ id: 3, method: "hello", params: { version: "1.26.28", approvals: false } })}\n`);
+	app.input.write(`${JSON.stringify({ id: 3, method: "hello", params: { version: "1.26.34", approvals: false } })}\n`);
 	assert.ok(await app.until((l) => l.id === 3));
 	assert.equal(qualifiedApp(local, dir), null, "no page open: the hook holds no prompt for it");
 	assert.equal(JSON.parse(readFileSync(join(dir, "approvals", `${second.id}.json`), "utf8")).by, "page-closed");
 	assert.ok(await app.until((l) => app.lines.indexOf(l) >= closing && l.event === "approvals" && Array.isArray(l.approvals) && l.approvals.length === 0), "an empty list once the page closed");
 	// A card made while the page is open again, then brij's rpc ends: that card goes too.
 	const reopening = app.lines.length;
-	app.input.write(`${JSON.stringify({ id: 4, method: "hello", params: { version: "1.26.28", approvals: true } })}\n`);
+	app.input.write(`${JSON.stringify({ id: 4, method: "hello", params: { version: "1.26.34", approvals: true } })}\n`);
 	assert.ok(await app.until((l) => l.id === 4));
 	assert.deepEqual((await app.until((l) => app.lines.indexOf(l) >= reopening && l.event === "approvals"))!.approvals, [], "the ended card isn't sent again");
 	const third = requestApproval(dir, fields({ command: "date", appKey: q!.pub }), { waitMs: 60_000 });
