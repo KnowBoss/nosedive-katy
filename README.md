@@ -733,8 +733,11 @@ the pilot sees do.
   `auto: true`, and `find-work` refuses another with code `tidy-only` (409). Katy fills idle roster slots with that work
   itself, no proposal and no approval (a `find-work` request in Tidy answers and carries `auto`), posting one note per
   start in the effort's thread, `started: <agent> on <work>`. A roster agent whose approval card has waited over 2
-  minutes is `blocked` (on `katy:agents` and the rpc's roster; the card stays for the pilot) and counts as idle in Tidy:
-  with every name busy, `hook agent-start` lets a subagent fill its slot without a roster name. While Tidy holds,
+  minutes is `blocked` (on `katy:agents` and the rpc's roster, while the card is pending: from 2 minutes until it is
+  decided or expires; the card stays for the pilot) and counts as idle in Tidy: with every name busy, `hook agent-start`
+  lets one subagent per blocked card fill its slot without a roster name, listed under `fillers` as "filling for
+  <name>" (a second is denied `full`; the slot frees when the card ends or the filler stops). A filler never takes the
+  blocked agent's PR, branch or worktree. Wrap up's Tidy starts nothing new: no `auto` and no blocked fill there. While Tidy holds,
   `hook agent-brief` tells every subagent to stop before any merge, force push, delete or publish and leave it as a
   card for Ship; at most 2 agents run test suites at once, only the tester
   runs full suites, and anything that would end in a merge, force push, delete or publish waits as a card for Ship. In
@@ -744,7 +747,7 @@ the pilot sees do.
 - **Rest** (`stop`): katy winds its team down and stores everything the next session needs on disk; nothing new
   starts and nothing is published, below. ("Rest", not "Sleep": putting the machine to sleep is another thing.)
 - `katy:presence` reads it (open to all): `presence`, `since`, `by`, `from`, `rules` (what katy does in it), `label`
-  (its `name` and one-line `meaning`) and `labels` (every presence's, for an app's switch; katy-rpc 1.26.51).
+  (its `name` and one-line `meaning`) and `labels` (every presence's, for an app's switch; katy-rpc 1.26.57).
   `katy:presence <here|away|stop> --pilot <user>` (or `ship`, `tidy`, `rest`; `work` and `play` too) sets it: a guarded write (an app's named rpc, or its token), never
   katy's session (`not-pilot`), written only when it changes (`changed`). A hooked wait hands katy the switch as a
   `presence` inbound; status, onboard, thread and every wait carry it. A named rpc sends `{"event":"presence",...}` on
