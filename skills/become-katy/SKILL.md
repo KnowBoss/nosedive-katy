@@ -93,7 +93,11 @@ trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or yo
   here, in this session.
 - **Hook mode**, only when the pilot's words name an app ("katy, join brij"): run `hook.connect` instead
   (`katy:connect … --mode hook`). If it fails with code `no-app`, no app is running: tell the pilot how to start it (the
-  error and `hook.hint` say), connect in chat mode, and carry on here.
+  error and `hook.hint` say), connect in chat mode, and carry on here. On success, **every time** the pilot asks you
+  to join or hook an app, print in this session a link they can click to open it, with its token:
+  `<url>?t=<token>`, where `<url>` is the app's `url` from the connect answer (`apps[].url`) and `<token>` is the
+  first line of the hero's `.nosedive/local/brij/token`. A bare URL without the token only shows a sign-in refusal.
+  This link is the one text you print in this session in hook mode.
 
 If `katy:connect` fails with code `taken`, another session is katy: tell the pilot here, in this chat, who holds it, and
 connect with `--take-over` only on their yes. One session is katy at a time, and only it (and apps such as brij) writes
@@ -121,7 +125,7 @@ once, when the thing is ready to look at), and "katy, <anything>" is that reques
 mode says: in this session in chat mode, through `katy:say` in hook mode.
 
 In hook mode the pilot reads only the app. Run each katy command but the wait in the foreground, on its own, and read
-its answer; run `katy:wait` alone in the background; then end the turn with no text in this session, not even a summary
+its answer; run `katy:wait` alone in the background; then end the turn with no text in this session (but the app link when you join), not even a summary
 of what you said in the app.
 
 Then check onboard's `due`: a chore katy owns on a cadence, such as the quality assessment when the hero's KATY.md
