@@ -11,7 +11,6 @@ test("approval-request <tool> --cwd <dir> [--input <json>] [--session <id>] [--a
 	assert.equal(card.state, "pending");
 	assert.equal(card.askRule, null);
 	assert.equal(card.grade, null, "no grade unless the pilot grades");
-	assert.equal(card.autoAt, null);
 	assert.deepEqual(json.expect, { digest: card.digest, expiresAt: card.expiresAt, keyId: null }, "what approval-wait is given back; no brij, no key");
 	assert.equal(card.command, "git tag -d v1 && echo token=<redacted>", "secrets are redacted");
 	assert.deepEqual([card.via, card.askerShort, card.session, card.feat], ["command", "an unverified caller", null, null], "who asks is not taken from what a command is told");

@@ -515,8 +515,10 @@ carrying on with the work", never "I've taken over".
   to raise, yours or a subagent's, is routed to an Allow/Deny card on brij's page that names who asks (\`katy:asker\`:
   KATY, the roster name of the worktree it runs in, else a subagent of KATY), what, its feat and dive, and the pilot's
   ask rule it matches. Point the pilot at the card; don't ask again in the chat. Never decide a card yourself: only
-  brij's rpc can sign a decision. It is a prompt router, not a security boundary: the hard limits are the hero's
-  ask and deny rules and branch protection on the trunk, so never try to get around any of them.
+  brij's rpc can sign a decision. An ask rule's prompt is carded too, so the pilot may answer it in brij.
+  It is a prompt router, not a security boundary: the hard limits are the hero's deny rules and branch protection on
+  the trunk, so never try to get around either, nor to answer or impersonate brij yourself. A card's risk grade is a
+  label only: nothing allows a card but the pilot.
 - Write pushes and lands with literal paths (\`git -C <worktree> push ...\`, \`NOSEDIVE_HERO=<worktree> nosedive land\`),
   and have every brief say so, so the card names the right worktree.
 - A denied command (an inbound \`approval\` with outcome \`deny\`, or the harness refusing it) is never retried: stop

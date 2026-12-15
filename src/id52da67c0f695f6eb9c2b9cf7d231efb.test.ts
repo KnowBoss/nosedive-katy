@@ -69,14 +69,14 @@ test("hook permission", async () => {
 	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "allow", by: "pilot" }));
 	assert.deepEqual(await forged, [], "no answer: nothing printed, the harness prompts");
 
-	// A call the pilot's ask rule matches says so, and never allows itself, low as it is.
+	// A call the pilot's ask rule matches is carded like any other, and says which rule it matches.
 	mkdirSync(join(hero, ".claude"), { recursive: true });
 	writeFileSync(join(hero, ".claude", "settings.json"), JSON.stringify({ permissions: { ask: ["Bash(git push:*)", "Bash(cat:*)"] } }));
-	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n");
 	const asked = runHook(permission, hero, call("Bash", { command: "cat notes.md" }, { cwd: hero }));
 	const r = await card(hero);
-	assert.deepEqual([r.askRule, r.grade, r.autoAt], ["Bash(cat:*)", "low", null]);
-	assert.match(r.hint, /^Matches your ask rule Bash\(cat:\*\): it never allows itself\./);
+	assert.deepEqual([r.askRule, r.grade], ["Bash(cat:*)", "low"]);
+	assert.match(r.hint, /^Matches your ask rule Bash\(cat:\*\)\./);
 	await runCommand("approval-decide", { approval: r.id, outcome: "deny" }, rpc);
 	assert.equal(answer(await asked).decision.behavior, "deny");
 
@@ -91,16 +91,17 @@ test("hook permission", async () => {
 	assert.equal(JSON.parse(readFileSync(join(katyDir(hero), "approvals", `${o.id}.json`), "utf8")).by, "app-gone");
 	const back = cardApp(hero, "brij");
 	rpc.approvalSigner = back;
-	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
-
-	// A low-risk card allows itself once the pilot's Auto-allow low after passed, recorded for katy.
+	// Even with an old Auto-allow low after setting, a low-risk card never allows itself: the grade is a label, and with no
+	// answer from the pilot the hook prints nothing at its expiry, so the terminal's dialog stays the only answer.
+	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Approve wait**: 5s\n- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
 	const low = runHook(permission, hero, call("Bash", { command: "ls -la" }, { cwd: hero }));
 	const l = await card(hero);
 	assert.equal(l.grade, "low");
-	assert.match(l.hint, /Low risk: it allows itself after 1 s unless you answer\./);
-	assert.deepEqual(answer(await low), { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
+	assert.doesNotMatch(l.hint, /allows itself/);
+	assert.deepEqual(await low, [], "no allow without the pilot");
+	assert.equal(JSON.parse(readFileSync(join(katyDir(hero), "approvals", `${l.id}.json`), "utf8")).by, "timeout");
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as Record<string, unknown>[];
-	assert.ok(inbound.some((item) => item.kind === "approval" && item.approval === l.id && item.outcome === "allow"));
+	assert.ok(!inbound.some((item) => item.kind === "approval" && item.approval === l.id && item.outcome === "allow"), "no allow recorded for katy");
 	if (userDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
 	else process.env.CLAUDE_CONFIG_DIR = userDir;
 });

@@ -10,13 +10,14 @@ import { parseDuration, setting } from "./takeover.ts";
 
 /**
  * Approval cards (goal brij-approve-hook): a prompt Claude Code is already about to raise, routed to the pilot's brij page
- * as a card, so they can answer it there instead of in the terminal. Katy keeps each card as a file of its own in
- * `.nosedive/local/katy/approvals/`, and brij reads them over its rpc (the `approvals` event). Only brij's own named rpc
- * decides one (`approval-decide`), signing the decision; the waiting hook checks that signature against the card it made.
+ * as a card, so they can answer it there as well as in the terminal (the terminal's dialog shows alongside). Katy keeps
+ * each card as a file of its own in `.nosedive/local/katy/approvals/`, and brij reads them over its rpc (the `approvals`
+ * event). Only brij's own named rpc decides one (`approval-decide`), signing the decision; the waiting hook checks that
+ * signature against the card it made. A prompt raised by an `ask` rule is carded like any other.
  *
  * This is a prompt router, a convenience: it is not a security boundary against anything that runs as the pilot (such a
- * process can write these files, run its own katy:rpc as brij, or drive brij's page). The hard limits are Claude Code's
- * own `ask` and `deny` rules (the hero's `.claude/settings.json`) and the server-side branch protection on the trunk.
+ * process can write these files, run its own katy:rpc as brij, or drive brij's page, and so answer a prompt, an `ask`
+ * rule's included). The hard limits are Claude Code's `deny` rules and the server-side branch protection on the trunk.
  */
 
 export type Grade = "low" | "mid" | "high";
@@ -31,8 +32,6 @@ export type ApprovalCard = {
 	at: string;
 	/** When the hook stops waiting and the harness's own prompt shows. */
 	expiresAt: string;
-	/** When a low-risk card allows itself (the pilot's `Auto-allow low after`), else null. */
-	autoAt: string | null;
 	event: string;
 	tool: string;
 	/** What runs: a Bash command, else the tool's input as JSON; secrets redacted. */
@@ -41,8 +40,9 @@ export type ApprovalCard = {
 	summary: string;
 	label: string;
 	hint: string;
+	/** An advisory label for the pilot: a grade never allows a card (auto-allow is deferred to a later change). */
 	grade: Grade | null;
-	/** The pilot's own `ask` rule this call looks like (informational: it shows on the card and stops auto-allow), else null. */
+	/** The pilot's own `ask` rule this call looks like (informational: it shows on the card), else null. */
 	askRule: string | null;
 	/** Who asks, long ("ada-stone, a general-purpose subagent (a04ed4ad) of KATY ...") and short ("ada-stone"). */
 	asker: string;
@@ -57,7 +57,7 @@ export type ApprovalCard = {
 	dive: (DocLink & { feat: string | null }) | null;
 	state: CardState;
 	decidedAt: string | null;
-	/** Who decided: the pilot's user name, `auto-low`, or why it ended (`timeout`, `harness`, `stale`, `page-closed`, `app-gone`). */
+	/** Who decided: the pilot's user name, or why it ended (`timeout`, `harness`, `stale`, `page-closed`, `app-gone`). */
 	by: string | null;
 	/** What made the card: the harness's hook (`hook`: who asks comes from its JSON) or a plain command (`command`: unverified). */
 	via: "hook" | "command";
@@ -72,14 +72,12 @@ export type ApprovalCard = {
 // ---- the pilot's settings, in their own `.nosedive/local/KATY.md`
 
 export type ApproveConfig = {
-	/** How long the hook waits for the pilot before the harness prompts. */
+	/** How long the hook waits for the pilot's answer on brij; the terminal's dialog shows meanwhile. */
 	waitMs: number;
 	/** Grade each card with katy's own rules (`Risk grade: on`). */
 	grade: boolean;
 	/** An independent grader: a command reading the call's JSON on stdin and printing low, mid or high (`Risk grader`). */
 	grader: string | null;
-	/** Allow a card every grader graded low once this long passed with no answer (`Auto-allow low after`); null: never. */
-	autoLowMs: number | null;
 };
 
 export const DEFAULT_WAIT_MS = 300_000;
@@ -95,16 +93,15 @@ export const HOOK_TIMEOUT_S = 600;
  *     - **Approve wait**: 5m          how long a card waits (5 s to 8 min; default 5 min)
  *     - **Risk grade**: on            katy grades each card low, mid or high (default off)
  *     - **Risk grader**: <command>    an independent grader too (default none)
- *     - **Auto-allow low after**: 2m  a card every grader graded low allows itself (default off; never one an ask rule matched)
+ *
+ * Grades are advisory labels only: no setting lets a grade allow a card (auto-allow is deferred to a later change).
  */
 export function parseApproveConfig(text: string): ApproveConfig {
 	const wait = setting(text, /approve wait/);
 	const waitMs = wait === undefined ? DEFAULT_WAIT_MS : parseDuration(wait) ?? DEFAULT_WAIT_MS;
 	const grade = /^(on|yes|true)\b/i.test(setting(text, /risk grade/) ?? "");
 	const grader = setting(text, /risk grader/)?.replace(/^`|`$/g, "").trim() || null;
-	const auto = setting(text, /auto[\s-]?allow low after/);
-	const autoLowMs = auto === undefined ? null : parseDuration(auto) ?? null;
-	return { waitMs: Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, waitMs)), grade: grade || Boolean(grader), grader, autoLowMs: grade || grader ? autoLowMs : null };
+	return { waitMs: Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, waitMs)), grade: grade || Boolean(grader), grader };
 }
 
 export function approveConfig(local: string): ApproveConfig {
@@ -166,7 +163,7 @@ export function qualifiedApp(local: string, katyDir: string): { app: string; pub
 	}
 }
 
-// ---- the pilot's own ask rules: shown on a card, and never auto-allowed
+// ---- the pilot's own ask rules: shown on a card
 
 type Settings = { permissions?: { ask?: unknown } };
 
@@ -188,7 +185,7 @@ export function askRules(projectDir: string, env: NodeJS.ProcessEnv = process.en
  * call's tool with no specifier, or any specifier on a tool other than Bash, matches; a Bash rule matches when each literal
  * part of its pattern (split on `*`, a trailing `:*` dropped) is in the command, read with quotes and backslashes removed
  * and spaces collapsed. An MCP rule naming a server (`mcp__srv`) matches its tools. Claude Code's own matching decides
- * what prompts; this only labels a card and keeps auto-allow off it.
+ * what prompts; this only labels a card.
  */
 export function askRuleFor(tool: string, input: Record<string, unknown>, rules: string[]): string | null {
 	const flat = (text: string) => text.replace(/["'\\]/g, "").replace(/\s+/g, " ").trim();
@@ -371,22 +368,19 @@ function withCard<T>(katyDir: string, id: string, work: () => T): T {
 	}
 }
 
-export type CardFields = Omit<ApprovalCard, "id" | "at" | "expiresAt" | "autoAt" | "state" | "decidedAt" | "by" | "decision" | "digest" | "appKey" | "via"> & { via?: ApprovalCard["via"]; appKey?: string | null };
+export type CardFields = Omit<ApprovalCard, "id" | "at" | "expiresAt" | "state" | "decidedAt" | "by" | "decision" | "digest" | "appKey" | "via"> & { via?: ApprovalCard["via"]; appKey?: string | null };
 
 /**
- * Records a pending card that waits `waitMs`; answers it, as made (the hook keeps this copy, never the file's). It allows
- * itself at `autoLowMs` only when that is sooner, the card came from the harness's hook, is graded low, and no `ask` rule
- * matched. Refused `too-many` (429) with `MAX_PENDING` cards waiting.
+ * Records a pending card that waits `waitMs`; answers it, as made (the hook keeps this copy, never the file's). It never
+ * allows itself, whatever its grade: only the pilot's decision does. Refused `too-many` (429) with `MAX_PENDING` cards
+ * waiting.
  */
-export function requestApproval(katyDir: string, fields: CardFields, opts: { waitMs: number; autoLowMs?: number | null; now?: number }): ApprovalCard {
+export function requestApproval(katyDir: string, fields: CardFields, opts: { waitMs: number; now?: number }): ApprovalCard {
 	const now = opts.now ?? Date.now();
 	if (pendingApprovals(katyDir, now).length >= MAX_PENDING) throw new KatyError(`${MAX_PENDING} approval cards are waiting already: answer or let some expire first.`, 429, "too-many");
 	const waitMs = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, opts.waitMs));
 	const via = fields.via ?? "hook";
-	const auto = opts.autoLowMs && opts.autoLowMs < waitMs && via === "hook" && fields.grade === "low" && !fields.askRule ? new Date(now + opts.autoLowMs).toISOString() : null;
-	const autoNote = auto ? `Low risk: it allows itself after ${Math.round(opts.autoLowMs! / 1000) >= 120 ? `${Math.round(opts.autoLowMs! / 60_000)} min` : `${Math.round(opts.autoLowMs! / 1000)} s`} unless you answer.` : "";
-	const hint = [fields.hint, autoNote].filter(Boolean).join(" ");
-	const card: ApprovalCard = { id: randomUUID(), at: new Date(now).toISOString(), expiresAt: new Date(now + waitMs).toISOString(), autoAt: auto, ...fields, via, appKey: fields.appKey ?? null, digest: callDigest(fields.tool, fields.cwd, fields.command), hint, state: "pending", decidedAt: null, by: null, decision: null };
+	const card: ApprovalCard = { id: randomUUID(), at: new Date(now).toISOString(), expiresAt: new Date(now + waitMs).toISOString(), ...fields, via, appKey: fields.appKey ?? null, digest: callDigest(fields.tool, fields.cwd, fields.command), state: "pending", decidedAt: null, by: null, decision: null };
 	writeCard(katyDir, card);
 	sweep(katyDir, now);
 	return card;
@@ -476,7 +470,7 @@ export function expireApprovals(katyDir: string, which: (card: ApprovalCard) => 
 }
 
 /** What the waiting side holds from when it made a card, never read back from the card's file. */
-export type Expect = { id: string; expiresAt: string; digest: string; pub: string | null; autoAt?: string | null };
+export type Expect = { id: string; expiresAt: string; digest: string; pub: string | null };
 
 /**
  * A card's decision when it is brij's over the call the waiter made: allow or deny with a signature of `expect.pub` over
@@ -491,8 +485,7 @@ export function decisionOf(card: ApprovalCard, expect: Expect): "allow" | "deny"
 
 /**
  * Waits for a card to be decided: polls its file every `pollMs`, and takes only a decision `decisionOf` verifies against
- * `expect`. At `expect.autoAt` (a low-risk card the pilot lets allow itself, from when it was made) the waiter itself
- * allows it, in this process (`by: auto-low`; the card is closed, nothing in the file says allow). When `alive` says the
+ * `expect`; nothing else, a grade included, ever makes it answer allow. When `alive` says the
  * app it was made for is gone (brij closed its last page, restarted, or stopped) the card is expired at once (`app-gone`).
  * At its expiry (or `timeoutMs`, if sooner) it expires the card. Answers the card as it ended, with the verified `state`;
  * null when its file is gone.
@@ -502,7 +495,6 @@ export async function waitApproval(katyDir: string, expect: Expect, opts: { time
 	const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
 	const { id } = expect;
 	const expiresAt = Date.parse(expect.expiresAt);
-	const autoAt = expect.autoAt ? Date.parse(expect.autoAt) : null;
 	const deadline = Math.min(expiresAt, opts.timeoutMs === undefined ? Infinity : now() + opts.timeoutMs);
 	let checked = now();
 	for (;;) {
@@ -512,17 +504,6 @@ export async function waitApproval(katyDir: string, expect: Expect, opts: { time
 		if (decided) return { ...card, state: decided };
 		if (card.state === "expired") return card;
 		const t = now();
-		if (autoAt !== null && card.state === "pending" && autoAt <= t && t < expiresAt) {
-			const closed = withCard(katyDir, id, () => {
-				const fresh = readCard(katyDir, id);
-				if (!fresh || fresh.state !== "pending") return null;
-				const next: ApprovalCard = { ...fresh, state: "expired", decidedAt: new Date(t).toISOString(), by: "auto-low" };
-				writeCard(katyDir, next);
-				return next;
-			});
-			if (closed) return { ...closed, state: "allow" };
-			continue;
-		}
 		if (opts.alive && t - checked >= (opts.aliveEveryMs ?? 2000)) {
 			checked = t;
 			if (!opts.alive()) {

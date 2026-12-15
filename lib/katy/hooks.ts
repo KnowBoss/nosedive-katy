@@ -671,8 +671,7 @@ export function abandonWaitingCard(): void {
  * (who asks by `asker`, what, the ask rule it looks like, its grade), brij shows it, and the hook waits for the pilot's
  * Allow or Deny there (up to the pilot's `Approve wait`, default 5 min, at most 500 s) and answers it. Only a decision
  * signed by the brij rpc whose key the hook read when it made the card, over this card's own id, expiry and digest (from
- * this hook's stdin), counts. A low-risk card the pilot lets allow itself (`Auto-allow low after`) does, in this process,
- * never one an ask rule matched. No brij, no presence, brij gone meanwhile, any failure or no answer in time: it prints
+ * this hook's stdin), counts: a grade is an advisory label and never allows a card. No brij, no presence, brij gone meanwhile, any failure or no answer in time: it prints
  * nothing, so the harness prompts. A router, not a boundary (README, "Approvals").
  */
 export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: { app: string; pub: string } | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void } = {}): Promise<PermissionResult> {
@@ -696,7 +695,7 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	let done: ApprovalCard | null;
 	try {
 		// What the hook made (`card`, in memory) is what a decision must be signed over: never the card file's id, expiry or digest.
-		done = await waitApproval(channel.dir, { id: card.id, expiresAt: card.expiresAt, digest: card.digest, autoAt: card.autoAt, pub: app.pub }, {
+		done = await waitApproval(channel.dir, { id: card.id, expiresAt: card.expiresAt, digest: card.digest, pub: app.pub }, {
 			alive: () => qualifiedApp(hero.local, channel.dir)?.pub === app.pub,
 			...(opts.pollMs ? { pollMs: opts.pollMs } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.sleep ? { sleep: opts.sleep } : {}),
 		}).catch(() => null);
@@ -704,11 +703,8 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 		waiting = null;
 	}
 	const base = { approval: card.id, askRule: card.askRule, grade: card.grade };
-	if (done?.state === "allow") {
-		// A card that allowed itself is recorded for katy here; the pilot's own decision was recorded by brij's approval-decide.
-		if (done.by === "auto-low") await channel.approval(card.id, "allow", card.command).catch(() => undefined);
-		return { event: "permission", decision: "allow", printed: permissionAnswer("allow"), ...base };
-	}
+	// Only the pilot's own decision allows (recorded by brij's approval-decide); a grade never does.
+	if (done?.state === "allow") return { event: "permission", decision: "allow", printed: permissionAnswer("allow"), ...base };
 	if (done?.state === "deny") return { event: "permission", decision: "deny", printed: permissionAnswer("deny", `The pilot denied this in ${app.app}${done.decidedAt ? ` at ${clock(done.decidedAt)} UTC` : ""}. Don't retry it: stop that work and ask them what they want instead.`), ...base };
 	return silent(done ? (done.by && done.by !== "timeout" ? done.by : "timeout") : "card-gone", base);
 }
@@ -716,10 +712,10 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 /**
  * Records a pending approval card for a call (`approval-request`, the permission hook): who asks (`asker`, from the
  * session, the subagent's `agent_id` and `agent_type`, and the cwd), what (secrets redacted), the pilot's `ask` rule it
- * looks like (`askRuleFor`, from the project's and the user's Claude Code settings; shown, and it stops auto-allow), and
+ * looks like (`askRuleFor`, from the project's and the user's Claude Code settings; shown), and
  * its grade when the pilot grades (`Risk grade`, `Risk grader`). Answers the card. `trusted` is the harness's own hook:
  * only then is who asks read from the JSON given; a plain command's card says "unverified caller", names no agent, feat
- * or dive, and never allows itself. A call longer than `MAX_COMMAND` is refused `too-long`: the card would not show all of it.
+ * or dive. No card allows itself. A call longer than `MAX_COMMAND` is refused `too-long`: the card would not show all of it.
  */
 export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; now?: number; trusted?: boolean; appKey?: string | null } = {}): Promise<ApprovalCard> {
 	const tool = input.tool ?? "unknown";
@@ -731,7 +727,7 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	let grade: Grade | null = null;
 	if (config.grade) {
 		const grades = [gradeCall(tool, input.input)];
-		// An independent grader that fails counts as high: auto-allow needs every grader's low.
+		// An independent grader that fails counts as high.
 		if (config.grader) grades.push(runGrader(config.grader, { tool_name: tool, tool_input: input.input, cwd }, cwd) ?? "high");
 		grade = grades.includes("high") ? "high" : grades.includes("mid") ? "mid" : "low";
 	}
@@ -740,12 +736,12 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	const secrets = secretsOf(hero);
 	const description = typeof input.input.description === "string" ? plain(input.input.description) : "";
 	// The agent's own words on what it is doing are shown as its own, after katy's own note: never above it.
-	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}: it never allows itself.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");
+	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");
 	return requestApproval(channel.dir, {
 		event: input.event, tool, command: chatText(command, secrets), summary: plain(chatText(summary, secrets)), label: tool, hint,
 		grade, askRule, asker: trusted ? who.long : "an unverified caller (katy:approval-request)", askerShort: trusted ? who.name : "an unverified caller", askerKind: trusted ? who.kind : "unverified", agent: trusted ? who.agent : null, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
 		feat: trusted ? who.feat : null, dive: trusted ? who.dive : null, via: trusted ? "hook" : "command", appKey: opts.appKey ?? null,
-	}, { waitMs: config.waitMs, autoLowMs: config.autoLowMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
+	}, { waitMs: config.waitMs, ...(opts.now !== undefined ? { now: opts.now } : {}) });
 }
 
 // ---- installing them

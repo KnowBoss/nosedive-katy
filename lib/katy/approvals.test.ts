@@ -54,11 +54,10 @@ test("gradeCall: a read's flags are allow-listed, so one that runs a command or 
 });
 
 test("parseApproveConfig: the pilot's KATY.md, off by default", () => {
-	assert.deepEqual(parseApproveConfig(""), { waitMs: 300_000, grade: false, grader: null, autoLowMs: null });
-	assert.deepEqual(parseApproveConfig("- **Approve wait**: 2m\n- **Risk grade**: on\n- **Auto-allow low after**: 90s\n"), { waitMs: 120_000, grade: true, grader: null, autoLowMs: 90_000 });
+	assert.deepEqual(parseApproveConfig(""), { waitMs: 300_000, grade: false, grader: null });
+	assert.deepEqual(parseApproveConfig("- **Approve wait**: 2m\n- **Risk grade**: on\n- **Auto-allow low after**: 90s\n"), { waitMs: 120_000, grade: true, grader: null }, "an old Auto-allow low after setting is ignored");
 	assert.equal(parseApproveConfig("- Approve wait: 1h").waitMs, 500_000, "at most 500 s: a grader, the wait and a cold npx start fit under the hook's 600 s");
-	assert.equal(parseApproveConfig("- Auto-allow low after: 1m").autoLowMs, null, "no auto-allow without a grade");
-	assert.deepEqual(parseApproveConfig("- Risk grader: `my-grader --quick`\n- Auto-allow low after: 1m"), { waitMs: 300_000, grade: true, grader: "my-grader --quick", autoLowMs: 60_000 });
+	assert.deepEqual(parseApproveConfig("- Risk grader: `my-grader --quick`\n- Auto-allow low after: 1m"), { waitMs: 300_000, grade: true, grader: "my-grader --quick" });
 });
 
 test("runGrader: the grader's whole output must be one grade", () => {
@@ -95,25 +94,14 @@ test("askRules and askRuleFor: the pilot's ask rules, read loosely so they err t
 
 const fields = (extra: Partial<CardFields> = {}): CardFields => ({ event: "PermissionRequest", tool: "Bash", command: "ls", summary: "run `ls`", label: "Bash", hint: "", grade: "low", askRule: null, asker: "KATY", askerShort: "KATY", askerKind: "katy", agent: null, cwd: "/w", session: "s1", agentId: null, agentType: null, feat: null, dive: null, ...extra });
 /** What the waiting side kept from when it made `card`, as the hook keeps it. */
-const held = (card: ApprovalCard, pub: string | null = card.appKey) => ({ id: card.id, expiresAt: card.expiresAt, digest: card.digest, autoAt: card.autoAt, pub });
+const held = (card: ApprovalCard, pub: string | null = card.appKey) => ({ id: card.id, expiresAt: card.expiresAt, digest: card.digest, pub });
 
-test("cards: wait, auto-allow a low one, expire, decide once, a signed decision only", async () => {
+test("cards: wait, expire, decide once, a signed decision only", async () => {
 	const dir = tempDir("katy-cards-");
 	const app = newSigner();
 	let t = Date.parse("2026-12-14T21:00:00Z");
 	const now = () => t;
 	const sleep = async (ms: number) => { t += ms; };
-	// Auto-allow: only for a hook's low card no ask rule matched, sooner than its expiry; done by the waiter, never by a file.
-	const auto = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 60_000, autoLowMs: 20_000, now: t });
-	assert.equal(auto.autoAt, "2026-12-14T21:00:20.000Z");
-	assert.match(auto.hint, /allows itself after 20 s/);
-	assert.equal(requestApproval(dir, fields({ askRule: "Bash(ls:*)" }), { waitMs: 60_000, autoLowMs: 20_000, now: t }).autoAt, null, "an ask rule matched: never auto-allowed");
-	assert.equal(requestApproval(dir, fields({ via: "command" }), { waitMs: 60_000, autoLowMs: 20_000, now: t }).autoAt, null, "an unverified caller's card: never auto-allowed");
-	assert.equal(requestApproval(dir, fields({ grade: "mid" }), { waitMs: 60_000, autoLowMs: 20_000, now: t }).autoAt, null);
-	assert.equal(pendingApprovals(dir, t).length, 4);
-	const allowed = await waitApproval(dir, held(auto), { now, sleep, pollMs: 1000 });
-	assert.deepEqual([allowed?.state, allowed?.by], ["allow", "auto-low"]);
-	assert.equal(pendingApprovals(dir, t).some((card) => card.id === auto.id), false, "the card is closed");
 	// Expiry: the waiter gives up, and a later decision is refused.
 	const slow = requestApproval(dir, fields({ grade: null, appKey: app.publicKey }), { waitMs: 10_000, now: t });
 	const expired = await waitApproval(dir, held(slow), { now, sleep, pollMs: 1000 });
@@ -138,18 +126,30 @@ test("cards: wait, auto-allow a low one, expire, decide once, a signed decision 
 	assert.ok(t - start < 5_000, "fell back within seconds");
 });
 
-test("auto-allow comes from what the waiter made, never from the card file", async () => {
-	const dir = tempDir("katy-auto-");
+test("no grade ever allows a card: only the pilot's signed decision does (auto-allow is deferred)", async () => {
+	const dir = tempDir("katy-no-auto-");
 	const app = newSigner();
 	let t = Date.parse("2026-12-14T21:00:00Z");
 	const now = () => t;
 	const sleep = async (ms: number) => { t += ms; };
-	// A mid card edited to look low with an auto-allow time: the waiter made it with none, so it never allows itself.
-	const mid = requestApproval(dir, fields({ grade: "mid", appKey: app.publicKey }), { waitMs: 10_000, autoLowMs: 1_000, now: t });
-	const file = join(dir, "approvals", `${mid.id}.json`);
-	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), grade: "low", autoAt: new Date(t).toISOString() }));
-	const out = await waitApproval(dir, held(mid), { now, sleep, pollMs: 500 });
-	assert.deepEqual([out?.state, out?.by], ["expired", "timeout"]);
+	for (const grade of ["low", "mid", "high", null] as const) {
+		for (const extra of [{}, { askRule: "Bash(ls:*)" }, { via: "command" as const }]) {
+			const card = requestApproval(dir, fields({ grade, appKey: app.publicKey, ...extra }), { waitMs: 10_000, now: t });
+			assert.ok(!/allows itself/.test(card.hint), "no card says it allows itself");
+			// A card file edited to look low and allowed, as an old auto-allow wrote it: still no answer.
+			const file = join(dir, "approvals", `${card.id}.json`);
+			writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), grade: "low", autoAt: new Date(t).toISOString(), by: "auto-low" }));
+			const out = await waitApproval(dir, held(card), { now, sleep, pollMs: 500 });
+			assert.deepEqual([out?.state, out?.by], ["expired", "timeout"], `grade ${grade} ${JSON.stringify(extra)}: never allowed without the pilot`);
+		}
+	}
+	// The pilot's own decision is what allows: a low card the pilot allows, and one the pilot denies.
+	const low = requestApproval(dir, fields({ grade: "low", appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	decideApproval(dir, low.id, "deny", "p", app, t);
+	assert.equal((await waitApproval(dir, held(low), { now, sleep, pollMs: 500 }))?.state, "deny", "a low grade doesn't outvote the pilot's deny");
+	const high = requestApproval(dir, fields({ grade: "high", appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	decideApproval(dir, high.id, "allow", "p", app, t);
+	assert.equal((await waitApproval(dir, held(high), { now, sleep, pollMs: 500 }))?.state, "allow");
 });
 
 test("a card file edited by anything but brij's rpc is no decision: a forged state, a swapped key, a copied signature, a replayed card", async () => {

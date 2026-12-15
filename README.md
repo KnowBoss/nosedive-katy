@@ -355,15 +355,17 @@ and PR, and needs no worktreeConfig. One agent per worktree; a feat may have sev
 ## Approvals: the harness's prompts, routed to brij
 
 A pilot running several agents gets a stream of permission prompts in the harness's terminal. With katy's permission
-hook installed, each prompt Claude Code is already about to raise becomes a card on brij's page, and the pilot answers it
-there.
+hook installed, each prompt Claude Code is already about to raise also becomes a card on brij's page, and the pilot answers
+it in either place: the terminal's dialog shows alongside the card, and whichever answers first resolves the prompt.
 
-**What it is: a prompt router.** It changes where the pilot answers a prompt, never whether one is raised. **What it is
+**What it is: a prompt router.** It changes where the pilot can answer a prompt, never whether one is raised. **`ask`
+rules included:** a prompt raised by the pilot's own `ask` rules (the project's or the user's Claude Code settings) is
+routed like any other, so while brij qualifies (below) an `ask` rule's prompt can be answered in the app. **What it is
 not: a security boundary** against anything that runs as the pilot. A process with the pilot's file access can write the
-card files, brij's `serve.json` and its rpc slot, run its own `katy:rpc --app brij`, or drive brij's page, and so approve
-its own call. **The hard limits come from elsewhere:** Claude Code's own `ask` and `deny` rules (the hero's
-`.claude/settings.json`), which decide what prompts at all and what is refused outright, and server-side branch protection
-on the trunk, which no local process can get around. Keep both.
+card files, brij's `serve.json` and its rpc slot, run its own `katy:rpc --app brij`, or drive brij's page, and so
+impersonate brij and answer a prompt, an `ask` rule's included, for its own call. **The hard limits are elsewhere, and
+only these:** Claude Code's `deny` rules, which refuse a call outright (it never prompts, so it never becomes a card), and
+server-side branch protection on the trunk, which no local process can get around. Keep both.
 
 - `katy:hook permission`, Claude Code's `PermissionRequest` (matcher `*`, timeout 600 s): it runs only when the harness
   is about to prompt, so whatever the allow list, the permission mode or the classifier already allows never reaches it.
@@ -372,7 +374,7 @@ on the trunk, which no local process can get around. Keep both.
   rpc's `approvals` event), and the hook waits for the pilot's Allow or Deny there, then answers
   `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`, or `deny` with a
   `message` telling the agent not to retry. No brij, any failure, a call over 8000 characters (a card wouldn't show all
-  of it) or no answer in time: it prints nothing, and the harness prompts as before. When the harness or the terminal
+  of it) or no answer in time: it prints nothing, and the terminal's dialog stays the only place to answer. When the harness or the terminal
   answers first (the hook is stopped), the CLI entry expires the card at once.
 - Who asks: `katy:asker`, from the hook's `session_id`, `agent_id`, `agent_type` and `cwd`, so a subagent's call names
   the subagent. A card made by `katy:approval-request` (a plain command) says "an unverified caller", names no agent,
@@ -396,20 +398,20 @@ on the trunk, which no local process can get around. Keep both.
   to the terminal"), which shows it. Either way the harness's own prompt shows.
 - **Settings**, in the pilot's `.nosedive/local/KATY.md`, each optional:
 
-      - **Approve wait**: 5m          how long a card waits before the harness prompts (5 s to 500 s; default 5 min)
+      - **Approve wait**: 5m          how long a card waits on brij before only the terminal answers (5 s to 500 s; default 5 min)
       - **Risk grade**: on            katy grades each card low, mid or high, shown on it (default off)
       - **Risk grader**: <command>    an independent grader too: reads the call's JSON on stdin, prints low, mid or high
-      - **Auto-allow low after**: 2m  a card every grader graded low allows itself after that long (default off)
 
-  The grade is advisory: read-only tools low; a Bash command low only when it is one plain command with no shell syntax at
+  The grade is an advisory label on the card and nothing more: no grade ever allows a card, so the pilot always answers
+  it. (Auto-allowing low-risk cards is deferred to a later change; an older `Auto-allow low after` setting is ignored.)
+  How katy grades: read-only tools low; a Bash command low only when it is one plain command with no shell syntax at
   all (no `;`, `|`, `&`, redirection, substitution, quote, escape, glob or variable) whose name and arguments only read
   (a git read's or `tree`'s flags are allow-listed, so one katy doesn't know, such as `git grep -O`, `git fetch
   --upload-pack`, `git log --output` or `tree -o`, leaves it mid); a short list (`sudo`, `curl`, `rm -r`, `git push`, `gh pr merge`, `az`, ...) high; everything else mid. Katy doesn't parse
   shell. With a grader, the riskiest of the two; a grader that fails, or whose whole output isn't one grade, counts as
-  high. A card auto-allows only when every grader said low **and no `ask` rule matched**: katy reads the project's and the
-  user's `permissions.ask` loosely (a rule for the tool with no specifier, any specifier on another tool than Bash, or a
-  Bash rule whose literal parts all appear in the command with quotes removed), so it errs towards "matched". Auto-allow
-  is the hook's own, in its process, from the card it made: nothing in a file turns it on.
+  high. The `ask` rule a card shows is a label too: katy reads the project's and the user's `permissions.ask` loosely (a
+  rule for the tool with no specifier, any specifier on another tool than Bash, or a Bash rule whose literal parts all
+  appear in the command with quotes removed), so it errs towards "matched".
 - At most 20 cards wait at once (`too-many`).
 - **Other harnesses**: `katy:approval-request` records a card for a call (unverified), `katy:approval-wait` waits on it
   with the `expect` it answered, and the harness answers from the card's `state` (`allow`, `deny`, else its own prompt).
