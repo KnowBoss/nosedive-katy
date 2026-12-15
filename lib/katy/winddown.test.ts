@@ -1,0 +1,298 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { openDecidesOf, type KatyChannel } from "./channel.ts";
+import { runCommand } from "./commands.ts";
+import { findHero, heroChannel } from "./hero.ts";
+import { agentHookInput, agentStop } from "./hooks.ts";
+import { brainFile } from "./live-state.ts";
+import { serveRpc } from "./rpc.ts";
+import { started } from "./roster.ts";
+import { rosterHero, startApp } from "./test-hero.ts";
+import { braindump, newChatSteps, runningAgents, safeText, WIND_DOWN_END, WIND_DOWN_START, WIND_DOWN_TITLE, windDownStep, withoutName, writeBraindump } from "./winddown.ts";
+
+// Stop winds down (katy-rpc 1.26.37): a Winding down thread, the subagents' safe-point reports, a braindump in the
+// brain, and Safe to switch once nothing runs; leaving Stop closes the thread.
+
+const pre = (tool: string, description: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt: "Do it.", subagent_type: "general-purpose" } });
+const sub = (event: string, agent: string, extra: Record<string, unknown> = {}) => JSON.stringify({ session_id: "s1", hook_event_name: event, agent_id: agent, agent_type: "general-purpose", ...extra });
+
+type Item = { kind: string; id: string; from?: string; text?: string; thread?: string; title?: string };
+
+/** A hero with katy (s1, Claude Code) connected, brij up, and two subagents running: ada-voss (a1) and milo-hart (a2). */
+async function windingHero() {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+	startApp(h.dir, "brij");
+	const cwd = { cwd: h.dir };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
+	const hook = async (step: string, input: string) => (await runCommand("hook", { step, input }, cwd)) as Record<string, any>;
+	await hook("agent-start", pre("t1", "ada-voss: build the login page"));
+	await hook("agent-brief", sub("SubagentStart", "a1"));
+	await hook("agent-start", pre("t2", "milo-hart: fix the flaky test"));
+	await hook("agent-brief", sub("SubagentStart", "a2"));
+	await runCommand("agent", { name: "ada-voss", worktree: h.a, pr: "https://github.com/example/demo/pull/7" }, cwd);
+	const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+	const items = async () => (await runCommand("thread", {}, cwd)).items as Item[];
+	const inThread = async (thread: string) => (await items()).filter((item) => item.kind === "message" && (item.id === thread || item.thread === thread));
+	const presence = async () => (await runCommand("presence", {}, cwd)).presence as Record<string, any>;
+	const set = async (value: string) => (await runCommand("presence", { presence: value, pilot: "test-pilot", via: "brij" }, cwd)) as Record<string, any>;
+	return { h, hero, cwd, hook, items, inThread, presence, set };
+}
+
+test("Stop opens the Winding down thread with the running subagents and writes the braindump; each report lands in the thread; Safe to switch only once none runs", async () => {
+	const w = await windingHero();
+	assert.equal(started(w.hero).length, 2);
+	const stop = await w.set("stop");
+	assert.equal(stop.presence.presence, "stop");
+	const wd = stop.presence.windDown;
+	assert.deepEqual([wd.state, wd.reported, wd.safeAt], ["winding-down", [], null], "the presence answer carries the wind-down");
+	const head = (await w.items()).find((item) => item.id === wd.thread)!;
+	assert.equal(head.title, WIND_DOWN_TITLE);
+	assert.match(head.text!, /Still running, each told to stop at a safe point and report here:\n- ada-voss: build the login page\n- milo-hart: fix the flaky test/);
+	assert.match(head.text!, /\.nosedive\/local\/BRAIN\.md/, "it names the brain, relative to the hero");
+
+	// The braindump: in flight, waiting on the pilot, PRs and dives, between its markers.
+	const brain = readFileSync(brainFile(w.hero), "utf8");
+	assert.ok(brain.includes(WIND_DOWN_START) && brain.includes(WIND_DOWN_END));
+	assert.match(brain, /### In flight\n\n- ada-voss: running \(build the login page\), told to stop at a safe point and report\n- milo-hart: running/);
+	assert.match(brain, /### Waiting on the pilot\n\n- No open Decide\./);
+	assert.match(brain, /- PR https:\/\/github\.com\/example\/demo\/pull\/7: ada-voss, branch a, clean at [0-9a-f]{7,}/);
+
+	// The clock (or anything else) can't post Safe to switch while subagents run.
+	assert.equal((await windDownStep(w.hero, heroChannel(w.hero))).safe, undefined);
+	assert.equal((await w.presence()).windDown.state, "winding-down");
+
+	// ada-voss reaches its safe point: its report (secrets redacted) goes in the thread; milo-hart still runs.
+	const first = await w.hook("agent-stop", sub("SubagentStop", "a1", { last_assistant_message: "Committed the login page at abc1234, not pushed. token=ghp_abcdefghijklmnopqrstuvwxyz0123456789" }));
+	assert.ok(first.reported, JSON.stringify(first));
+	assert.equal(first.safe, undefined, "milo-hart still runs: not safe yet");
+	let thread = await w.inThread(wd.thread);
+	const report = thread.find((item) => item.id === first.reported)!;
+	assert.match(report.text!, /^ada-voss stopped at its safe point and reported:\n\n> Committed the login page at abc1234, not pushed\./);
+	assert.ok(!report.text!.includes("ghp_"), "a secret in the report is redacted");
+	assert.ok(!thread.some((item) => /^Safe to switch/.test(item.text ?? "")));
+	assert.deepEqual((await w.presence()).windDown.reported, ["ada-voss"]);
+
+	// The last one stops: its report, then Safe to switch, once.
+	const last = await w.hook("agent-stop", sub("SubagentStop", "a2", { last_assistant_message: "Stopped before the fix; notes in the worktree." }));
+	assert.ok(last.reported && last.safe);
+	thread = await w.inThread(wd.thread);
+	const safe = thread.filter((item) => /^Safe to switch/.test(item.text ?? ""));
+	assert.equal(safe.length, 1);
+	assert.equal(thread.indexOf(safe[0]!), thread.length - 1, "Safe to switch comes after the last report");
+	assert.match(safe[0]!.text!, /Recommended: this chat is still small and recent .*compact it \(\/compact\)/);
+	assert.match(safe[0]!.text!, /"katy, join brij" and accept the take-over/);
+	const now = await w.presence();
+	assert.equal(now.windDown.state, "safe");
+	assert.ok(now.windDown.safeAt);
+	assert.deepEqual(now.windDown.reported, ["ada-voss", "milo-hart"]);
+	// Refreshed braindump: nothing runs now.
+	assert.match(readFileSync(brainFile(w.hero), "utf8"), /refreshed it when it was safe to switch[\s\S]*- Nothing: no subagent runs[\s\S]*- PR https:\/\/github\.com\/example\/demo\/pull\/7: /);
+	assert.equal(readFileSync(brainFile(w.hero), "utf8").split(WIND_DOWN_START).length, 2, "one section, replaced, never appended twice");
+	assert.equal((await windDownStep(w.hero, heroChannel(w.hero))).safe, undefined, "idempotent: posted once");
+	w.h.done();
+});
+
+test("Stop with nothing running posts Safe to switch at once; the braindump keeps the brain's own text", async () => {
+	const w = await windingHero();
+	await w.hook("agent-stop", sub("SubagentStop", "a1"));
+	await w.hook("agent-stop", sub("SubagentStop", "a2"));
+	writeFileSync(brainFile(w.hero), "# Brain\n\nkaty's own notes\n");
+	const stop = await w.set("stop");
+	assert.equal(stop.presence.windDown.state, "safe");
+	const thread = await w.inThread(stop.presence.windDown.thread);
+	assert.match(thread[0]!.text!, /No subagent is running\./);
+	assert.equal(thread.filter((item) => /^Safe to switch/.test(item.text ?? "")).length, 1);
+	const brain = readFileSync(brainFile(w.hero), "utf8");
+	assert.ok(brain.startsWith("# Brain\n\nkaty's own notes\n\n<!-- katy:wind-down -->"), brain.slice(0, 80));
+	w.h.done();
+});
+
+test("leaving Stop (Here or Away) closes the Winding down thread; a new Stop opens a new one", async () => {
+	const w = await windingHero();
+	const first = (await w.set("stop")).presence.windDown.thread as string;
+	const back = await w.set("here");
+	assert.equal(back.presence.presence, "here");
+	assert.equal(back.presence.windDown, undefined, "no wind-down outside Stop");
+	assert.deepEqual(back.windDownStep, { closed: [first] });
+	const threads = (await runCommand("thread", {}, w.cwd)).threads as { id: string; state: string }[];
+	assert.equal(threads.find((t) => t.id === first)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
+	const items = await w.inThread(first);
+	assert.match(items.at(-1)!.text!, /^You left Stop \(now Here\): katy resumes the work\. Closing this thread\./);
+	// Again Stop, then Away: a new thread, closed in turn.
+	const second = (await w.set("stop")).presence.windDown.thread as string;
+	assert.notEqual(second, first);
+	await w.set("away");
+	const after = (await runCommand("thread", {}, w.cwd)).threads as { id: string; state: string }[];
+	assert.equal(after.find((t) => t.id === second)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
+	assert.equal(after.find((t) => t.id === first)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
+	assert.match((await w.inThread(second)).at(-1)!.text!, /now Away/);
+	// A subagent stopping outside Stop records nothing.
+	const out = await w.hook("agent-stop", sub("SubagentStop", "a1", { last_assistant_message: "done" }));
+	assert.equal(out.reported, undefined);
+	w.h.done();
+});
+
+test("Safe to switch recommends a new chat with the harness's steps, or compacting a chat that is still recent", () => {
+	const now = Date.parse("2026-12-15T12:00:00Z");
+	const old = safeText({ harness: "claude-code", connectedAt: "2026-12-15T06:00:00Z", app: "brij", now, brain: ".nosedive/local/BRAIN.md" });
+	assert.match(old, /^Safe to switch: no subagent is running, and the braindump is in the brain \(\.nosedive\/local\/BRAIN\.md\)\./);
+	assert.match(old, /Recommended: start a new chat\. In VS Code, start a new conversation with the New chat \(\+\) button in the Claude Code panel; in a terminal, type \/exit, then run claude in the hero\. Then say "katy, join brij" and accept the take-over\. Or, to keep this one, compact it \(\/compact\)\./);
+	assert.match(old, /Stop holds until you choose Here or Away/);
+	const recent = safeText({ harness: "claude-code", connectedAt: "2026-12-15T11:30:00Z", app: "brij", now, brain: "b" });
+	assert.match(recent, /Recommended: this chat is still small and recent \(katy connected 30 min ago\), so compact it \(\/compact\) and carry on in it\. Or start a new chat:/);
+	assert.equal(newChatSteps("codex", null), 'Start a new chat in codex, in the hero; then say "katy, join brij" and accept the take-over.');
+	assert.match(safeText({ harness: null, connectedAt: null, app: null, now, brain: "b" }), /Recommended: start a new chat\. Start a new chat in your harness/);
+});
+
+test("over a named rpc: the presence event carries the wind-down as it moves, winding down, then safe", async () => {
+	const w = await windingHero();
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const lines: Record<string, any>[] = [];
+	let buffer = "";
+	output.on("data", (chunk: Buffer) => {
+		buffer += chunk.toString();
+		const parts = buffer.split("\n");
+		buffer = parts.pop()!;
+		for (const part of parts) if (part) lines.push(JSON.parse(part));
+	});
+	const next = async (pick: (line: Record<string, any>) => boolean) => {
+		for (let i = 0; i < 200; i++) {
+			const hit = lines.find(pick);
+			if (hit) return hit;
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+		throw new Error(`no such line in ${JSON.stringify(lines)}`);
+	};
+	const hold = setInterval(() => undefined, 1_000);
+	const done = serveRpc(input, output, { cwd: w.h.dir, env: { ...process.env, KATY_TAKEOVER_TICK_MS: "100" } }, { app: "brij" });
+	await next((line) => line.event === "ready");
+	input.write(JSON.stringify({ id: 1, method: "presence", params: { presence: "stop", pilot: "test-pilot", via: "brij" } }) + "\n");
+	const set = await next((line) => line.id === 1);
+	assert.equal(set.result.presence.windDown.state, "winding-down");
+	const winding = await next((line) => line.event === "presence" && line.windDown?.state === "winding-down");
+	assert.equal(winding.presence, "stop");
+	await w.hook("agent-stop", sub("SubagentStop", "a1"));
+	await w.hook("agent-stop", sub("SubagentStop", "a2"));
+	const safe = await next((line) => line.event === "presence" && line.windDown?.state === "safe");
+	assert.equal(safe.windDown.thread, winding.windDown.thread);
+	input.write(JSON.stringify({ id: 2, method: "presence", params: { presence: "here", pilot: "test-pilot", via: "brij" } }) + "\n");
+	const here = await next((line) => line.event === "presence" && line.presence === "here");
+	assert.equal(here.windDown, undefined);
+	input.end();
+	await done;
+	clearInterval(hold);
+	w.h.done();
+});
+
+const safeIn = (thread: Item[]) => thread.filter((item) => /^Safe to switch/.test(item.text ?? ""));
+
+test("two subagents stopping at once, with the clock ticking beside them: both reports land, then Safe to switch, once", async () => {
+	const w = await windingHero();
+	const stop = await w.set("stop");
+	const thread = stop.presence.windDown.thread as string;
+	const channel = heroChannel(w.hero);
+	await Promise.all([
+		w.hook("agent-stop", sub("SubagentStop", "a1", { last_assistant_message: "Login page committed." })),
+		w.hook("agent-stop", sub("SubagentStop", "a2", { last_assistant_message: "Flaky test noted." })),
+		windDownStep(w.hero, channel),
+		windDownStep(w.hero, channel),
+	]);
+	await windDownStep(w.hero, channel);
+	const items = await w.inThread(thread);
+	assert.deepEqual([...(await w.presence()).windDown.reported].sort(), ["ada-voss", "milo-hart"]);
+	assert.equal(items.filter((item) => / stopped at its safe point and reported:/.test(item.text ?? "")).length, 2);
+	const safe = safeIn(items);
+	assert.equal(safe.length, 1);
+	assert.equal(items.indexOf(safe[0]!), items.length - 1, "Safe to switch comes after both reports");
+	// The braindump is written under the lock: after Safe to switch, the brain never says a subagent runs.
+	const brain = readFileSync(brainFile(w.hero), "utf8");
+	assert.match(brain, /refreshed it when it was safe to switch[\s\S]*- Nothing: no subagent runs/);
+	assert.ok(!/: running/.test(brain), brain);
+	w.h.done();
+});
+
+test("a step between a subagent's stop and its report can't post Safe to switch first: the report is recorded while its name is held", async () => {
+	const w = await windingHero();
+	await w.hook("agent-stop", sub("SubagentStop", "a2"));
+	const thread = (await w.set("stop")).presence.windDown.thread as string;
+	const real = heroChannel(w.hero);
+	// The rpc clock ticks just before every write the hook makes.
+	const racing: KatyChannel = { ...real, transact: (async (work: Parameters<KatyChannel["transact"]>[0]) => {
+		await windDownStep(w.hero, real);
+		return real.transact(work);
+	}) as KatyChannel["transact"] };
+	const out = await agentStop(w.hero, racing, agentHookInput(sub("SubagentStop", "a1", { last_assistant_message: "Login page committed at abc1234." })), { windDown: true });
+	assert.ok(out.reported, JSON.stringify(out));
+	const items = await w.inThread(thread);
+	const report = items.findIndex((item) => item.id === out.reported);
+	const safe = safeIn(items);
+	assert.equal(safe.length, 1);
+	assert.ok(report >= 0 && report < items.indexOf(safe[0]!), "the report, then Safe to switch");
+	assert.deepEqual((await w.presence()).windDown.reported, ["ada-voss"]);
+	w.h.done();
+});
+
+test("the braindump replaces only a well-formed section: a stray or mismatched marker leaves the pilot's notes as they are", async () => {
+	const w = await windingHero();
+	const events = await heroChannel(w.hero).events();
+	const section = (stopAt: string) => braindump(w.hero, events, { running: runningAgents(w.hero), stopAt, safe: false, now: Date.now() });
+	const file = brainFile(w.hero);
+
+	// An orphan start, then notes, then a later section's end: nothing between them is katy's.
+	const notes = `# Brain\n\n${WIND_DOWN_START}\nhalf a note\n\n## Later\n\nthe pilot's notes\n${WIND_DOWN_END}\ntail\n`;
+	writeFileSync(file, notes);
+	writeBraindump(w.hero, section("2026-12-15T10:00:00Z"));
+	let brain = readFileSync(file, "utf8");
+	assert.ok(brain.startsWith(notes), "every note kept, in place");
+	assert.ok(brain.endsWith(`${section("2026-12-15T10:00:00Z")}\n`), "the section goes at the end");
+
+	// Written again: the well-formed section is replaced, the stray markers and notes stay.
+	writeBraindump(w.hero, section("2026-12-15T11:00:00Z"));
+	brain = readFileSync(file, "utf8");
+	assert.ok(brain.startsWith(notes));
+	assert.ok(brain.includes("Stop at 2026-12-15T11:00:00Z") && !brain.includes("Stop at 2026-12-15T10:00:00Z"), "replaced, not appended");
+	assert.equal(brain.split(`${WIND_DOWN_START}\n## ${WIND_DOWN_TITLE}`).length, 2);
+
+	// A well-formed section between notes: replaced in place, the notes on both sides kept.
+	writeFileSync(file, `before\n\n${section("2026-12-15T12:00:00Z")}\n\nafter, katy's own words\n`);
+	writeBraindump(w.hero, section("2026-12-15T13:00:00Z"));
+	assert.equal(readFileSync(file, "utf8"), `before\n\n${section("2026-12-15T13:00:00Z")}\n\nafter, katy's own words\n`);
+
+	// A section someone wrote into (a paragraph among its bullets) is no longer katy's to replace.
+	const edited = section("2026-12-15T14:00:00Z").replace("### Waiting on the pilot", "A paragraph the pilot added.\n\n### Waiting on the pilot");
+	writeFileSync(file, edited);
+	writeBraindump(w.hero, section("2026-12-15T15:00:00Z"));
+	assert.ok(readFileSync(file, "utf8").startsWith(`${edited}\n`));
+	w.h.done();
+});
+
+test("a running subagent is named once: a description that leads with its name loses it", () => {
+	assert.equal(withoutName("ada-voss", "ada-voss: build the login page"), "build the login page");
+	assert.equal(withoutName("ada-voss", "Ada-Voss : build it"), "build it");
+	assert.equal(withoutName("ada-voss", "build ada-voss: things"), "build ada-voss: things");
+	assert.equal(withoutName("ada-voss", "ada-vossy: hmm"), "ada-vossy: hmm");
+	assert.equal(withoutName("ada-voss", "ada-voss"), "ada-voss");
+});
+
+test("the braindump's open Decides: unanswered decide questions and katy's decide messages the pilot hasn't answered, in open threads", async () => {
+	const w = await windingHero();
+	const ask = async (question: string, extra: Record<string, unknown> = {}) => (await runCommand("ask", { session: "s1", question, options: ["Yes", "No"], title: question, ...extra }, w.cwd)) as { id: string; options: { id: string }[] };
+	const open = await ask("Merge the login page?");
+	const answered = await ask("Ship the docs?");
+	await runCommand("answer", { question: answered.id, option: answered.options[0]!.id, pilot: "test-pilot", via: "brij" }, w.cwd);
+	await ask("Read the notes?", { kind: "look" });
+	const said = (await runCommand("say", { session: "s1", text: "Pick a branch name for the spike.", title: "Branch name", kind: "decide" }, w.cwd)) as { id: string };
+	const replied = (await runCommand("say", { session: "s1", text: "Rename the repo?", title: "Rename", kind: "decide" }, w.cwd)) as { id: string };
+	await runCommand("tell", { text: "Not now.", pilot: "test-pilot", via: "brij", thread: replied.id }, w.cwd);
+	const decides = openDecidesOf(await heroChannel(w.hero).events());
+	assert.deepEqual(decides.map((d) => d.id), [open.id, said.id]);
+	await w.set("stop");
+	const brain = readFileSync(brainFile(w.hero), "utf8");
+	assert.match(brain, /### Waiting on the pilot\n\n- Decide: Merge the login page\? \(thread [^)]+\)\n- Decide: Branch name \(thread [^)]+\)\n\n/);
+	w.h.done();
+});

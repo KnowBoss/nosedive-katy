@@ -493,6 +493,12 @@ carrying on with the work", never "I've taken over".
   commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,
   and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
   say where everything stands and wait.
+  Katy winds down for the pilot (\`presence.windDown\`: \`winding-down\`, then \`safe\`): Stop opened a "Winding down"
+  thread listing the running subagents, and wrote a braindump section into BRAIN.md (between \`<!-- katy:wind-down -->\`
+  and \`<!-- /katy:wind-down -->\`: in flight, waiting on the pilot, PRs and dives). Add what only your chat knows below
+  that section (never inside it: katy rewrites it), relay each subagent's report, and say nothing else in that thread:
+  katy's SubagentStop hook records each report there, and posts Safe to switch, with how to start a new chat or compact
+  this one, once nothing runs. Leaving Stop closes the thread.
 
 ### Due chores: the quality assessment
 
