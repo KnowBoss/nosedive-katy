@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hookCommand } from "../lib/katy/hooks.ts";
+import { hookCommand, KATY_ONLY_IF } from "../lib/katy/hooks.ts";
 import { makeHero, rosterHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i8403b1577b9759d08b6090986e653347 as install } from "./i8403b1577b9759d08b6090986e653347.ts";
 
@@ -20,7 +20,13 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
 	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] });
-	assert.equal(settings.hooks.PreToolUse.length, 2, "no per-call Bash hook of katy's");
+	// katy-only on Bash: one hook, limited by one `if` to calls naming a katy command, so a harness that ignores `if`
+	// spawns it once per Bash call, never three times; the hook tells approval-recommend, wait and inbox apart itself.
+	assert.deepEqual(settings.hooks.PreToolUse[2], { matcher: "Bash", hooks: [{ type: "command", if: "Bash(*katy:* *)", command: hookCommand("katy-only") }] });
+	assert.equal(settings.hooks.PreToolUse.length, 3, "no per-call Bash hook of katy's");
+	const glob = (rule: string) => new RegExp(`^${rule.slice(5, -1).split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "s");
+	for (const command of ["npx -y nosedive@dev katy:approval-recommend s1 01a27aba-0000-7000-8000-000000000000 deny \"x\"", "npx -y nosedive@dev katy:wait s1 --timeout 110", "KATY_SESSION=s1 npx -y nosedive@dev katy:inbox s1"]) assert.match(command, glob(KATY_ONLY_IF), `the if matches ${command}`);
+	for (const command of ["git status", "npm test", "ls katy"]) assert.doesNotMatch(command, glob(KATY_ONLY_IF), `the if skips ${command}`);
 	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: hookCommand("permission"), timeout: 600 }] }]);
 	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: hookCommand("agent-brief") }] }]);
 	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: hookCommand("agent-stop") }] }]);
@@ -57,9 +63,9 @@ test("hook install writes shell-neutral commands: no env prefix, no redirect, no
 	await runImpl(install, hero);
 	const settings = JSON.parse(readFileSync(join(hero, ".claude", "settings.json"), "utf8"));
 	const commands = Object.values(settings.hooks as Record<string, { hooks: { command: string }[] }[]>).flat().flatMap((each) => each.hooks).map((hook) => hook.command);
-	assert.equal(commands.length, 8);
+	assert.equal(commands.length, 9);
 	for (const command of commands) {
-		assert.match(command, /^node -e "[^"]+" npx -y nosedive@dev katy:hook [a-z-]+$/, command);
+		assert.match(command, /^node -e "[^"]+" npx -y nosedive@dev katy:hook [a-z-]+( --for [a-z-]+)?$/, command);
 		assert.doesNotMatch(command, /NOSEDIVE_HERO=|2>|\|\| true|\$|`|\\|!|%/, command);
 	}
 });
@@ -72,14 +78,16 @@ test("hook install migrates an older katy's shell-specific entries in place, and
 	const gate = { matcher: "Bash", hooks: [{ type: "command", command: "node gate.mjs" }] };
 	const after = { matcher: "Bash", hooks: [{ type: "command", command: "node after.mjs" }] };
 	writeFileSync(file, JSON.stringify({ hooks: {
-		PreToolUse: [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: old("agent-start") }] }, after],
+		// The three katy-only hooks of an earlier 1.26.48 draft, one `if` each: collapsed into the one entry.
+		PreToolUse: [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: old("agent-start") }] }, { matcher: "Bash", hooks: ["approval-recommend", "wait", "inbox"].map((name) => ({ type: "command", if: `Bash(*${name}*)`, command: hookCommand(`katy-only --for ${name}`) })) }, after],
 		Stop: [{ hooks: [{ type: "command", command: old("stop") }] }, { hooks: [{ type: "command", command: "echo mine" }] }],
 		SubagentStop: [{ hooks: [{ type: "command", command: old("agent-stop") }] }],
 		PermissionRequest: [{ hooks: [{ type: "command", command: old("permission"), timeout: 600 }] }],
 	} }, null, "\t") + "\n");
 	assert.equal((await runImpl(install, hero)).json.changed, true);
 	const settings = JSON.parse(readFileSync(file, "utf8"));
-	assert.deepEqual(settings.hooks.PreToolUse, [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] }, after], "katy's entry replaced where it stood");
+	const katyOnly = { matcher: "Bash", hooks: [{ type: "command", if: KATY_ONLY_IF, command: hookCommand("katy-only") }] };
+	assert.deepEqual(settings.hooks.PreToolUse, [gate, { matcher: "Agent|Task", hooks: [{ type: "command", command: hookCommand("agent-start") }] }, katyOnly, after], "katy's entries replaced where the first stood, the three katy-only hooks now one");
 	assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: "command", command: hookCommand("stop") }] }, { hooks: [{ type: "command", command: "echo mine" }] }]);
 	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: hookCommand("agent-stop") }] }], "stop's migration leaves agent-stop to its own");
 	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: hookCommand("permission"), timeout: 600 }] }]);

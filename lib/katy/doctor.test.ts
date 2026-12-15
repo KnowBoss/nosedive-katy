@@ -103,6 +103,17 @@ test("node, core, the skill and katy's hooks: each ok or missing with its fix", 
 	assert.deepEqual([outdated.status, outdated.fix], ["outdated", `NOSEDIVE_HERO=${hero.dir} npx -y nosedive@dev katy:hook install`]);
 	installClaudeHooks(hero);
 	assert.equal(readFileSync(settingsFile, "utf8"), current);
+
+	// A hero from before katy-only (or the permission and agent hooks): missing, so the pilot reinstalls.
+	const older = JSON.parse(current);
+	older.hooks.PreToolUse = older.hooks.PreToolUse.filter((each: { matcher?: string }) => each.matcher !== "Bash");
+	delete older.hooks.PermissionRequest;
+	writeFileSync(settingsFile, JSON.stringify(older, null, 2));
+	const missing = (await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "hooks")!;
+	assert.deepEqual([missing.status, missing.fix], ["missing", `NOSEDIVE_HERO=${hero.dir} npx -y nosedive@dev katy:hook install`]);
+	assert.match(missing.detail, /no `katy:hook` entry for katy-only, permission$/);
+	installClaudeHooks(hero);
+	assert.equal((await doctor(hero, { harness: "claude-code", run, home, node: "24.1.0", env: { PATH: "" } })).items.find((each) => each.id === "hooks")!.status, "ok");
 });
 
 test("user settings: the hero declares them in a katy-user-settings block, and katy checks the pilot's file holds them", async () => {

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { askRuleFor, askRules, callDigest, decideApproval, expireApproval, expireApprovals, gradeCall, keyId, MAX_PENDING, newSigner, parseApproveConfig, pendingApprovals, qualifiedApp, requestApproval, runGrader, verifySig, waitApproval, type ApprovalCard, type CardFields } from "./approvals.ts";
+import { askRuleFor, askRules, callDigest, decideApproval, expireApproval, expireApprovals, gradeCall, keyId, MARK_MS, markRecommend, MAX_PENDING, newSigner, parseApproveConfig, pendingApprovals, qualifiedApp, recommendApproval, requestApproval, runGrader, verifySig, waitApproval, type ApprovalCard, type CardFields, type RecommendWriter } from "./approvals.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { cardApp, makeHero, startApp, tempDir } from "./test-hero.ts";
@@ -124,6 +124,75 @@ test("cards: wait, expire, decide once, a signed decision only", async () => {
 	const ended = await waitApproval(dir, held(gone), { now, sleep, pollMs: 1000, alive: () => false });
 	assert.deepEqual([ended?.state, ended?.by], ["expired", "app-gone"]);
 	assert.ok(t - start < 5_000, "fell back within seconds");
+});
+
+test("recommendApproval: katy's advice on a pending card only; it never decides it, whatever it says", async () => {
+	const dir = tempDir("katy-recommend-");
+	const app = newSigner();
+	let t = Date.parse("2026-12-15T17:00:00Z");
+	const now = () => t;
+	const sleep = async (ms: number) => { t += ms; };
+	const made = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	assert.deepEqual([made.recommendation, made.reason, made.rule, made.recommendedAt], [null, null, null, null], "none until katy recommends");
+	// One line: newlines and controls become spaces; a rule is optional.
+	const rec = recommendApproval(dir, made.id, "approve", "Reads the log,\nas you asked ada-stone to.", null, t);
+	assert.deepEqual([rec.recommendation, rec.reason, rec.rule, rec.recommendedAt], ["approve", "Reads the log, as you asked ada-stone to.", null, new Date(t).toISOString()]);
+	assert.equal(rec.digest, made.digest, "what a decision binds to is untouched");
+	// The first recommendation stands: a later one, even a different one, is refused and changes nothing.
+	assert.throws(() => recommendApproval(dir, made.id, "deny", "Second look.", "Bash(git log:*)", t + 1000), { code: "already-recommended" });
+	const kept = pendingApprovals(dir, t).find((card) => card.id === made.id)!;
+	assert.deepEqual([kept.recommendation, kept.reason, kept.rule, kept.recommendedAt], ["approve", "Reads the log, as you asked ada-stone to.", null, new Date(t).toISOString()]);
+	const ruled = recommendApproval(dir, requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t }).id, "ask", "Reads history.", "Bash(git log:*)", t);
+	assert.deepEqual([ruled.recommendation, ruled.rule], ["ask", "Bash(git log:*)"]);
+	// Who: no mark from katy's hook, unverified; katy's own fresh mark in the writer's session, katy. A mark of another
+	// session, one past MARK_MS, or one already used vouches for nothing.
+	assert.deepEqual([made.recommendedBy, rec.recommendedBy, rec.recommender], [null, "unverified", { via: "cli", session: null, agentId: null }]);
+	const by = (marks: { session: string; agentId: string | null; at: number }[], writer: RecommendWriter = { via: "cli", session: "s1" }) => {
+		const card = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+		for (const mark of marks) markRecommend(dir, [card.id, "not-an-id"], mark, mark.at);
+		return recommendApproval(dir, card.id, "ask", "x", null, t, writer).recommendedBy;
+	};
+	assert.equal(by([{ session: "s1", agentId: null, at: t }]), "katy");
+	assert.equal(by([{ session: "s1", agentId: null, at: t }], { via: "rpc", session: "s1" }), "unverified");
+	assert.equal(by([{ session: "s2", agentId: null, at: t }]), "unverified");
+	assert.equal(by([{ session: "s1", agentId: null, at: t - MARK_MS - 1 }]), "unverified");
+	assert.equal(by([{ session: "s1", agentId: null, at: t }, { session: "s1", agentId: "a-sub", at: t }]), "unverified");
+	const once = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	markRecommend(dir, [once.id], { session: "s1", agentId: null }, t);
+	assert.equal(recommendApproval(dir, once.id, "ask", "x", null, t, { via: "cli", session: "s1" }).recommendedBy, "katy");
+	assert.equal(readdirSync(join(dir, "approvals", "marks")).filter((name) => name.startsWith(once.id)).length, 0, "a mark is used once");
+	// A refused call (no reason, too long, a bad recommendation) still drops its marks: none is left for a later call.
+	for (const [r, why, rule] of [["approve", " \n ", null], ["approve", "x".repeat(201), null], ["approve", "x", "r".repeat(201)], ["allow", "x", null]] as const) {
+		const failed = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+		markRecommend(dir, [failed.id], { session: "s1", agentId: null }, t);
+		assert.throws(() => recommendApproval(dir, failed.id, r, why, rule, t, { via: "cli", session: "s1" }), { code: /invalid|too-long/ });
+		assert.equal(readdirSync(join(dir, "approvals", "marks")).filter((name) => name.startsWith(failed.id)).length, 0, `${r} ${why.length} ${rule?.length}: no mark left`);
+		assert.equal(recommendApproval(dir, failed.id, "approve", "x", null, t, { via: "cli", session: "s1" }).recommendedBy, "unverified", "the next call isn't vouched for by the refused call's mark");
+	}
+	// The refusal carries the card's own recommendation, so the caller sees what stands.
+	assert.throws(() => recommendApproval(dir, once.id, "deny", "y", null, t), (error: { code?: string; details?: unknown }) => error.code === "already-recommended" && JSON.stringify(error.details) === JSON.stringify({ approval: once.id, recommendation: "ask", reason: "x", rule: null, recommendedAt: new Date(t).toISOString(), recommendedBy: "katy" }));
+	// Refused: a bad id, a recommendation that isn't one, no reason, too long.
+	for (const [id, r, why, rule, code] of [
+		["nope", "approve", "x", null, "invalid"], [made.id, "allow", "x", null, "invalid"], [made.id, "approve", " \n ", null, "invalid"],
+		[made.id, "approve", "x".repeat(201), null, "too-long"], [made.id, "approve", "x", "r".repeat(201), "too-long"], ["01a27aba-0000-7000-8000-000000000000", "approve", "x", null, "missing"],
+	] as const) assert.throws(() => recommendApproval(dir, id, r, why, rule, t), { code }, `${id} ${r} ${code}`);
+	// Advisory: approve doesn't allow and deny doesn't deny. With no decision, the card ends at its expiry.
+	for (const recommendation of ["approve", "deny", "ask"] as const) {
+		const card = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+		recommendApproval(dir, card.id, recommendation, "x", null, t);
+		const out = await waitApproval(dir, held(card), { now, sleep, pollMs: 500 });
+		assert.deepEqual([out?.state, out?.by, out?.recommendation], ["expired", "timeout", recommendation], `${recommendation}: never decides the card`);
+		assert.throws(() => recommendApproval(dir, card.id, "approve", "late", null, t), { code: "expired" }, "an ended card takes no recommendation");
+	}
+	// The pilot's decision against katy's advice stands: deny recommended, allowed; and a decided card is refused.
+	const against = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	recommendApproval(dir, against.id, "deny", "Pushes to main.", null, t);
+	decideApproval(dir, against.id, "allow", "p", app, t);
+	assert.equal((await waitApproval(dir, held(against), { now, sleep, pollMs: 500 }))?.state, "allow");
+	assert.throws(() => recommendApproval(dir, against.id, "deny", "x", null, t), { code: "already" });
+	// A pending card past its expiry, not yet swept: expired.
+	const late = requestApproval(dir, fields({ appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	assert.throws(() => recommendApproval(dir, late.id, "approve", "x", null, t + 10_001), { code: "expired" });
 });
 
 test("no grade ever allows a card: only the pilot's signed decision does (auto-allow is deferred)", async () => {
@@ -337,6 +406,11 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	assert.equal(ok!.ok, true, JSON.stringify(ok));
 	assert.equal((await waitApproval(dir, held(first, q!.pub)))?.state, "allow", "the rpc's own signature verifies against the slot's key");
 	assert.ok(await app.until((l) => l.event === "approvals" && l.approvals.length === 1 && l.approvals[0].id === second.id));
+	// katy's recommendation on a waiting card (1.26.48): brij is sent the cards again, with it, so its card shows it live.
+	const before = app.lines.length;
+	recommendApproval(dir, second.id, "deny", "Pushes to main; you asked for a PR.", "Bash(git push:*)");
+	const live = await app.until((l) => app.lines.indexOf(l) >= before && l.event === "approvals" && l.approvals[0]?.recommendation === "deny");
+	assert.deepEqual([live!.approvals[0].reason, live!.approvals[0].rule], ["Pushes to main; you asked for a PR.", "Bash(git push:*)"]);
 	// The last page closes: the slot says so, the card still waiting falls back now, and brij is told its list is empty,
 	// so a page opening again doesn't show the ended card.
 	const closing = app.lines.length;

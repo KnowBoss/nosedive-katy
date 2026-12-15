@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
 import { autoModeDrift } from "./automode.ts";
-import { DEFAULT_NOSEDIVE, isShellSpecificKatyHook } from "./hooks.ts";
+import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { harnessKey } from "./tested-setups.ts";
 
@@ -205,7 +205,8 @@ function skillCheck(hero: Hero, home: string): DoctorItem {
 		: item("skill", what, "ok", `installed at ${found[0]}`);
 }
 
-const HOOK_KINDS = ["pre-compact", "session-start", "user-prompt", "stop"];
+/** Every katy:hook step install writes (compaction, chat, the roster, approvals, katy-only): one missing says reinstall. */
+const hookKinds = () => Object.values(HOOK_STEPS).flat();
 
 function readJson(path: string): { value: unknown; error?: string } | null {
 	if (!existsSync(path)) return null;
@@ -224,11 +225,11 @@ function hooksCheck(hero: Hero): DoctorItem {
 	if (!read) return item("hooks", what, "missing", `${file} doesn't exist`, fix);
 	if (read.error) return item("hooks", what, "unknown", `${file} isn't valid JSON`, `fix ${file} by hand, then ${fix}`);
 	const text = JSON.stringify((read.value as { hooks?: unknown })?.hooks ?? {});
-	const absent = HOOK_KINDS.filter((kind) => !text.includes(`katy:hook ${kind}`));
+	const absent = hookKinds().filter((kind) => !isKatyHook(text, kind));
 	if (absent.length) return item("hooks", what, "missing", `no \`katy:hook\` entry for ${absent.join(", ")}${/bridge --save-state|bridge --onboard/.test(text) ? " (the hero's bridge hooks do the compaction part: katy:hook install names them, so drop one pair, never run both)" : ""}`, fix);
 	const commands = Object.values((read.value as { hooks?: Record<string, { hooks?: { command?: unknown }[] }[]> })?.hooks ?? {}).flat().flatMap((each) => each?.hooks ?? []).map((hook) => hook?.command).filter((command): command is string => typeof command === "string");
 	if (commands.some(isShellSpecificKatyHook)) return item("hooks", what, "outdated", "`katy:hook` entries in an older, shell-specific form (an env prefix, a redirect, `|| true`): a harness that runs them under another shell, or without CLAUDE_PROJECT_DIR, fails them", fix);
-	return item("hooks", what, "ok", `\`katy:hook\` entries for ${HOOK_KINDS.join(", ")}`);
+	return item("hooks", what, "ok", `\`katy:hook\` entries for ${hookKinds().join(", ")}`);
 }
 
 /**

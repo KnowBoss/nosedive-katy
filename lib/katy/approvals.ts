@@ -21,6 +21,10 @@ import { parseDuration, setting } from "./takeover.ts";
  */
 
 export type Grade = "low" | "mid" | "high";
+export type Recommendation = "approve" | "deny" | "ask";
+export const RECOMMENDATIONS: readonly Recommendation[] = ["approve", "deny", "ask"];
+/** The longest reason or rule a recommendation carries: one line on the card. */
+export const MAX_REASON = 200;
 export type CardState = "pending" | "allow" | "deny" | "expired";
 export type DocLink = { id: string; name: string | null; path: string | null };
 
@@ -44,6 +48,26 @@ export type ApprovalCard = {
 	grade: Grade | null;
 	/** The pilot's own `ask` rule this call looks like (informational: it shows on the card), else null. */
 	askRule: string | null;
+	/**
+	 * katy-rpc 1.26.48: katy's recommendation for the pilot (`approval-recommend`, from katy's own session, which knows what
+	 * it asked each agent to do): approve, deny or ask, with a one-line `reason` and, when katy names it, the `ask` rule
+	 * that really applies (`rule`), at `recommendedAt`. Advisory only, like the grade: it never allows or denies a card.
+	 * All null until katy recommends; a card from an older katy has none of them.
+	 */
+	recommendation?: Recommendation | null;
+	reason?: string | null;
+	rule?: string | null;
+	recommendedAt?: string | null;
+	/**
+	 * katy-rpc 1.26.48: who recommended, as far as katy can tell. `katy` only when katy's own session (no subagent) ran
+	 * `approval-recommend` from the CLI and katy's `katy-only` hook saw that call name this card first; `unverified`
+	 * otherwise (a subagent, a script, `katy:rpc`'s stdin, a harness without the hook). There is no real authentication
+	 * between the pilot's own processes, so this is a label, not a proof: only the pilot's Approve or Deny decides a card.
+	 * Null until recommended; absent on a card from an older katy.
+	 */
+	recommendedBy?: "katy" | "unverified" | null;
+	/** The writer behind `recommendedBy`: `cli` or `rpc`, katy's claimed session, and the subagent's id when the hook saw one. */
+	recommender?: { via: "cli" | "rpc"; session: string | null; agentId: string | null } | null;
 	/** Who asks, long ("ada-stone, a general-purpose subagent (a04ed4ad) of KATY ...") and short ("ada-stone"). */
 	asker: string;
 	askerShort: string;
@@ -380,7 +404,7 @@ export function requestApproval(katyDir: string, fields: CardFields, opts: { wai
 	if (pendingApprovals(katyDir, now).length >= MAX_PENDING) throw new KatyError(`${MAX_PENDING} approval cards are waiting already: answer or let some expire first.`, 429, "too-many");
 	const waitMs = Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, opts.waitMs));
 	const via = fields.via ?? "hook";
-	const card: ApprovalCard = { id: randomUUID(), at: new Date(now).toISOString(), expiresAt: new Date(now + waitMs).toISOString(), ...fields, via, appKey: fields.appKey ?? null, digest: callDigest(fields.tool, fields.cwd, fields.command), state: "pending", decidedAt: null, by: null, decision: null };
+	const card: ApprovalCard = { id: randomUUID(), at: new Date(now).toISOString(), expiresAt: new Date(now + waitMs).toISOString(), ...fields, recommendation: null, reason: null, rule: null, recommendedAt: null, recommendedBy: null, recommender: null, via, appKey: fields.appKey ?? null, digest: callDigest(fields.tool, fields.cwd, fields.command), state: "pending", decidedAt: null, by: null, decision: null };
 	writeCard(katyDir, card);
 	sweep(katyDir, now);
 	return card;
@@ -439,6 +463,108 @@ export function decideApproval(katyDir: string, id: string, outcome: string, by:
 		const decided: ApprovalCard = { ...card, state: outcome, decidedAt: at, by, decision: { outcome, by, at, sig } };
 		writeCard(katyDir, decided);
 		return decided;
+	});
+}
+
+/** One line of a recommendation: control, bidi and line-separator characters as spaces, spaces collapsed. */
+const oneLine = (text: string) => text.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
+
+/**
+ * How long a mark from katy's `katy-only` hook (`markRecommend`) vouches for the `approval-recommend` call it saw: the
+ * call runs right after its PreToolUse hook, so a short window.
+ */
+export const MARK_MS = 120_000;
+export type RecommendMark = { session: string; agentId: string | null; at: number };
+const marksDir = (katyDir: string) => join(approvalsDir(katyDir), "marks");
+
+/**
+ * katy's `katy-only` hook saw a Bash call to `approval-recommend` naming these cards, from `session`, by a subagent
+ * (`agentId`) or by the session itself (null): one small file per card and call, which that card's recommendation reads
+ * and drops (`recommendApproval`). Marks past `MARK_MS` are swept. A text match, as the hook is: it vouches only for an
+ * honest call, never against a process that means to get around it.
+ */
+export function markRecommend(katyDir: string, ids: string[], mark: { session: string; agentId: string | null }, now = Date.now()): string[] {
+	const named = [...new Set(ids)].filter((id) => ID.test(id));
+	const dir = marksDir(katyDir);
+	mkdirSync(dir, { recursive: true });
+	for (const id of named) writeFileSync(join(dir, `${id}.${randomUUID().slice(0, 8)}.json`), `${JSON.stringify({ ...mark, at: now } satisfies RecommendMark)}\n`, { mode: 0o600 });
+	for (const name of listDir(dir)) {
+		try {
+			const mark = JSON.parse(readFileSync(join(dir, name), "utf8")) as Partial<RecommendMark>;
+			if (typeof mark.at !== "number" || now - mark.at > MARK_MS) rmSync(join(dir, name), { force: true });
+		} catch {
+			rmSync(join(dir, name), { force: true });
+		}
+	}
+	return named;
+}
+
+const listDir = (dir: string) => {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
+};
+
+/** The marks on a card still within `MARK_MS`, dropped as they are read: each vouches for one recommendation at most. */
+function takeMarks(katyDir: string, id: string, now: number): RecommendMark[] {
+	const dir = marksDir(katyDir);
+	const marks: RecommendMark[] = [];
+	for (const name of listDir(dir).filter((each) => each.startsWith(`${id}.`) && each.endsWith(".json"))) {
+		try {
+			const mark = JSON.parse(readFileSync(join(dir, name), "utf8")) as RecommendMark;
+			if (typeof mark.session === "string" && typeof mark.at === "number" && now - mark.at <= MARK_MS && mark.at <= now + 5_000) marks.push(mark);
+		} catch { /* unreadable: no mark */ }
+		rmSync(join(dir, name), { force: true });
+	}
+	return marks;
+}
+
+/** Who runs a recommendation, as its command states it: from the CLI or over `katy:rpc`, for katy's claimed `session`. */
+export type RecommendWriter = { via: "cli" | "rpc"; session: string | null };
+
+/**
+ * katy's recommendation on a pending card (`approval-recommend`): `approve`, `deny` or `ask`, with a one-line `reason`
+ * (at most `MAX_REASON` characters, made one line) and the `ask` rule that really applies, if katy names one (`rule`,
+ * null for none). The first recommendation on a card stands: a later one is refused `already-recommended`, its
+ * `details` the card's own (recommendation, reason, rule, recommendedAt, recommendedBy), so the advice the pilot is
+ * reading never changes under them and a second call (a retry, or a call katy didn't mean) can't replace it. Advisory
+ * only: it changes nothing a decision is bound to (the tool, cwd and command, the digest, the expiry or the state), so
+ * it never allows or denies the card. A card already decided is refused `already`, one ended or past its expiry
+ * `expired`, none `missing`.
+ *
+ * `recommendedBy` is `katy` only when the call came from the CLI and a fresh mark from katy's `katy-only` hook says
+ * katy's own session (no subagent) ran `approval-recommend` on this card, with no subagent's mark beside it; else
+ * `unverified`. The card's marks are taken before anything is checked, so a refused call drops them too. `recommender` keeps the writer: `via`, the session, and a subagent's id when a mark names one.
+ */
+export function recommendApproval(katyDir: string, id: string, recommendation: string, reason: string, rule: string | null, now = Date.now(), writer: RecommendWriter = { via: "cli", session: null }): ApprovalCard {
+	if (!ID.test(id)) throw new KatyError(`An approval is named by its id, not ${JSON.stringify(id)}.`, 400, "invalid");
+	// The marks this call's hook left are taken first, before anything can refuse it: a refused call never leaves a fresh
+	// mark behind for a later call to be vouched for by.
+	const marks = takeMarks(katyDir, id, now).filter((mark) => mark.session === writer.session);
+	if (!RECOMMENDATIONS.includes(recommendation as Recommendation)) throw new KatyError(`A recommendation is approve, deny or ask, not ${JSON.stringify(recommendation)}.`, 400, "invalid");
+	const why = oneLine(reason);
+	const applies = rule === null ? null : oneLine(rule) || null;
+	if (!why) throw new KatyError("Give the recommendation's reason: one line naming what the command does against what you asked the agent to do.", 400, "invalid");
+	if (why.length > MAX_REASON || (applies?.length ?? 0) > MAX_REASON) throw new KatyError(`A recommendation's reason and rule are one line of at most ${MAX_REASON} characters each.`, 413, "too-long");
+	return withCard(katyDir, id, () => {
+		const card = readCard(katyDir, id);
+		if (!card) throw new KatyError(`There is no approval card ${id}.`, 404, "missing");
+		if (card.state === "allow" || card.state === "deny") throw new KatyError(`Approval ${id} was already decided ${card.state}: nothing to recommend.`, 409, "already");
+		if (card.state !== "pending" || Date.parse(card.expiresAt) <= now) throw new KatyError(`Approval ${id} ended (${card.by ?? "expired"}): nothing to recommend.`, 409, "expired");
+		if (card.recommendation) {
+			const details = { approval: id, recommendation: card.recommendation, reason: card.reason ?? null, rule: card.rule ?? null, recommendedAt: card.recommendedAt ?? null, recommendedBy: card.recommendedBy ?? null };
+			throw Object.assign(new KatyError(`Approval ${id} already carries a recommendation (${card.recommendation}, by ${card.recommendedBy ?? "an unrecorded writer"}, at ${card.recommendedAt ?? "an unrecorded time"}): the first one stands.`, 409, "already-recommended"), { details });
+		}
+		const agent = marks.find((mark) => mark.agentId);
+		const katys = writer.via === "cli" && !agent && marks.some((mark) => !mark.agentId);
+		const recommended: ApprovalCard = {
+			...card, recommendation: recommendation as Recommendation, reason: why, rule: applies, recommendedAt: new Date(now).toISOString(),
+			recommendedBy: katys ? "katy" : "unverified", recommender: { via: writer.via, session: writer.session, agentId: agent?.agentId ?? null },
+		};
+		writeCard(katyDir, recommended);
+		return recommended;
 	});
 }
 

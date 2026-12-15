@@ -46,6 +46,10 @@ test("hook permission", async () => {
 	const c = await card(hero);
 	assert.deepEqual([c.tool, c.summary, c.command, c.askerShort, c.askRule, c.grade, c.via, c.appKey === app.publicKey], ["Bash", "run `npm install left-pad`", "npm install left-pad", "KATY", null, null, "hook", true]);
 	assert.equal(c.hint, "The agent says: Install a package");
+	// katy's next wait is handed the card (katy-rpc 1.26.48), naming who asks (here katy's own session), for its recommendation.
+	const handed = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as Record<string, unknown>[];
+	assert.ok(handed.some((item) => item.kind === "approval-request" && item.approval === c.id && item.askerKind === "katy" && item.askerShort === "KATY" && item.command === "npm install left-pad"), JSON.stringify(handed));
+	assert.equal(c.recommendation, null, "no recommendation until katy gives one");
 	await runCommand("approval-decide", { approval: c.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, rpc);
 	assert.deepEqual(answer(await pending), { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
 	assert.deepEqual(pendingApprovals(katyDir(hero)), []);

@@ -189,7 +189,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			return;
 		}
 		const cards = pendingApprovals(channel.dir);
-		const ids = JSON.stringify(cards.map((card) => card.id));
+		// 1.26.48: katy's recommendation on a card changes it too, so brij shows it as soon as it lands.
+		const ids = JSON.stringify(cards.map((card) => [card.id, card.recommendation ?? null, card.reason ?? null, card.rule ?? null, card.recommendedBy ?? null]));
 		if (ids === lastCards && !staleNote) return;
 		lastCards = ids;
 		write({ event: "approvals", approvals: cards, ...(staleNote ? { note: staleNote, stale: stale.map((card) => ({ id: card.id, summary: card.summary, askerShort: card.askerShort })) } : {}) });
