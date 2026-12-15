@@ -152,21 +152,24 @@ export function spliceAutoMode(text: string, source: AutoMode): string {
 		if (text[close] === ",") close = skipWs(text, close + 1);
 	}
 	const unit = /\n([ \t]+)\S/.exec(text)?.[1] ?? "  ";
+	// The file's own line ending (its first): a CRLF file stays CRLF.
+	const eol = /\r?\n/.exec(text)?.[0] ?? "\n";
+	const pretty = (value: unknown): string => JSON.stringify(value, null, unit).replace(/\n/g, eol);
 	// An empty object takes the autoMode as a new file would.
-	if (!members.length) return `${text.slice(0, open)}${JSON.stringify({ autoMode: source }, null, unit)}${text.slice(close + 1)}`;
+	if (!members.length) return `${text.slice(0, open)}${pretty({ autoMode: source })}${text.slice(close + 1)}`;
 	const multiline = text.slice(open, close).includes("\n");
 	const indentAt = (at: number): string => {
 		const prefix = text.slice(text.lastIndexOf("\n", at - 1) + 1, at);
 		return /^[ \t]*$/.test(prefix) ? prefix : unit;
 	};
-	const render = (indent: string): string => (multiline ? JSON.stringify(source, null, unit).replace(/\n/g, `\n${indent}`) : JSON.stringify(source));
+	const render = (indent: string): string => (multiline ? JSON.stringify(source, null, unit).replace(/\n/g, `${eol}${indent}`) : JSON.stringify(source));
 	const found = members.findLast((member) => member.key === "autoMode");
 	if (found) return `${text.slice(0, found.valueStart)}${render(indentAt(found.keyStart))}${text.slice(found.valueEnd)}`;
 	const last = members[members.length - 1];
 	const before = members[members.length - 2];
 	const indent = indentAt(last.keyStart);
 	// Laid out as the last key is: the separator before it (`,\n\t`, `, `, `,`) and its own `": "`.
-	const separator = before ? text.slice(before.valueEnd, last.keyStart) : multiline ? `,\n${indent}` : ",";
+	const separator = before ? text.slice(before.valueEnd, last.keyStart) : multiline ? `,${eol}${indent}` : ",";
 	return `${text.slice(0, last.valueEnd)}${separator}"autoMode"${text.slice(last.keyEnd, last.valueStart)}${render(indent)}${text.slice(last.valueEnd)}`;
 }
 
@@ -237,6 +240,15 @@ export function backupOf(file: string, now: Date, at = file): string {
 	}
 }
 
+/** Runs `step`, turning a raw fs error into a KatyError that names paths and the error's code only, never a file's text. */
+function attempt<T>(step: () => T, message: (code: string) => string): T {
+	try {
+		return step();
+	} catch (error) {
+		throw new KatyError(message((error as NodeJS.ErrnoException).code ?? "an error"), 500, "write-failed");
+	}
+}
+
 /**
  * Sets the user's `autoMode` to the hero's source, touching no other key. Refuses (`invalid`) a source that isn't an
  * autoMode and (`invalid-settings`) a settings file that doesn't parse, naming the parse error, leaving it as it is. Backs
@@ -252,7 +264,7 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 	// link. Its backup stays beside the link, out of the dotfiles tree the link points into; a dangling link is refused.
 	const settings = readSettings(named);
 	if (settings.state === "invalid") throw new KatyError(`${named} ${settings.error}. Fix it by hand; katy changed nothing.`, 400, "invalid-settings");
-	const file = settings.state === "ok" ? realpathSync(named) : named;
+	const file = settings.state === "ok" ? attempt(() => realpathSync(named), (code) => `Resolving ${named} failed (${code}); katy changed nothing.`) : named;
 	const existing = settings.state === "ok" ? settings.value : {};
 	const keys = diffKeys(existing.autoMode, source);
 	const changed = !sameAutoMode(existing.autoMode, source);
@@ -264,7 +276,7 @@ export function installAutoMode(heroDir: string, options: { env?: NodeJS.Process
 
 	const now = (options.io?.now ?? (() => new Date()))();
 	const original = settings.state === "ok" ? settings.text : null;
-	const backup = original === null ? null : backupOf(file, now, named);
+	const backup = original === null ? null : attempt(() => backupOf(file, now, named), (code) => `Backing up ${file} beside ${named} failed (${code}); katy changed nothing.`);
 	const restore = () => {
 		if (backup) {
 			if (!existsSync(file) || readFileSync(file, "utf8") !== original) copyFileSync(backup, file);

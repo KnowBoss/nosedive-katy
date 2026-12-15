@@ -283,6 +283,60 @@ test("the splice keeps a one-line file on one line and fills an empty object as 
 	assert.equal(spliceAutoMode("{}\n", mode), '{\n  "autoMode": {\n    "allow": [\n      "$defaults"\n    ]\n  }\n}\n');
 });
 
+test("the splice's hard inputs: repeated keys, CRLF, an escaped key, brackets and quotes in strings, a minified file, {}", () => {
+	const mode = { allow: ["$defaults"] };
+	const spliced = (text: string): string => {
+		const out = spliceAutoMode(text, mode);
+		assert.deepEqual(JSON.parse(out).autoMode, mode, out);
+		return out;
+	};
+	// Repeated autoMode keys: only the last (the one JSON.parse keeps) is replaced; the first keeps its text.
+	assert.equal(spliced('{\n  "autoMode": {"allow": ["first"]},\n  "m": 1,\n  "autoMode": {"allow": ["last"]}\n}\n'), '{\n  "autoMode": {"allow": ["first"]},\n  "m": 1,\n  "autoMode": {\n    "allow": [\n      "$defaults"\n    ]\n  }\n}\n');
+	// CRLF: the inserted text takes the file's own line ending, added or replaced, and no bare \n creeps in.
+	const added = spliced('{\r\n  "a": 1\r\n}\r\n');
+	assert.equal(added, '{\r\n  "a": 1,\r\n  "autoMode": {\r\n    "allow": [\r\n      "$defaults"\r\n    ]\r\n  }\r\n}\r\n');
+	const replaced = spliced('{\r\n\t"a": 1,\r\n\t"autoMode": {\r\n\t\t"allow": []\r\n\t},\r\n\t"b": 2\r\n}\r\n');
+	assert.equal(replaced, '{\r\n\t"a": 1,\r\n\t"autoMode": {\r\n\t\t"allow": [\r\n\t\t\t"$defaults"\r\n\t\t]\r\n\t},\r\n\t"b": 2\r\n}\r\n');
+	for (const out of [added, replaced, spliced("{\r\n}\r\n")]) assert.doesNotMatch(out, /[^\r]\n/, JSON.stringify(out));
+	// A unicode-escaped "autoMode" key is the autoMode JSON.parse reads: replaced, its key's text kept.
+	assert.equal(spliced('{"\\u0061utoMode":{"allow":[]},"b":2}'), '{"\\u0061utoMode":{"allow":["$defaults"]},"b":2}');
+	// Brackets, braces, commas, escaped quotes and backslashes inside strings, in keys and values, end nothing early.
+	const strings = '{"k]}\\"":"]}{[,\\"\\\\","autoMode":{"allow":["}\\"],"]},"z":"{\\\\"}';
+	assert.equal(spliced(strings), '{"k]}\\"":"]}{[,\\"\\\\","autoMode":{"allow":["$defaults"]},"z":"{\\\\"}');
+	assert.deepEqual(Object.keys(JSON.parse(spliced(strings))), ['k]}"', "autoMode", "z"]);
+	// A minified file stays one line, the autoMode added after the last key.
+	assert.equal(spliced('{"model":"opus","permissions":{"allow":["Bash(ls)"],"deny":[]},"n":[1,{"x":null}]}'), '{"model":"opus","permissions":{"allow":["Bash(ls)"],"deny":[]},"n":[1,{"x":null}],"autoMode":{"allow":["$defaults"]}}');
+	// An empty object, with nothing after it, is filled as a new file would be.
+	assert.equal(spliced("{}"), '{\n  "autoMode": {\n    "allow": [\n      "$defaults"\n    ]\n  }\n}');
+});
+
+test("a CRLF settings file stays CRLF through the install, and reads back", () => {
+	const t = setup();
+	const before = '{\r\n    "model": "opus"\r\n}\r\n';
+	writeFileSync(t.file, before);
+	const r = installAutoMode(t.hero, { env: t.env });
+	const after = readFileSync(t.file, "utf8");
+	assert.equal(r.changed, true);
+	assert.ok(after.startsWith('{\r\n    "model": "opus",\r\n    "autoMode": {\r\n        "environment": [\r\n'), JSON.stringify(after));
+	assert.doesNotMatch(after, /[^\r]\n/, "no bare \\n");
+	assert.deepEqual(JSON.parse(after).autoMode, SOURCE);
+	assert.equal(readFileSync(r.backup!, "utf8"), before);
+});
+
+test("a backup that can't be made is a KatyError naming paths only, and nothing changes", { skip: process.getuid?.() === 0 && "root ignores the directory's mode" }, () => {
+	const t = setup();
+	const before = '{"apiKeyHelper":"sk-FAKE-SECRET"}';
+	writeFileSync(t.file, before);
+	chmodSync(t.config, 0o500);
+	try {
+		assert.throws(() => installAutoMode(t.hero, { env: t.env }), (error: Error & { code?: string }) => error.code === "write-failed" && error.message.includes(t.file) && /EACCES/.test(error.message) && !error.message.includes("FAKE-SECRET"));
+	} finally {
+		chmodSync(t.config, 0o700);
+	}
+	assert.equal(readFileSync(t.file, "utf8"), before);
+	assert.deepEqual(t.backups(), []);
+});
+
 test("the drift check says missing, outdated or ok, and writes nothing", () => {
 	const t = setup();
 	const drift = () => autoModeDrift(t.hero, t.env);
