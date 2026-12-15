@@ -786,13 +786,19 @@ export function finishedAgent(record: Pick<StartedRecord, "transcript" | "since"
 	return (mtime(transcript) ?? 0) <= marked;
 }
 /** A subagent a name was released from, so a resumed subagent gets the same name back. */
-type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string };
+type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string; tool?: string | null };
 /**
  * An Agent call a subagent made in katy's session: its subagent starts with katy's session id too, so SubagentStart
  * takes this, in call order, rather than one of katy's holds.
  */
 export type NestedCall = { tool: string | null; type: string; since: string };
-export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[] };
+/**
+ * A subagent SubagentStart couldn't match to one hold: several of its type were pending, and Claude Code's meta file,
+ * which names its Agent call, wasn't written yet. It runs with no name until a later pass reads the meta file
+ * (reconciled) and binds it to its own call's hold.
+ */
+export type WaitingAgent = { agentId: string; session: string; type: string; transcript: string; since: string };
+export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; waiting: WaitingAgent[] };
 
 /** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
 export const UNBOUND_TTL = 10 * 60_000;
@@ -817,9 +823,10 @@ function readStartedFile(hero: Pick<Hero, "local">): StartedFile {
 		const started = Array.isArray(value.started) ? value.started.filter((r): r is StartedRecord => Boolean(r) && typeof r.agent === "string" && typeof r.since === "string") : [];
 		const past = Array.isArray(value.past) ? value.past.filter((r): r is PastRecord => Boolean(r) && typeof r.agent === "string" && typeof r.agentId === "string") : [];
 		const nested = Array.isArray(value.nested) ? value.nested.filter((r): r is NestedCall => Boolean(r) && typeof r.since === "string") : [];
-		return { started, past, nested };
+		const waiting = Array.isArray(value.waiting) ? value.waiting.filter((r): r is WaitingAgent => Boolean(r) && typeof r.agentId === "string" && typeof r.transcript === "string" && typeof r.since === "string") : [];
+		return { started, past, nested, waiting };
 	} catch {
-		return { started: [], past: [], nested: [] };
+		return { started: [], past: [], nested: [], waiting: [] };
 	}
 }
 
@@ -827,7 +834,7 @@ function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
 	const file = startedFile(hero);
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
-	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested }, null, "\t")}\n`);
+	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested, waiting: value.waiting }, null, "\t")}\n`);
 	renameSync(temp, file);
 }
 
@@ -943,13 +950,14 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		const current = readStartedFile(hero);
 		const kept = live(current.started, now);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
-		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
-		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL) };
+		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString(), tool: r.tool }))] : current.past;
+		const fresh = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), waiting: current.waiting.filter((w) => now - (Date.parse(w.since) || 0) < UNBOUND_TTL) };
+		const { value: pruned, changed } = reconciled(fresh);
 		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
 		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
-		else if (gone.length) writeStartedFile(hero, pruned);
+		else if (gone.length || changed || fresh.waiting.length !== current.waiting.length) writeStartedFile(hero, pruned);
 		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
 	});
@@ -965,6 +973,48 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		}
 	}
 	return out;
+}
+
+/**
+ * Started.json with every subagent on its own Agent call's hold, as far as Claude Code's meta files (`toolUseId`) say
+ * now (#179). A waiting subagent (SubagentStart couldn't tell which of several holds was its) whose meta file names a
+ * pending hold is bound to it; one whose meta file names no hold of katy's (a subagent's own subagent, or its hold was
+ * dropped) is forgotten. A bound hold whose subagent's meta file names another hold's call (bound by an older katy's
+ * oldest-first guess) trades subagents with that hold, so each name and description goes with its own call, and a
+ * release later remembers the right name for a resume. A subagent with no meta file yet stays as it is.
+ */
+export function reconciled(value: StartedFile): { value: StartedFile; changed: boolean } {
+	let started = value.started;
+	let changed = false;
+	const waiting: WaitingAgent[] = [];
+	for (const w of value.waiting) {
+		if (started.some((r) => r.agentId === w.agentId)) {
+			changed = true;
+			continue;
+		}
+		const tool = subagentMeta(w.transcript)?.toolUseId;
+		if (!tool) {
+			waiting.push(w);
+			continue;
+		}
+		changed = true;
+		const hold = started.find((r) => !r.agentId && r.tool === tool);
+		if (hold) started = started.map((r) => (r === hold ? { ...r, agentId: w.agentId, transcript: w.transcript } : r));
+	}
+	// Each trade puts one more subagent on its own call's hold, so this ends within as many passes as there are holds.
+	for (let pass = 0; pass < started.length; pass++) {
+		const swap = started.flatMap((r) => {
+			if (!r.agentId || !r.tool || !r.transcript) return [];
+			const tool = subagentMeta(r.transcript)?.toolUseId;
+			const other = tool && tool !== r.tool ? started.find((o) => o !== r && o.tool === tool) : undefined;
+			return other ? [[r, other] as const] : [];
+		})[0];
+		if (!swap) break;
+		const [r, other] = swap;
+		started = started.map((o) => (o === r ? { ...r, agentId: other.agentId, transcript: other.transcript ?? null } : o === other ? { ...other, agentId: r.agentId, transcript: r.transcript } : o));
+		changed = true;
+	}
+	return { value: changed ? { ...value, started, waiting } : value, changed };
 }
 
 /**
@@ -988,7 +1038,7 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 	return withStarted(hero, (value, now) => {
 		const found = value.started.find(match);
 		if (!found) return { result: null };
-		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString() }] : value.past;
+		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString(), tool: found.tool }] : value.past;
 		return { value: { ...value, started: value.started.filter((r) => r !== found), past }, result: found };
 	});
 }

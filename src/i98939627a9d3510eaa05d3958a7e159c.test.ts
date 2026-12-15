@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import type { KatyChannel } from "../lib/katy/channel.ts";
-import { agentHookInput, agentStop as stopHook, placeFromBrief, worktreeIn } from "../lib/katy/hooks.ts";
+import { agentBrief as briefHook, agentHookInput, agentStop as stopHook, placeFromBrief, worktreeIn } from "../lib/katy/hooks.ts";
 import { assign, assignments, rosterView, started, startedFile, unhold } from "../lib/katy/roster.ts";
 import { makeHero, rosterHero, runHook } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
@@ -26,14 +26,14 @@ test("hook agent-brief", async () => {
 	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
 	await runHook(agentStart, hero, pre("t1"));
 	await runHook(agentStart, hero, pre("t2", "Explore"));
-	await runHook(agentStart, hero, pre("t3"));
 
 	assert.equal(await brief(hero, sub("SubagentStart", "a1", "general-purpose", "s2")), null, "another session: nothing");
-	// The oldest unbound hold of the subagent's type, told to the subagent before its first prompt.
+	// The one unbound hold of the subagent's type, told to the subagent before its first prompt.
 	const first = await brief(hero, sub("SubagentStart", "a1"));
 	assert.equal(first.hookEventName, "SubagentStart");
 	assert.match(first.additionalContext, /^You are ada-voss, a katy subagent \(task t1\)/);
 	assert.match(first.additionalContext, /KATY_SESSION=s1 npx -y nosedive@dev katy:agent ada-voss --worktree/);
+	await runHook(agentStart, hero, pre("t3"));
 	assert.match((await brief(hero, sub("SubagentStart", "a2"))).additionalContext, /^You are iris-quill/, "the Explore hold waits for an Explore subagent");
 	assert.match((await brief(hero, sub("SubagentStart", "a3", "Explore"))).additionalContext, /^You are milo-hart/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"], ["milo-hart", "a3"], ["iris-quill", "a2"]]);
@@ -112,8 +112,11 @@ test("hook agent-brief: a background launch's own result (no is_error) comes bef
 	await runHook(agentStart, hero, withTranscript(pre("bg-2")));
 	await runHook(agentStart, hero, withTranscript(pre("bg-3")));
 	writeFileSync(transcript, use("bg-1") + launched("bg-1") + use("bg-2") + use("bg-3") + launched("bg-2") + launched("bg-3"));
-	const a2 = (await brief(hero, withTranscript(sub("SubagentStart", "a2")))).additionalContext;
+	// Each started in either order, its meta file naming its own call (#179).
+	writeMeta(hero, "a2", { agentType: "general-purpose", description: "task bg-2", toolUseId: "bg-2", spawnDepth: 1 });
+	writeMeta(hero, "a3", { agentType: "general-purpose", description: "task bg-3", toolUseId: "bg-3", spawnDepth: 1 });
 	const a3 = (await brief(hero, withTranscript(sub("SubagentStart", "a3")))).additionalContext;
+	const a2 = (await brief(hero, withTranscript(sub("SubagentStart", "a2")))).additionalContext;
 	assert.match(a2, /^You are milo-hart/);
 	assert.match(a3, /^You are iris-quill/);
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "bg-1", "a1"], ["milo-hart", "bg-2", "a2"], ["iris-quill", "bg-3", "a3"]]);
@@ -511,4 +514,77 @@ test("hook agent-brief: an unheld subagent whose description names a name katy p
 	// One naming no one takes the first idle name, never a placed one.
 	writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "other", toolUseId: "t2", spawnDepth: 1 });
 	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a2"))))?.additionalContext ?? "", /^You are ada-voss/);
+});
+
+/** agent-brief run in this process for katy's session s1, waiting at most `metaWaitMs` for a meta file. */
+const briefNow = (hero: ReturnType<typeof findHero>, input: string, metaWaitMs?: number) => briefHook(hero, { claim: async () => ({ session: "s1" }) } as unknown as KatyChannel, agentHookInput(input), { metaWaitMs });
+const bindings = (hero: ReturnType<typeof findHero>) => started(hero).map((r) => [r.agent, r.tool, r.agentId, r.description]);
+
+test("hook agent-brief: parallel launches whose SubagentStarts come in reverse order before any meta file guess no name; a later pass binds each to its own call, and a resume gets it back (#179)", async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart, iris-quill");
+	await runHook(agentStart, h.dir, call("t1", "Do it."));
+	await runHook(agentStart, h.dir, call("t2", "Do it."));
+	// a2 (call t2) starts first, then a1 (call t1); Claude Code hasn't written either meta file.
+	const a2 = await briefNow(hero, withTranscript(sub("SubagentStart", "a2")), 30);
+	assert.equal(a2.agent, null);
+	assert.equal(a2.why, "ambiguous");
+	assert.match(JSON.parse(a2.printed!).hookSpecificOutput.additionalContext, /no roster name for now/);
+	assert.doesNotMatch(a2.printed!, /ada-voss|milo-hart/);
+	assert.equal((await briefNow(hero, withTranscript(sub("SubagentStart", "a1")), 30)).why, "ambiguous");
+	assert.deepEqual(bindings(hero), [["ada-voss", "t1", null, "task t1"], ["milo-hart", "t2", null, "task t2"]], "both holds wait for their own subagent");
+	// The meta files appear; the next pass (here a third launch's agent-start) binds each subagent to its own call.
+	for (const [agent, tool] of [["a1", "t1"], ["a2", "t2"]]) writeFileSync(writeMeta(h.dir, agent, { agentType: "general-purpose", description: `task ${tool}`, toolUseId: tool, spawnDepth: 1 }).transcript, "{}\n");
+	await runHook(agentStart, h.dir, call("t3", "Do it."));
+	assert.deepEqual(bindings(hero).slice(0, 2), [["ada-voss", "t1", "a1", "task t1"], ["milo-hart", "t2", "a2", "task t2"]]);
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(task t1\)/, "a replayed start is told its own name");
+	// Stopped, then resumed (SendMessage): its own name, description and call back.
+	await runHook(agentStop, h.dir, JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: join(h.dir, "s1", "subagents", "agent-a1.jsonl") }));
+	assert.ok(!started(hero).some((r) => r.agentId === "a1"));
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(task t1\)/);
+	assert.deepEqual(started(hero).find((r) => r.agentId === "a1")?.tool, "t1");
+});
+
+test("hook agent-brief: parallel launches in reverse order whose meta files are written just after SubagentStart each take their own call's name at once (#179)", async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
+	await runHook(agentStart, h.dir, call("t1", "Do it."));
+	await runHook(agentStart, h.dir, call("t2", "Do it."));
+	// a2's meta file lands a few ms after its SubagentStart, as Claude Code writes it.
+	const late = setTimeout(() => writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "task t2", toolUseId: "t2", spawnDepth: 1 }), 40);
+	const a2 = await briefNow(hero, withTranscript(sub("SubagentStart", "a2")));
+	clearTimeout(late);
+	assert.equal(a2.agent, "milo-hart");
+	assert.match(JSON.parse(a2.printed!).hookSpecificOutput.additionalContext, /^You are milo-hart, a katy subagent \(task t2\)/);
+	// a1 then: one hold left, so its own, at once.
+	const a1 = await briefNow(hero, withTranscript(sub("SubagentStart", "a1")));
+	assert.match(JSON.parse(a1.printed!).hookSpecificOutput.additionalContext, /^You are ada-voss, a katy subagent \(task t1\)/);
+	writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	await runHook(agentStart, h.dir, call("t3", "Do it."));
+	assert.deepEqual(bindings(hero), [["ada-voss", "t1", "a1", "task t1"], ["milo-hart", "t2", "a2", "task t2"]]);
+});
+
+test("a subagent bound to another call's hold trades it for its own once its meta file says so; its resume gets its own name back (#179)", async () => {
+	const { h, hero, withTranscript } = await hookHero("ada-voss, milo-hart");
+	const files = { a1: writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 }), a2: writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "task t2", toolUseId: "t2", spawnDepth: 1 }) };
+	for (const f of Object.values(files)) writeFileSync(f.transcript, "{}\n");
+	// Bound oldest-first by an older katy, before either meta file was written: a2 holds t1's name, a1 t2's.
+	const since = new Date().toISOString();
+	const hold = (agent: string, tool: string, agentId: "a1" | "a2") => ({ agent, session: "s1", tool, agentId, description: `task ${tool}`, type: "general-purpose", since, transcript: files[agentId].transcript });
+	writeFileSync(startedFile(hero), JSON.stringify({ started: [hold("ada-voss", "t1", "a2"), hold("milo-hart", "t2", "a1")], past: [], nested: [] }));
+	// a1 stops: the pass before its release trades the holds, so it releases its own name.
+	const stop = await stopHook(hero, {} as KatyChannel, agentHookInput(JSON.stringify({ session_id: "s1", hook_event_name: "SubagentStop", agent_id: "a1", agent_transcript_path: files.a1.transcript })));
+	assert.equal(stop.agent, "ada-voss");
+	assert.deepEqual(bindings(hero), [["milo-hart", "t2", "a2", "task t2"]]);
+	// Resumed: ada-voss again, with its own task.
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss, a katy subagent \(task t1\)/);
+	assert.deepEqual(bindings(hero), [["milo-hart", "t2", "a2", "task t2"], ["ada-voss", "t1", "a1", "task t1"]]);
+});
+
+test("hook agent-brief: a single launch with no meta file yet is bound at once, with no wait (#179)", async () => {
+	const { h, hero, withTranscript, call } = await hookHero("ada-voss, milo-hart");
+	await runHook(agentStart, h.dir, call("t1", "Do it."));
+	const at = Date.now();
+	const a1 = await briefNow(hero, withTranscript(sub("SubagentStart", "a1")), 5_000);
+	assert.ok(Date.now() - at < 1_000, "no wait for the meta file");
+	assert.equal(a1.agent, "ada-voss");
+	assert.deepEqual(bindings(hero), [["ada-voss", "t1", "a1", "task t1"]]);
 });
