@@ -10,8 +10,9 @@ import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-ru
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
-import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
+import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, grantHook, hookInput, installClaudeHooks, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { APPROVER, approvalsDir, decideApproval, keyId, qualifiedApp, type Signer, waitApproval } from "./approvals.ts";
+import { grantLine, grantSpec, type GrantSpec, makeGrant } from "./grants.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -235,6 +236,29 @@ function hints(params: Params, options: readonly string[]): string[] {
 				const label = /^[1-9][0-9]?$/.test(key) && !options.includes(key) ? options[Number(key) - 1] : key;
 				out.push(`${label ?? key}=${String(hint)}`);
 			}
+		}
+	}
+	return out;
+}
+
+/**
+ * An ask's grants (issue #145), by option label: from the CLI's `--grant:<n> <command>` (the n-th option, from 1, bound
+ * under `grant:`), or from rpc as `grants`, an object keyed by label or position. Each is one exact Bash command, in
+ * `cwd` (`--grant-cwd`, else where katy runs the ask). A command the log would redact (a credential, a link token, one of
+ * the hero's secrets) is refused: the grant must show exactly what it allows.
+ */
+function grantsOf(params: Params, options: readonly string[], cwd: string, secrets: readonly string[]): Map<string, GrantSpec> {
+	const out = new Map<string, GrantSpec>();
+	for (const source of [params["grant:"], params.grants]) {
+		if (source === undefined || source === null) continue;
+		if (typeof source !== "object" || Array.isArray(source)) throw new KatyError("A grant is given as --grant:<n> <command>, the n-th option from 1.", 400, "invalid");
+		for (const [key, raw] of Object.entries(source as Record<string, unknown>)) {
+			const label = /^[1-9][0-9]?$/.test(key) && !options.includes(key) ? options[Number(key) - 1] : key;
+			if (label === undefined || !options.includes(label)) throw new KatyError(`A grant is for one of the options, not ${JSON.stringify(key)}.`, 400, "invalid");
+			const command = Array.isArray(raw) ? raw.join(" ") : raw;
+			const spec = grantSpec(command, cwd);
+			if (chatText(spec.command, secrets) !== spec.command) throw new KatyError("A grant's command would be redacted in the log (it looks like a credential, a link token or one of the hero's secrets): grant a command without it.", 400, "invalid");
+			out.set(label, spec);
 		}
 	}
 	return out;
@@ -677,12 +701,16 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>] [--grant:<n> <command>]... [--grant-cwd <dir>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat; --grant:<n> makes an option a one-shot grant of one exact command",
 		async run(params, env) {
 			const options = list(params, "options");
 			const feat = await featParam(env, params);
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy", feat);
+			const { hero } = open(env);
+			const grants = grantsOf(params, options, resolve(env.cwd, str(params, "grant-cwd", false) || "."), secretsOf(hero));
+			// The exact command each grant allows is in the question's own text, so every app (an older brij too) shows it.
+			const question = grants.size ? `${str(params, "question")}\n\n${[...grants].map(([label, spec]) => grantLine(label, spec)).join("\n")}` : str(params, "question");
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), question, options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind"), ...(grants.size ? { grants } : {}) }), "katy", feat);
 		},
 	},
 	{
@@ -826,7 +854,20 @@ export const COMMANDS: Command[] = [
 				const id = str(params, "question");
 				if ((await open(env).channel.events()).some((e) => e.kind === "question" && e.id === id && e.breaktime)) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
 			}
-			return open(env).channel.answer(str(params, "question"), str(params, "option"), pilot(params));
+			const { hero, channel } = open(env);
+			// An option carrying a grant (issue #145) makes one only over brij's own named rpc, qualified as for approval-decide,
+			// which signs it with the key it holds in memory. Any other caller still answers; it makes no grant (`grant: null`).
+			const signer = env.approvalSigner;
+			const app = env.writer?.rpc?.app;
+			const qualified = app === APPROVER && signer && holdsRpc(channel.dir, app, process.pid) ? qualifiedApp(hero.local, channel.dir) : null;
+			const by = str(params, "pilot", false) || null;
+			const grant = signer && qualified && qualified.pub === signer.publicKey
+				? (spec: GrantSpec, about: { session: string; question: string; option: string }) => {
+					const made = makeGrant(channel.dir, spec, { ...about, by }, signer, env.now?.());
+					return { id: made.id, expiresAt: made.expiresAt, tool: made.tool, command: made.command, cwd: made.cwd };
+				}
+				: undefined;
+			return channel.answer(str(params, "question"), str(params, "option"), pilot(params), grant);
 		},
 	},
 	{
@@ -1195,8 +1236,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
-		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
+		name: "hook", side: "both", usage: "hook pre-compact | hook session-start | hook user-prompt | hook stop | hook agent-start | hook agent-brief | hook agent-stop | hook permission | hook grant | hook install [--local] [--nosedive <command>] | hook install --automode [--dry-run]",
+		gist: "Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij, grant allows a Bash call the pilot granted in brij, once; install adds them to the Claude Code settings of the checkout it runs in, and install --automode puts the hero's .claude/automode.json into the user's Claude Code settings",
 		async run(params, env) {
 			const step = str(params, "step");
 			const { hero, channel } = open(env);
@@ -1217,7 +1258,8 @@ export const COMMANDS: Command[] = [
 			if (step === "agent-stop") return agentStop(hero, channel, agent);
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
-			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission or install, not ${JSON.stringify(step)}.`, 400, "invalid");
+			if (step === "grant") return grantHook(hero, channel, call, env.now ? { now: env.now() } : {});
+			throw new KatyError(`katy:hook takes pre-compact, session-start, user-prompt, stop, agent-start, agent-brief, agent-stop, permission, grant or install, not ${JSON.stringify(step)}.`, 400, "invalid");
 		},
 	},
 	{

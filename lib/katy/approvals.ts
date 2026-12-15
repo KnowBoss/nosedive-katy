@@ -148,14 +148,15 @@ export function verifySig(pub: string, message: string, sig: string): boolean {
  * its slot, that rpc's app pid (`KATY_APP_PID`) must be the pid `serve.json` names, and brij must have said (`hello` with
  * `approvals: true`) that a page is open to show cards. These are a process's claims, not its identity: katy doesn't check
  * that the pid in `serve.json` is the one listening on its port, and anything with the pilot's file access can write
- * these files (README, "Approvals").
+ * these files (README, "Approvals"). With `page: false`, a page open isn't required (only that brij's rpc has said hello
+ * and so recorded its key): how `katy:hook grant` checks a grant brij signed a moment ago, whether or not a page is still open.
  */
-export function qualifiedApp(local: string, katyDir: string): { app: string; pub: string } | null {
+export function qualifiedApp(local: string, katyDir: string, opts: { page?: boolean } = {}): { app: string; pub: string } | null {
 	const running = runningApps(local).find((app) => app.name === APPROVER);
 	if (!running) return null;
 	try {
 		const held = JSON.parse(readFileSync(join(katyDir, "rpc", `${APPROVER}.json`), "utf8")) as { pid?: unknown; appPid?: unknown; approvals?: unknown; approvalsKey?: unknown };
-		if (held.approvals !== true || typeof held.approvalsKey !== "string" || slotHolder(held, -1) === null) return null;
+		if ((opts.page !== false && held.approvals !== true) || typeof held.approvalsKey !== "string" || slotHolder(held, -1) === null) return null;
 		if (typeof held.appPid !== "number" || held.appPid !== running.pid) return null;
 		return { app: APPROVER, pub: held.approvalsKey };
 	} catch {

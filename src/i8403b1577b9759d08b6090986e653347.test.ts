@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { makeHero, rosterHero, runImpl } from "../lib/katy/test-hero.ts";
+import { GRANT_GATE } from "../lib/katy/hooks.ts";
 import { i8403b1577b9759d08b6090986e653347 as install } from "./i8403b1577b9759d08b6090986e653347.ts";
 
 test("hook install [--local] [--nosedive <command>]", async () => {
@@ -16,10 +17,12 @@ test("hook install [--local] [--nosedive <command>]", async () => {
 	const text = readFileSync(file, "utf8");
 	assert.match(text, /^\{\n {2}"permissions"/, "the file's two-space indentation is kept");
 	const settings = JSON.parse(text);
-	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
+	assert.deepEqual(settings.permissions, { allow: ["Bash(ls)"], ask: ["Bash(git push --force*)", "Bash(*katy:state compact*)"], deny: ["Edit(./.nosedive/local/katy/approvals/**)", "Edit(./.nosedive/local/katy/grants/**)", "Edit(./.nosedive/local/katy/rpc/**)", "Edit(./.nosedive/local/*/serve.json)"] });
 	assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "x", "another PreToolUse entry is kept");
 	assert.deepEqual(settings.hooks.PreToolUse[1], { matcher: "Agent|Task", hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-start 2>/dev/null || true" }] });
-	assert.equal(settings.hooks.PreToolUse.length, 2, "no per-call Bash hook of katy's");
+	// The grant hook on Bash: nosedive starts only when an unspent grant is there (a shell check first), else nothing runs.
+	assert.deepEqual(settings.hooks.PreToolUse[2], { matcher: "Bash", hooks: [{ type: "command", command: `${GRANT_GATE} NOSEDIVE_HERO="$CLAUDE_PROJECT_DIR" npx -y nosedive@dev katy:hook grant 2>/dev/null || true` }] });
+	assert.equal(settings.hooks.PreToolUse.length, 3);
 	assert.deepEqual(settings.hooks.PermissionRequest, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook permission 2>/dev/null || true", timeout: 600 }] }]);
 	assert.deepEqual(settings.hooks.SubagentStart, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-brief 2>/dev/null || true" }] }]);
 	assert.deepEqual(settings.hooks.SubagentStop, [{ hooks: [{ type: "command", command: "NOSEDIVE_HERO=\"$CLAUDE_PROJECT_DIR\" npx -y nosedive@dev katy:hook agent-stop 2>/dev/null || true" }] }]);
