@@ -1,5 +1,6 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { KatyError, watchKatyChannel } from "./channel.ts";
@@ -31,6 +32,22 @@ export const TAKEOVER_TICK_MS = 15_000;
 export const RPC_PROTOCOL = "katy-rpc";
 export const RPC_VERSION = "1.26.55";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
+
+/**
+ * Writes an app's rpc slot whole: a temp file beside it, renamed over it, so a reader (the app, katy's permission hook,
+ * another rpc checking the holder) never sees it empty or half-written. The temp name doesn't end in .json, so nothing
+ * listing the slots takes it for one.
+ */
+function writeSlot(lock: string, slot: Record<string, unknown>) {
+	const tmp = join(dirname(lock), `.${basename(lock)}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
+	writeFileSync(tmp, JSON.stringify(slot), { mode: 0o600 });
+	try {
+		renameSync(tmp, lock);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
+	}
+}
 
 export type RpcOptions = {
 	/** The app's name: one rpc per app per hero, recorded in `.nosedive/local/katy/rpc/<app>.json` while it runs. */
@@ -145,7 +162,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		}
 		mkdirSync(join(channel.dir, "rpc"), { recursive: true });
 		token = mintToken();
-		writeFileSync(lock, JSON.stringify({ pid: process.pid, app: options.app, ...(appPid ? { appPid } : {}), since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) }), { mode: 0o600 });
+		writeSlot(lock, { pid: process.pid, app: options.app, ...(appPid ? { appPid } : {}), since: new Date().toISOString(), version: RPC_VERSION, tokenHash: hashToken(token) });
 	}
 	const releaseSlot = () => {
 		if (!lock) return;
@@ -325,7 +342,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 					try {
 						const held = JSON.parse(readFileSync(lock, "utf8")) as Record<string, unknown>;
 						if (held.pid === process.pid) {
-							writeFileSync(lock, JSON.stringify({ ...held, approvals: params.approvals, approvalsKey: signer.publicKey }), { mode: 0o600 });
+							writeSlot(lock, { ...held, approvals: params.approvals, approvalsKey: signer.publicKey });
 							approvals = params.approvals;
 							// A page opened: send it the cards again. None shows them any more: the ones waiting fall back to the
 							// terminal now, not at their expiry, and checkCards tells brij its list is empty.
