@@ -735,8 +735,9 @@ the pilot sees do.
   start in the effort's thread, `started: <agent> on <work>`. A roster agent whose approval card has waited over 2
   minutes is `blocked` (on `katy:agents` and the rpc's roster, while the card is pending: from 2 minutes until it is
   decided or expires; the card stays for the pilot) and counts as idle in Tidy: with every name busy, `hook agent-start`
-  lets one subagent per blocked card fill its slot without a roster name, listed under `fillers` as "filling for
-  <name>" (a second is denied `full`; the slot frees when the card ends or the filler stops). A filler never takes the
+  lets one subagent per blocked agent fill its slot without a roster name, listed under `fillers` as "filling for
+  <name>" (a second is denied `full` while the first runs, even after the card ends and the agent blocks again; the
+  slot frees when the filler stops, or when the card ends if it never started). A filler never takes the
   blocked agent's PR, branch or worktree. Wrap up's Tidy starts nothing new: no `auto` and no blocked fill there. While Tidy holds,
   `hook agent-brief` tells every subagent to stop before any merge, force push, delete or publish and leave it as a
   card for Ship; at most 2 agents run test suites at once, only the tester

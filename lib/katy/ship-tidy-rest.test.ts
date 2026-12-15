@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { BLOCKED_AFTER_MS, expireApproval, requestApproval } from "./approvals.ts";
@@ -252,5 +253,60 @@ test("while Tidy holds, agent-brief tells every subagent to stop before merge, f
 	const tidy = await hook("agent-brief", sub("a2"));
 	assert.equal(tidy.agent, "milo-hart");
 	assert.ok(JSON.parse(tidy.printed).hookSpecificOutput.additionalContext.endsWith(TIDY_BRIEF), "Tidy at brief time: the rule");
+	h.done();
+});
+
+test("a Tidy fill binds to its subagent at agent-brief, holds the slot until that subagent stops, and fillers never stack when the agent blocks again", async () => {
+	const h = rosterHero();
+	writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss]\n");
+	const cwd = { cwd: h.dir };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
+	const pre = (tool: string, description: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt: "Do it.", subagent_type: "general-purpose" } });
+	// Claude Code's session transcript, and each subagent's transcript and meta file (naming its Agent call) under it.
+	const tx = mkdtempSync(join(tmpdir(), "katy-fill-"));
+	const session = join(tx, "s1.jsonl");
+	writeFileSync(session, "");
+	const subagent = (agent: string, tool: string) => {
+		const file = join(tx, "s1", "subagents", `agent-${agent}.jsonl`);
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, "");
+		writeFileSync(file.replace(/\.jsonl$/, ".meta.json"), JSON.stringify({ toolUseId: tool, description: "d", agentType: "general-purpose", spawnDepth: 1 }));
+		return file;
+	};
+	const sub = (event: string, agent: string, tool: string) => JSON.stringify({ session_id: "s1", hook_event_name: event, agent_id: agent, agent_type: "general-purpose", transcript_path: session, agent_transcript_path: subagent(agent, tool) });
+	const hook = async (step: string, input: string) => (await runCommand("hook", { step, input }, cwd)) as Record<string, any>;
+	const katyDir = join(findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" }).local, "katy");
+	const card = (ago: number) => requestApproval(katyDir, { event: "PermissionRequest", tool: "Bash", command: "git push", summary: "push", label: "Bash", hint: "", grade: null, askRule: null, asker: "ada-voss", askerShort: "ada-voss", askerKind: "katy-subagent", agent: "ada-voss", cwd: h.a, session: "s1", agentId: null, agentType: null, feat: null, dive: null }, { waitMs: 400_000, now: Date.now() - ago });
+	const fills = () => (JSON.parse(readFileSync(join(katyDir, "started.json"), "utf8")) as { tidyFills?: { card: string; blocked: string; agentId: string | null }[] }).tidyFills ?? [];
+	const fillers = async () => ((await runCommand("agents", {}, cwd)) as { fillers?: { label: string; card: string; cardEnded: boolean; agentId: string | null }[] }).fillers;
+
+	// ada-voss runs (its subagent started) and blocks on a card; in Tidy one subagent fills its slot.
+	assert.equal((await hook("agent-start", pre("t1", "ada-voss: rebase the branch"))).agent, "ada-voss");
+	assert.equal((await hook("agent-brief", sub("SubagentStart", "a1", "t1"))).agent, "ada-voss");
+	await runCommand("presence", { presence: "tidy", pilot: "test-pilot", via: "brij" }, cwd);
+	const first = card(150_000);
+	assert.equal((await hook("agent-start", pre("t2", "write the docs"))).why, "tidy-blocked");
+	assert.equal(fills()[0]!.agentId, null, "unbound until its subagent starts");
+
+	// agent-brief binds the fill to its subagent (by its Agent call) and tells it whose slot it fills.
+	const brief = await hook("agent-brief", sub("SubagentStart", "f1", "t2"));
+	assert.deepEqual([brief.agent, brief.why], [null, "tidy-fill"]);
+	assert.match(JSON.parse(brief.printed).hookSpecificOutput.additionalContext, /You fill the slot of ada-voss, blocked on an approval card/);
+	assert.deepEqual(fills().map((f) => [f.card, f.blocked, f.agentId]), [[first.id, "ada-voss", "f1"]]);
+
+	// The card is decided and ada-voss blocks on a new one: the first filler still runs, so no second fills the slot.
+	expireApproval(katyDir, first.id);
+	const second = card(130_000);
+	assert.equal((await hook("agent-start", pre("t3", "tidy the kb"))).why, "full", "no stacked filler while the first runs");
+	assert.deepEqual(fills().map((f) => f.agentId), ["f1"]);
+	assert.deepEqual((await fillers())!.map((f) => [f.label, f.card, f.cardEnded, f.agentId]), [["filling for ada-voss (card ended)", first.id, true, "f1"]]);
+
+	// The filler stops: its slot frees, and the next subagent fills it for the new card.
+	await hook("agent-stop", sub("SubagentStop", "f1", "t2"));
+	assert.deepEqual(fills(), [], "freed when the filler stops");
+	assert.equal(await fillers(), undefined);
+	assert.equal((await hook("agent-start", pre("t4", "tidy the kb"))).why, "tidy-blocked");
+	assert.deepEqual(fills().map((f) => [f.card, f.blocked]), [[second.id, "ada-voss"]]);
+	rmSync(tx, { recursive: true, force: true });
 	h.done();
 });
