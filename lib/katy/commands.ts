@@ -931,7 +931,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "propose", side: "katy", usage: "propose <session> <text> [--thread <id>] [--reply-to <id>]",
-		gist: "Katy proposes work in a thread, for the pilot to approve or decline",
+		gist: "Katy proposes work in a find-work thread, for the pilot to approve or decline (elsewhere: katy:ask)",
 		async run(params, env) {
 			return open(env).channel.propose(str(params, "session"), str(params, "text"), param(params, "thread"), param(params, "reply-to"));
 		},

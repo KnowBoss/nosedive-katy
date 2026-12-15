@@ -268,13 +268,32 @@ const ROWS: Row[] = [
 		},
 	},
 	{
-		row: "propose puts katy's proposal in a thread",
+		row: "propose puts katy's proposal in a find-work thread",
+		async run({ ok, wait, call }) {
+			const asked = await ok("find-work", { agent: "ada-stone", category: "tidy", ...PILOT });
+			const [request] = await wait();
+			const proposed = await ok("propose", { session: "s1", text: "Fix the flaky test", thread: asked.thread });
+			const item = (await ok("thread")).items.find((one: { id: string }) => one.id === proposed.id);
+			assert.deepEqual([item.proposal, item.thread], [true, asked.thread]);
+			// --reply-to the find-work request lands in its thread too.
+			const replied = await ok("propose", { session: "s1", text: "Or drop the dead helpers", "reply-to": request!.id });
+			assert.equal(replied.thread, asked.thread);
+			assert.equal((await call("propose", { session: "s1", text: "x" })).code, "invalid", "no thread at all");
+		},
+	},
+	{
+		row: "propose refuses a thread that isn't a find-work thread, pointing to ask",
 		async run({ ok, call }) {
 			const told = await ok("tell", { text: "find me something", ...PILOT });
-			const proposed = await ok("propose", { session: "s1", text: "Fix the flaky test", thread: told.thread });
-			const item = (await ok("thread")).items.find((one: { id: string }) => one.id === proposed.id);
-			assert.equal(item.proposal, true);
-			assert.equal((await call("propose", { session: "s1", text: "x" })).code, "invalid");
+			const before = (await ok("thread")).items.length;
+			for (const where of [{ thread: told.thread }, { "reply-to": told.id }]) {
+				const refused = await call("propose", { session: "s1", text: "Fix the flaky test", ...where });
+				assert.deepEqual([refused.code, /katy:ask/.test(refused.error ?? "")], ["not-find-work", true]);
+			}
+			assert.equal((await ok("thread")).items.length, before, "nothing said");
+			const said = await ok("say", { session: "s1", text: "A thread of katy's own" });
+			assert.equal((await call("propose", { session: "s1", text: "x", thread: said.thread })).code, "not-find-work");
+			assert.equal((await call("proposal-approve", { thread: told.thread, ...PILOT })).code, "missing");
 		},
 	},
 	{
