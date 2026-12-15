@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { autoModeDrift, backupOf, claudeSettingsFile, installAutoMode, parseErrorOf, spliceAutoMode } from "./automode.ts";
 import { tempDir } from "./test-hero.ts";
@@ -122,8 +122,8 @@ test("a file planted at the temp path is never written through", () => {
 	const at = new Date("2026-12-14T22:05:09.123Z");
 	const outside = join(tempDir("katy-automode-outside-"), "target");
 	writeFileSync(outside, "untouched");
-	symlinkSync(outside, join(t.config, `.settings.json.tmp-${process.pid}-${at.getTime()}`));
-	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { now: () => at } }), (error: Error & { code?: string }) => error.code === "write-failed");
+	symlinkSync(outside, join(t.config, `.settings.json.tmp-${process.pid}-${at.getTime()}-0123456789ab`));
+	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { now: () => at, random: () => "0123456789ab" } }), (error: Error & { code?: string }) => error.code === "write-failed");
 	assert.equal(readFileSync(outside, "utf8"), "untouched");
 	assert.equal(readFileSync(t.file, "utf8"), '{"model":"opus"}');
 	assert.deepEqual(t.backups(), []);
@@ -201,6 +201,22 @@ test("a file that doesn't read back right is replaced by the backup", () => {
 	const wrongAutoMode = () => writeFileSync(t.file, JSON.stringify({ model: "opus", autoMode: { ...SOURCE, allow: [] } }));
 	assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { rename: wrongAutoMode } }), (error: Error & { code?: string }) => error.code === "verify-failed", "another key kept but the wrong autoMode");
 	assert.equal(readFileSync(t.file, "utf8"), before);
+});
+
+test("two writes in the same process and millisecond each get a temp file of their own", () => {
+	const t = setup();
+	writeFileSync(t.file, '{"model":"opus"}');
+	const now = () => new Date("2026-12-14T22:05:09.123Z");
+	// A rename that never takes the temp file leaves it in place, so a second write in that millisecond meets it.
+	const temps: string[] = [];
+	const keep = (from: string) => void temps.push(from);
+	for (let i = 0; i < 2; i++) {
+		assert.throws(() => installAutoMode(t.hero, { env: t.env, io: { now, rename: keep } }), (error: Error & { code?: string }) => error.code === "verify-failed", `write ${i + 1} reaches its rename, not EEXIST`);
+	}
+	assert.equal(temps.length, 2);
+	assert.notEqual(temps[0], temps[1]);
+	for (const temp of temps) assert.match(basename(temp), new RegExp(`^\\.settings\\.json\\.tmp-${process.pid}-${now().getTime()}-[0-9a-f]{12}$`));
+	assert.equal(readFileSync(t.file, "utf8"), '{"model":"opus"}');
 });
 
 test("a failed first write leaves no file behind", () => {
