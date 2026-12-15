@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { renameBusySync } from "./busy-rename.ts";
 import { KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
@@ -406,7 +407,7 @@ export function writeConfigFile(target: string, text: string): void {
 	try {
 		writeFileSync(temp, text, mode === undefined ? undefined : { mode });
 		if (mode !== undefined) chmodSync(temp, mode);
-		renameSync(temp, target);
+		renameBusySync(temp, target);
 	} catch (error) {
 		rmSync(temp, { force: true });
 		throw error;
@@ -557,7 +558,12 @@ function writeExternal(hero: Pick<Hero, "local">, list: ExternalRecord[]): void 
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
 	writeFileSync(temp, `${JSON.stringify({ worktrees: list }, null, "\t")}\n`);
-	renameSync(temp, file);
+	try {
+		renameBusySync(temp, file);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 }
 
 /** A work tree's branch now (null when detached or gone). */
@@ -828,7 +834,12 @@ function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
 	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested }, null, "\t")}\n`);
-	renameSync(temp, file);
+	try {
+		renameBusySync(temp, file, { windowMs: STARTED_RENAME_MS });
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
 }
 
 /** When a file was last written, else null. */
@@ -869,7 +880,12 @@ const alive = (pid: number) => {
 };
 
 /** A lock older than this is stale whoever holds it: the work under it takes milliseconds. */
-const LOCK_STALE_MS = 3_000;
+export const LOCK_STALE_MS = 3_000;
+/**
+ * How long a write under the roster lock waits for a busy started.json: well under LOCK_STALE_MS, so the lock is never
+ * taken over as stale while its holder still waits to write.
+ */
+export const STARTED_RENAME_MS = 1_500;
 /**
  * The local config's lock is stale only after this long while its owner lives (a dead owner's is taken at once): a
  * slow write must never be taken over mid-way, and losing a name is worse than a waiter's "try again".

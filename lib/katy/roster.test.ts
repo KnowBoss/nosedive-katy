@@ -597,3 +597,12 @@ test("refusedCalls reads only error results, from the transcript's tail", async 
 	assert.deepEqual([...refusedCalls(file)], ["denied"], "an ok result isn't a refusal; one before the tail isn't read");
 	assert.deepEqual([...refusedCalls(join(dir, "none.jsonl"))], []);
 });
+
+test("started.json: a write whose rename fails leaves no temp file behind", () => {
+	const local = tempDir("katy-started-");
+	const file = startedFile({ local });
+	// A non-empty directory where the file goes: the rename over it fails, and not as busy.
+	mkdirSync(join(file, "in-the-way"), { recursive: true });
+	assert.throws(() => withStarted({ local }, (value) => ({ value: { ...value, started: [{ agent: "ada-voss", session: "s1", tool: "t1", agentId: null, description: "d", type: "general-purpose", since: new Date().toISOString() }] }, result: null })));
+	assert.deepEqual(readdirSync(dirname(file)).filter((f) => f.endsWith(".tmp")), [], "the temp file was removed");
+});
