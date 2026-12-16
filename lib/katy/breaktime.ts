@@ -62,9 +62,9 @@ export function breakConfig(local: string): BreakConfig | null {
 export type BreakMark = { day: string; step: "open" | "remind" | "snoozed" | "done" | "wrap-up" | "stale"; question?: string; until?: string; pick?: string; archive?: string };
 /**
  * Wrap up for me compacts the brain (lib/katy/winddown.ts, `compactBrain`): the archive it made, relative to the hero,
- * and what katy's session does with it; null when the brain is short enough (or the archive failed).
+ * and what katy's session does with it (with no `archive`, why the brain wasn't archived); null when the brain is short.
  */
-export type BreakCompact = () => { archive: string; text: string } | null;
+export type BreakCompact = () => { archive?: string; text: string } | null;
 type Mark = BreakMark;
 type Question = Extract<KatyEvent, { kind: "question" }>;
 
@@ -206,7 +206,7 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 						return null;
 					}
 				})();
-				const append: KatyEvent[] = [say(`Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as katy's session picks this up, then says here what's left. You're in ${PRESENCE_LABELS.away.name} from now, to wrap up and start nothing new; it stays ${PRESENCE_LABELS.away.name} for the rest of your working day.${archived ? `\n\n${archived.text}` : ""}`, s.thread, { step: "wrap-up", question: q, ...(archived ? { archive: archived.archive } : {}) })];
+				const append: KatyEvent[] = [say(`Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as katy's session picks this up, then says here what's left. You're in ${PRESENCE_LABELS.away.name} from now, to wrap up and start nothing new; it stays ${PRESENCE_LABELS.away.name} for the rest of your working day.${archived ? `\n\n${archived.text}` : ""}`, s.thread, { step: "wrap-up", question: q, ...(archived?.archive ? { archive: archived.archive } : {}) })];
 				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down and start nothing new. Never out of stop.
 				if (s.presence.presence !== "stop" && !(s.presence.presence === "away" && s.presence.by === BY_WRAP_UP)) append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: s.presence.presence, by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };

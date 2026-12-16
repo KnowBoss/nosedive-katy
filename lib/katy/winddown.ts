@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { SCRIPTED, openDecidesOf, PRESENCE_LABELS, presenceOf, stopSignalOf, windDownMarks, windDownOf, type KatyChannel, type KatyEvent, type PilotPresenceValue, type WindDown, type WindDownMark } from "./channel.ts";
 import { TREE_BEGIN, TREE_END } from "./effort-tree.ts";
@@ -41,7 +42,9 @@ export const REPORT_CHARS = 1500;
 
 /**
  * Compacting the brain at wind-down (Rest's Safe to switch, End of day's Wrap up for me): a live BRAIN.md past this many
- * lines is archived unchanged (`archiveBrain`), and katy's session rewrites it short (`compactSteps`).
+ * lines of the session's own text (`compactableLines`) is archived unchanged as a backstop (`archiveBrain`), and katy's
+ * session adds what only its chat knows, archives it again with `katy:brain --archive`, and rewrites it short at once
+ * (`compactSteps`).
  */
 export const BRAIN_COMPACT_LINES = 200;
 /** The sections the short brain keeps, in order. */
@@ -49,11 +52,29 @@ export const COMPACT_SECTIONS = ["Setup", "Open PRs", "Waiting Decides", "Merged
 /** How many same-day archives of one brain katy will number (-2, -3, …) before it gives up. */
 const ARCHIVES_A_DAY = 1000;
 
-/** A brain archived unchanged: where (relative to the hero, as the thread names it), its file, and how long it was. */
-export type BrainArchive = { archive: string; file: string; lines: number };
+/**
+ * A brain archived unchanged: where (relative to the hero, as the thread names it), its file, how long it was (`lines`,
+ * the whole file), and the machine that holds it (`host`): archives are never saved on the state ref.
+ */
+export type BrainArchive = { archive: string; file: string; lines: number; host: string };
+/** A wind-down's compaction: the archive made, or why none could be (`error`: BRAIN.md is left as it is). */
+export type Compaction = Pick<BrainArchive, "archive" | "lines" | "host"> | { error: string };
 
 /** The lines in `text`, a last newline ending the last line rather than starting another. */
 export const lineCount = (text: string) => (text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0);
+
+/** Katy's tree block, from its begin marker's line to its end marker's. */
+const TREE_BLOCK = /^<!-- katy:tree-begin\b[^\n]*-->[ \t]*\n[^]*?^<!-- katy:tree-end -->[ \t]*(?:\n|$)/gm;
+
+/**
+ * The lines of `text` the threshold counts: all but katy's tree block and katy's own braindump section, which katy
+ * rewrites itself, so a brain compacted once doesn't count past the threshold again at the next Rest for them alone.
+ */
+export function compactableLines(text: string): number {
+	let rest = text.replace(TREE_BLOCK, "");
+	for (let at = sectionIn(rest); at; at = sectionIn(rest)) rest = `${rest.slice(0, at.start)}${rest.slice(at.end)}`;
+	return lineCount(rest);
+}
 
 /** Where katy keeps brain archives: `<katyDir>/archive/`, beside (never in) the parked brains' `efforts/` folders. */
 export const archiveDir = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "archive");
@@ -69,12 +90,13 @@ function archiveKey(hero: Hero): string {
 }
 
 /**
- * Archives the live BRAIN.md unchanged when it is past `threshold` lines: to `<katyDir>/archive/<key>-BRAIN-<day>.md`,
- * `-2`, `-3` after it when that day's is taken. It never overwrites (each name is created exclusively), and reads the
- * archive back: it returns only once the archive holds the brain byte for byte, and throws otherwise. It writes nothing
- * to BRAIN.md: the rewrite is katy's session's (`compactSteps`). Null when there is no brain, or it is short enough.
+ * Archives the live BRAIN.md unchanged when its own text is past `threshold` lines (`compactableLines`; `force`, as
+ * `katy:brain --archive` does, whatever its length): to `<katyDir>/archive/<key>-BRAIN-<day>.md`, `-2`, `-3` after it
+ * when that day's is taken. It never overwrites (each name is created exclusively), and reads the archive back: it
+ * returns only once the archive holds the brain byte for byte, and throws otherwise. It writes nothing to BRAIN.md: the
+ * rewrite is katy's session's (`compactSteps`). Null when there is no brain, or it is short enough.
  */
-export function archiveBrain(hero: Hero, o: { now?: number; threshold?: number } = {}): BrainArchive | null {
+export function archiveBrain(hero: Hero, o: { now?: number; threshold?: number; force?: boolean } = {}): BrainArchive | null {
 	const file = brainFile(hero);
 	let bytes: Buffer;
 	try {
@@ -83,8 +105,9 @@ export function archiveBrain(hero: Hero, o: { now?: number; threshold?: number }
 		if (missing(error)) return null;
 		throw error;
 	}
-	const lines = lineCount(bytes.toString("utf8"));
-	if (lines <= (o.threshold ?? BRAIN_COMPACT_LINES)) return null;
+	const text = bytes.toString("utf8");
+	const lines = lineCount(text);
+	if (!o.force && compactableLines(text) <= (o.threshold ?? BRAIN_COMPACT_LINES)) return null;
 	const dir = archiveDir(hero);
 	mkdirSync(dir, { recursive: true });
 	const key = archiveKey(hero);
@@ -97,33 +120,46 @@ export function archiveBrain(hero: Hero, o: { now?: number; threshold?: number }
 			if ((error as NodeJS.ErrnoException)?.code === "EEXIST") continue;
 			throw error;
 		}
-		if (!readFileSync(path).equals(bytes)) throw new Error(`the brain's archive ${path} doesn't match BRAIN.md: BRAIN.md is left as it is`);
-		return { archive: relative(hero.dir, path).replace(/\\/g, "/"), file: path, lines };
+		if (!readFileSync(path).equals(bytes)) throw new Error(`the archive ${relative(hero.dir, path).replace(/\\/g, "/")} doesn't match BRAIN.md byte for byte`);
+		return { archive: relative(hero.dir, path).replace(/\\/g, "/"), file: path, lines, host: hostname() };
 	}
-	throw new Error(`${ARCHIVES_A_DAY} archives of the brain today already: BRAIN.md is left as it is`);
+	throw new Error(`${ARCHIVES_A_DAY} archives of the brain today already`);
 }
 
 /**
- * What katy's session does with an archived brain (Safe to switch, the Wrap up message): rewrite BRAIN.md into a short
- * current state, katy's tree block untouched, with a line pointing to the archive. The code archives; the session rewrites.
+ * What katy's session does with a wind-down's compaction (Safe to switch, the Wrapping up message). With an archive:
+ * add what only its chat knows, archive the brain as it then stands (`katy:brain --archive`), and at once, adding nothing
+ * in between, rewrite BRAIN.md short, katy's tree block untouched, with a line pointing to that archive and the machine
+ * it is local to. The wind-down's own archive is the backstop. With an error: nothing archived, so nothing compacted.
+ * The code archives; the session rewrites.
  */
-export function compactSteps(a: Pick<BrainArchive, "archive" | "lines">, brain: string): string {
-	return `Compact the brain: it was ${a.lines} lines (past ${BRAIN_COMPACT_LINES}), so katy archived it unchanged at ${a.archive}. Katy's session now rewrites ${brain} into a short current state with these sections: ${COMPACT_SECTIONS.join(", ")}. It keeps katy's tree block (from ${TREE_BEGIN} to ${TREE_END}) as it is, at the top, and adds a line pointing to the archive (${a.archive}).`;
+export function compactSteps(c: Compaction, brain: string): string {
+	if ("error" in c) return `Brain not archived: ${c.error}; not compacted. Leave ${brain} as it is.`;
+	return [
+		`Compact the brain: past ${BRAIN_COMPACT_LINES} lines of its own (${c.lines} in all), so katy archived it unchanged at ${c.archive}, a backstop, local to this machine (${c.host}): archives are never saved on the state ref.`,
+		"Katy's session now, in this order:",
+		`1. Adds to ${brain} what only its chat knows.`,
+		"2. Runs katy:brain --archive, which archives the brain as it stands now and prints that archive's path.",
+		`3. At once, adding nothing in between, rewrites ${brain} into a short current state with these sections: ${COMPACT_SECTIONS.join(", ")}. It keeps katy's tree block (from ${TREE_BEGIN} to ${TREE_END}) as it is, at the top, and adds a line pointing to the archive step 2 printed, "(local to ${c.host})".`,
+	].join("\n");
 }
 
-/** Archives the brain for a wind-down; null when it is short, or the archive failed (BRAIN.md is then left as it is). */
-export function compactBrain(hero: Hero, now?: number): BrainArchive | null {
+/** Archives the brain for a wind-down: the archive, null when the brain is short, or why it failed (BRAIN.md is then left as it is). */
+export function compactBrain(hero: Hero, now?: number): Compaction | null {
 	try {
-		return archiveBrain(hero, { now });
-	} catch {
-		return null;
+		const archive = archiveBrain(hero, { now });
+		return archive ? { archive: archive.archive, lines: archive.lines, host: archive.host } : null;
+	} catch (error) {
+		const e = error as NodeJS.ErrnoException;
+		return { error: oneLine(e?.code ? `${e.code}${e.syscall ? ` on ${e.syscall}` : ""}` : String(e?.message ?? error)) };
 	}
 }
 
 /** End of day's Wrap up for me compacts the brain as Rest's Safe to switch does (lib/katy/breaktime.ts, `BreakCompact`). */
-export const wrapUpCompact = (hero: Hero, now?: () => number) => (): { archive: string; text: string } | null => {
-	const archive = compactBrain(hero, now?.());
-	return archive ? { archive: archive.archive, text: compactSteps(archive, brainShown(hero)) } : null;
+export const wrapUpCompact = (hero: Hero, now?: () => number) => (): { archive?: string; text: string } | null => {
+	const c = compactBrain(hero, now?.());
+	if (!c) return null;
+	return { ...("error" in c ? {} : { archive: c.archive }), text: compactSteps(c, brainShown(hero)) };
 };
 
 /** A subagent katy's hooks hold a name for: its name and what it was asked to do. */
@@ -167,7 +203,7 @@ export function newChatSteps(harness: string | null, app: string | null): string
  * The Safe to switch message: nothing runs, where the braindump is, and the recommendation: a new chat (the harness's
  * steps), or compacting this chat when it connected within RECENT_CHAT_MS.
  */
-export function safeText(o: { harness: string | null; connectedAt: string | null; app: string | null; now: number; brain: string; archive?: Pick<BrainArchive, "archive" | "lines"> | null }): string {
+export function safeText(o: { harness: string | null; connectedAt: string | null; app: string | null; now: number; brain: string; archive?: Compaction | null }): string {
 	const age = o.connectedAt ? o.now - Date.parse(o.connectedAt) : NaN;
 	const recent = Number.isFinite(age) && age >= 0 && age < RECENT_CHAT_MS;
 	const compact = (o.harness ?? "").toLowerCase().startsWith("claude") ? "compact it (/compact)" : "compact it";
@@ -347,16 +383,18 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 			brain = brainWritten(hero, [...events, ...append], { running, stopAt: s.stop.at, safe: posting, now: o.now?.() ?? now(), placed });
 		}
 		let safe: string | undefined;
-		let archive: BrainArchive | null = null;
+		let archive: string | undefined;
 		if (posting && s.stop && thread) {
-			// Compact the brain: archived (the braindump in it) before Safe to switch tells katy's session to rewrite it.
-			archive = compactBrain(hero, o.now?.() ?? now());
+			// Compact the brain: archived (the braindump in it) as a backstop before Safe to switch tells katy's session to
+			// add its notes, archive again and rewrite it.
+			const compaction = compactBrain(hero, o.now?.() ?? now());
+			if (compaction && !("error" in compaction)) archive = compaction.archive;
 			const app = typeof s.stop.via === "string" && s.stop.via ? s.stop.via : null;
-			const message = say(safeText({ harness: claim?.harness ?? null, connectedAt: claim?.connectedAt ?? null, app, now: now(), brain: brainShown(hero), archive }), thread, { stop: s.stop.id, step: "safe", ...(archive ? { archive: archive.archive } : {}) });
+			const message = say(safeText({ harness: claim?.harness ?? null, connectedAt: claim?.connectedAt ?? null, app, now: now(), brain: brainShown(hero), archive: compaction }), thread, { stop: s.stop.id, step: "safe", ...(archive ? { archive } : {}) });
 			append.push(message);
 			safe = message.id;
 		}
-		return { append, result: { opened, safe, closed, brain, archive: archive?.archive } };
+		return { append, result: { opened, safe, closed, brain, archive } };
 	});
 	const { opened, safe, closed, brain, archive } = done;
 	return { ...(opened ? { opened } : {}), ...(safe ? { safe } : {}), ...(closed.length ? { closed } : {}), ...(brain ? { brain } : {}), ...(archive ? { archive } : {}), windDown: windDownOf(await channel.events()) };
