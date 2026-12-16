@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, helperRefusal, reservedEffort, localBranchOf, localOf, iterationOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, localOf, iterationOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { coreNext, type NextRun, readEffortTree } from "./effort-tree.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
@@ -27,8 +27,8 @@ export type SwitchPlan = { o: EffortOpts; to: string; effort: Effort | null; fro
 
 /**
  * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or any effort root. Another
- * pilot's effort is switched to as its helper (`helper`), never changing its pilot. Throws a KatyError (`invalid`,
- * `missing`, `refused` for another pilot's effort worked on the trunk, `reserved`) naming why.
+ * pilot's effort is switched to as its helper (`helper`), never changing its pilot (one worked on the trunk too: the
+ * marker keeps it current for the helper). Throws a KatyError (`invalid`, `missing`, `reserved`) naming why.
  */
 export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan> {
 	const given = to.trim();
@@ -44,8 +44,6 @@ export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan>
 	const name = hero ? HERO_MODE : given;
 	const effort = hero ? null : (efforts.find((e) => e.name === name) ?? null);
 	if (!hero && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
-	const refused = effort ? helperRefusal(effort, o.pilot, await trunkOf(o.main)) : null;
-	if (refused) throw new KatyError(`${refused}.`, 409, "refused");
 	const mode = await modeOf(o, efforts);
 	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null, helper: !!effort && effort.pilot !== o.pilot };
 }

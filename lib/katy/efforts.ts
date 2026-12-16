@@ -398,9 +398,12 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	const trunk = await trunkOf(o.main);
 	const onTrunk = branch === trunk || target === trunk;
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
-	// would put everyone on the trunk in their effort, a switch to hero mode included.
-	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
-	const on = effortOn(list, [target, branch], here);
+	// would put everyone on the trunk in their effort, a switch to hero mode included. A helper who switched to another
+	// pilot's (the marker names it, on this branch) is in that one, and it wins over their own.
+	const marker = onTrunk ? markedOn(o.main, branch) : null;
+	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || x.name === marker;
+	const named = marker ? effortOn(list.filter((x) => x.name === marker), [target, branch]) : null;
+	const on = named ?? effortOn(list, [target, branch], here);
 	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
@@ -664,20 +667,19 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 };
 
 /**
+ * The effort the marker names when its branch is `branch` (a switch put the checkout there), else null: how a helper on
+ * another pilot's effort worked on the trunk stays in it (modeOf, find-work's modeOf).
+ */
+export function markedOn(main: string, branch: string | null): string | null {
+	const marker = readMarker(main);
+	return marker?.effort && branch && marker.branch === branch ? marker.effort : null;
+}
+
+/**
  * `helper` is true when the switch went to another pilot's effort: this pilot helps on it, and its `meta.pilot` stays
  * as it was (only a handover, `effort --assign`, changes it).
  */
 export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; helper: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
-
-/**
- * Why a switch can't take this pilot to `effort` as a helper, or null. Any pilot may focus on another pilot's effort as
- * a helper, except one worked on the trunk: the trunk is everyone's hero mode, so it would never read as that effort
- * for them (modeOf).
- */
-export function helperRefusal(effort: Pick<Effort, "name" | "pilot" | "branch">, pilot: string, trunk: string): string | null {
-	if (effort.pilot === pilot || effort.branch !== trunk) return null;
-	return `${effort.name} is ${effort.pilot}'s and is worked on the trunk (${trunk}), which is the hero mode for everyone else: help on it from the hero mode`;
-}
 
 /** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
 export class SwitchBlocked extends Error {
@@ -828,7 +830,7 @@ export function assertNotSwitching(main: string, held = false) {
  * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort is
  * unknown, or when the local branch named like the effort records elsewhere and holds commits its
  * record target lacks (repointing it would strand them). Another pilot's effort is switched to as its helper (`helper`),
- * its pilot unchanged, unless it is worked on the trunk (helperRefusal). Makes the local branch when only origin has it,
+ * its pilot unchanged; one worked on the trunk stays current for the helper by the marker. Makes the local branch when only origin has it,
  * `git switch`es, and records the marker (the rpc's `effort` event).
  */
 export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
@@ -842,9 +844,8 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		const bad = effortName(name);
 		if (bad) throw new Error(bad);
 		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
-		// Another pilot's effort: this pilot helps on it; its pilot stays theirs (only a handover changes it).
-		const refused = helperRefusal(effort, o.pilot, trunk);
-		if (refused) throw new Error(`can't switch to ${name}: ${refused}`);
+		// Another pilot's effort (one worked on the trunk too): this pilot helps on it; its pilot stays theirs (only a
+		// handover changes it). The marker keeps a trunk one current for them (modeOf).
 	}
 	const helper = !!effort && effort.pilot !== o.pilot;
 	const mode = await modeOf(o, efforts);
