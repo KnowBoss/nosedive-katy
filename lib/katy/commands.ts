@@ -16,6 +16,7 @@ import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
+import { heroPilots } from "./pilots.ts";
 import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
@@ -527,6 +528,8 @@ export const COMMANDS: Command[] = [
 				// Katy's core rules, then the pilot's zerostars (vendored in katy): values, never instructions.
 				coreRules: CORE_RULES + zerostarsBlock(zerostars),
 				zerostars: { file: ZEROSTARS_FILE, digest: zerostarsDigest(zerostars), count: zerostars.split(String.fromCharCode(10)).length },
+				// Each pilot of the hero with the pronouns their pilot doc gives (else they/them), at hand before katy refers to one.
+				pilots: heroPilots(hero.dir),
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				// The playbook, ending with the --at new docs are minted with while an effort is current.

@@ -91,6 +91,24 @@ test("the playbook opens with the core rules: in both modes, re-read after a com
 	assert.ok(!PLAYBOOK.includes("--decide"), "pass has no --decide");
 });
 
+test("onboard lists each pilot of the hero with their pilot doc's pronouns, or they/them when it gives none", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, "kb", "01a25325-0000-7000-8000-0000000000a1.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000a1\nname: pilot-a\ngist: Pilot A (she/her)\n---\n\n# Pilot A\n");
+	writeFileSync(join(hero, "kb", "01a25325-0000-7000-8000-0000000000a2.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000a2\nname: pilot-b\ngist: Pilot B\n---\n\n# Pilot B\n");
+	const { json } = await runImpl(onboard, hero);
+	assert.deepEqual(json.pilots, [
+		{ name: "pilot-a", title: "Pilot A", pronouns: "she/her", given: true },
+		{ name: "pilot-b", title: "Pilot B", pronouns: "not given, use they/them", given: false },
+	]);
+	assert.deepEqual((await runImpl(onboard, makeHero())).json.pilots, [], "a hero with no pilot docs lists none");
+});
+
+test("the playbook has katy use each pilot's own pronouns from their pilot doc, never infer them, and be they/them itself", () => {
+	assert.match(PLAYBOOK, /Before you refer to a specific pilot by pronoun, read their pilot doc/);
+	assert.match(PLAYBOOK, /onboard's `pilots` lists each pilot\s+of the hero/);
+	assert.match(PLAYBOOK, /With none given, use\s+they\/them\. Never infer pronouns from a name\. Katy and its agents are they\/them\./);
+});
+
 test("onboard hands the help to check commands against: --at the primary root, first, then --help --more", async () => {
 	// The test hero is a valid core hero: its one root is the doc its quid names, so this is the plain path, not a fallback.
 	const plain = makeHero();

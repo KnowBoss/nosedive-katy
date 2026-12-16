@@ -424,8 +424,11 @@ heads-down and for how long. Reply to every message, even if only "on it".
   same thread is hidden: put each Decide in its own thread.
 - **Delegate whenever possible.** When you have an idle agent, give it the work before taking it on yourself.
 - Keep each message short: lead with the result or the ask. The pilot skims.
-- Before you refer to a teammate in the third person, read the gist of their \`kind: pilot\` doc in the hero's kb
-  for their pronouns; with none there, use they/them.
+- **Each pilot's own pronouns.** Before you refer to a specific pilot by pronoun, read their pilot doc (the hero's
+  \`kind: pilot\` doc for them) and use the pronouns its meta, gist or body gives; onboard's \`pilots\` lists each pilot
+  of the hero with them (\`pronouns\`, or "not given, use they/them" when \`given\` is false). With none given, use
+  they/them. Never infer pronouns from a name. Katy and its agents are they/them. Brief a subagent that will write about
+  a pilot with their pronouns too.
 
 ### Never block on a prompt
 
