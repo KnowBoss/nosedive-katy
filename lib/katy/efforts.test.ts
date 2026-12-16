@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort, writeMarker } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
 import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
@@ -764,6 +764,26 @@ test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-le
 	assert.deepEqual(matchEfforts(efforts, "fix the CI"), [{ name: "ci-gates", score: 3, words: ["ci"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "update the cookie policies"), [{ name: "privacy", score: 2, words: ["cookie", "policy"], weak: false }]);
 	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
+});
+
+test("typoDistance and typoBudget: inserts, deletes, changes and swaps count 1 each; under 5 letters none, from 5 one, from 7 two", () => {
+	assert.deepEqual([["matrix", "matrix"], ["matrx", "matrix"], ["matrixx", "matrix"], ["matrex", "matrix"], ["mtarix", "matrix"], ["martixc", "matrix"]].map(([a, b]) => typoDistance(a!, b!, 2)), [0, 1, 1, 1, 1, 2]);
+	assert.equal(typoDistance("pipeline", "pipe", 2), 3, "past the most it stops at max + 1");
+	assert.deepEqual(["dive", "bills", "billng", "martixc", "dashbords"].map(typoBudget), [0, 1, 1, 2, 2]);
+});
+
+test("matchEfforts: a typo of 5 letters or more matches, marked fuzzy and weak unless another word matches exactly; short and filler words still match only exactly", () => {
+	const efforts = [{ name: "device-matrix", gist: "Which devices run which build" }, { name: "billing", gist: "Invoices and refunds" }, { name: "ci-gates", gist: "Gates that guard every land" }];
+	assert.deepEqual(matchEfforts(efforts, "dive martixc"), [{ name: "device-matrix", score: 3, words: [], weak: true, fuzzy: ["martixc→matrix"] }], "a 7-letter word two edits off: a mention, never the recommendation");
+	assert.deepEqual(matchEfforts(efforts, "invoces"), [{ name: "billing", score: 1, words: [], weak: true, fuzzy: ["invoce→invoice"] }], "one edit off, both words singular");
+	assert.deepEqual(matchEfforts(efforts, "matrx devices"), [{ name: "device-matrix", score: 6, words: ["device"], weak: false, fuzzy: ["matrx→matrix"] }], "a typo beside an exact word: strong");
+	assert.deepEqual(matchEfforts(efforts, "billng refunds"), [{ name: "billing", score: 4, words: ["refund"], weak: false, fuzzy: ["billng→billing"] }]);
+	assert.deepEqual(matchEfforts(efforts, "matrex"), [{ name: "device-matrix", score: 3, words: [], weak: true, fuzzy: ["matrex→matrix"] }], "a 6-letter word one edit off");
+	assert.deepEqual(matchEfforts(efforts, "metrex"), [], "a 6-letter word two edits off: no match");
+	assert.deepEqual(matchEfforts(efforts, "gats"), [], "under 5 letters, exact only");
+	assert.deepEqual(matchEfforts(efforts, "gards"), [], "5 letters, but its singular (gard) is under 5");
+	assert.deepEqual(matchEfforts(efforts, "fixs the efort"), [], "filler, and typos too short, never match");
+	assert.deepEqual(matchEfforts(efforts, "billing"), [{ name: "billing", score: 3, words: ["billing"], weak: false }], "an exact match has no fuzzy");
 });
 
 test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecated branch and bare number still read", () => {

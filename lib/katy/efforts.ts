@@ -205,13 +205,61 @@ export function matchWords(text: string, short: ReadonlySet<string> = new Set())
 const shortSegments = (name: string) => new Set(name.split("-").filter((seg) => seg.length === 2));
 
 /**
- * A match: `weak` when it rests on one word of the gist alone (score 1), worth a mention, not a recommendation.
+ * The edits a typo of the pilot's word may be away from an effort's word: none under 5 letters (they match exactly),
+ * 1 from 5 letters, 2 from 7 ("martixc" for "matrix" is a swap and a stray letter).
  */
-export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean };
+export function typoBudget(word: string): number {
+	return word.length >= 7 ? 2 : word.length >= 5 ? 1 : 0;
+}
+
+/**
+ * The edit distance of `a` and `b` (an insert, a delete, a change or a swap of two neighbouring letters each count 1),
+ * or `max + 1` once it is sure to be more than `max`.
+ */
+export function typoDistance(a: string, b: string, max: number): number {
+	if (Math.abs(a.length - b.length) > max) return max + 1;
+	let prev2: number[] = [];
+	let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+	for (let i = 1; i <= a.length; i++) {
+		const row = [i];
+		let least = i;
+		for (let j = 1; j <= b.length; j++) {
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+			let d = Math.min(prev[j]! + 1, row[j - 1]! + 1, prev[j - 1]! + cost);
+			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d = Math.min(d, prev2[j - 2]! + 1);
+			row.push(d);
+			least = Math.min(least, d);
+		}
+		if (least > max) return max + 1;
+		prev2 = prev;
+		prev = row;
+	}
+	return Math.min(prev[b.length]!, max + 1);
+}
+
+/** The effort word `w` is a typo of: the nearest within its budget (ties by the word), or null. */
+function typoOf(w: string, of: Iterable<string>): string | null {
+	const max = typoBudget(w);
+	if (!max) return null;
+	let best: { word: string; d: number } | null = null;
+	for (const x of of) {
+		const d = typoDistance(w, x, max);
+		if (d <= max && (!best || d < best.d || (d === best.d && x < best.word))) best = { word: x, d };
+	}
+	return best?.word ?? null;
+}
+
+/**
+ * A match: `weak` when it rests on one word of the gist alone (score 1), or on typos alone, worth a mention, not a
+ * recommendation. `fuzzy` (only when there are some): the pilot's words matched as a typo of an effort's word,
+ * `"martixc→matrix"`, so katy can ask "did you mean".
+ */
+export type EffortMatch = { name: string; score: number; words: string[]; weak: boolean; fuzzy?: string[] };
 
 /**
  * The efforts whose name or gist share words with `text` (what the pilot wants to focus on), best first: each word
- * shared counts 1, 2 more when the effort's name holds it. Ties go by name. Efforts sharing no word are left out.
+ * shared counts 1, 2 more when the effort's name holds it. A word of 5 letters or more that matches no word exactly
+ * counts the same when it is a typo of one (`typoBudget`). Ties go by name. Efforts sharing no word are left out.
  */
 export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], text: string): EffortMatch[] {
 	const out: EffortMatch[] = [];
@@ -221,9 +269,13 @@ export function matchEfforts(efforts: readonly Pick<Effort, "name" | "gist">[], 
 		const named = matchWords(e.name.replace(/-/g, " "), short);
 		const told = matchWords(e.gist);
 		const words = [...want].filter((w) => named.has(w) || told.has(w));
-		if (!words.length) continue;
-		const score = words.reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0);
-		out.push({ name: e.name, score, words, weak: score < 2 });
+		const typos = [...want].filter((w) => !named.has(w) && !told.has(w)).flatMap((w) => {
+			const to = typoOf(w, new Set([...named, ...told]));
+			return to ? [{ from: w, to }] : [];
+		});
+		if (!words.length && !typos.length) continue;
+		const score = [...words, ...typos.map((t) => t.to)].reduce((n, w) => n + 1 + (named.has(w) ? 2 : 0), 0);
+		out.push({ name: e.name, score, words, weak: score < 2 || !words.length, ...(typos.length ? { fuzzy: typos.map((t) => `${t.from}→${t.to}`) } : {}) });
 	}
 	return out.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
 }
