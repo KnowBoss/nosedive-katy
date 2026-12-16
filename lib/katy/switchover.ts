@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, localOf, iterationOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, helperRefusal, reservedEffort, localBranchOf, localOf, iterationOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { coreNext, type NextRun, readEffortTree } from "./effort-tree.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
@@ -22,11 +22,13 @@ import { pilotByGitEmail } from "./state.ts";
 /** The git config key naming the hero a checkout belongs to: its id, in the main checkout's repo config (worktrees share it). */
 export const HERO_KEY = "nosedive.hero";
 
-export type SwitchPlan = { o: EffortOpts; to: string; effort: Effort | null; from: string | null };
+/** `helper`: the effort is another pilot's, so this pilot helps on it; its pilot stays theirs. */
+export type SwitchPlan = { o: EffortOpts; to: string; effort: Effort | null; from: string | null; helper: boolean };
 
 /**
- * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or an effort root of this pilot's. Throws a KatyError
- * (`invalid`, `missing`, `refused`, `reserved`) naming why.
+ * Checks a switch before anything is written: `to` is `hero` (or its old name `main`) or any effort root. Another
+ * pilot's effort is switched to as its helper (`helper`), never changing its pilot. Throws a KatyError (`invalid`,
+ * `missing`, `refused` for another pilot's effort worked on the trunk, `reserved`) naming why.
  */
 export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan> {
 	const given = to.trim();
@@ -42,9 +44,10 @@ export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan>
 	const name = hero ? HERO_MODE : given;
 	const effort = hero ? null : (efforts.find((e) => e.name === name) ?? null);
 	if (!hero && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
-	if (effort && effort.pilot !== o.pilot) throw new KatyError(`${name} is ${effort.pilot}'s this week, not ${o.pilot}'s (a handover changes the effort's pilot).`, 409, "refused");
+	const refused = effort ? helperRefusal(effort, o.pilot, await trunkOf(o.main)) : null;
+	if (refused) throw new KatyError(`${refused}.`, 409, "refused");
 	const mode = await modeOf(o, efforts);
-	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null };
+	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null, helper: !!effort && effort.pilot !== o.pilot };
 }
 
 export type Worktree = { path: string; branch: string; context: string | null };
@@ -54,6 +57,8 @@ export type Outcome = {
 	from: string | null;
 	branch?: string;
 	heroPr?: number | null;
+	/** True when `to` is another pilot's effort, which this pilot now helps on; its pilot is unchanged. */
+	helper: boolean;
 	error?: string;
 	code?: string;
 	/** The main checkout's git config that nosedive and katy rely on, as it is after the switchover (null: unset). */
@@ -281,7 +286,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		writeMarker(main, now ? now.name : null, branch);
 		const config = await configOf(main, branch);
-		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees) };
+		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, helper: plan.helper, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees, plan.helper) };
 	} catch (error) {
 		const f = error instanceof Failed ? error : new Failed((error as Error).message, "failed");
 		// Whatever step threw: if the checkout moved, put it (and the brain) back where it started, never forced.
@@ -313,16 +318,19 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			}
 		}
 		const config = await configOf(main, branch).catch(() => ({}));
-		return { state: "failed", to, from, ...(branch ? { branch } : {}), error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, back, await whereHead(main), did, [...f.fix, ...fix]) };
+		return { state: "failed", to, from, ...(branch ? { branch } : {}), helper: plan.helper, error: f.message, code: f.code, config, did, fix: [...f.fix, ...fix], worktrees: [], text: failedText(to, from, f, moved, back, await whereHead(main), did, [...f.fix, ...fix]) };
 	}
 }
 
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
-function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[]): string {
+/** What the ready message says when the effort is another pilot's: this pilot helps on it, and its pilot stays theirs. */
+export const helperText = (effort: Pick<Effort, "name" | "pilot">) => `You're helping on ${effort.name}: it stays ${effort.pilot}'s (only a handover, \`katy:effort --assign\`, changes its pilot).`;
+
+function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[], helper = false): string {
 	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;
 	const block = ["```", ...Object.entries(config).map(([k, v]) => `${k} ${v ?? "(unset)"}`), "```"].join("\n");
-	const parts = [`Ready: you're on ${where}.`, bullets(did), `The main checkout's git config:\n${block}`];
+	const parts = [`Ready: you're on ${where}.${helper && effort ? ` ${helperText(effort)}` : ""}`, bullets(did), `The main checkout's git config:\n${block}`];
 	if (worktrees.length) parts.push(`This effort's worktrees:\n${bullets(worktrees.map((w) => `\`${w.path}\` (\`${w.branch}\`)${w.context ? `: ${w.context}` : ""}`))}`);
 	if (fix.length) parts.push(`Worth fixing:\n${bullets(fix)}`);
 	return parts.join("\n\n");

@@ -90,6 +90,8 @@ export function safeText(o: { harness: string | null; connectedAt: string | null
 			? `Recommended: this chat is still small and recent (katy connected ${ago(age)} ago), so ${compact} and carry on in it. Or start a new chat: ${steps}`
 			: `Recommended: start a new chat. ${steps} Or, to keep this one, ${compact}.`,
 		"",
+		`Switching effort is safe now too, in ${L.stop}: pick one in the effort picker, or ask katy (katy:effort <name>). A switch pushes only your own state.`,
+		"",
 		`${L.stop} holds until you choose ${L.here} or ${L.away}, which resumes the work and closes this thread.`,
 	];
 	return lines.join("\n");

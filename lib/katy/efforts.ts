@@ -663,7 +663,21 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
 };
 
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+/**
+ * `helper` is true when the switch went to another pilot's effort: this pilot helps on it, and its `meta.pilot` stays
+ * as it was (only a handover, `effort --assign`, changes it).
+ */
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; helper: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+
+/**
+ * Why a switch can't take this pilot to `effort` as a helper, or null. Any pilot may focus on another pilot's effort as
+ * a helper, except one worked on the trunk: the trunk is everyone's hero mode, so it would never read as that effort
+ * for them (modeOf).
+ */
+export function helperRefusal(effort: Pick<Effort, "name" | "pilot" | "branch">, pilot: string, trunk: string): string | null {
+	if (effort.pilot === pilot || effort.branch !== trunk) return null;
+	return `${effort.name} is ${effort.pilot}'s and is worked on the trunk (${trunk}), which is the hero mode for everyone else: help on it from the hero mode`;
+}
 
 /** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
 export class SwitchBlocked extends Error {
@@ -811,10 +825,11 @@ export function assertNotSwitching(main: string, held = false) {
 
 /**
  * Switches the main checkout to an effort's branch, or with `hero` (or its old name `main`) to the trunk (hero mode): refuses, naming why, when
- * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort isn't
- * this pilot's, or is unknown, or when the local branch named like the effort records elsewhere and holds commits its
- * record target lacks (repointing it would strand them). Makes the local branch when only origin has it, `git switch`es,
- * and records the marker (the rpc's `effort` event).
+ * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort is
+ * unknown, or when the local branch named like the effort records elsewhere and holds commits its
+ * record target lacks (repointing it would strand them). Another pilot's effort is switched to as its helper (`helper`),
+ * its pilot unchanged, unless it is worked on the trunk (helperRefusal). Makes the local branch when only origin has it,
+ * `git switch`es, and records the marker (the rpc's `effort` event).
  */
 export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
 	assertNotSwitching(o.main, opts.held);
@@ -827,8 +842,11 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		const bad = effortName(name);
 		if (bad) throw new Error(bad);
 		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
-		if (effort.pilot !== o.pilot) throw new Error(`can't switch to ${name}: it's ${effort.pilot}'s this week (a handover changes the effort's pilot)`);
+		// Another pilot's effort: this pilot helps on it; its pilot stays theirs (only a handover changes it).
+		const refused = helperRefusal(effort, o.pilot, trunk);
+		if (refused) throw new Error(`can't switch to ${name}: ${refused}`);
 	}
+	const helper = !!effort && effort.pilot !== o.pilot;
 	const mode = await modeOf(o, efforts);
 	const from = mode.mode === "effort" ? mode.effort.name : null;
 	const to = effort ? effort.name : null;
@@ -839,7 +857,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
 		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
 		if (mark) writeMarker(o.main, to, branch);
-		return { from, to, branch, switched: false, ...ahead };
+		return { from, to, branch, switched: false, helper, ...ahead };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
@@ -909,7 +927,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	}
 	if (mark) writeMarker(o.main, to, branch);
 	const { from: _f, to: _t, ...forwarded } = ahead;
-	return { from, to, branch, switched: true, ...forwarded };
+	return { from, to, branch, switched: true, helper, ...forwarded };
 }
 
 /** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */

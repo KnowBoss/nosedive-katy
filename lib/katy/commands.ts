@@ -34,7 +34,7 @@ import { APPROVED_MODELS, APPROVED_MODELS_FILE, approvedModel, knowBossReached, 
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
-import { windDownStep } from "./winddown.ts";
+import { WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 
 /**
@@ -390,7 +390,7 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
 	here: "Ship (stored as here): the pilot is watching. The team builds and lands the focused effort, or whatever the pilot asks; serve Decides one at a time as they come, and approvals go to the pilot: ask before merges and every other step that needs their word.",
 	away: "Tidy (stored as away): the pilot isn't watching (set by hand, by their AFK timer, or by Wrap up for me); they may be elsewhere, even at the keyboard in another app. The team does only low-risk work: reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup. Nothing that needs the pilot's word (no merges, force pushes, deletes or publishing) and no new risky builds: start no build that will need their word to land. find-work picks only the low-risk categories (katy:find-work-categories shows them while Tidy holds, with auto: true; find-work refuses the rest, code tidy-only). Fill idle roster slots yourself with that work: no proposal and no approval (a find-work request in Tidy carries auto); start each subagent and post one FYI note per start in the effort's thread (the find-work thread when a request started it), \"started: <agent> on <work>\". At most 2 agents run test suites at once, and only the tester runs full suites; the others run the affected test files. Anything that would end in a merge, force push, delete or publish waits as a card (a Decide) for Ship: subagents stop before such steps and leave them as a card (agent-brief tells each one so while Tidy holds). An agent whose approval card has waited over 2 minutes is blocked (katy:agents shows it while the card is pending): it counts as idle, so one subagent may fill its slot with Tidy work meanwhile (one per blocked card, listed as filling for <name>); the filler never takes the blocked agent's PR, branch or worktree, and the card stays for the pilot. Asks still go to the app and wait there (katy:ask --kind decide), never blocking the low-risk work; mark each finished PR as Look (ready for them to approve). Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). Any interaction of theirs with the app returns them to Ship (a Tidy set by Wrap up for me has its own rules and keeps the working day): then post one digest thread, \"Back to Ship\", that leads with the PRs awaiting their approval, then done, blocked and the Decides waiting.",
-	stop: "Rest (stored as stop): katy winds its team down. Start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves Rest. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), so everything the next session needs is on disk; say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Rest closes the thread.",
+	stop: "Rest (stored as stop): katy winds its team down. Start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves Rest. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), so everything the next session needs is on disk; say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Rest closes the thread. From Safe to switch on, katy:effort <name> may switch effort on the pilot's word: it pushes only their own state.",
 };
 
 /** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down and start nothing new. */
@@ -459,7 +459,8 @@ function katySession(writer: Writer | undefined): boolean {
 /**
  * The commands that publish or start work, each refused with code `stopped` while the pilot's presence is stop, whatever
  * turn katy is in: `params` tells a dry run or a read form, which stays allowed. Hire and fire are the pilot's word from
- * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself.
+ * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself. A plain
+ * effort switch (isSwitch) is refused only while the wind-down runs: it pushes nothing but the pilot's own state.
  */
 export function publishes(name: string, params: Params, writer?: Writer): boolean {
 	const dry = flag(params, "dry-run");
@@ -467,8 +468,9 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "push": return !dry;
 		case "pr": return !dry && (flag(params, "ensure") || given(param(params, "attach")) || given(param(params, "upload")));
 		// --new pushes the effort's branch to origin (createEffort); --retire deletes it.
-		// A switch (katy:effort <name>) moves the checkout and pushes the pilot's state: never on katy's or a shell's own
-		// say while stopped; the pilot's own Switch in an app (effort-switch over its rpc) stays theirs, as hire and fire do.
+		// A switch (katy:effort <name>) moves the checkout and pushes the pilot's own state, nothing else: the untested-setup
+		// gate holds it, and Rest lets it through once the wind-down is safe (isSwitch, runCommand). The pilot's own Switch
+		// in an app (effort-switch over its rpc) stays theirs, as hire and fire do.
 		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || given(param(params, "name")));
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
@@ -476,6 +478,17 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
+}
+
+/**
+ * Whether the call is a plain effort switch (`effort <name>`, `effort-switch`): it pushes only the pilot's own state, so
+ * Rest allows it once the wind-down posted Safe to switch (or there is none). `--new`, `--retire`, `--assign`, `--into`
+ * and `--check` are never a switch.
+ */
+export function isSwitch(name: string, params: Params): boolean {
+	if (name === "effort-switch") return true;
+	if (name !== "effort") return false;
+	return given(param(params, "name")) && !["new", "retire", "assign", "into", "check"].some((key) => given(param(params, key)));
 }
 
 /**
@@ -1457,7 +1470,8 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 		if ("duplicate" in asked && asked.duplicate) return asked;
 		const thread = asked.thread!;
 		held.record(thread);
-		const head = { thread, to: plan.to, from: plan.from };
+		// `helper`: another pilot's effort, which this pilot helps on; its pilot stays theirs.
+		const head = { thread, to: plan.to, from: plan.from, helper: plan.helper };
 		// Never silent: a scripted write that fails is logged and listed by katy:status for a day.
 		const say = async (what: string, write: () => Promise<unknown>) => {
 			if (!held.ours()) return logSwitchIssue(hero.dir, { thread, to: plan.to, what, error: "the switch's lock was no longer its own" });
@@ -1492,7 +1506,7 @@ async function effortSwitchCommand(params: Params, env: Env): Promise<Record<str
 				}
 				return null;
 			} } : {}),
-		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
+		}).catch((error: Error): Outcome => ({ state: "failed", to: plan.to, from: plan.from, helper: plan.helper, error: error.message, code: "failed", config: {}, did: [], fix: [], worktrees: [], text: `I couldn't prepare your environment for ${isHeroMode(plan.to) ? "the hero" : `the ${plan.to} effort`}: ${error.message}. Ask again when you're ready.` })).then(async (outcome) => {
 			await say(`katy's ${outcome.state} message`, () => scripted.note(outcome.text, thread));
 			await say("the session's outcome", () => scripted.effortOutcome(thread, { to: plan.to, from: plan.from ?? "", branch: outcome.branch ?? "", state: outcome.state, error: outcome.error ?? "", code: outcome.code ?? "", worktrees: outcome.worktrees.map((w) => w.path).join("\n") }));
 			held.release();
@@ -1537,7 +1551,13 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 	if (publishes(name, params, env.writer)) {
 		const { hero, channel } = open({ ...env, gate: undefined });
 		const now = await pilotPresenceOf(hero, channel, env);
-		if (now.presence === "stop") {
+		if (now.presence === "stop" && isSwitch(name, params)) {
+			// A switch pushes only the pilot's own state (as katy:state save does in Rest): no work, PR or subagent. It
+			// swaps BRAIN.md, though, which the wind-down is still writing its braindump into: it waits for Safe to switch.
+			if (now.windDown?.state === "winding-down") {
+				throw new KatyError(`Refused for now: the pilot's presence is ${PRESENCE_LABELS.stop.name} and katy is still winding down (the "${WIND_DOWN_TITLE}" thread), writing the braindump into this effort's brain. Wait for Safe to switch in that thread, then switch: a switch pushes only the pilot's own state, so ${PRESENCE_LABELS.stop.name} allows it from then on.`, 423, "stopped");
+			}
+		} else if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is ${PRESENCE_LABELS.stop.name} (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves ${PRESENCE_LABELS.stop.name}.`, 423, "stopped");
 		}
 	}
