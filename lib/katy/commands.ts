@@ -34,6 +34,7 @@ import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
 import { windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
+import { pollReviews } from "./reviews.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -1360,9 +1361,20 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "pr", side: "both",
-		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check",
-		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described by its effort's root doc, lists open PRs, records one on an effort, or uploads an image for it",
-		run: (params, env) => prCommand(params, env),
+		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check | pr <session> --reviews [--dry-run]",
+		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described by its effort's root doc, lists open PRs, records one on an effort, uploads an image for it, or asks the pilot about new reviews on their open PRs",
+		async run(params, env) {
+			if (!flag(params, "reviews")) return prCommand(params, env);
+			// Katy's own session asks: never an app's rpc or token, nor a process naming another session.
+			const session = str(params, "session");
+			if (env.writer?.rpc?.app || (env.writer?.token && !env.writer.session) || (env.writer?.session && env.writer.session !== session)) {
+				throw new KatyError("Refused: only katy's own session asks the pilot about reviews.", 403, "not-katy");
+			}
+			const { hero, channel } = open(env);
+			const r = await pollReviews(hero, channel, { session, dryRun: flag(params, "dry-run"), ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now } : {}) });
+			for (const a of r.asked) if (a.newThread) await tagThread(env, {}, { thread: a.thread }, "katy");
+			return r;
+		},
 	},
 	{
 		name: "push", side: "katy", usage: "push [--dry-run]",

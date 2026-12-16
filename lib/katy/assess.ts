@@ -159,7 +159,7 @@ async function call(run: Runner, cmd: string, args: string[]) {
 
 /** Bots by login (GraphQL logins carry no `[bot]`): CI, preview, coverage and AI-review apps; gh's `is_bot` besides. */
 const BOT = /\[bot\]$|-bot$|^(?:github-actions|dependabot|renovate|codecov|vercel|netlify|sonarcloud|sonarqubecloud|changeset-bot|coderabbitai|copilot(?:-pull-request-reviewer)?|deepsource-io|gitguardian|snyk-bot|mergify|imgbot|allcontributors|azure-pipelines|azure-static-web-apps|cloudflare-workers-and-pages|railway-app)$/i;
-const isBot = (who: unknown) => (who as { is_bot?: boolean })?.is_bot === true || BOT.test(String((who as { login?: string })?.login ?? ""));
+export const isBot = (who: unknown) => (who as { is_bot?: boolean })?.is_bot === true || BOT.test(String((who as { login?: string })?.login ?? ""));
 const time = (value: unknown) => (typeof value === "string" ? Date.parse(value) : NaN);
 
 /**

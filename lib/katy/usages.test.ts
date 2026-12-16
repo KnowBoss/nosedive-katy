@@ -51,6 +51,8 @@ test("core's parser sends each pr form to its usage", async () => {
 	assert.deepEqual(at("pr --ready-check"), { usage: "pr --ready-check [--effort <name>]", args: { readyCheck: true, effort: undefined } });
 	assert.deepEqual(at("pr --ready-check owner/name#80 81"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80", "81"] } });
 	assert.deepEqual(at("pr owner/name#80 --ready-check"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80"] } });
+	assert.equal(at("pr s1 --reviews").usage, "pr <session> --reviews [--dry-run]");
+	assert.equal(at("pr s1 --reviews --dry-run").usage, "pr <session> --reviews [--dry-run]");
 });
 
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
