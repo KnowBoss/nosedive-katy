@@ -1,4 +1,4 @@
-import { heroPrOf } from "./efforts.ts";
+import { effortOn, heroPrOf, type Iteration } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -98,20 +98,22 @@ export function readEfforts(hero: Pick<Hero, "dir">): Effort[] {
  * Where the main checkout is: an effort (its branch, or the branch it records to, is the effort's), hero mode (the trunk:
  * no effort, no PR in context), or neither.
  */
-export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
+export type Mode = { mode: "effort"; effort: Effort; branch: string; iteration?: Iteration | null } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
 
 export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(hero), pilot = ""): Mode {
 	const branch = git(hero.dir, "symbolic-ref", "--short", "-q", "HEAD").out || null;
 	if (!branch) return { mode: "none", branch };
-	// The branch it pushes to (its record target), as a branch name: `refs/remotes/<remote>/<b>` or `refs/heads/<b>` to `<b>`.
-	const upstream = git(hero.dir, "rev-parse", "--symbolic-full-name", `${branch}@{push}`).out.replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
+	// The branch it pushes to (its record target), as a branch name: `refs/remotes/<remote>/<b>` or `refs/heads/<b>` to `<b>`;
+	// its upstream when git names no push target (push.default simple, with an upstream of another name: an iteration's).
+	const ref = (rev: string) => { const r = git(hero.dir, "rev-parse", "--symbolic-full-name", rev); return r.ok ? r.out : ""; };
+	const upstream = (ref(`${branch}@{push}`) || ref(`${branch}@{upstream}`)).replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
 	const trunk = trunkOf(hero.dir);
 	const onTrunk = branch === trunk || upstream === trunk;
 	// On the trunk, only `pilot`'s own effort that records to it is current, as efforts.ts's modeOf has it: another
 	// pilot's would hand out their effort's categories to everyone on the trunk.
 	const here = (e: Effort) => !onTrunk || e.pilot === pilot;
-	const effort = efforts.find((e) => e.branch === upstream && here(e)) ?? efforts.find((e) => e.branch === branch && here(e));
-	if (effort) return { mode: "effort", effort, branch };
+	const on = effortOn(efforts, [upstream, branch], here);
+	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
 }

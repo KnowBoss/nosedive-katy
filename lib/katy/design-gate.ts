@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { diverToken, EFFORT_KIND, frontOf, rootsOf, stageOf, type Stage } from "./efforts.ts";
+import { diverToken, EFFORT_KIND, effortOn, frontOf, rootsOf, stageOf, type Stage } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 
 // design-read-only (ported from an earlier bridge cape's land gate: no code in design, so any dive created in design
@@ -147,7 +147,7 @@ function checkDesign(dir: string, diveId: string) {
 	const efforts = rootsAt(dir, "HEAD");
 	// Deliberately whoever's effort it is (no pilot filter, unlike modeOf on the trunk): the gate applies to any
 	// design-stage effort that records to this branch, the trunk included.
-	const effort = efforts.find((e) => e.branch === target) ?? efforts.find((e) => e.branch === branch);
+	const effort = effortOn(efforts, [target, branch])?.effort;
 	if (!effort) {
 		lines.push(`design-read-only: ${branch} records to ${target ?? "nothing"}, which no effort root claims: nothing to check`);
 		return done(true);

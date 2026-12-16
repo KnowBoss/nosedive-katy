@@ -316,24 +316,77 @@ export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
 }
 
 /**
- * The local branch that records to an effort's branch (its record target, or a branch of that very name), else null. Feat
- * (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left out. The checked-out branch wins,
- * then one named like the effort, then the first by name.
+ * An iteration of an effort: `<effort branch>.<n>` (n a positive integer, no leading zero), a branch of its own that takes
+ * the trunk and the effort's branch by merge, is never force-pushed, and is cleaned up when the effort's hero PR is
+ * compacted. The effort's hero PR still comes from the effort's branch.
  */
-export async function localBranchOf(main: string, e: Effort): Promise<string | null> {
-	const targets = await recordTargets(main);
-	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-	const found = [...targets].filter(([b, t]) => (branchOfRef(t) === e.branch || b === e.branch) && !DIVE_BRANCH.test(b) && !feat.test(b)).map(([b]) => b).sort();
-	if (!found.length) return null;
-	const head = await headBranch(main);
-	return (head && found.includes(head) ? head : null) ?? (found.includes(e.name) ? e.name : null) ?? found[0]!;
+export type Iteration = { n: number; branch: string };
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The iteration `branch` is of the effort branch `effortBranch` (`<effortBranch>.<n>`), else null. */
+export function iterationOf(effortBranch: string, branch: string | null | undefined): Iteration | null {
+	if (!effortBranch || !branch) return null;
+	const m = new RegExp(`^${escapeRe(effortBranch)}\\.([1-9]\\d*)$`).exec(branch);
+	const n = m ? Number(m[1]) : NaN;
+	return Number.isSafeInteger(n) ? { n, branch } : null;
 }
 
 /**
- * Where the main checkout is: an effort (its HEAD records to the effort's branch), hero mode (HEAD is the trunk: no
- * effort, no PR in context), or neither (some other branch, which no effort claims).
+ * The effort of `list` a branch belongs to (those `ok` lets in), by `names` (its record target first, then its own name):
+ * one whose branch is a name exactly wins, else one a name is an iteration of. A name that is any effort's own branch is
+ * never read as another's iteration: `<b>.1` is the effort on `<b>.1` when there is one, not iteration 1 of `<b>`'s.
  */
-export type Mode = { mode: "effort"; effort: Effort; branch: string } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
+export function effortOn<E extends { branch: string }>(list: readonly E[], names: readonly (string | null | undefined)[], ok: (e: E) => boolean = () => true): { effort: E; iteration: Iteration | null } | null {
+	for (const n of names) {
+		const e = n ? list.find((x) => x.branch === n && ok(x)) : undefined;
+		if (e) return { effort: e, iteration: null };
+	}
+	for (const n of names) {
+		if (!n || list.some((x) => x.branch === n)) continue;
+		for (const e of list) {
+			const iteration = ok(e) ? iterationOf(e.branch, n) : null;
+			if (iteration) return { effort: e, iteration };
+		}
+	}
+	return null;
+}
+
+/**
+ * The local branch that records to an effort's branch (its record target, or a branch of that very name), or to one of its
+ * iterations (`<effort branch>.<n>`, unless that is some effort of `others`' own branch), else null, with the iteration it
+ * records to. Feat (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left out. The checked-out
+ * branch wins, then one recording to the effort's branch itself, then one named like the effort, then the first by name.
+ */
+export async function localOf(main: string, e: Effort, others: readonly { branch: string }[] = []): Promise<{ branch: string; iteration: Iteration | null } | null> {
+	const targets = await recordTargets(main);
+	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+	const found: { branch: string; iteration: Iteration | null }[] = [];
+	for (const [b, t] of [...targets].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+		if (DIVE_BRANCH.test(b) || feat.test(b)) continue;
+		const target = branchOfRef(t);
+		if (target === e.branch || b === e.branch) found.push({ branch: b, iteration: null });
+		else if (!others.some((x) => x.branch === target)) {
+			const iteration = iterationOf(e.branch, target);
+			if (iteration) found.push({ branch: b, iteration });
+		}
+	}
+	if (!found.length) return null;
+	const head = await headBranch(main);
+	const pick = (xs: typeof found) => xs.find((f) => f.branch === e.name) ?? xs[0];
+	return found.find((f) => f.branch === head) ?? pick(found.filter((f) => !f.iteration)) ?? pick(found.filter((f) => f.iteration))!;
+}
+
+/** The local branch `localOf` finds for an effort, by name only. */
+export async function localBranchOf(main: string, e: Effort, others: readonly { branch: string }[] = []): Promise<string | null> {
+	return (await localOf(main, e, others))?.branch ?? null;
+}
+
+/**
+ * Where the main checkout is: an effort (its HEAD records to the effort's branch, or to an iteration of it: `iteration`),
+ * hero mode (HEAD is the trunk: no effort, no PR in context), or neither (some other branch, which no effort claims).
+ */
+export type Mode = { mode: "effort"; effort: Effort; branch: string; iteration?: Iteration | null } | { mode: "hero"; branch: string } | { mode: "none"; branch: string | null };
 export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	// While a switch is in flight HEAD may already be on the target: until the marker says ready, what apps read (efforts,
 	// the PR, find work) stays where the switch started.
@@ -347,8 +400,8 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
 	// would put everyone on the trunk in their effort, a switch to hero mode included.
 	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot;
-	const e = list.find((x) => x.branch === target && here(x)) ?? list.find((x) => x.branch === branch && here(x));
-	if (e) return { mode: "effort", effort: e, branch };
+	const on = effortOn(list, [target, branch], here);
+	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
 }
@@ -370,11 +423,12 @@ export function findWorkFor(mode: Mode): FindWork {
 }
 
 /**
- * A picker row. `established`: the trunk lists the effort's root (its id; its path when it has none), so it is on the
+ * A picker row. `iteration`: the iteration its local branch records to (the current effort's is the checkout's), else
+ * null. `established`: the trunk lists the effort's root (its id; its path when it has none), so it is on the
  * trunk; false while the root rides only its effort branch (minted, not merged yet), and again once a retire took it off
  * the trunk. Read from origin's trunk as last fetched (no network), the local trunk when origin has none.
  */
-export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean; established: boolean };
+export type Row = Effort & { current: boolean; local: string | null; iteration: Iteration | null; split: boolean; worktrees: number; mine: boolean; established: boolean };
 
 /** The trunk's effort roots, as `established` reads them: origin's trunk as last fetched, else the local trunk, else none. */
 export async function trunkRoots(main: string, trunk: string): Promise<{ ids: Set<string>; paths: Set<string> }> {
@@ -387,7 +441,7 @@ export async function trunkRoots(main: string, trunk: string): Promise<{ ids: Se
 /** Whether the trunk's roots (`trunkRoots`) hold effort `e`'s root. */
 export const isEstablished = (e: Pick<Effort, "id" | "path">, on: { ids: Set<string>; paths: Set<string> }) => (e.id ? on.ids.has(e.id) : on.paths.has(e.path));
 
-/** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it. */
+/** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it or to an iteration of it. */
 export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts: Row[]; trunk: string }> {
 	const efforts = await readEfforts(o);
 	const mode = await modeOf(o, efforts);
@@ -402,19 +456,22 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 			const path = block.match(/^worktree (.+)$/m)?.[1];
 			const b = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
 			if (!path || !b || path === o.main) continue;
-			if (branchOfRef(targets.get(b)) === e.branch) n++;
+			if (effortOn(efforts, [branchOfRef(targets.get(b))])?.effort === e) n++;
 		}
-		const local = await localBranchOf(o.main, e);
-		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot, established: isEstablished(e, onTrunk) });
+		const local = await localOf(o.main, e, efforts);
+		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local: local?.branch ?? null, iteration: local?.iteration ?? null, split: local ? !!(await isSplit(o.main, local.branch)) : false, worktrees: n, mine: e.pilot === o.pilot, established: isEstablished(e, onTrunk) });
 	}
 	return { mode, efforts: rows, trunk };
 }
+
+/** An iteration as the markdown says it: `iteration <n> (<branch>)`. */
+export const iterationText = (i: Iteration) => `iteration ${i.n} (${i.branch})`;
 
 /** The efforts as markdown; `retired` names the rows off the trunk that `retiredWhy` calls retired, not minted yet. */
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }, retired: ReadonlySet<string> = new Set()): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
+		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", ...(e.iteration ? [iterationText(e.iteration)] : []), `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
@@ -776,7 +833,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	const from = mode.mode === "effort" ? mode.effort.name : null;
 	const to = effort ? effort.name : null;
 	let branch: string | null;
-	if (effort) branch = await localBranchOf(o.main, effort);
+	if (effort) branch = await localBranchOf(o.main, effort, efforts);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
 	if (branch && (await headBranch(o.main)) === branch) {
 		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
@@ -1173,7 +1230,7 @@ export async function retireEffortInto(o: EffortOpts, name: string, into: string
  * A feat doc is read from the main checkout, else from the effort's branch (a root and its goals ride it until it lands).
  */
 export async function effortOfFeat(main: string, efforts: Effort[], featId: string): Promise<Effort | null> {
-	const revs = ["HEAD", ...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(main, e)))).filter((b): b is string => !!b)];
+	const revs = ["HEAD", ...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(main, e, efforts)))).filter((b): b is string => !!b)];
 	const docOf = async (id: string): Promise<string | null> => {
 		const here = read(join(main, "kb", `${id}.md`));
 		if (here !== null) return here;
