@@ -374,6 +374,10 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (flag(p, "ready-check")) return readyCheck(p, t);
 	const { hero, o } = await context(t);
 	if (flag(p, "ensure")) {
+		if (!flag(p, "dry-run")) {
+			const mode = await modeOf(o);
+			if (mode.mode === "effort") refuseHelper(mode.effort, o.pilot, "katy:pr --ensure writes its PR's title and description, and its root's hero-pr");
+		}
 		const file = text(p, "overview");
 		const overview = file === null ? undefined : readFileSync(isAbsolute(file) ? file : resolve(t.cwd, file), "utf8").replace(/\r\n/g, "\n").trim();
 		const r = await ensureCurrent(hero, o, t, { dryRun: flag(p, "dry-run"), ...(overview !== undefined ? { overview } : {}) });
@@ -393,6 +397,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const named = text(p, "effort");
 		const e = named ? (await readEfforts(o)).find((x) => x.name === named) : c.mode === "effort" ? c.effort : null;
 		if (!e) throw new KatyError(named ? `no effort named ${named}` : "no current effort: name one with --effort <name>", 404, "missing");
+		refuseHelper(e, o.pilot, "katy:pr --attach writes its root's hero-pr");
 		const chosen = await heroProvider(hero, t);
 		if (!chosen.provider) throw new KatyError(chosen.hint, 409, "no-provider");
 		const got = await chosen.provider.get(String(n));
@@ -419,6 +424,16 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 	return { mode: c.mode, effort: c.effort?.name ?? null, heroPr: c.effort?.heroPr ?? null, pr: await lookup(hero, t, c.branch, c.trunk, flag(p, "refresh")) };
 }
 
+/**
+ * A helper on another pilot's effort leaves what rewrites its branch, its PR or its root to that effort's pilot
+ * (`katy:push`, `katy:pr --ensure`, `katy:pr --attach`): refused `helper` (403), naming them. Their dry runs still plan.
+ * Nothing here changes who an effort's pilot is: only a handover (`effort --assign`) does.
+ */
+export function refuseHelper(effort: Pick<Effort, "name" | "pilot">, pilot: string, what: string): void {
+	if (!effort.pilot || effort.pilot === pilot) return;
+	throw new KatyError(`You're helping on ${effort.name}; its pilot ${effort.pilot} does this (${what}). Push your own work to its branch plainly and ask ${effort.pilot} to run it.`, 403, "helper");
+}
+
 // ---- push
 
 /**
@@ -439,6 +454,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const why = `${mode.branch} records to ${mode.iteration.branch}, iteration ${mode.iteration.n} of ${mode.effort.name}: katy:push compacts and force-pushes ${mode.effort.branch} only, never an iteration; push the iteration plainly (git push origin HEAD:refs/heads/${mode.iteration.branch}); it reaches ${mode.effort.branch} by merge`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "iteration");
 	}
+	if (!dryRun) refuseHelper(mode.effort, o.pilot, "katy:push compacts and force-pushes its branch");
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);
@@ -480,10 +496,21 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
  * main or none).
  */
 export async function currentEffortName(heroDir: string, pilot = ""): Promise<string | null> {
-	const { readMarker } = await import("./efforts.ts");
+	const { effortOn, readMarker } = await import("./efforts.ts");
 	const head = await headBranch(heroDir);
 	const marker = readMarker(heroDir);
-	if (marker && marker.branch && marker.branch === head) return marker.effort;
+	if (marker && marker.branch && marker.branch === head) {
+		if (marker.effort === null) return null;
+		// The marker's effort counts only while it exists (by id too, when the marker has one) and HEAD still records to it;
+		// another pilot's only by this pilot's own helper marker (as modeOf reads it: helperMarked). Else the mode decides.
+		try {
+			const efforts = await readEfforts({ main: heroDir, pilot });
+			const e = efforts.find((x) => x.name === marker.effort && (!marker.id || !x.id || x.id === marker.id));
+			const target = branchOfRef((await recordTargets(heroDir)).get(head));
+			const theirs = !!e && e.pilot !== pilot && !(marker.helper && marker.pilot === pilot);
+			if (e && effortOn([e], [target, head]) && !theirs) return e.name;
+		} catch {}
+	}
 	try {
 		const mode = await modeOf({ main: heroDir, pilot });
 		return mode.mode === "effort" ? mode.effort.name : null;

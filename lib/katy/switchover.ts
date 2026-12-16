@@ -282,7 +282,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		const worktrees = now ? await worktreesOf(main, now.branch, efforts) : [];
 		// 8. Last, the marker: the `effort` event, and the app, follow now.
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
-		writeMarker(main, now ? now.name : null, branch);
+		writeMarker(main, now ? now.name : null, branch, { ...(now?.id ? { id: now.id } : {}), ...(o.pilot ? { pilot: o.pilot } : {}), helper: plan.helper });
 		const config = await configOf(main, branch);
 		return { state: "ready", to, from, branch, heroPr: now?.heroPr ?? null, helper: plan.helper, config, did, fix, worktrees, text: readyText(to, branch, now, config, did, fix, worktrees, plan.helper) };
 	} catch (error) {
@@ -323,7 +323,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
 /** What the ready message says when the effort is another pilot's: this pilot helps on it, and its pilot stays theirs. */
-export const helperText = (effort: Pick<Effort, "name" | "pilot">) => `You're helping on ${effort.name}: it stays ${effort.pilot}'s (only a handover, \`katy:effort --assign\`, changes its pilot).`;
+export const helperText = (effort: Pick<Effort, "name" | "pilot">) => `You're helping on ${effort.name}: it stays ${effort.pilot}'s (only a handover, \`katy:effort --assign\`, changes its pilot). Push your work to its branch plainly; compacting it (\`katy:push\`) and its PR (\`katy:pr --ensure\`, \`--attach\`) are ${effort.pilot}'s.`;
 
 function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[], helper = false): string {
 	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;

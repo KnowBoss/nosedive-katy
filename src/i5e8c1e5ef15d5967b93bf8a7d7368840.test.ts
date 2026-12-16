@@ -68,6 +68,8 @@ test("presence fails closed: a log with no presence signal takes the stop the st
 	const read = await runCommand("presence", {}, { cwd: hero, env }) as { presence: { presence: string } };
 	assert.equal(read.presence.presence, "stop", "the ref's stop stands while the local log has none");
 	await assert.rejects(runCommand("push", {}, { cwd: hero, env }), (error: { code?: string }) => error.code === "stopped");
+	// The ref's stop carries no wind-down, so no Safe to switch: an effort switch fails closed too.
+	await assert.rejects(runCommand("effort", { name: "alpha" }, { cwd: hero, env }), (error: { code?: string; message?: string }) => error.code === "stopped" && /hasn't posted Safe to switch/.test(error.message ?? ""));
 	// A presence in the local log wins over the ref's.
 	await runCommand("presence", { presence: "here", pilot: "test-pilot" }, { cwd: hero, env });
 	assert.equal((await runCommand("presence", {}, { cwd: hero, env }) as { presence: { presence: string } }).presence.presence, "here");

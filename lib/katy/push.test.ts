@@ -348,3 +348,33 @@ test("root(<scope>) commits group by their own scope and compact as root(<scope>
 	assert.match(featMessage(mixed.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^feat\(alpha\): a change\n/);
 	assert.match(featMessage(mixed.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^root\(alpha\): its root\n/);
 });
+
+test("a helper on another pilot's effort: katy:push, pr --ensure and pr --attach are its pilot's (code helper); dry runs still plan; nothing moves", async () => {
+	const t = team(1, "git@github.com:o/hero.git");
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "shaping", { pilot: "pilot-b" });
+		await switchEffort(o, "shaping");
+		const tip = sh(o.main, "rev-parse", "HEAD");
+		const remote = sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/effort/shaping");
+		const env = { cwd: o.main };
+		const refused = (name: string, params: Record<string, unknown>) => runCommand(name, params, env).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+		for (const [name, params, what] of [["push", {}, "katy:push compacts and force-pushes its branch"], ["pr", { ensure: true }, "katy:pr --ensure writes its PR's title and description"], ["pr", { attach: "7" }, "katy:pr --attach writes its root's hero-pr"]] as const) {
+			const got = await refused(name, params);
+			assert.ok(got.startsWith(`helper: You're helping on shaping; its pilot pilot-b does this (${what}`), `${name} ${JSON.stringify(params)}: ${got}`);
+			assert.match(got, /ask pilot-b to run it\.$/);
+		}
+		// A dry run only plans: it gets past the helper gate.
+		assert.doesNotMatch(await refused("push", { "dry-run": true }), /^helper: /);
+		assert.doesNotMatch(await refused("pr", { ensure: true, "dry-run": true }), /^helper: /);
+		assert.equal(existsSync(pendingFile(o.main)), false, "no pending push written");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), tip);
+		assert.equal(sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/effort/shaping"), remote, "the effort's branch on origin is untouched");
+		// Its own pilot's effort: no helper gate.
+		await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		assert.doesNotMatch(await refused("push", {}), /^helper: /);
+	} finally {
+		t.done();
+	}
+});
