@@ -24,8 +24,8 @@ test("findWorkFor: an effort's own list, its stage's defaults without one, tidy 
 
 const EFFORT = (name: string, stage: string | null, own = "") => `---\nkind: bridge:effort\nid: 01a25720-0000-7000-8000-0000000000ef\nname: ${name}\ngist: "a"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/${name}\n  hero-pr: 12\n${stage ? `  stage: ${stage}\n` : ""}${own}---\n\n# ${name}\n`;
 
-test("parseEffort reads an effort root's name, branch, stage (design by default) and own find-work list", () => {
-	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", heroPr: 12, heroPrUrl: null, stage: "design", findWork: [] });
+test("parseEffort reads an effort root's name, id, branch, stage (design by default) and own find-work list", () => {
+	assert.deepEqual(parseEffort(EFFORT("alpha", null)), { name: "alpha", id: "01a25720-0000-7000-8000-0000000000ef", pilot: "test-pilot", branch: "nosedive/effort/alpha", heroPr: 12, heroPrUrl: null, stage: "design", findWork: [] });
 	assert.equal(parseEffort(EFFORT("alpha", "verify"))!.stage, "verify");
 	assert.equal(parseEffort(EFFORT("alpha", "nonsense"))!.stage, "design");
 	const own = "  find-work:\n    - key: docs\n      label: Docs\n      hint: \"Write the docs\"\n";

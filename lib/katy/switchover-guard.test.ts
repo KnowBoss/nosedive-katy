@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { SCRIPTED } from "./channel.ts";
-import { runCommand } from "./commands.ts";
+import { isSwitch, runCommand } from "./commands.ts";
 import { createEffort } from "./efforts.ts";
 import { serveRpc } from "./rpc.ts";
 import { startApp } from "./test-hero.ts";
@@ -91,7 +91,19 @@ test("the pilot's Rest, once Safe to switch: katy:effort <name> and effort-switc
 		assert.equal(sh(o.main, "branch", "--show-current"), "beta");
 		startApp(o.main);
 		assert.equal(await code("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, { rpc: { app: "brij" } }), "ok");
+		// A name with --check, --assign or --into is no switch: still refused in Rest.
+		assert.equal(await code("effort", { name: "alpha", check: "dive-x" }), "stopped");
+		assert.equal(await code("effort", { name: "alpha", assign: "dash-x" }), "stopped");
+		assert.equal(await code("effort", { name: "alpha", retire: "beta", into: "alpha" }), "stopped");
 	} finally {
 		t.done();
 	}
+});
+
+test("isSwitch: only a bare effort <name>, or effort-switch; any other effort form is no switch", () => {
+	assert.equal(isSwitch("effort-switch", { to: "alpha" }), true);
+	assert.equal(isSwitch("effort", { name: "alpha" }), true);
+	for (const key of ["new", "retire", "assign", "into", "check"]) assert.equal(isSwitch("effort", { name: "alpha", [key]: "x" }), false, `--${key}`);
+	assert.equal(isSwitch("effort", {}), false);
+	assert.equal(isSwitch("push", { name: "alpha" }), false);
 });

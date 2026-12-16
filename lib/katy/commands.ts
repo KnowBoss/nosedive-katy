@@ -1553,9 +1553,12 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		const now = await pilotPresenceOf(hero, channel, env);
 		if (now.presence === "stop" && isSwitch(name, params)) {
 			// A switch pushes only the pilot's own state (as katy:state save does in Rest): no work, PR or subagent. It
-			// swaps BRAIN.md, though, which the wind-down is still writing its braindump into: it waits for Safe to switch.
-			if (now.windDown?.state === "winding-down") {
-				throw new KatyError(`Refused for now: the pilot's presence is ${PRESENCE_LABELS.stop.name} and katy is still winding down (the "${WIND_DOWN_TITLE}" thread), writing the braindump into this effort's brain. Wait for Safe to switch in that thread, then switch: a switch pushes only the pilot's own state, so ${PRESENCE_LABELS.stop.name} allows it from then on.`, 423, "stopped");
+			// swaps BRAIN.md, though, which the wind-down writes its braindump into: it waits for Safe to switch. Fails closed:
+			// only a wind-down that posted Safe to switch lets it through; none recorded (a step that failed, the moment before
+			// its thread opens, a stop read back from the state ref) is refused as winding down is.
+			if (now.windDown?.state !== "safe") {
+				const why = now.windDown ? `katy is still winding down (the "${WIND_DOWN_TITLE}" thread), writing the braindump into this effort's brain` : `katy hasn't posted Safe to switch (no "${WIND_DOWN_TITLE}" thread is recorded yet)`;
+				throw new KatyError(`Refused for now: the pilot's presence is ${PRESENCE_LABELS.stop.name} and ${why}. Wait for Safe to switch in the "${WIND_DOWN_TITLE}" thread, then switch: a switch pushes only the pilot's own state, so ${PRESENCE_LABELS.stop.name} allows it from then on.`, 423, "stopped");
 			}
 		} else if (now.presence === "stop") {
 			throw new KatyError(`Refused: the pilot's presence is ${PRESENCE_LABELS.stop.name} (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves ${PRESENCE_LABELS.stop.name}.`, 423, "stopped");

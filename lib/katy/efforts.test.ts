@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort, writeMarker } from "./efforts.ts";
 import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
@@ -282,13 +282,49 @@ test("a helper on another pilot's effort that records to the trunk: the switch m
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), head);
 		assert.equal(sh(o.main, "status", "--porcelain", "--untracked-files=no"), "");
 		assert.equal((await readEfforts(o)).find((e) => e.name === "shaping")!.pilot, "pilot-b");
-		// The marker is this machine's checkout's, whoever reads it; a switch to the hero clears it.
-		const third = await modeOf({ ...o, pilot: "pilot-c" });
-		assert.equal(third.mode === "effort" && third.effort.name, "shaping", "the marker is this machine's: whoever reads it here");
+		assert.deepEqual([readMarker(o.main)?.id, readMarker(o.main)?.pilot, readMarker(o.main)?.helper], ["shaping-id", o.pilot, true], "the marker records the effort's id and who switched, as a helper");
+		// Another pilot on this shared checkout never inherits the helper's effort.
+		assert.equal((await modeOf({ ...o, pilot: "pilot-c" })).mode, "hero", "pilot-c, with no trunk effort of their own, is in the hero mode");
+		assert.equal(findWorkIn({ dir: o.main }, undefined, "pilot-c")?.mode, "hero");
+		assert.equal(await currentEffortName(o.main, "pilot-c"), null);
+		// A switch to the hero clears it: back to their own.
 		await switchEffort(o, "main");
 		const back = await modeOf(o);
 		assert.equal(back.mode === "effort" && back.effort.name, "own-spike", "back to the trunk with no effort marked: their own again");
 		assert.equal((await modeOf({ ...o, pilot: "pilot-c" })).mode, "hero");
+	} finally {
+		t.done();
+	}
+});
+
+test("a stale marker never overrides the pilot's own trunk effort: one from an own switch (handed over since), an older katy's, or one naming an effort gone or replaced", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const doc = (name: string, pilot: string, id = `${name}-id`) => `---\nkind: katy:effort\nid: ${id}\nname: ${name}\ngist: "g"\nmeta:\n  pilot: ${pilot}\n  branch: main\n---\n\n# ${name}\n`;
+		const config = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
+		commit(o.main, "two efforts worked on the trunk", {
+			"efforts/old-a/1.md": doc("old-a", "pilot-b"),
+			"efforts/own-b/1.md": doc("own-b", o.pilot),
+			".nosedive/config.yaml": addRootsLine(addRootsLine(config, "efforts/old-a/1.md"), "efforts/own-b/1.md"),
+		});
+		const own = async () => { const m = await modeOf(o); return m.mode === "effort" ? m.effort.name : m.mode; };
+		const fw = () => findWorkIn({ dir: o.main }, undefined, o.pilot)?.effort;
+		// The pilot switched to old-a while it was their own; it was handed to pilot-b since: no helper marker.
+		writeMarker(o.main, "old-a", "main", { id: "old-a-id", pilot: o.pilot, helper: false });
+		assert.deepEqual([await own(), fw(), await currentEffortName(o.main, o.pilot)], ["own-b", "own-b", "own-b"]);
+		// An older katy's marker (no id, no pilot).
+		writeMarker(o.main, "old-a", "main");
+		assert.deepEqual([await own(), fw(), await currentEffortName(o.main, o.pilot)], ["own-b", "own-b", "own-b"]);
+		// A helper's marker naming an id that is no longer old-a's (retired and remade by that name).
+		writeMarker(o.main, "old-a", "main", { id: "someone-elses-id", pilot: o.pilot, helper: true });
+		assert.deepEqual([await own(), fw(), await currentEffortName(o.main, o.pilot)], ["own-b", "own-b", "own-b"]);
+		// A helper's marker naming an effort that no longer exists.
+		writeMarker(o.main, "gone", "main", { id: "gone-id", pilot: o.pilot, helper: true });
+		assert.deepEqual([await own(), fw(), await currentEffortName(o.main, o.pilot)], ["own-b", "own-b", "own-b"]);
+		// The same helper marker, valid: it wins.
+		writeMarker(o.main, "old-a", "main", { id: "old-a-id", pilot: o.pilot, helper: true });
+		assert.deepEqual([await own(), fw(), await currentEffortName(o.main, o.pilot)], ["old-a", "old-a", "old-a"]);
 	} finally {
 		t.done();
 	}

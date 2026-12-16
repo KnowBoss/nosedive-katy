@@ -399,10 +399,11 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	const onTrunk = branch === trunk || target === trunk;
 	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
 	// would put everyone on the trunk in their effort, a switch to hero mode included. A helper who switched to another
-	// pilot's (the marker names it, on this branch) is in that one, and it wins over their own.
-	const marker = onTrunk ? markedOn(o.main, branch) : null;
-	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || x.name === marker;
-	const named = marker ? effortOn(list.filter((x) => x.name === marker), [target, branch]) : null;
+	// pilot's (their helper marker names it, on this branch, and it still exists: helperMarked) is in that one, and it
+	// wins over their own.
+	const helped = onTrunk ? helperMarked(readMarker(o.main), list, branch, o.pilot) : null;
+	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || x === helped;
+	const named = helped ? effortOn([helped], [target, branch]) : null;
 	const on = named ?? effortOn(list, [target, branch], here);
 	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
 	if (onTrunk) return { mode: "hero", branch };
@@ -651,28 +652,43 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 
 /** Where katy records the effort it last switched to (null for the hero mode), machine-local: apps and the rpc's `effort` event read it. */
 export const markerFile = (main: string) => join(main, ".nosedive", "local", "katy", "effort.json");
-export type Marker = { effort: string | null; branch: string | null; at: string };
+/**
+ * The marker: the effort (its name, and its `id` when it has one), the branch, and who switched (`pilot`) and whether as
+ * a helper (`helper`: the effort was another pilot's). A marker an older katy wrote has neither.
+ */
+export type Marker = { effort: string | null; branch: string | null; at: string; id?: string; pilot?: string; helper?: boolean };
+export type MarkerWho = { id?: string; pilot?: string; helper?: boolean };
 export function readMarker(main: string): Marker | null {
 	try {
 		const v = JSON.parse(read(markerFile(main)) ?? "") as Partial<Marker>;
+		if (!v || typeof v !== "object" || !("effort" in v)) return null;
 		// The hero mode is null; an older app or katy may have written `main` (or `hero`) for it.
-		return v && typeof v === "object" && "effort" in v ? { effort: typeof v.effort === "string" && !isHeroMode(v.effort) ? v.effort : null, branch: typeof v.branch === "string" ? v.branch : null, at: String(v.at ?? "") } : null;
+		const m: Marker = { effort: typeof v.effort === "string" && !isHeroMode(v.effort) ? v.effort : null, branch: typeof v.branch === "string" ? v.branch : null, at: String(v.at ?? "") };
+		if (typeof v.id === "string" && v.id) m.id = v.id;
+		if (typeof v.pilot === "string" && v.pilot) m.pilot = v.pilot;
+		if (v.helper === true) m.helper = true;
+		return m;
 	} catch {
 		return null;
 	}
 }
-export const writeMarker = (main: string, effort: string | null, branch: string | null) => {
+export const writeMarker = (main: string, effort: string | null, branch: string | null, who: MarkerWho = {}) => {
 	mkdirSync(dirname(markerFile(main)), { recursive: true });
-	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString() }, null, 2)}\n`);
+	const extra = { ...(effort && who.id ? { id: who.id } : {}), ...(who.pilot ? { pilot: who.pilot } : {}), ...(effort && who.helper ? { helper: true } : {}) };
+	writeFileSync(markerFile(main), `${JSON.stringify({ effort, branch, at: new Date().toISOString(), ...extra }, null, 2)}\n`);
 };
 
 /**
- * The effort the marker names when its branch is `branch` (a switch put the checkout there), else null: how a helper on
- * another pilot's effort worked on the trunk stays in it (modeOf, find-work's modeOf).
+ * The effort a helper's marker keeps current for `pilot` on `branch` (the trunk), else null. Only a marker written by a
+ * helper switch (`helper`), by this very pilot, on this branch, naming an effort that still exists (by name, and by id
+ * when both have one) and is still another pilot's: a marker from an own switch (an effort handed over since), from
+ * another pilot on a shared checkout, or naming a retired effort never overrides the pilot's own trunk effort. The
+ * caller still checks that it records here (effortOn). modeOf and find-work's modeOf read it alike.
  */
-export function markedOn(main: string, branch: string | null): string | null {
-	const marker = readMarker(main);
-	return marker?.effort && branch && marker.branch === branch ? marker.effort : null;
+export function helperMarked<E extends { name: string; id?: string; pilot: string }>(marker: Marker | null, list: readonly E[], branch: string | null, pilot: string): E | null {
+	if (!marker?.effort || !marker.helper || !pilot || marker.pilot !== pilot || !branch || marker.branch !== branch) return null;
+	const e = list.find((x) => x.name === marker.effort && (!marker.id || !x.id || x.id === marker.id));
+	return e && e.pilot !== pilot ? e : null;
 }
 
 /**
@@ -848,6 +864,8 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		// handover changes it). The marker keeps a trunk one current for them (modeOf).
 	}
 	const helper = !!effort && effort.pilot !== o.pilot;
+	// Who switched, and as what: the marker keeps a helper's trunk effort current for them alone (helperMarked).
+	const who: MarkerWho = { ...(effort?.id ? { id: effort.id } : {}), ...(o.pilot ? { pilot: o.pilot } : {}), helper };
 	const mode = await modeOf(o, efforts);
 	const from = mode.mode === "effort" ? mode.effort.name : null;
 	const to = effort ? effort.name : null;
@@ -857,7 +875,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	if (branch && (await headBranch(o.main)) === branch) {
 		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
 		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
-		if (mark) writeMarker(o.main, to, branch);
+		if (mark) writeMarker(o.main, to, branch, who);
 		return { from, to, branch, switched: false, helper, ...ahead };
 	}
 	const why = await canMove(o.main);
@@ -926,7 +944,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		if (files.length) throw new SwitchBlocked(`can't switch to ${name}: untracked files here would be overwritten by \`${branch}\``, "untracked", files);
 		throw new Error(`can't switch to ${name}: git switch ${branch}: ${moved.stderr.trim().split("\n").filter(Boolean).pop() ?? `exit ${moved.code}`}`);
 	}
-	if (mark) writeMarker(o.main, to, branch);
+	if (mark) writeMarker(o.main, to, branch, who);
 	const { from: _f, to: _t, ...forwarded } = ahead;
 	return { from, to, branch, switched: true, helper, ...forwarded };
 }

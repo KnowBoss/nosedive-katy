@@ -102,7 +102,7 @@ test("an effort switch in Rest waits for Safe to switch (the braindump is still 
 	const code = (name: string, params: Record<string, unknown>) => runCommand(name, params, { ...w.cwd, writer: { session: "s1" } }).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
 	for (const [name, params] of [["effort", { name: "nope" }], ["effort-switch", { to: "nope", pilot: "test-pilot" }]] as const) {
 		const refused = await code(name, params);
-		assert.match(refused, /^stopped: Refused for now: .*still winding down \(the "Winding down" thread\).*Wait for Safe to switch in that thread, then switch: a switch pushes only the pilot's own state/, `${name} while winding down`);
+		assert.match(refused, /^stopped: Refused for now: .*still winding down \(the "Winding down" thread\).*Wait for Safe to switch in the "Winding down" thread, then switch: a switch pushes only the pilot's own state/, `${name} while winding down`);
 	}
 	await w.hook("agent-stop", sub("SubagentStop", "a1"));
 	await w.hook("agent-stop", sub("SubagentStop", "a2"));
@@ -111,6 +111,19 @@ test("an effort switch in Rest waits for Safe to switch (the braindump is still 
 	assert.doesNotMatch(await code("effort", { name: "nope" }), /^stopped: /);
 	assert.doesNotMatch(await code("effort-switch", { to: "nope", pilot: "test-pilot" }), /^stopped: /);
 	assert.match(await code("effort", { new: "side" }), /^stopped: Refused: /, "--new still publishes nothing in Rest");
+	w.h.done();
+});
+
+test("an effort switch in Rest with no wind-down recorded (its step failed, or the stop came from the state ref) fails closed", async () => {
+	const w = await windingHero();
+	await w.set("stop");
+	// The Winding down thread's head is gone from the log, as if the presence command's step had failed after the stop.
+	const log = join(heroChannel(w.hero).dir, "log.jsonl");
+	const lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
+	writeFileSync(log, `${lines.filter((line) => !line.includes(WIND_DOWN_TITLE) && !line.includes("\"winddown\"")).join("\n")}\n`);
+	assert.equal((await w.presence()).windDown, undefined, "no wind-down recorded");
+	const refused = await runCommand("effort", { name: "nope" }, { ...w.cwd, writer: { session: "s1" } }).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+	assert.match(refused, /^stopped: Refused for now: .*katy hasn't posted Safe to switch \(no "Winding down" thread is recorded yet\)\. Wait for Safe to switch/);
 	w.h.done();
 });
 
