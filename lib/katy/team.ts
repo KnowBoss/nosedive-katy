@@ -107,10 +107,13 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 	// Retired or stale roots (retiredWhy) are never matched: of the efforts that match, those are listed apart, with why.
 	const current = l.mode.mode === "effort" ? l.mode.effort.name : null;
 	const found = asked !== null ? matchEfforts(l.efforts, asked) : [];
-	const ctx = found.length ? await retiredCtx(o.main, l.trunk) : null;
-	const whys = ctx ? await Promise.all(found.map((m) => retiredWhy(o.main, l.efforts.find((x) => x.name === m.name)!, ctx, current))) : [];
-	const retired = new Map<string, string>();
-	found.forEach((m, i) => { if (whys[i]) retired.set(m.name, whys[i]!); });
+	// The matches, and every row off the trunk (its markdown says retired rather than branch only), are asked once each.
+	const asks = [...new Set([...found.map((m) => m.name), ...l.efforts.filter((e) => !e.established).map((e) => e.name)])];
+	const ctx = asks.length ? await retiredCtx(o.main, l.trunk) : null;
+	const whys = ctx ? await Promise.all(asks.map((n) => retiredWhy(o.main, l.efforts.find((x) => x.name === n)!, ctx, current))) : [];
+	const whyOf = new Map<string, string>();
+	asks.forEach((n, i) => { if (whys[i]) whyOf.set(n, whys[i]!); });
+	const retired = new Map(found.filter((m) => whyOf.has(m.name)).map((m) => [m.name, whyOf.get(m.name)!]));
 	return {
 		// Every root on HEAD, the trunk, the local branches, the effort branches on origin and this pilot's own pilot
 		// branches, best first: recommend focusing on a strong one (weak: a mention) before minting another effort.
@@ -129,7 +132,7 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		trunk: l.trunk,
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
 		findWork: findWorkFor(l.mode),
-		markdown: renderEfforts(l),
+		markdown: renderEfforts(l, new Set(l.efforts.filter((e) => !e.established && whyOf.has(e.name)).map((e) => e.name))),
 		// A switch in flight: the mode and branch above are where it started, until katy marks it ready.
 		// A save's brain migration holds the same lock for a moment: no switch, so none shown.
 		switching: ((s) => (s && s.to !== BRAIN_MIGRATION ? { to: s.to, since: s.since, ...(s.thread ? { thread: s.thread } : {}) } : null))(readSwitching(o.main)),

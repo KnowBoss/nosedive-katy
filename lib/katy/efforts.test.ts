@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
 import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, watchEffort } from "./efforts.ts";
-import { DIVE_BRANCH } from "./gitx.ts";
+import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn } from "./find-work.ts";
 import { currentEffortName, withHeroPr } from "./team.ts";
@@ -359,6 +359,7 @@ test("established: false while an effort's root rides only its branch, true once
 		const j = await rpc();
 		assert.deepEqual((j.efforts as { name: string; established: boolean }[]).map((e) => [e.name, e.established]), [["alpha", false]], "the rpc row carries it");
 		assert.match(String(j.markdown), /alpha: .*branch only \(its root isn't on the trunk yet\)/);
+		assert.doesNotMatch(String(j.markdown), /retired/);
 		// Its root lands on the trunk (the PR merged): established once origin's trunk, as fetched, holds it.
 		sh(t.remote, "update-ref", "refs/heads/main", c.commit, sh(t.remote, "rev-parse", "main"));
 		assert.equal((await row()).established, false, "no network: origin's trunk as last fetched");
@@ -373,6 +374,11 @@ test("established: false while an effort's root rides only its branch, true once
 		sh(o.main, "fetch", "-q", "origin");
 		assert.equal((await row()).established, false);
 		assert.deepEqual((await rpc({ match: "alpha" })).retired, [{ name: "alpha", why: "merged" }]);
+		// Its markdown says retired, not "branch only ... yet", with or without --match.
+		for (const md of [String((await rpc()).markdown), String((await rpc({ match: "alpha" })).markdown)]) {
+			assert.match(md, /alpha: .*not on the trunk \(retired\)/);
+			assert.doesNotMatch(md, /branch only/);
+		}
 	} finally {
 		t.done();
 	}
@@ -384,6 +390,29 @@ test("isEstablished matches the trunk's roots by id, by path only for a root wit
 	assert.equal(isEstablished({ id: "c-id", path: "efforts/b/2.md" }, on), false, "another root at the same path isn't it");
 	assert.equal(isEstablished({ id: "", path: "efforts/b/2.md" }, on), true);
 	assert.equal(isEstablished({ id: "", path: "efforts/z/9.md" }, on), false);
+});
+
+test("trunkOf: origin/HEAD's branch when set; with none, main, or master when only master exists", async () => {
+	const t = team(1);
+	try {
+		const m = t.machines[0]!.main;
+		sh(m, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+		sh(m, "branch", "-q", "master");
+		assert.equal(await trunkOf(m), "main", "origin/HEAD set");
+		sh(m, "symbolic-ref", "-d", "refs/remotes/origin/HEAD");
+		assert.equal(await trunkOf(m), "main", "no origin/HEAD, main and master both there");
+		sh(m, "checkout", "-q", "master");
+		sh(m, "branch", "-q", "-D", "main");
+		sh(m, "update-ref", "-d", "refs/remotes/origin/main");
+		assert.equal(await trunkOf(m), "master", "only master");
+		sh(m, "branch", "-q", "-m", "master", "trunk");
+		assert.equal(await trunkOf(m), "main", "neither: main, as before");
+		sh(m, "update-ref", "refs/remotes/origin/trunk", "HEAD");
+		sh(m, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+		assert.equal(await trunkOf(m), "trunk", "origin/HEAD wins");
+	} finally {
+		t.done();
+	}
 });
 
 test("--retire after the trunk took a rewritten copy of the retire commit (rebased with new shas, or squashed): landed, no second PR", async () => {
