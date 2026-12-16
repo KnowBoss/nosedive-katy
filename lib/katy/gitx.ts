@@ -85,9 +85,12 @@ export async function must(dir: string, args: string[], input?: string, env?: Re
 	return r.stdout.trim();
 }
 
-/** The trunk: origin/HEAD's branch, else main. */
+/** The trunk: origin/HEAD's branch; with none set, main, or master when only master exists (on origin or locally). */
 export async function trunkOf(main: string): Promise<string> {
-	return (await out1(main, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.replace(/^origin\//, "") || "main";
+	const head = (await out1(main, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.replace(/^origin\//, "");
+	if (head) return head;
+	const has = async (b: string) => !!(await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${b}^{commit}`])) || !!(await out1(main, ["rev-parse", "-q", "--verify", `refs/heads/${b}^{commit}`]));
+	return !(await has("main")) && (await has("master")) ? "master" : "main";
 }
 
 /** The branch a checkout has checked out, null when detached. */

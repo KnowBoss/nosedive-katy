@@ -410,11 +410,11 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 	return { mode, efforts: rows, trunk };
 }
 
-/** The efforts as markdown. */
-export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
+/** The efforts as markdown; `retired` names the rows off the trunk that `retiredWhy` calls retired, not minted yet. */
+export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }, retired: ReadonlySet<string> = new Set()): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : ["branch only (its root isn't on the trunk yet)"])];
+		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
