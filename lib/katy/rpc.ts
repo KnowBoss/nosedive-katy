@@ -12,7 +12,7 @@ import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
 import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
-import { windDownStep } from "./winddown.ts";
+import { wrapUpCompact, windDownStep } from "./winddown.ts";
 import { rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
@@ -31,7 +31,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.74";
+export const RPC_VERSION = "1.26.75";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 /**
@@ -266,7 +266,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 					if (mtime === breakSeen && Date.now() - breakAt < 300_000) return;
 					breakSeen = mtime;
 					breakAt = Date.now();
-					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`)).catch(() => undefined);
+					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`), wrapUpCompact(hero)).catch(() => undefined);
 				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });

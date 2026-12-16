@@ -268,7 +268,7 @@ export function gather(hero: Hero, worktrees: Map<string, string>, secrets: read
 	let efforts: string[] = [];
 	const dir = join(hero.local, "katy", "efforts");
 	try {
-		efforts = readdirSync(dir).filter((name) => NAME.test(name));
+		efforts = effortFolders(dir);
 	} catch (error) {
 		if (!missing(error)) unreadable(dir, error);
 	}
@@ -532,11 +532,19 @@ export const legacyBrainKey = (key: string) => key !== HERO_BRAIN_KEY && !UUID.t
 
 const effortsDir = (hero: Hero) => join(hero.local, "katy", "efforts");
 
+/**
+ * The entries of `katy/efforts/` that may be a parked brain's folder: by name, and not a plain file. A stray file there
+ * (a brain archive put there by hand) is no effort's folder: reading `<file>/BRAIN.md` would fail with ENOTDIR.
+ */
+function effortFolders(dir: string): string[] {
+	return readdirSync(dir, { withFileTypes: true }).filter((entry) => !entry.isFile() && NAME.test(entry.name)).map((entry) => entry.name);
+}
+
 /** The folders under `katy/efforts/` that hold a BRAIN.md. */
 export function parkedKeys(hero: Hero): string[] {
 	const dir = effortsDir(hero);
 	try {
-		return readdirSync(dir).filter((name) => NAME.test(name) && read(join(dir, name, "BRAIN.md")) !== null).sort();
+		return effortFolders(dir).filter((name) => read(join(dir, name, "BRAIN.md")) !== null).sort();
 	} catch (error) {
 		if (missing(error)) return [];
 		return unreadable(dir, error);

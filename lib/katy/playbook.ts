@@ -615,7 +615,8 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
   push only the pilot branch: hand the command \`katy:push\` prints to a short-lived subagent, quoting their Wrap up for me
   as the pilot's word (its lease push prompts: **Never block on a prompt**), nothing in the hero mode or with no pilot-branch
-  convention; \`katy:state save --reason wrap-up\`; then say what you did. A Tidy \`by: wrap-up\` is never
+  convention; compact the brain when the Wrapping up message names an archive (as Rest's **Compact the brain** says);
+  \`katy:state save --reason wrap-up\`; then say what you did. A Tidy \`by: wrap-up\` is never
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
@@ -631,6 +632,11 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   that section (never inside it: katy rewrites it), relay each subagent's report, and say nothing else in that thread:
   katy's SubagentStop hook records each report there, and posts Safe to switch, with how to start a new chat or compact
   this one, once nothing runs. Leaving Rest closes the thread.
+  **Compact the brain**: when BRAIN.md is past 200 lines at Safe to switch (or at Wrap up for me), katy archives it
+  unchanged to \`.nosedive/local/katy/archive/<effort-or-hero>-BRAIN-<day>.md\` (\`-2\`, \`-3\` for a same-day one; never
+  overwritten, read back byte for byte) and its message names the archive (\`presence.windDown.archive\`). Then rewrite
+  BRAIN.md into a short current state: Setup, Open PRs, Waiting Decides, Merged today, Lessons; katy's tree block as it
+  is; a line pointing to the archive. Katy's code only archives: the rewrite is yours.
 
 ### Due chores: the quality assessment
 
