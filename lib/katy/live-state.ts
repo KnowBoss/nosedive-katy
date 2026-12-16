@@ -822,7 +822,9 @@ export async function switchBrain(hero: Hero, fromRef: string | BrainRef, toRef:
 	for (const key of [from.key, to.key]) if (!NAME.test(key)) throw new Error(`${JSON.stringify(key)} is not a brain key`);
 	if (from.key === to.key) return { from: from.key, to: to.key, swapped: false, source: "local" };
 	// The tree first (it reads only the main checkout, and `next` may take up to 20 s): BRAIN.md is read and parked only
-	// after it, so a save the pilot makes while it runs is in what gets parked, never overwritten.
+	// after it, so a save the pilot makes while the tree is read is in what gets parked. The read no longer widens the
+	// window, but it doesn't close it: between parking and writing the incoming brain, `save` still runs and, with no
+	// brain kept on this machine, so does `incoming` (a git fetch), and a save the pilot makes then can be overwritten.
 	const tree = to.key !== HERO_BRAIN_KEY && options.tree ? await options.tree().catch(() => null) : null;
 	const current = read(brainFile(hero));
 	const untouched = options.link === false && current !== null && isFreshBrain(current, from, to, read(effortBrainFile(hero, to.key)));
