@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSy
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { type KatyChannel, KatyError } from "./channel.ts";
-import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
+import { BRAIN_MIGRATION, canMove, type Effort, type EffortOpts, effortName, reservedEffort, localBranchOf, localOf, iterationOf, modeOf, readEfforts, readMarker, readSwitching, SWITCH_MAX_MS, SwitchBlocked, type Switching, switchEffort, switchingFile, takeSwitching, writeMarker } from "./efforts.ts";
 import { coreNext, type NextRun, readEffortTree } from "./effort-tree.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf, why, withGitDetached, withGitTimeout } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
@@ -99,14 +99,18 @@ async function configOf(main: string, branch: string | null): Promise<Record<str
 	return out;
 }
 
-/** The hero's worktrees that record to `branch` on origin (an effort's), each with its CONTEXT.md's first line. */
-async function worktreesOf(main: string, branch: string): Promise<Worktree[]> {
+/**
+ * The hero's worktrees that record to `branch` on origin (an effort's) or to an iteration of it (`<branch>.<n>`, unless that
+ * is one of `others`' own branch), each with its CONTEXT.md's first line.
+ */
+async function worktreesOf(main: string, branch: string, others: readonly { branch: string }[] = []): Promise<Worktree[]> {
 	const targets = await recordTargets(main);
 	const list = parseWorktreeList((await git(main, ["worktree", "list", "--porcelain"])).stdout);
 	const out: Worktree[] = [];
 	for (const w of list) {
 		if (!w.branch || resolve(w.path) === resolve(main) || w.prunable) continue;
-		if (branchOfRef(targets.get(w.branch)) !== branch) continue;
+		const target = branchOfRef(targets.get(w.branch));
+		if (target !== branch && !(iterationOf(branch, target) && !others.some((x) => x.branch === target))) continue;
 		let context: string | null = null;
 		try {
 			context = readFileSync(join(w.path, ".nosedive", "local", "CONTEXT.md"), "utf8").split("\n").find((l) => l.trim() && !/^orchestrator:/.test(l))?.trim().slice(0, 160) ?? null;
@@ -181,7 +185,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		if (held && held !== hero.id) throw new Failed(`this checkout's git config says it belongs to the hero ${held} (${HERO_KEY}), not ${hero.id}`, "hero-mismatch", [`If ${main} really is this hero's checkout, run \`git -C ${main} config ${HERO_KEY} ${hero.id}\` and ask again.`]);
 		// 2. Can it move? Only when it has to.
 		let trunk = await trunkOf(main);
-		const target = effort ? await localBranchOf(main, effort) : trunk;
+		const local = effort ? await localOf(main, effort) : null;
+		const target = effort ? (local?.branch ?? null) : trunk;
 		if (!(target && branch === target)) {
 			const blocked = await canMove(main);
 			if (blocked) {
@@ -204,7 +209,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		trunk = await trunkOf(main);
 		// 3. Fetch what the switch needs, each branch on its own (one missing on the remote doesn't cost the other); offline
 		// or stalled past the deadline, it goes on with what is local and says so.
-		const fetchBranches = [trunk, ...(effort ? [effort.branch] : [])];
+		// A local branch recording to an iteration of the effort (`<effort branch>.<n>`) keeps it: that branch is fetched too.
+		const fetchBranches = [trunk, ...(effort ? [effort.branch] : []), ...(local?.iteration ? [local.iteration.branch] : [])];
 		const fetched: string[] = [];
 		for (const b of fetchBranches) {
 			const f = await net(() => git(main, ["fetch", "-q", remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`]));
@@ -270,7 +276,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 			else did.push("Saved your state (claim, brains and worktree contexts).");
 		}
 		// 7. The effort's worktrees, for katy's session to brief and start difits for.
-		const worktrees = now ? await worktreesOf(main, now.branch) : [];
+		const worktrees = now ? await worktreesOf(main, now.branch, efforts) : [];
 		// 8. Last, the marker: the `effort` event, and the app, follow now.
 		if (opts.lock && !opts.lock.ours()) throw new Failed("this switch's lock was taken over (it ran too long): another switch may be moving the checkout", "taken-over");
 		writeMarker(main, now ? now.name : null, branch);

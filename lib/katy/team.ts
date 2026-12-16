@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
-import { git, headBranch, out1, parseWorktreeList, trunkOf } from "./gitx.ts";
+import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
@@ -128,6 +128,8 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		effort: l.mode.mode === "effort" ? l.mode.effort.name : null,
 		// The `--at` new docs are minted with while that effort is current (its root's quid); null in the hero mode.
 		at: l.mode.mode === "effort" ? effortAt(l.mode.effort).at : null,
+		// The iteration of the current effort the checkout records to (`<effort branch>.<n>`), else null.
+		iteration: l.mode.mode === "effort" ? (l.mode.iteration ?? null) : null,
 		branch: l.mode.branch,
 		trunk: l.trunk,
 		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
@@ -431,6 +433,12 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 		const why = mode.mode === "hero" ? "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] });
 	}
+	if (mode.iteration) {
+		// An iteration is never force-pushed, and its commits reach the effort's branch only by merge: katy:push compacts and
+		// force-pushes the effort's branch alone, so it doesn't run from an iteration (yet).
+		const why = `${mode.branch} records to ${mode.iteration.branch}, iteration ${mode.iteration.n} of ${mode.effort.name}: katy:push compacts and force-pushes ${mode.effort.branch} only, never an iteration; push the iteration plainly (git push origin HEAD:refs/heads/${mode.iteration.branch}); it reaches ${mode.effort.branch} by merge`;
+		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "iteration");
+	}
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);
@@ -494,6 +502,13 @@ export async function currentEffort(heroDir: string, pilot = ""): Promise<Effort
 	}
 }
 
+/** The iteration of `effort` the main checkout's branch records to (`<effort branch>.<n>`), else null. */
+export async function iterationNow(heroDir: string, effort: Pick<Effort, "branch"> | null): Promise<Iteration | null> {
+	if (!effort) return null;
+	const head = await headBranch(heroDir).catch(() => null);
+	return head ? iterationOf(effort.branch, branchOfRef((await recordTargets(heroDir).catch(() => new Map<string, string | null>())).get(head))) : null;
+}
+
 /** An `--effort` param as a thread's effort: `hero` (or its old name `main`) is null (team-level); absent is undefined. */
 export function effortParam(p: Record<string, unknown>): string | null | undefined {
 	const v = text(p, "effort");
@@ -518,7 +533,7 @@ export async function featDoc(heroDir: string, id: unknown): Promise<{ id: strin
 		const here = docRef(quid, [heroDir]);
 		if (here.path) return { id: quid, name: here.name || quid };
 		const efforts = await readEfforts({ main: heroDir, pilot: "" }).catch(() => []);
-		const revs = [...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(heroDir, e)))).filter((b): b is string => !!b)];
+		const revs = [...efforts.map((e) => `refs/remotes/origin/${e.branch}`), ...(await Promise.all(efforts.map((e) => localBranchOf(heroDir, e, efforts)))).filter((b): b is string => !!b)];
 		for (const rev of revs) {
 			const doc = docOfText(await out1(heroDir, ["show", `${rev}:kb/${quid}.md`]), quid);
 			if (doc) return doc;
