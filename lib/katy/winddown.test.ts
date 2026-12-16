@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -11,7 +11,11 @@ import { brainFile } from "./live-state.ts";
 import { serveRpc } from "./rpc.ts";
 import { started } from "./roster.ts";
 import { rosterHero, startApp } from "./test-hero.ts";
-import { braindump, newChatSteps, runningAgents, safeText, WIND_DOWN_END, WIND_DOWN_START, WIND_DOWN_TITLE, windDownStep, withoutName, writeBraindump } from "./winddown.ts";
+import { archiveBrain, archiveDir, archiveName, BRAIN_COMPACT_LINES, braindump, COMPACT_SECTIONS, compactSteps, lineCount, newChatSteps, runningAgents, safeText, WIND_DOWN_END, WIND_DOWN_START, WIND_DOWN_TITLE, windDownStep, withoutName, wrapUpCompact, writeBraindump } from "./winddown.ts";
+import { breakTick, BY_WRAP_UP } from "./breaktime.ts";
+import { PRESENCE_RULES, WRAP_UP_RULES } from "./commands.ts";
+import { TREE_BEGIN, TREE_END } from "./effort-tree.ts";
+import { makeHero } from "./test-hero.ts";
 
 // Stop winds down (katy-rpc 1.26.37): a Winding down thread, the subagents' safe-point reports, a braindump in the
 // brain, and Safe to switch once nothing runs; leaving Stop closes the thread.
@@ -89,6 +93,9 @@ test("Stop opens the Winding down thread with the running subagents and writes t
 	assert.equal(now.windDown.state, "safe");
 	assert.ok(now.windDown.safeAt);
 	assert.deepEqual(now.windDown.reported, ["ada-voss", "milo-hart"]);
+	assert.equal(now.windDown.archive, null, "a short brain isn't compacted");
+	assert.ok(!/Compact the brain/.test(safe[0]!.text!));
+	assert.equal(existsSync(archiveDir(w.hero)), false);
 	// Refreshed braindump: nothing runs now.
 	assert.match(readFileSync(brainFile(w.hero), "utf8"), /refreshed it when it was safe to switch[\s\S]*- Nothing: no subagent runs[\s\S]*- PR https:\/\/github\.com\/example\/demo\/pull\/7: /);
 	assert.equal(readFileSync(brainFile(w.hero), "utf8").split(WIND_DOWN_START).length, 2, "one section, replaced, never appended twice");
@@ -384,4 +391,113 @@ test("the braindump's open Decides: unanswered decide questions and katy's decid
 	const brain = readFileSync(brainFile(w.hero), "utf8");
 	assert.match(brain, /### Waiting on the pilot\n\n- Decide: Merge the login page\? \(thread [^)]+\)\n- Decide: Branch name \(thread [^)]+\)\n\n/);
 	w.h.done();
+});
+
+// Compacting the brain at wind-down: a long BRAIN.md is archived unchanged, and the message tells katy's session to
+// rewrite it short; the code never rewrites it.
+
+/** A brain past the threshold, katy's tree block on top, with text that isn't plain ASCII. */
+const longBrain = () => `${TREE_BEGIN}\n- the tree\n${TREE_END}\n\n${Array.from({ length: BRAIN_COMPACT_LINES + 50 }, (_, i) => `- note ${i}: café`).join("\n")}\n`;
+
+test("archiveBrain keeps a long brain byte for byte under katy/archive/, numbers a same-day one, never overwrites, and leaves a short one", () => {
+	const hero = findHero(makeHero(), { ...process.env, NOSEDIVE_HERO: "" });
+	mkdirSync(hero.local, { recursive: true });
+	const file = brainFile(hero);
+	const now = Date.parse("2026-12-16T18:00:00Z");
+	assert.equal(archiveBrain(hero, { now }), null, "no brain: nothing to archive");
+	writeFileSync(file, "- a line\n".repeat(BRAIN_COMPACT_LINES));
+	assert.equal(lineCount(readFileSync(file, "utf8")), BRAIN_COMPACT_LINES);
+	assert.equal(archiveBrain(hero, { now }), null, "at the threshold: not past it");
+	assert.equal(existsSync(archiveDir(hero)), false);
+
+	const long = longBrain();
+	writeFileSync(file, long);
+	const first = archiveBrain(hero, { now })!;
+	assert.equal(first.archive, `.nosedive/local/katy/archive/${archiveName("hero", "2026-12-16")}`);
+	assert.equal(first.archive, ".nosedive/local/katy/archive/hero-BRAIN-2026-12-16.md");
+	assert.equal(first.lines, BRAIN_COMPACT_LINES + 54);
+	assert.ok(readFileSync(first.file).equals(readFileSync(file)), "the archive is the brain, byte for byte");
+	assert.equal(readFileSync(file, "utf8"), long, "BRAIN.md is left as it is: the rewrite is katy's session's");
+
+	// The same day again: -2. A -3 someone left there is never overwritten: the next is -4.
+	assert.match(archiveBrain(hero, { now })!.archive, /\/hero-BRAIN-2026-12-16-2\.md$/);
+	writeFileSync(join(archiveDir(hero), "hero-BRAIN-2026-12-16-3.md"), "not katy's\n");
+	assert.match(archiveBrain(hero, { now })!.archive, /\/hero-BRAIN-2026-12-16-4\.md$/);
+	assert.equal(readFileSync(join(archiveDir(hero), "hero-BRAIN-2026-12-16-3.md"), "utf8"), "not katy's\n");
+	assert.equal(readFileSync(first.file, "utf8"), long, "the first archive is kept as it was");
+
+	// An effort's brain is archived under its key; nothing lands among the parked brains' folders.
+	mkdirSync(join(hero.local, "katy"), { recursive: true });
+	writeFileSync(join(hero.local, "katy", "brain.json"), JSON.stringify({ effort: "01a25325-0000-7000-8000-00000000000e", name: "demo" }));
+	assert.equal(archiveBrain(hero, { now })!.archive, ".nosedive/local/katy/archive/01a25325-0000-7000-8000-00000000000e-BRAIN-2026-12-16.md");
+	assert.equal(existsSync(join(hero.local, "katy", "efforts")), false);
+});
+
+test("Rest with a long brain: the braindump is refreshed, then the brain archived, and Safe to switch names the archive and asks for the rewrite", async () => {
+	const w = await windingHero();
+	await w.hook("agent-stop", sub("SubagentStop", "a1"));
+	await w.hook("agent-stop", sub("SubagentStop", "a2"));
+	writeFileSync(brainFile(w.hero), longBrain());
+	const stop = await w.set("stop");
+	const wd = stop.presence.windDown;
+	assert.equal(wd.state, "safe");
+	const day = new Date().toISOString().slice(0, 10);
+	assert.equal(wd.archive, `.nosedive/local/katy/archive/hero-BRAIN-${day}.md`);
+	assert.equal(stop.windDownStep.archive, wd.archive, "the presence command's step names it too");
+	const archived = readFileSync(join(w.h.dir, wd.archive));
+	assert.ok(archived.equals(readFileSync(brainFile(w.hero))), "archived byte for byte; BRAIN.md not rewritten by the code");
+	assert.ok(archived.toString("utf8").startsWith(longBrain()), "the brain's own text, whole");
+	assert.match(archived.toString("utf8"), /refreshed it when it was safe to switch/, "the braindump's refresh is in the archive");
+	const safe = safeIn(await w.inThread(wd.thread));
+	assert.equal(safe.length, 1);
+	assert.ok(safe[0]!.text!.includes(compactSteps({ archive: wd.archive, lines: lineCount(archived.toString("utf8")) }, ".nosedive/local/BRAIN.md")), safe[0]!.text);
+	assert.equal((await windDownStep(w.hero, heroChannel(w.hero))).archive, undefined, "once: Safe to switch is posted once");
+	assert.equal(existsSync(join(w.h.dir, `.nosedive/local/katy/archive/hero-BRAIN-${day}-2.md`)), false);
+	w.h.done();
+});
+
+test("the compaction's words: the archive, the five sections, katy's tree block kept, a pointer line; Rest's and Wrap up's rules carry them", () => {
+	const text = compactSteps({ archive: ".nosedive/local/katy/archive/hero-BRAIN-2026-12-16.md", lines: 783 }, ".nosedive/local/BRAIN.md");
+	assert.match(text, /^Compact the brain: it was 783 lines \(past 200\), so katy archived it unchanged at \.nosedive\/local\/katy\/archive\/hero-BRAIN-2026-12-16\.md\./);
+	assert.ok(text.includes(`with these sections: ${COMPACT_SECTIONS.join(", ")}.`));
+	assert.deepEqual([...COMPACT_SECTIONS], ["Setup", "Open PRs", "Waiting Decides", "Merged today", "Lessons"]);
+	assert.ok(text.includes(TREE_BEGIN) && text.includes(TREE_END));
+	assert.match(text, /adds a line pointing to the archive/);
+	const safe = safeText({ harness: "claude-code", connectedAt: null, app: "brij", now: Date.now(), brain: "b", archive: { archive: "a.md", lines: 300 } });
+	assert.match(safe, /^Safe to switch: [^\n]*\n\nCompact the brain: it was 300 lines/);
+	for (const rules of [PRESENCE_RULES.stop, WRAP_UP_RULES]) {
+		assert.ok(rules.includes(`past ${BRAIN_COMPACT_LINES} lines`), rules);
+		assert.ok(rules.includes("Setup, Open PRs, Waiting Decides, Merged today and Lessons"), rules);
+		assert.match(rules, /katy:tree-begin to katy:tree-end\) as it is, and add a line pointing to the archive/);
+	}
+	assert.match(WRAP_UP_RULES, /5\. Compact the brain[^]*6\. katy:state save --reason wrap-up/);
+});
+
+test("Wrap up for me compacts a long brain: archived before the Wrapping up message, which names it and asks for the rewrite", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	mkdirSync(hero.local, { recursive: true });
+	writeFileSync(brainFile(hero), longBrain());
+	let t = Date.parse("2026-12-16T09:00:00.000Z");
+	const now = () => t;
+	const channel = heroChannel(hero, now);
+	const tick = () => breakTick(channel, { afterMs: 3_600_000, everyMs: 600_000 }, "s1", () => [], wrapUpCompact(hero, now));
+	await channel.tell("go", { user: "test-pilot" });
+	t += 61 * 60_000;
+	await channel.tell("busy", { user: "test-pilot" });
+	assert.equal((await tick()).step, "opened");
+	const q = (await channel.items()).filter((item) => item.kind === "question").pop() as { id: string; options: { id: string; label: string }[] };
+	await channel.answer(q.id, q.options.find((o) => o.label === "Wrap up for me")!.id, { user: "test-pilot" });
+	assert.equal((await tick()).step, "wrap-up");
+	assert.equal((await channel.pilotPresence()).by, BY_WRAP_UP);
+	const archive = ".nosedive/local/katy/archive/hero-BRAIN-2026-12-16.md";
+	assert.ok(readFileSync(join(dir, archive)).equals(readFileSync(brainFile(hero))), "archived byte for byte");
+	const said = (await channel.events()).find((e) => e.kind === "message" && e.from === "katy" && e.breaktime?.step === "wrap-up") as { text: string; breaktime: { archive?: string } };
+	assert.equal(said.breaktime.archive, archive);
+	assert.match(said.text, /^Wrapping up for you: [^\n]*\n\nCompact the brain: it was 254 lines \(past 200\), so katy archived it unchanged at \.nosedive\/local\/katy\/archive\/hero-BRAIN-2026-12-16\.md\./);
+	// A short brain: no archive, no compaction asked.
+	const short = findHero(makeHero(), { ...process.env, NOSEDIVE_HERO: "" });
+	mkdirSync(short.local, { recursive: true });
+	writeFileSync(brainFile(short), "# short\n");
+	assert.equal(wrapUpCompact(short)(), null);
 });

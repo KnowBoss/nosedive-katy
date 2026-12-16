@@ -178,14 +178,16 @@ const PRESENCE_ALIASES: Readonly<Record<string, PilotPresenceValue>> = { afk: "a
 /**
  * Stop's wind-down (katy-rpc 1.26.37), marked on each of katy's messages in its "Winding down" thread: `stop` is the id
  * of the presence signal that set stop; `open` heads the thread, `report` is a subagent's safe-point report (`agent`),
- * `safe` is Safe to switch, `closed` is katy's last word as the pilot leaves stop.
+ * `safe` is Safe to switch, `closed` is katy's last word as the pilot leaves stop. On `safe`, `archive` (katy-rpc
+ * 1.26.75) is where the brain was archived unchanged, relative to the hero, when it was long enough to compact.
  */
-export type WindDownMark = { stop: string; step: "open" | "report" | "safe" | "closed"; agent?: string };
+export type WindDownMark = { stop: string; step: "open" | "report" | "safe" | "closed"; agent?: string; archive?: string };
 /**
  * Where Stop's wind-down stands while the pilot's presence is stop: `winding-down` until no subagent runs, then `safe`
- * (Safe to switch posted, `safeAt`); `thread` is the Winding down thread, `reported` the subagents that reported in it.
+ * (Safe to switch posted, `safeAt`); `thread` is the Winding down thread, `reported` the subagents that reported in it,
+ * `archive` the brain's archive Safe to switch named (null when the brain was short: katy-rpc 1.26.75).
  */
-export type WindDown = { state: "winding-down" | "safe"; thread: string; since: string; stop: string; reported: string[]; safeAt: string | null };
+export type WindDown = { state: "winding-down" | "safe"; thread: string; since: string; stop: string; reported: string[]; safeAt: string | null; archive: string | null };
 /** What a message of katy's asks of the pilot: a decision (Decide), a look at something (Look), or nothing (FYI). */
 export type Attention = "decide" | "look" | "fyi";
 export const ATTENTIONS: readonly Attention[] = ["decide", "look", "fyi"];
@@ -994,7 +996,7 @@ export function windDownOf(events: readonly KatyEvent[]): WindDown | null {
 	if (!head || marks.some((event) => event.winddown.step === "closed")) return null;
 	const safe = marks.find((event) => event.winddown.step === "safe");
 	const reported = [...new Set(marks.flatMap((event) => (event.winddown.step === "report" && event.winddown.agent ? [event.winddown.agent] : [])))];
-	return { state: safe ? "safe" : "winding-down", thread: head.id, since: head.at, stop: stop.id, reported, safeAt: safe?.at ?? null };
+	return { state: safe ? "safe" : "winding-down", thread: head.id, since: head.at, stop: stop.id, reported, safeAt: safe?.at ?? null, archive: safe?.winddown.archive ?? null };
 }
 
 /** The pilot's presence with Stop's wind-down on it, while there is one (katy-rpc 1.26.37). */

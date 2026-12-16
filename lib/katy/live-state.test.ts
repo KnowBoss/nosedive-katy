@@ -104,6 +104,20 @@ test("a save on one machine and a restore on another give the same BRAIN.md, wor
 	assert.equal(count(remote), before);
 });
 
+test("a stray file in katy/efforts/ (a brain archive put there by hand) breaks neither a save nor the brain list: only folders are parked brains", async () => {
+	const { remote, a, on } = machines();
+	writeBrain(a, "# live\n");
+	mkdirSync(local(a, "katy", "efforts", "hero"), { recursive: true });
+	writeFileSync(local(a, "katy", "efforts", "hero", "BRAIN.md"), "# parked\n");
+	writeFileSync(local(a, "katy", "efforts", "some-effort-BRAIN-archive-2026-12-16.md"), "# an old brain\n");
+	const saved = await on.a("state", { step: "save", reason: "test" });
+	assert.equal(saved.changed, true);
+	assert.deepEqual(files(remote).filter((path) => path.includes("BRAIN")), ["katy/BRAIN.md", "katy/efforts/hero/BRAIN.md"]);
+	const hero = findHero(a, { ...process.env, NOSEDIVE_HERO: "" });
+	assert.deepEqual(listBrains(hero, []).map((one) => [one.key, one.current]), [["hero", true], ["hero", false]]);
+	assert.equal(readFileSync(local(a, "katy", "efforts", "some-effort-BRAIN-archive-2026-12-16.md"), "utf8"), "# an old brain\n", "the stray file is left as it is");
+});
+
 test("no secret or machine-local detail reaches the ref; a restore keeps this machine's machine-local sections", async () => {
 	const { remote, a, b, on } = machines();
 	mkdirSync(local(a, "brij"), { recursive: true });
