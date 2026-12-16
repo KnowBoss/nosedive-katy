@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { wrappedUp } from "./breaktime.ts";
 
 /**
@@ -21,7 +21,7 @@ import { wrappedUp } from "./breaktime.ts";
  *   Decide: +15 min, +1 h, Not today;
  * - a pick defers the deadline by that chunk (Not today: to the next local midnight); any other action cancels it;
  * - at the deadline, with neither, marks the pilot away from the keyboard (`by: timeout`) and says so in that thread:
- *   "You're away; I'm carrying on with the work". Away is the pilot's, never katy's: it is katy's cue to find work and
+ *   "You're in Tidy; I'm carrying on with the work". Tidy is the pilot's, never katy's: it is katy's cue to find work and
  *   line up draft PRs for the pilot to approve on their return. Nothing reaches production while the pilot is away,
  *   so the wording never says shipping (after a moot, the pilot chose "carry on").
  * Away or stop: no clock. Every step is an event in katy's log, under its lock, so two clocks never act twice.
@@ -173,16 +173,16 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 				return { append: [say(text, thread, { question: open.id, outcome: "deferred", until: new Date(until).toISOString() })], result: { step: "deferred", deadline: new Date(until).toISOString(), thread } };
 			}
 			if (state.actedSince || state.presence.presence !== "here") {
-				// The pilot chose a presence themselves (away or stop) during the warning: say so, not "You're back".
+				// The pilot chose a presence themselves (Tidy or Rest) during the warning: say so by its name, not "You're back".
 				const chose = state.presence.presence !== "here" && state.presence.by !== BY_TIMEOUT ? state.presence.presence : null;
-				const text = chose ? `You chose ${chose}: no warning needed.` : `You're back (${clock(state.last ?? at)}): you stay here.`;
+				const text = chose ? `You chose ${PRESENCE_LABELS[chose].name}: no warning needed.` : `You're back (${clock(state.last ?? at)}): you stay in ${PRESENCE_LABELS.here.name}.`;
 				return { append: [say(text, thread, { question: open.id, outcome: "cancelled" })], result: { step: "cancelled", thread } };
 			}
 			const deadline = Date.parse(open.takeover!.deadline);
 			if (at < deadline) return { append: [], result: { step: "warned", deadline: open.takeover!.deadline, thread } };
 			const away: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: state.presence.presence }, user: BY_TIMEOUT };
 			return {
-				append: [away, say("You're away; I'm carrying on with the work. I'll find work your rules allow, build it, and line up draft PRs for you to approve, queuing anything only you can settle. Any action in brij brings you back, and the digest leads with the PRs awaiting you.", thread, { question: open.id, outcome: "taken" })],
+				append: [away, say(`You're in ${PRESENCE_LABELS.away.name}; I'm carrying on with the work, low-risk only: reviews and checks, rebases, tests, docs and cleanup, nothing that needs your word, queuing anything only you can settle. Any action in brij brings you back to ${PRESENCE_LABELS.here.name}, and the digest leads with the PRs awaiting you.`, thread, { question: open.id, outcome: "taken" })],
 				result: { step: "taken", thread },
 			};
 		}
@@ -195,7 +195,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		const head: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: `Nothing from you since ${clock(state.last ?? at)}.`, title, session, attention: "fyi" };
 		const question: KatyEvent = {
 			kind: "question", id: mint(), at: iso(), session, thread: head.id, attention: "decide", takeover: { deadline: new Date(deadline).toISOString() },
-			text: `At ${clock(deadline)} I'll mark you **Away** (from the keyboard) and carry on with the work: find work your rules allow, build it with subagents, and line up draft PRs for you to approve. Defer it, or stay here with any of these in brij: send a message, answer a question, click any button, or type.`,
+			text: `At ${clock(deadline)} I'll switch to **${PRESENCE_LABELS.away.name}** (you look away) and carry on with low-risk work only: reviews and checks, rebases, tests, docs and cleanup, nothing that needs your word. Defer it, or stay in ${PRESENCE_LABELS.here.name} with any of these in brij: send a message, answer a question, click any button, or type.`,
 			options: DEFER_OPTIONS.map((label) => ({ id: mint(), label })),
 		};
 		return { append: [head, question], result: { step: "warned", deadline: new Date(deadline).toISOString(), thread: head.id } };

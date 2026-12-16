@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { renameBusySync, type BusyRenameSyncOptions } from "./busy-rename.ts";
-import { KatyError, watchKatyChannel } from "./channel.ts";
+import { KatyError, PRESENCE_LABELS, watchKatyChannel } from "./channel.ts";
 import { watchEffort } from "./efforts.ts";
 import { COMMANDS, failure, runCommand, type Env } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
@@ -173,7 +173,8 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			if (JSON.parse(readFileSync(lock, "utf8")).pid === process.pid) rmSync(lock, { force: true });
 		} catch { /* gone */ }
 	};
-	// The pilot's presence (here, away, stop): a `presence` event whenever it changes, so an app's switch and banner follow;
+	// The pilot's presence (here, away, stop; shown as Ship, Tidy, Rest, whose names and meanings it carries as `labels`,
+	// 1.26.57): a `presence` event whenever it changes, so an app's switch and banner follow;
 	// and (1.26.37) whenever Stop's wind-down moves (`windDown`: winding-down, then safe; gone once Stop is left).
 	const presenceKey = (p: { presence: string; windDown?: { state: string; thread: string } } | null | undefined) => (p ? JSON.stringify([p.presence, p.windDown?.state ?? null, p.windDown?.thread ?? null]) : undefined);
 	let lastPresence = presenceKey(await channel.pilotPresence().catch(() => null));
@@ -183,7 +184,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 			const key = presenceKey(now);
 			if (key === lastPresence) return;
 			lastPresence = key;
-			write({ event: "presence", ...now });
+			write({ event: "presence", ...now, labels: PRESENCE_LABELS });
 		}, () => undefined);
 	});
 	// A switch (katy:effort, brij's picker, or git switch in a terminal): apps re-read efforts, the PR and the threads.
@@ -238,7 +239,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	};
 	write({
 		event: "ready", protocol: RPC_PROTOCOL, version: RPC_VERSION, ...(options.app ? { app: options.app } : {}), ...(token ? { token } : {}),
-		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: await channel.pilotPresence(),
+		hero: { id: hero.id, name: hero.name, title: hero.title }, katy: await channel.presence(), presence: { ...await channel.pilotPresence(), labels: PRESENCE_LABELS },
 		commands: COMMANDS.map(({ name, usage, side, gist }) => ({ name, usage, side, gist })),
 	});
 	// The idle takeover's clock (lib/katy/takeover.ts) runs here, in an app's named rpc, not in katy's session: a session

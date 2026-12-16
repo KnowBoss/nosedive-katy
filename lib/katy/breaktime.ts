@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { isPilotAction, parseDuration, setting } from "./takeover.ts";
 
 /**
@@ -192,7 +192,7 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 				return { append: [say(`Snoozed: I'll remind you again after ${clock(until)} if you're still at it.`, s.thread, { step: "snoozed", question: q, until: new Date(until).toISOString() })], result: { step: "snoozed", thread: s.thread } };
 			}
 			if (label === "Wrap up for me") {
-				const append: KatyEvent[] = [say("Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as katy's session picks this up, then says here what's left. You're away from now (to wrap up and start nothing new).", s.thread, { step: "wrap-up", question: q })];
+				const append: KatyEvent[] = [say(`Wrapping up for you: Katy packs the dives in flight, pushes your branch, saves state and writes the closing turns as soon as katy's session picks this up, then says here what's left. You're in ${PRESENCE_LABELS.away.name} from now, to wrap up and start nothing new; it stays ${PRESENCE_LABELS.away.name} for the rest of your working day.`, s.thread, { step: "wrap-up", question: q })];
 				// Here, or away by the idle timer (or the pilot): away by wrap-up, whose rules say wind down and start nothing new. Never out of stop.
 				if (s.presence.presence !== "stop" && !(s.presence.presence === "away" && s.presence.by === BY_WRAP_UP)) append.unshift({ kind: "signal", id: mint(), at: iso(), type: "presence", data: { presence: "away", from: s.presence.presence, by: BY_WRAP_UP }, user: BY_WRAP_UP });
 				return { append, result: { step: "wrap-up", thread: s.thread } };

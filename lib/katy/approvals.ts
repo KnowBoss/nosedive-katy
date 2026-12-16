@@ -440,6 +440,21 @@ export function pendingApprovals(katyDir: string, now = Date.now()): ApprovalCar
 	}).sort((a, b) => a.at.localeCompare(b.at));
 }
 
+/** How long a roster agent's card waits before the agent counts as blocked (katy-rpc 1.26.57): in Tidy, its slot is filled. */
+export const BLOCKED_AFTER_MS = 120_000;
+
+/**
+ * The roster agents blocked on an approval card: each name whose oldest pending card has waited over BLOCKED_AFTER_MS,
+ * with that card's id and since when. The card stays for the pilot; in Tidy katy fills a free slot meanwhile.
+ */
+export function blockedAgents(katyDir: string, now = Date.now()): Map<string, { card: string; since: string }> {
+	const out = new Map<string, { card: string; since: string }>();
+	for (const card of pendingApprovals(katyDir, now)) {
+		if (card.agent && now - Date.parse(card.at) > BLOCKED_AFTER_MS && !out.has(card.agent)) out.set(card.agent, { card: card.id, since: card.at });
+	}
+	return out;
+}
+
 /**
  * Decides a pending card: `allow` or `deny`, by `by` (the pilot's user), signed with `signer`, the private key of brij's
  * rpc. The card's digest is computed again from the tool, cwd and command it shows first: a card changed after katy made

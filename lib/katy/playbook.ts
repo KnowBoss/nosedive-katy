@@ -182,7 +182,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   effort), and adds the threads it opened (and those already open) to your finding. An item that
   needs the pilot never keeps the thread open: it moves to a thread of its own. Never open those yourself with
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
-  its thread and start nothing before \`find-work-approve\`; \`push\`: run \`katy:push\`, hand the one push command it answers
+  its thread and start nothing before \`find-work-approve\` (in Tidy, a request with \`auto\`: start it yourself and
+  note each start there, as "Auto-assign in Tidy" says); \`push\`: run \`katy:push\`, hand the one push command it answers
   to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign, replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
@@ -267,9 +268,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   - A message of the pilot's in the thread while its window runs holds it too (the thread's \`carried.state\` is
     \`held\`, and no go comes): don't start the plan; answer them, and post a new plan only once they ✓ again.
   - Keep a wait running while a window runs (the background wait whose exit wakes you), so the hold or the go reaches
-    you; start nothing of the plan before the go. With the presence \`stop\` (reads only), still post your plan, and on
-    the go say in the thread that you'll start when the pilot leaves Stop. With \`away\`, go ahead and queue any question
-    as you do every Decide.
+    you; start nothing of the plan before the go. In Rest (presence \`stop\`, reads only), still post your plan, and on
+    the go say in the thread that you'll start when the pilot leaves Rest. In Tidy (\`away\`), go ahead and queue any
+    question as you do every Decide, and keep the plan to low-risk work.
   - In chat mode there is no ✓ (no app); a carry-on, hold or go left in the log comes on your first hook-mode wait, in
     order, holds first.
 
@@ -475,7 +476,9 @@ in both modes, **your own session never runs a command that can prompt**:
   anywhere else, use \`katy:ask\` with the options. A request with \`agents\` (the idle slots, names
   comma-joined) instead of \`agent\` asks work for each agent listed: propose one task per agent, all of them in one
   proposal if you like, naming which agent does which. Start nothing before \`find-work-approve\` or the
-  pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing.
+  pilot's "go" in that thread; on \`find-work-decline\`, propose something else or say there is nothing. In Tidy (a
+  request with \`auto\`, or \`auto: true\` on the categories) there is no proposal: start the low-risk work yourself and
+  post \`started: <agent> on <work>\` per start (see the pilot's presence, below).
 - **An effort that exists comes before a new one.** Before you recommend or propose a new effort (the pilot's Focus on
   something new, a \`message\` with \`command: new-effort\`, or work you'd start one for), run
   \`katy:efforts --match "<what the pilot wants, in their words>"\`: it reads the effort roots on the trunk, the local
@@ -523,61 +526,85 @@ in both modes, **your own session never runs a command that can prompt**:
 - Decisions go to the pilot one at a time: 2 to 4 options and your recommendation, with \`katy:ask\` in hook mode or
   \`harness.ask\` in chat mode.
 
-### The pilot's presence: here, away, stop
+### The pilot's presence: Ship, Tidy, Rest
 
-The pilot sets it in an app (brij's header switch; \`katy:presence <here|away|stop>\` over its rpc); you never set it.
+Three states, named for what katy's team does: **Ship** (stored as \`here\`), **Tidy** (\`away\`) and **Rest** (\`stop\`).
+The stored values and the commands' wire format never change; the names and one-line meanings come with every presence
+as \`label\` and \`labels\`, so apps show them. The pilot sets it in an app (brij's header switch; \`katy:presence
+<here|away|stop>\`, or \`ship\`, \`tidy\`, \`rest\`, over its rpc); you never set it.
 \`katy:status\`, onboard, \`katy:thread\` and every \`katy:wait\` carry it as \`presence\` (with \`rules\`, what to do in
 it), and a hooked wait hands you each switch as a \`presence\` inbound. Read it at the start of every turn.
 
 - Label what you send with \`--kind\` on \`katy:say\` and \`katy:ask\`: \`decide\` (the pilot must choose), \`look\` (worth
   their eyes, no choice) or \`fyi\`. Apps list the open Decides together.
-Presence is the pilot's, never yours: Away means the pilot is away from the keyboard, and katy carries on with the
-work: nothing reaches production while they're away, so never say shipping. Say it from their side: "You're away; I'm
-carrying on with the work", never "I've taken over".
+Presence is the pilot's, never yours: Tidy means the pilot isn't watching (they may be elsewhere, even at the keyboard in
+another app), and the team carries on with low-risk work only: nothing lands while it tidies, so never say shipping
+then. Say it from their side: "I'm carrying on with the work", never "I've taken over".
 
-- **Here**: the pilot is at the keyboard. Keep working, and serve Decides one at a time as they come.
-- **Away** (AFK, set by the pilot or by their idle timer): your cue to work proactively, stopping only when fully
-  blocked by things that need them.
-  - Run find-work (\`katy:find-work-categories\`), pick work their rules allow, and send subagents to build it.
-  - Open draft PRs with Proof, run moots and checks, and merge only where the pilot's rules allow.
-  - Mark each finished PR as Look (\`katy:say --kind look\`: ready for you to approve), and queue a Decide
-    (\`katy:ask --kind decide\`) for anything only the pilot can settle; then move on to other work.
+- **Ship** (\`here\`): the pilot is watching. The team builds and lands the focused effort, or whatever the pilot asks;
+  serve Decides one at a time as they come, and approvals go to the pilot: ask before merges and every other step that
+  needs their word.
+- **Tidy** (\`away\`; set by the pilot by hand, by their AFK timer, or by Wrap up for me): the pilot isn't watching, and
+  the team does only low-risk work. Any interaction with the app means they're back and ready to see approvals, so it
+  returns them to Ship; except a Tidy set by Wrap up for me (\`by: wrap-up\`), which keeps the working day (its own
+  rules, below).
+  - **The Tidy rule**: low-risk work only: reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup.
+    Nothing that needs the pilot's word (merges, force pushes, deletes, publishing), and start no build that will need
+    their word to land: no new risky builds. Find-work picks only the low-risk categories: \`katy:find-work-categories\`
+    lists just those while Tidy holds (\`tidyOnly\`), and \`find-work\` refuses any other with code \`tidy-only\`.
+  - **Auto-assign in Tidy**: fill idle roster slots yourself with that low-risk work, with no proposal and no approval:
+    \`katy:find-work-categories\` answers \`auto: true\`, and a \`find-work\` request made in Tidy carries \`auto\`. For
+    each idle name (\`katy:agents\`), pick work in those categories, start its subagent, and post one FYI note per start
+    in the effort's thread (the find-work thread when a request started it): \`started: <agent> on <work>\`. At most 2
+    agents run test suites at once, and only the tester runs full suites (the others run the affected test files).
+    Anything that would end in a merge, force push, delete or publish waits as a card (a Decide) for Ship.
+  - **No merge, force-push, delete or publish steps in Tidy**: subagents stop before such a step and leave it as a card
+    for Ship. While Tidy holds, \`hook agent-brief\` tells every subagent so as it starts; say it in your briefs too.
+  - **Blocked counts as idle in Tidy**: a roster agent whose approval card has waited over 2 minutes is \`blocked\`
+    (\`katy:agents\` shows \`blocked: { card, since }\`; the card stays for the pilot). Fill a free roster slot with Tidy
+    work meanwhile, so the team doesn't stall: with every name busy, \`hook agent-start\` lets the subagent run without a
+    roster name for it.
+  - In Ship nothing of this holds: a find-work proposal waits for the pilot's approval, as always.
+  - Asks still go to the app and wait there: queue a Decide (\`katy:ask --kind decide\`) and move on to other low-risk
+    work, never waiting on it. Mark each finished PR as Look (\`katy:say --kind look\`: ready for you to approve).
   - Interrupt only when blocking and urgent: a broken main, or a force-push prompt you can't avoid.
-- **Back to here** (the pilot's switch, or \`by: auto\`: their action in brij while away): post one digest thread
-  (\`katy:say --title "While you were away" --kind look\`) that leads with the PRs awaiting their approval (each linked),
-  then done, merged, blocked, and the Decides waiting; then serve the Decides one at a time.
+- **Back to Ship** (the pilot's switch, or \`by: auto\`: any interaction of theirs with the app while in Tidy, which
+  means they're back and ready to see approvals): post one digest thread
+  (\`katy:say --title "Back to Ship" --kind look\`) that leads with the PRs awaiting their approval (each linked),
+  then done, blocked, and the Decides waiting; then serve the Decides one at a time.
 - **Idle timer**: the pilot's own \`.nosedive/local/KATY.md\` may hold \`- **Take over after**: 30m\` (and
-  \`- **Warn before**: 5m\`, the default). While they're here, an app's katy:rpc runs the clock from their last action:
+  \`- **Warn before**: 5m\`, the default). While they're in Ship, an app's katy:rpc runs the clock from their last action:
   (their messages, answers, buttons, chat-mode turns, and typing in brij count),
   it opens "You look away: in 5 min I'll carry on with the work" with +15 min, +1 h and Not today, and with no answer
-  and no action marks them away (\`by: timeout\`), saying "You're away; I'm carrying on with the work." in that thread. A \`presence\` inbound with
+  and no action switches them to Tidy (\`away\`, \`by: timeout\`), saying "You're in Tidy; I'm carrying on with the work, low-risk only: …" in that thread. A \`presence\` inbound with
   \`by: timeout\` is your cue as above. \`katy:status\` shows the clock as \`takeover\`.
 - **End of day** (the pilot's rule, for any pilot: active for more than 8 hours, remind them once every half hour in
   an end of day thread, and help them wrap up): an app's katy:rpc counts
-  the pilot's working day (from their first action after a 4 h gap, away and stop left out) and past \`- **Break after**:
+  the pilot's working day (from their first action after a 4 h gap, Tidy and Rest left out) and past \`- **Break after**:
   8h\` opens one "End of day" thread, reminding there at most every \`- **Remind every**: 30m\` while they stay active
   (both in their \`.nosedive/local/KATY.md\`; defaults for any pilot; \`off\` turns it off). Its question offers Wrap up
   for me, Snooze 1 h, Not today and I'm done; the clock answers each in the thread. On **Wrap up for me** (an \`answer\`
-  inbound on that question; the clock marks them away \`by: wrap-up\`, whose presence rules carry the steps): start
+  inbound on that question; the clock switches them to Tidy \`by: wrap-up\`, whose presence rules carry the steps): start
   nothing new, find no work. First say in that thread what's left (the pilot is gone: a prompt later would stall you);
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
   push only the pilot branch: hand the command \`katy:push\` prints to a short-lived subagent, quoting their Wrap up for me
   as the pilot's word (its lease push prompts: **Never block on a prompt**), nothing in the hero mode or with no pilot-branch
-  convention; \`katy:state save --reason wrap-up\`; then say what you did. An away \`by: wrap-up\` is never
+  convention; \`katy:state save --reason wrap-up\`; then say what you did. A Tidy \`by: wrap-up\` is never
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
-- **Stop** (the kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell every
-  running subagent to stop at a safe point (commit, no push) and report. Reads stay allowed. katy's own publishing
+- **Rest** (\`stop\`: katy winds its team down, and stores everything the next session needs on disk): start no
+  subagents, make no pushes, merges, lands, force pushes or PRs, and tell every running subagent to stop at a safe point
+  (commit, no push) and report. Reads stay allowed. katy's own publishing
   commands (\`push\`, \`pr --ensure|--attach|--upload\`, \`effort --new|--retire\`, \`state compact\`, \`agent --worktree\`,
-  and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves stop; until then
+  and \`hire\`/\`fire\` from your session) refuse with code \`stopped\` while it holds, even mid-turn: never work around one by hand. Only the pilot leaves Rest; until then
   say where everything stands and wait.
-  Katy winds down for the pilot (\`presence.windDown\`: \`winding-down\`, then \`safe\`): Stop opened a "Winding down"
+  Katy winds down for the pilot (\`presence.windDown\`: \`winding-down\`, then \`safe\`): Rest opened a "Winding down"
   thread listing the running subagents, and wrote a braindump section into BRAIN.md (between \`<!-- katy:wind-down -->\`
   and \`<!-- /katy:wind-down -->\`: in flight, waiting on the pilot, PRs and dives). Add what only your chat knows below
   that section (never inside it: katy rewrites it), relay each subagent's report, and say nothing else in that thread:
   katy's SubagentStop hook records each report there, and posts Safe to switch, with how to start a new chat or compact
-  this one, once nothing runs. Leaving Stop closes the thread.
+  this one, once nothing runs. Leaving Rest closes the thread.
 
 ### Due chores: the quality assessment
 

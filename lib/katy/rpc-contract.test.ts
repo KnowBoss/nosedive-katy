@@ -127,12 +127,15 @@ test("the pilot's presence: set over a named rpc, a presence event follows, and 
 	const done = serveRpc(input, output, { cwd: hero }, { app: "brij" });
 	const ready = await next((line) => line.event === "ready");
 	assert.equal(ready.presence.presence, "here");
+	// katy-rpc 1.26.57: each presence's name and meaning (Ship, Tidy, Rest), so an app shows them rather than hard-codes them.
+	assert.deepEqual(Object.values(ready.presence.labels).map((l: any) => l.name), ["Ship", "Tidy", "Rest"]);
 	input.write(JSON.stringify({ id: 1, method: "presence", params: { presence: "stop", pilot: "test-pilot", via: "brij" } }) + "\n");
 	const set = await next((line) => line.id === 1);
 	assert.equal(set.ok, true, JSON.stringify(set));
 	assert.equal(set.result.presence.presence, "stop");
 	const event = await next((line) => line.event === "presence");
 	assert.deepEqual([event.presence, event.from, event.by], ["stop", "here", "test-pilot"]);
+	assert.deepEqual([set.result.presence.label.name, event.labels.stop.name], ["Rest", "Rest"]);
 	input.write(JSON.stringify({ id: 2, method: "push", params: {} }) + "\n");
 	const refused = await next((line) => line.id === 2);
 	assert.deepEqual([refused.ok, refused.code, refused.status], [false, "stopped", 423]);
@@ -161,7 +164,7 @@ test("an app's rpc runs the idle clock: with no action it warns, then marks the 
 	assert.equal(away.by, "timeout");
 	const items = (await runCommand("thread", {}, { cwd: hero })).items as { kind: string; from?: string; title?: string; text?: string }[];
 	assert.ok(items.some((item) => item.kind === "message" && /^You look away: in \d+ min I'll carry on with the work$/.test(item.title ?? "")));
-	assert.ok(items.some((item) => item.kind === "message" && item.from === "katy" && /^You're away; I'm carrying on with the work\./.test(item.text ?? "")));
+	assert.ok(items.some((item) => item.kind === "message" && item.from === "katy" && /^You're in Tidy; I'm carrying on with the work, low-risk only/.test(item.text ?? "")));
 	input.end();
 	await done;
 	clearInterval(hold);

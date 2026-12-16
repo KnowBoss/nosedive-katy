@@ -35,7 +35,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 	implement: [fw("finish"), fw("bugs"), fw("tests"), fw("tidy"), fw("pick")],
 	verify: [
-		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on a VM, and record what breaks" },
+		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on an existing VM (never create one), and record what breaks" },
 		{ key: "review", label: "Review follow-ups", hint: "Act on review comments on the hero PR and its dives' diffs" },
 		{ key: "gates", label: "Gates", hint: "Every land of this effort's goals is gated: add or repair the gates they declare" },
 		fw("pick"),
@@ -118,7 +118,23 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	return { mode: "none", branch };
 }
 
-export type FindWork = { effort: string | null; heroPr: number | null; heroPrUrl?: string | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[] };
+export type FindWork = { effort: string | null; heroPr: number | null; heroPrUrl?: string | null; stage: Stage | null; mode: Mode["mode"]; categories: Category[]; tidyOnly?: true; auto?: true };
+
+/**
+ * The categories find-work may pick while the pilot is in Tidy (presence away; katy-rpc 1.26.57): low-risk work only,
+ * reviews and checks, tests and gates, docs and cleanup, never a new build that will need the pilot's word to land.
+ * An effort's own categories count only by these keys.
+ */
+export const TIDY_KEYS: ReadonlySet<string> = new Set(["tidy", "tests", "gates", "review", "live-checks", "friction", "defects"]);
+
+/**
+ * `work` as Tidy narrows it: its low-risk categories (the kb tidy when it has none), marked `tidyOnly`, and `auto`: in
+ * Tidy katy fills idle roster slots itself with this work, no proposal and no approval, noting each start.
+ */
+export function tidyOnly(work: FindWork): FindWork {
+	const low = work.categories.filter((c) => TIDY_KEYS.has(c.key));
+	return { ...work, categories: low.length ? low : [fw("tidy")], tidyOnly: true, auto: true };
+}
 
 /**
  * The categories for where the checkout is: an effort's own `find-work` list (its stage's defaults when it has none), only
