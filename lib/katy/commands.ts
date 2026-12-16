@@ -985,6 +985,17 @@ export const COMMANDS: Command[] = [
 			return channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding"), followUps: followUps(params) });
 		},
 	},
+	...(["park", "unpark"] as const).map((name): Command => ({
+		name, side: "both", usage: `${name} <session> <thread> | ${name} <thread> --pilot <user> [--device <id>] [--via <app>]`,
+		gist: name === "park"
+			? "Parks a thread, an idea or spec kept for later: a Sweep leaves it out of its rows; the pilot's word or Katy's question there unparks it; idempotent"
+			: "Unparks a parked thread: a Sweep reviews it again; idempotent",
+		async run(params, env) {
+			const { channel } = open(env);
+			const by = given(param(params, "pilot")) ? { pilot: pilot(params) } : { session: str(params, "session") };
+			return channel.park(str(params, "thread"), name === "park", by);
+		},
+	})),
 	app("reopen", "reopen <thread>", "The pilot reopens a closed thread; katy hears it", (channel, params) => channel.reopen(str(params, "thread"), pilot(params))),
 	app("delete", "delete <thread>", "The pilot deletes a closed thread: a tombstone stays, none of its text or images", (channel, params) => channel.deleteThread(str(params, "thread"), pilot(params))),
 	app("seen", "seen <thread>", "The pilot has seen a thread: clears its New mark", (channel, params) => channel.seen(str(params, "thread"), pilot(params))),

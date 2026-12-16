@@ -473,6 +473,50 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "parked: the pilot or katy parks a thread (parked, parkedAt, parkedBy), idempotent and unheard; katy's plain word keeps it parked; the pilot's word, a quick action, katy's question or a close unparks it",
+		async run({ ok, wait, call }) {
+			const told = await ok("tell", { text: "an idea for later: dark mode", ...PILOT });
+			await wait();
+			const thread = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === told.thread));
+			const before = (await thread()).updatedAt;
+			const parked = await ok("park", { thread: told.thread, ...PILOT });
+			assert.deepEqual([parked.parked, parked.changed], [true, true]);
+			const shown = await thread();
+			assert.deepEqual([shown.parked, shown.parkedAt, shown.parkedBy, shown.updatedAt], [true, parked.at, "pilot", before], "parking is not activity");
+			assert.deepEqual([(await ok("park", { thread: told.thread, ...PILOT })).changed, (await ok("park", { thread: told.thread, ...PILOT })).at], [false, parked.at]);
+			await ok("say", { session: "s1", text: "Kept for later.", thread: told.thread });
+			assert.equal((await thread()).parked, true, "katy's plain word keeps it parked, as it keeps a snooze");
+			assert.deepEqual(await wait(), [], "a park is the thread's state, not a request for katy");
+			// The pilot's word unparks it.
+			await ok("tell", { text: "let's do it now", thread: told.thread, ...PILOT });
+			const live = await thread();
+			assert.deepEqual([live.parked, live.parkedAt, live.parkedBy], [undefined, undefined, undefined]);
+			await wait();
+			// Katy parks it; its question there unparks it.
+			assert.equal((await ok("park", { session: "s1", thread: told.thread })).changed, true);
+			assert.equal((await thread()).parkedBy, "katy");
+			await ok("ask", { session: "s1", question: "Which theme first?", options: ["Dark", "High contrast"], thread: told.thread });
+			assert.equal((await thread()).parked, undefined, "a question waits on the pilot");
+			// A quick action unparks it; so does unpark.
+			await ok("park", { thread: told.thread, ...PILOT });
+			await ok("thread-request", { thread: told.thread, kind: "status", ...PILOT });
+			assert.equal((await thread()).parked, undefined, "Where's this at? is the pilot's activity");
+			await wait();
+			await ok("park", { session: "s1", thread: told.thread });
+			const unparked = await ok("unpark", { thread: told.thread, ...PILOT });
+			assert.deepEqual([unparked.parked, unparked.changed, (await thread()).parked], [false, true, undefined]);
+			assert.equal((await ok("unpark", { session: "s1", thread: told.thread })).changed, false);
+			// A close unparks it, and a closed thread doesn't park.
+			await ok("park", { thread: told.thread, ...PILOT });
+			await ok("say", { session: "s1", text: "Done: dark mode shipped.", thread: told.thread });
+			await ok("close", { session: "s1", thread: told.thread });
+			assert.deepEqual([(await thread()).state, (await thread()).parked], ["resolved", undefined]);
+			assert.equal((await call("park", { thread: told.thread, ...PILOT })).code, "invalid");
+			assert.equal((await call("park", { thread: "01a26084-0000-7000-8000-000000000001", ...PILOT })).code, "missing");
+			assert.equal((await call("park", { session: "s2", thread: told.thread })).code, "taken-over");
+		},
+	},
+	{
 		row: "a closed thread takes Help and Where's this at? and stays closed; katy answers in it; the other quick actions ask to reopen it first",
 		async run({ ok, wait, call }) {
 			const told = await ok("tell", { text: "ship the header", ...PILOT });

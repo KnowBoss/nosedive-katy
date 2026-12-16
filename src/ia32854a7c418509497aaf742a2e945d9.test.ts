@@ -98,6 +98,12 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(sweep.includes('"skipped: changed since the proposal"'));
 	assert.ok(sweep.includes("`katy:close` the Sweep thread itself"));
 	assert.ok(sweep.includes("leave the Sweep thread open"));
+	// Parked threads (katy-rpc 1.26.74): no rows, one line above the last, reviewed only in a sweep of parked threads.
+	assert.ok(flat.includes("Parked threads (`parked: true` in `katy:thread`: ideas and specs kept for later) are no rows"));
+	assert.ok(flat.includes("`Parked (N): <title>, <title>, …`; copy it as it is just above the last line, and review none of them"));
+	assert.ok(flat.includes("Review parked threads row by row only in a sweep of parked threads"));
+	assert.ok(sweep.includes("  Parked (2): Dark mode idea, Offline sync spec\n  Close 1, keep 1.\n"), "the example: the Parked line just above the last");
+	assert.ok(flat.includes("Park each row kept as a parked idea or spec, `katy:park <session> <thread>`"));
 	assert.match(PLAYBOOK, /Label each\n {2}option with what will happen, in the imperative \("Apply as proposed", "Hold off"\), never "I'll …"/);
 });
 
