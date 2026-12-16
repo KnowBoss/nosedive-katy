@@ -607,7 +607,9 @@ test("the playbook teaches katy, build <thing>: shape if needed, subagents only,
 		/Shape it first/,
 		/only questions that block/,
 		/never build yourself/,
-		/draft PR with `## Proof`/,
+		/draft PR with `## Problem`, `## Value`,\s+`## Spec` and `## Proof`/,
+		/`## Value`, `## Spec` \(what it does\) and `## Proof`/,
+		/each PR's Value \(quoted\)/,
 		/or a fresh checker subagent/,
 		/without the pilot/,
 		/katy:build ready/,
@@ -616,6 +618,19 @@ test("the playbook teaches katy, build <thing>: shape if needed, subagents only,
 		/always-improve/i,
 		/friction/,
 		/After a compaction, `katy:build list`/,
+	]) assert.match(PLAYBOOK, text);
+});
+
+test("the playbook makes every PR katy or its agents open or update say its Value, and every merge ask quote it", () => {
+	for (const text of [
+		/\*\*Every PR says its Value\.\*\* Every PR you or your agents open or update carries a `## Value` section near the top,\s+beside Proof/,
+		/what gets better and for whom, the pain it removes \(with evidence where there is some\) and the cost of\s+not merging/,
+		/Say plainly when the value is low or the PR should be\s+closed/,
+		/required whatever else is true, a Proof of n\/a included/,
+		/`no Value`/,
+		/`Value is empty`/,
+		/Every merge ask quotes the PR's Value/,
+		/every merge ask quotes each PR's\s+`## Value`/,
 	]) assert.match(PLAYBOOK, text);
 });
 

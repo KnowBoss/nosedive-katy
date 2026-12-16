@@ -5,12 +5,18 @@ import type { Facts } from "./pr.ts";
 // check and the pilot's word are the caller's.
 
 export type Proof = { present: boolean; names: string | null; current: boolean; na: boolean };
+export type Value = { present: boolean; filled: boolean };
 
 /**
  * The Proof section of a PR description: its heading line (which may name the commit, `## Proof (at <sha>)`), then
  * everything to the next heading of the same or a higher level.
  */
 export function proofSection(body: string): string | null {
+	return sectionOf(body, /^proof\b/i);
+}
+
+/** A PR description's section whose heading text matches `name`: its heading line, then to the next heading at its level or higher. */
+function sectionOf(body: string, name: RegExp): string | null {
 	const lines = body.replace(/\r\n/g, "\n").split("\n");
 	let level = 0;
 	const out: string[] = [];
@@ -19,7 +25,7 @@ export function proofSection(body: string): string | null {
 		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
 		const h = fence ? null : /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
 		if (!level) {
-			if (h && /^proof\b/i.test(h[2]!)) {
+			if (h && name.test(h[2]!)) {
 				level = h[1]!.length;
 				out.push(line);
 			}
@@ -48,17 +54,29 @@ export function readProof(body: string, head: string): Proof {
 	return { present: true, names: said ? said.slice(0, 7) : null, current: na, na };
 }
 
+/**
+ * The Value section of a PR description: who benefits and how. Filled when, past its heading and any template comment
+ * or bare bullet, it says something in words; a placeholder (`-`, `n/a`, `none`, `todo`, `tbd`) alone is empty.
+ */
+export function readValue(body: string): Value {
+	const section = sectionOf(body, /^value\b/i);
+	if (section === null) return { present: false, filled: false };
+	const text = section.split("\n").slice(1).join("\n").replace(/<!--[\s\S]*?(-->|$)/g, "").replace(/^\s*[-*+]\s*/gm, "").trim();
+	return { present: true, filled: /[a-z]{3,}/i.test(text) && !/^(n\/a|none|todo|tbd)\W*$/i.test(text) };
+}
+
 export type Verdict = {
 	repo: string; number: number; url: string; state: string; draft: boolean; head: string; base: string;
-	ci: string; behindMain: number | null; mergeable: string; dco: string; proof: Proof; ready: boolean; blockers: string[];
+	ci: string; behindMain: number | null; mergeable: string; dco: string; proof: Proof; value: Value; ready: boolean; blockers: string[];
 };
 
 /** One PR's facts as the spec's answer: `ready` only when every check is read and good, each blocker named. */
 export function verdict(repo: string, f: Facts): Verdict {
 	const proof = readProof(f.body, f.head);
+	const value = readValue(f.body);
 	const blockers: string[] = [];
 	// A merged or closed PR is not asked to merge: that is its one blocker, whatever else is true of it.
-	if (f.state !== "open") return { repo, number: Number(f.id), url: f.url, state: f.state, draft: f.draft, head: f.head, base: f.target, ci: f.ci ?? "unknown", behindMain: f.behind, mergeable: f.mergeable, dco: f.dco ?? "unknown", proof, ready: false, blockers: [f.state] };
+	if (f.state !== "open") return { repo, number: Number(f.id), url: f.url, state: f.state, draft: f.draft, head: f.head, base: f.target, ci: f.ci ?? "unknown", behindMain: f.behind, mergeable: f.mergeable, dco: f.dco ?? "unknown", proof, value, ready: false, blockers: [f.state] };
 	if (f.draft) blockers.push("draft");
 	if (f.ci === null) blockers.push("CI unreadable");
 	else if (f.ci === "none") blockers.push("no CI reported on the head");
@@ -74,5 +92,7 @@ export function verdict(repo: string, f: Facts): Verdict {
 	if (!f.head) blockers.push("head unknown");
 	if (!proof.present) blockers.push("no Proof");
 	else if (!proof.current) blockers.push(proof.names ? `Proof names ${proof.names}, not the head ${f.head.slice(0, 7)}` : `Proof doesn't name the head ${f.head.slice(0, 7)}`);
-	return { repo, number: Number(f.id), url: f.url, state: f.state, draft: f.draft, head: f.head, base: f.target, ci: f.ci ?? "unknown", behindMain: f.behind, mergeable: f.mergeable, dco: f.dco ?? "unknown", proof, ready: blockers.length === 0, blockers };
+	if (!value.present) blockers.push("no Value");
+	else if (!value.filled) blockers.push("Value is empty");
+	return { repo, number: Number(f.id), url: f.url, state: f.state, draft: f.draft, head: f.head, base: f.target, ci: f.ci ?? "unknown", behindMain: f.behind, mergeable: f.mergeable, dco: f.dco ?? "unknown", proof, value, ready: blockers.length === 0, blockers };
 }
