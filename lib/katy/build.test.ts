@@ -630,7 +630,7 @@ test("the playbook makes every PR katy or its agents open or update say its Valu
 		/`no Value`/,
 		/`Value is empty`/,
 		/Every merge ask quotes the PR's Value/,
-		/every merge ask quotes each PR's\s+`## Value`/,
+		/Every merge ask quotes each PR's\s+`## Value`/,
 	]) assert.match(PLAYBOOK, text);
 });
 
