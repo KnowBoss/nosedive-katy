@@ -1,5 +1,19 @@
 Closes #
 
+## Problem
+
+<!-- What hurts today, for whom (the issue's Problem, in a line or two). -->
+
+## Value
+
+<!-- Required, even when Proof is n/a: a few lines in plain words. What gets better and for whom, the pain it removes (with evidence where there is some) and the cost of not merging. Say plainly if the value is low or the PR should be closed. Not the Spec again. -->
+
+## Spec
+
+<!-- What this PR does, short and bullet-first. -->
+
+-
+
 ## Proof
 
 <!-- Required: show it working, so a reviewer can see it without running it. For each item: what it shows, and the commit it ran against (short sha, the PR's head).
@@ -11,10 +25,6 @@ Closes #
 - Shows:
 - Commit:
 
-## What it does
-
--
-
 ## How I checked
 
 -
@@ -22,6 +32,7 @@ Closes #
 ## Checklist
 
 - [ ] The issue's Spec and Done when match what this PR does.
+- [ ] The Value says what gets better and for whom, and the cost of not merging, in plain words.
 - [ ] The Proof names this PR's head commit (redo it after a new push that changes behaviour).
 - [ ] Every commit is signed off (`git commit -s`), certifying the [Developer Certificate of Origin](https://developercertificate.org).
 - [ ] CI passes.

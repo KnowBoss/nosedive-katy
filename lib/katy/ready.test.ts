@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { azProvider, type Runner } from "./pr.ts";
-import { proofSection, readProof } from "./ready.ts";
+import { proofSection, readProof, readValue } from "./ready.ts";
 import { prCommand } from "./team.ts";
 
 // `katy:pr --ready-check`: every host here is a fake runner (no real PR is read); a PR is synthetic.
@@ -11,7 +11,8 @@ const OLD = "0123456789abcdef0123456789abcdef01234567";
 type Fake = { state?: string; draft?: boolean; body?: string; head?: string; rollup?: Record<string, unknown>[]; mergeable?: string; merge?: string; behind?: string | number; viewFails?: string; apiFails?: boolean };
 const ok = (name: string, conclusion = "SUCCESS") => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
 const GREEN = [ok("ci"), ok("dco")];
-const PROOF = `## Proof\n\nRan against commit ${HEAD.slice(0, 7)}: all passes.\n`;
+const VALUE = "## Value\n\nReviewers see the change working without running it.\n\n";
+const PROOF = `${VALUE}## Proof\n\nRan against commit ${HEAD.slice(0, 7)}: all passes.\n`;
 
 /** A fake gh: `pr view` answers the PR fake for its number, `api` answers the compare's behind_by. */
 const gh = (prs: Record<string, Fake>, calls: string[][] = []): Runner => async (cmd, args) => {
@@ -38,7 +39,7 @@ async function check(prs: Record<string, Fake>, refs: string[]) {
 
 test("an open, published PR with green CI and DCO, not behind, mergeable, and a Proof naming the head is ready", async () => {
 	const { prs } = await check({ "1": {} }, ["o/r#1"]);
-	assert.deepEqual(prs[0], { repo: "o/r", number: 1, url: "https://github.com/o/r/pull/1", state: "open", draft: false, head: HEAD, base: "main", ci: "success", behindMain: 0, mergeable: "clean", dco: "success", proof: { present: true, names: HEAD.slice(0, 7), current: true, na: false }, ready: true, blockers: [] });
+	assert.deepEqual(prs[0], { repo: "o/r", number: 1, url: "https://github.com/o/r/pull/1", state: "open", draft: false, head: HEAD, base: "main", ci: "success", behindMain: 0, mergeable: "clean", dco: "success", proof: { present: true, names: HEAD.slice(0, 7), current: true, na: false }, value: { present: true, filled: true }, ready: true, blockers: [] });
 });
 
 test("each blocker alone makes the PR not ready and is named", async () => {
@@ -56,9 +57,11 @@ test("each blocker alone makes the PR not ready and is named", async () => {
 		["conflict", { mergeable: "CONFLICTING", merge: "DIRTY" }, /^conflicts with main$/],
 		["blocked", { merge: "BLOCKED" }, /^blocked by the branch's rules$/],
 		["unknown mergeable", { mergeable: "UNKNOWN", merge: "UNKNOWN" }, /^mergeable unknown$/],
-		["no proof", { body: "## What\n\nA change." }, /^no Proof$/],
-		["old proof", { body: `## Proof\n\nRan against commit ${OLD.slice(0, 7)}.` }, new RegExp(`^Proof names ${OLD.slice(0, 7)}, not the head ${HEAD.slice(0, 7)}$`)],
-		["proof names nothing", { body: "## Proof\n\nIt works." }, /^Proof doesn't name the head/],
+		["no proof", { body: `${VALUE}## What\n\nA change.` }, /^no Proof$/],
+		["no value", { body: `## Spec\n\nA change.\n\n## Proof\n\nRan against commit ${HEAD.slice(0, 7)}.` }, /^no Value$/],
+		["empty value", { body: `## Value\n\n<!-- Who benefits, and how. -->\n\n-\n\n## Proof\n\nRan against commit ${HEAD.slice(0, 7)}.` }, /^Value is empty$/],
+		["old proof", { body: `${VALUE}## Proof\n\nRan against commit ${OLD.slice(0, 7)}.` }, new RegExp(`^Proof names ${OLD.slice(0, 7)}, not the head ${HEAD.slice(0, 7)}$`)],
+		["proof names nothing", { body: `${VALUE}## Proof\n\nIt works.` }, /^Proof doesn't name the head/],
 	];
 	for (const [name, fake, want] of cases) {
 		const [p] = (await check({ "1": fake }, ["o/r#1"])).prs;
@@ -67,7 +70,7 @@ test("each blocker alone makes the PR not ready and is named", async () => {
 		assert.equal(own.length, 1, `${name}: ${JSON.stringify(p!.blockers)}`);
 	}
 	// "Alone": a PR with one fault lists no other.
-	for (const fake of [{ state: "MERGED" }, { draft: true }, { behind: 1 }, { rollup: [ok("ci", "FAILURE"), ok("dco")] }, { body: "no proof here" }]) assert.equal((await check({ "1": fake }, ["o/r#1"])).prs[0]!.blockers.length, 1);
+	for (const fake of [{ state: "MERGED" }, { draft: true }, { behind: 1 }, { rollup: [ok("ci", "FAILURE"), ok("dco")] }, { body: `${VALUE}no proof here` }, { body: PROOF.replace(VALUE, "") }]) assert.equal((await check({ "1": fake }, ["o/r#1"])).prs[0]!.blockers.length, 1);
 });
 
 test("an unreadable CI or DCO is a blocker, never a pass; a failed commit status counts", async () => {
@@ -106,6 +109,30 @@ test("the Proof: a hex prefix of the head; an old head is stale; n/a needs a rea
 	assert.equal(readProof("nothing", HEAD).present, false);
 });
 
+test("the Value: present when its heading is; filled only by words, not a template comment, a bare bullet or a placeholder", () => {
+	assert.deepEqual(readValue("## Spec\nx"), { present: false, filled: false });
+	assert.deepEqual(readValue("## Value\n\nPilots skip a manual step.\n## Proof\nx"), { present: true, filled: true });
+	assert.deepEqual(readValue("## Value\n<!-- Who benefits -->\n- \n## Proof\nRan the whole suite."), { present: true, filled: false });
+	assert.deepEqual(readValue("## Value\n\nn/a\n"), { present: true, filled: false });
+	assert.deepEqual(readValue("## Value\n\n- TODO\n"), { present: true, filled: false });
+	assert.deepEqual(readValue("### Value (for reviewers)\n- Faster reviews."), { present: true, filled: true });
+	// A later section's words don't fill an empty Value.
+	assert.equal(readValue("## Value\n\n## Spec\nLots of words here.").filled, false);
+	// A plain "low value, close it" is a Value: saying so is the point.
+	assert.deepEqual(readValue("## Value\n\nLow: nobody hits this today. Close it unless a pilot asks."), { present: true, filled: true });
+});
+
+test("Value is required whatever else is true: a Proof of n/a with a reason still needs it", async () => {
+	const na = "## Proof\n\nn/a, a docs-only change with nothing to run.\n";
+	const [without] = (await check({ "1": { body: `## Spec\n\nDocs.\n\n${na}` } }, ["o/r#1"])).prs;
+	assert.equal(without!.proof.na, true);
+	assert.deepEqual([without!.ready, without!.blockers], [false, ["no Value"]]);
+	const [empty] = (await check({ "1": { body: `## Value\n\nn/a\n\n${na}` } }, ["o/r#1"])).prs;
+	assert.deepEqual([empty!.ready, empty!.blockers], [false, ["Value is empty"]]);
+	const [filled] = (await check({ "1": { body: `${VALUE}${na}` } }, ["o/r#1"])).prs;
+	assert.deepEqual([filled!.ready, filled!.blockers, filled!.value], [true, [], { present: true, filled: true }]);
+});
+
 test("a Proof naming an old head is stale even when it also says n/a somewhere", () => {
 	const p = readProof(`## Proof\n\nRan against commit ${OLD.slice(0, 7)}; the deploy step: n/a, no live service here.`, HEAD);
 	assert.deepEqual(p, { present: true, names: OLD.slice(0, 7), current: false, na: false });
@@ -113,7 +140,7 @@ test("a Proof naming an old head is stale even when it also says n/a somewhere",
 
 test("the head named in the Proof's heading line counts", async () => {
 	assert.equal(readProof(`## Proof (synthetic run at ${HEAD.slice(0, 7)})\n\nAll passes.`, HEAD).current, true);
-	const [p] = (await check({ "1": { body: `## What\n\nx\n\n## Proof (at ${HEAD.slice(0, 9)})\n\nAll passes.` } }, ["o/r#1"])).prs;
+	const [p] = (await check({ "1": { body: `${VALUE}## Proof (at ${HEAD.slice(0, 9)})\n\nAll passes.` } }, ["o/r#1"])).prs;
 	assert.deepEqual([p!.ready, p!.blockers], [true, []]);
 });
 

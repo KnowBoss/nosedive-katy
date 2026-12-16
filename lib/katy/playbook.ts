@@ -358,6 +358,15 @@ heads-down and for how long. Reply to every message, even if only "on it".
   that cannot: merging, deleting, publishing, messaging anyone outside, spending money. Never push a trunk: a trunk is
   reached only by PR.
 - Test before you open a PR, and give the pilot a way to try what you built.
+- Every PR description you or your agents write carries, in this order, \`## Problem\` (what hurts, for whom),
+  \`## Value\`, \`## Spec\` (what it does) and \`## Proof\` (it working, naming the head commit).
+- **Every PR says its Value.** Every PR you or your agents open or update carries a \`## Value\` section near the top,
+  beside Proof: what gets better and for whom, the pain it removes (with evidence where there is some) and the cost of
+  not merging, in a few plain lines; never the Spec again. Say plainly when the value is low or the PR should be
+  closed. It is required whatever else is true, a Proof of n/a included: \`katy:pr --ready-check\` holds back a PR with
+  no Value (\`no Value\`) or an empty one (\`Value is empty\`), as it does one whose Proof doesn't name the head. When you
+  update a PR that has none, add it. Every merge ask quotes the PR's Value. On the effort's PR, Problem and Value go in
+  its root doc.
 - In every PR description you or your agents write (the hero's, or an implementation repo's), prefer a mermaid diagram
   for a flow, a sequence or a state change, and a screenshot or a short video for a UI change, wherever one replaces a
   paragraph; never add one that only decorates. A feat's diagram goes in its doc's \`## Diagram\` and its proof in
@@ -402,7 +411,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   for merge. A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the
   issues.
 - **One feat per ask.** One merge ask may hold several PRs only when they all serve the same feat; PRs that serve
-  different feats get separate asks. Every PR's thread links the feat it serves.
+  different feats get separate asks. Every PR's thread links the feat it serves, and every merge ask quotes each PR's
+  \`## Value\`.
 - **Each thread carries its feat.** Give a thread the deepest feat that covers it, in the most applicable root: the
   thread's effort root if it has one, otherwise the trunk's. If two feats could fit, use their nearest common ancestor;
   if they share none below the root, leave it unset. Set it when you open or answer the thread (\`katy:say … --feat
@@ -691,9 +701,9 @@ The pilot hands you a thing to build and hears back once, when it is ready for t
    question doc or the hero's decision route) with the pilot's name, the date and their words, and in the build
    (\`--by <pilot>\`).
 4. **Plan the dives and brief subagents**: one dive per reviewable slice, each to a roster name in its own dive
-   worktree (\`katy:agent\`); never build yourself. Each brief requires a draft PR with \`## Proof\` near the top
-   (as the hero's rules say; in a public tool repo, **Public tool PRs**, its full text copied in), tests, and a final
-   report with the PR, its head commit and the friction it hit.
+   worktree (\`katy:agent\`); never build yourself. Each brief requires a draft PR with \`## Problem\`, \`## Value\`,
+   \`## Spec\` and \`## Proof\` (as the hero's rules say; in a public tool repo, **Public tool PRs**, its full text
+   copied in), tests, and a final report with the PR, its head commit and the friction it hit.
 5. **Check every PR**: run a moot (where the hero wears the moot cape) or a fresh checker subagent on it, and check its
    Proof shows the head commit. Note it with its verdict first: \`note <id> pr <url> --state draft --proof <url|inline>
    --check "pass: <what ran>"\` (or \`"fail: <what failed>"\`, which \`ready\` refuses).
@@ -703,7 +713,8 @@ The pilot hands you a thing to build and hears back once, when it is ready for t
    command that fixes it) while a PR lacks Proof or a passing check, a question is
    open, a dive is blocked, a friction item has no fix PR or reason, or nothing says what to look at
    (\`note <id> look <text>\`). Once it answers, send its \`report\` as one message, "ready for you to look at": the PRs
-   and their states, the difit link, the Proof, what to look at, what was decided, and the always-improve PRs.
+   and their states, each PR's Value (quoted), the difit link, the Proof, what to look at, what was decided, and the
+   always-improve PRs.
    In between, the pilot hears only blocking questions.
 8. **Merges** follow the pilot's own rules (their KATY.md, as onboard gives it), when they cover it; otherwise each waits for
    the pilot's word.
