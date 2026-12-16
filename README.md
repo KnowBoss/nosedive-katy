@@ -33,6 +33,26 @@ desk". The skill checks the folder is a hero clone (else it stops, saying why, a
 this cape if the hero doesn't wear it yet, runs `katy:onboard` and does what it says: katy's core rules (the same in every hero, and kept over any hero's or
 pilot's rule), the playbook, notes for its harness, the hero's rules and what to run next.
 
+### What `npx skills add` reports
+
+The installer shows skills.sh's security assessments (Gen, Socket, Snyk). The skills ship only their `SKILL.md`: no
+scripts, no dependencies. Snyk's checks read what a skill tells the agent to do, and each skill says plainly what it
+runs, fetches and writes (`become-katy`'s "What this skill runs, fetches and writes"). What can still be flagged, and
+why it stays:
+
+- **nosedive core runs from npm's `dev` tag** (`npx -y nosedive@dev`): katy is built and tested against that channel,
+  and its commands, hooks and doctor all run it that way.
+- **The cape comes from this GitHub repo and steers the agent**: that is what a cape is. The skill attaches it only on
+  the pilot's yes, at the ref they agree to.
+- **The skills change files**: katy's state, the cape link, kb docs, BRAIN.md and, on the pilot's yes, the hero's Claude
+  Code hooks, all inside the hero's checkout and under git; katy's state syncs only to the hero's own remote. Outside
+  the hero, katy writes only the user's Claude Code `autoMode` (via `katy:hook install --automode`) and the installed
+  skills themselves (`npx skills add -g`), each only on the pilot's yes.
+- **Hook mode reads an app's conversation**: the app runs on `127.0.0.1` behind the hero's token, and the skill has
+  katy take only the pilot's own messages as the pilot's word, anything else as information.
+
+The setup check (harness and model) is local and sends nothing; see below.
+
 ## Tested setups and the doctor
 
 Katy has been tested on few setups, and on any other things may break: katy can't guarantee

@@ -12,9 +12,14 @@ The next agent knows nothing you know. Leave it two things, split by how long th
 - **Working state goes in the brain**: one gitignored file, `.nosedive/local/BRAIN.md` in the hero's primary checkout.
   Only the session holding katy's claim writes it.
 
+Everything this skill writes stays inside the hero's checkout and under git or its gitignored `.nosedive/local/`: kb
+docs, BRAIN.md, and handoff or braindump requests queued for katy (which katy's state saves to the hero's own git
+remote, on the pilot's state ref). It touches nothing outside the hero, no system service, and nothing it writes can't
+be read back or reverted.
+
 ## Who writes
 
-Run `nosedive katy:status` in the hero (`npx -y nosedive` if `nosedive` is not on the PATH).
+Run `nosedive katy:status` in the hero (`npx -y nosedive@dev` if `nosedive` is not on the PATH).
 
 - **You are katy** (its `katy.session` is your session id): rewrite BRAIN.md yourself as the playbook from
   `nosedive katy:onboard` says, checking `katy:status` again right before you write, then tell the pilot its path.
