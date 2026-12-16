@@ -239,6 +239,7 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 		branch = s.branch;
 		moved = s.switched;
 		if (s.switched) switchedTo = s.branch;
+		if (s.left?.length) did.push(`Made \`${s.branch}\` from the current trunk: ${s.left.map((l) => `\`${l.branch}\` (${l.ahead} commit${l.ahead === 1 ? "" : "s"} the trunk lacks, ${l.behind} behind)`).join(", ")} had diverged, so I left ${s.left.length === 1 ? "it" : "them"} untouched.`);
 		if (s.forwarded) did.push(`Fast-forwarded \`${s.branch}\` by ${s.forwarded} commit${s.forwarded === 1 ? "" : "s"}.`);
 		did.push(s.switched ? `Switched the main checkout to \`${s.branch}\`.` : `The main checkout was already on \`${s.branch}\`.`);
 		if (s.diverged) fix.push(`\`${s.branch}\` has ${s.diverged.ahead} commit${s.diverged.ahead === 1 ? "" : "s"} its upstream lacks and is ${s.diverged.behind} behind: I left it as it is; rebase it when you're ready.`);

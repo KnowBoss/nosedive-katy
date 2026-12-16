@@ -265,11 +265,13 @@ test("a helper on another pilot's effort that records to the trunk: the switch m
 			"efforts/own-spike/1.md": doc("own-spike", o.pilot),
 			".nosedive/config.yaml": addRootsLine(addRootsLine(config, "efforts/shaping/1.md"), "efforts/own-spike/1.md"),
 		});
+		sh(o.main, "push", "-q", "origin", "main");
 		const head = sh(o.main, "rev-parse", "HEAD");
 		const before = (await modeOf(o));
 		assert.equal(before.mode === "effort" && before.effort.name, "own-spike", "with no marker, this pilot's own trunk effort");
 		const s = await switchEffort(o, "shaping");
-		assert.deepEqual([s.to, s.branch, s.helper], ["shaping", "main", true]);
+		assert.deepEqual([s.to, s.branch, s.helper], ["shaping", "shaping", true], "a branch named for the effort, made from origin's trunk");
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "shaping@{upstream}"), "origin/main", "it tracks the trunk");
 		const m = await modeOf(o);
 		assert.equal(m.mode === "effort" && m.effort.name, "shaping", "the helper is in shaping: the marker's effort wins over their own");
 		assert.deepEqual((await listEfforts(o)).efforts.filter((e) => e.current).map((e) => e.name), ["shaping"]);
@@ -292,6 +294,56 @@ test("a helper on another pilot's effort that records to the trunk: the switch m
 		const back = await modeOf(o);
 		assert.equal(back.mode === "effort" && back.effort.name, "own-spike", "back to the trunk with no effort marked: their own again");
 		assert.equal((await modeOf({ ...o, pilot: "pilot-c" })).mode, "hero");
+	} finally {
+		t.done();
+	}
+});
+
+test("an effort worked on the trunk lands on current trunk, on a branch named for it: never an unrelated branch that tracks the trunk; one behind is fast-forwarded; a diverged one is left untouched for a fresh one", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const doc = `---\nkind: katy:effort\nid: shaping-id\nname: shaping\ngist: "g"\nmeta:\n  pilot: pilot-b\n  branch: main\n---\n\n# shaping\n`;
+		const config = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
+		commit(o.main, "pilot-b's shaping, worked on the trunk", { "efforts/shaping/1.md": doc, ".nosedive/config.yaml": addRootsLine(config, "efforts/shaping/1.md") });
+		sh(o.main, "push", "-q", "origin", "main");
+		const base = sh(o.main, "rev-parse", "HEAD");
+		// An unrelated old branch that tracks main, with commits of its own, and far behind once the trunk moves on.
+		sh(o.main, "switch", "-q", "-c", "old-stuff", "--track", "origin/main");
+		sh(o.main, "reset", "-q", "--hard", `${base}~1`);
+		commit(o.main, "old work 1");
+		commit(o.main, "old work 2");
+		const oldTip = sh(o.main, "rev-parse", "HEAD");
+		sh(o.main, "switch", "-q", "main");
+		for (const n of [1, 2, 3]) commit(o.main, `trunk moves on ${n}`);
+		sh(o.main, "push", "-q", "origin", "main");
+		const trunkTip = sh(o.main, "rev-parse", "origin/main");
+		const listed = async () => (await listEfforts(o)).efforts.find((e) => e.name === "shaping")!.local;
+		assert.equal(await listed(), null, "the listing's local is never a branch that merely tracks the trunk");
+		// No branch named for it: one is made from origin's trunk.
+		const first = await switchEffort(o, "shaping");
+		assert.deepEqual([first.branch, sh(o.main, "rev-parse", "HEAD"), first.left], ["shaping", trunkTip, undefined]);
+		assert.equal(sh(o.main, "rev-parse", "old-stuff"), oldTip, "the unrelated branch is untouched");
+		assert.equal(await listed(), "shaping");
+		// Behind the trunk: fast-forwarded on the next switch.
+		await switchEffort(o, "main");
+		commit(o.main, "trunk moves on 4");
+		sh(o.main, "push", "-q", "origin", "main");
+		const second = await switchEffort(o, "shaping");
+		assert.deepEqual([second.branch, sh(o.main, "rev-parse", "HEAD"), second.forwarded], ["shaping", sh(o.main, "rev-parse", "origin/main"), 1]);
+		// Diverged (work of its own, and the trunk moved on): left untouched; a fresh shaping-2 is made from the trunk.
+		commit(o.main, "helper's own work");
+		const diverged = sh(o.main, "rev-parse", "HEAD");
+		await switchEffort(o, "main");
+		commit(o.main, "trunk moves on 5");
+		sh(o.main, "push", "-q", "origin", "main");
+		const third = await switchEffort(o, "shaping");
+		assert.deepEqual([third.branch, sh(o.main, "rev-parse", "HEAD")], ["shaping-2", sh(o.main, "rev-parse", "origin/main")]);
+		assert.deepEqual(third.left, [{ branch: "shaping", ahead: 1, behind: 1 }]);
+		assert.equal(sh(o.main, "rev-parse", "shaping"), diverged, "the diverged branch is left as it was");
+		assert.equal(await listed(), "shaping-2");
+		const m = await modeOf(o);
+		assert.equal(m.mode === "effort" && m.effort.name, "shaping", "the helper is in shaping on shaping-2");
 	} finally {
 		t.done();
 	}

@@ -359,6 +359,12 @@ export function effortOn<E extends { branch: string }>(list: readonly E[], names
  * branch wins, then one recording to the effort's branch itself, then one named like the effort, then the first by name.
  */
 export async function localOf(main: string, e: Effort, others: readonly { branch: string }[] = []): Promise<{ branch: string; iteration: Iteration | null } | null> {
+	// An effort worked on the trunk: its local branch is one named for it, never any branch that happens to track the trunk.
+	const trunk = await trunkOf(main);
+	if (e.branch === trunk) {
+		const t = await trunkLocalOf(main, e, trunk);
+		return t.branch ? { branch: t.branch, iteration: null } : null;
+	}
 	const targets = await recordTargets(main);
 	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 	const found: { branch: string; iteration: Iteration | null }[] = [];
@@ -375,6 +381,42 @@ export async function localOf(main: string, e: Effort, others: readonly { branch
 	const head = await headBranch(main);
 	const pick = (xs: typeof found) => xs.find((f) => f.branch === e.name) ?? xs[0];
 	return found.find((f) => f.branch === head) ?? pick(found.filter((f) => !f.iteration)) ?? pick(found.filter((f) => f.iteration))!;
+}
+
+/** How `branch` stands against `ref`: commits it has that `ref` lacks, and the reverse (null when either is missing). */
+async function standing(main: string, branch: string, ref: string): Promise<{ ahead: number; behind: number } | null> {
+	const counts = await out1(main, ["rev-list", "--left-right", "--count", `refs/heads/${branch}...${ref}`]);
+	if (!counts) return null;
+	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
+	return { ahead, behind };
+}
+
+/**
+ * The local branch of an effort worked on the trunk: one named for it (`<name>`, or `<name>-<n>`, made when `<name>` had
+ * diverged from the trunk), never any other branch that tracks the trunk. The checked-out one first, then the first by
+ * name that hasn't diverged from origin's trunk (behind it or ahead of it is fine: a switch fast-forwards one behind);
+ * when every one has diverged, `branch` is the first (the listing still shows it) and `fresh` the name a switch makes
+ * from origin's trunk instead, leaving those untouched. `diverged` lists them, with how far.
+ */
+export async function trunkLocalOf(main: string, e: Pick<Effort, "name">, trunk: string): Promise<{ branch: string | null; fresh: string | null; diverged: { branch: string; ahead: number; behind: number }[] }> {
+	const listed = (await git(main, ["for-each-ref", "--format=%(refname:short)", `refs/heads/${e.name}`, `refs/heads/${e.name}-*`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+	const n = (b: string) => (b === e.name ? 1 : Number(b.slice(e.name.length + 1)));
+	const names = listed.filter((b) => b === e.name || new RegExp(`^${e.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-[1-9][0-9]*$`).test(b)).sort((a, b) => n(a) - n(b));
+	const ref = `refs/remotes/origin/${trunk}`;
+	const diverged: { branch: string; ahead: number; behind: number }[] = [];
+	const ok: string[] = [];
+	for (const b of names) {
+		const s = await standing(main, b, ref);
+		if (s && s.ahead > 0 && s.behind > 0) diverged.push({ branch: b, ...s });
+		else ok.push(b);
+	}
+	const head = await headBranch(main);
+	const branch = (head && ok.includes(head) ? head : ok[0]) ?? null;
+	if (branch) return { branch, fresh: null, diverged };
+	if (!names.length) return { branch: null, fresh: null, diverged };
+	let next = 2;
+	while (names.includes(`${e.name}-${next}`)) next++;
+	return { branch: names[0]!, fresh: `${e.name}-${next}`, diverged };
 }
 
 /** The local branch `localOf` finds for an effort, by name only. */
@@ -695,7 +737,7 @@ export function helperMarked<E extends { name: string; id?: string; pilot: strin
  * `helper` is true when the switch went to another pilot's effort: this pilot helps on it, and its `meta.pilot` stays
  * as it was (only a handover, `effort --assign`, changes it).
  */
-export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; helper: boolean; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
+export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; helper: boolean; left?: { branch: string; ahead: number; behind: number }[]; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
 
 /** A switch git refused before moving anything: untracked files the target would overwrite (code `untracked`). */
 export class SwitchBlocked extends Error {
@@ -870,13 +912,27 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	const from = mode.mode === "effort" ? mode.effort.name : null;
 	const to = effort ? effort.name : null;
 	let branch: string | null;
-	if (effort) branch = await localBranchOf(o.main, effort, efforts);
+	// An effort worked on the trunk lands on current trunk, on a branch named for it (trunkLocalOf): one behind is
+	// fast-forwarded to origin's trunk; when each such branch has diverged, a fresh one is made from origin's trunk and
+	// they are left untouched (`left`), never landed on.
+	const onTrunk = !!effort && effort.branch === trunk;
+	const trunkRef = `refs/remotes/origin/${trunk}`;
+	let fresh: string | null = null;
+	let left: { branch: string; ahead: number; behind: number }[] = [];
+	if (effort && onTrunk) {
+		const t = await trunkLocalOf(o.main, effort, trunk);
+		fresh = t.fresh;
+		left = t.fresh ? t.diverged : [];
+		branch = t.fresh ? null : t.branch;
+	} else if (effort) branch = await localBranchOf(o.main, effort, efforts);
 	else branch = (await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${trunk}`])) ? trunk : null;
+	const leftOut = left.length ? { left } : {};
+	const forwardTo = onTrunk ? trunkRef : undefined;
 	if (branch && (await headBranch(o.main)) === branch) {
 		// Already there: fast-forward only a checkout free to move; otherwise say how far behind it stays, and why.
-		const ahead = opts.forward ? await forward(o.main, branch, await canMove(o.main)) : {};
+		const ahead = opts.forward || onTrunk ? await forward(o.main, branch, await canMove(o.main), forwardTo) : {};
 		if (mark) writeMarker(o.main, to, branch, who);
-		return { from, to, branch, switched: false, helper, ...ahead };
+		return { from, to, branch, switched: false, helper, ...leftOut, ...ahead };
 	}
 	const why = await canMove(o.main);
 	if (why) throw new Error(`can't switch to ${name}: ${why}`);
@@ -889,14 +945,14 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		if (other) throw Object.assign(new Error(`can't switch to ${name}: \`${branch}\` is checked out in the worktree ${other.path}; switch that worktree off it first`), { code: "worktree" });
 	}
 	let ahead: Awaited<ReturnType<typeof forwardRef>> = {};
-	if (branch && opts.forward) ahead = await forwardRef(o.main, branch);
+	if (branch && (opts.forward || onTrunk)) ahead = await forwardRef(o.main, branch, forwardTo);
 	let made: { local: string; oldSha: string | null; oldConfig: string[]; oldPush: string[] } | null = null;
 	if (!branch) {
 		const remoteBranch = effort ? effort.branch : trunk;
 		// The switchover fetched already, under its network deadline (`fetched`): never an unbounded fetch here.
 		if (!opts.fetched) await git(o.main, ["fetch", "-q", remote, `+refs/heads/${remoteBranch}:refs/remotes/origin/${remoteBranch}`]);
 		if (!(await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${remoteBranch}`]))) throw new Error(`${remoteBranch} isn't on ${remote}: push it first`);
-		const local = effort ? effort.name : trunk;
+		const local = fresh ?? (effort ? effort.name : trunk);
 		// What a refused switch puts back: the branch as it was (or none), and its branch.<local>.* config.
 		const oldSha = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/heads/${local}`]);
 		const oldConfig = ((await out1(o.main, ["config", "--local", "--get-regexp", `^branch\\.${local.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.`])) ?? "").split("\n").filter(Boolean);
@@ -911,7 +967,7 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 			await must(o.main, ["branch", "-f", local, `refs/remotes/origin/${remoteBranch}`]);
 		} else await must(o.main, ["branch", "--no-track", local, `refs/remotes/origin/${remoteBranch}`]);
 		const head = await headBranch(o.main);
-		await setRecordTarget(o.main, local, remoteBranch, effort && head && head !== trunk ? await isSplit(o.main, head) : null);
+		await setRecordTarget(o.main, local, remoteBranch, effort && !onTrunk && head && head !== trunk ? await isSplit(o.main, head) : null);
 		branch = local;
 	}
 	const moved = await git(o.main, ["switch", "-q", branch]);
@@ -946,13 +1002,16 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 	}
 	if (mark) writeMarker(o.main, to, branch, who);
 	const { from: _f, to: _t, ...forwarded } = ahead;
-	return { from, to, branch, switched: true, helper, ...forwarded };
+	return { from, to, branch, switched: true, helper, ...leftOut, ...forwarded };
 }
 
-/** How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk). */
-async function against(main: string, branch: string): Promise<{ ahead: number; behind: number; upstream: string } | null> {
-	if (await isSplit(main, branch)) return null;
-	const upstream = await out1(main, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`]);
+/**
+ * How `branch` stands against its upstream: null when it has none (or is a split home, whose upstream is the trunk).
+ * `to` names the ref to stand it against instead (origin's trunk, for an effort worked on the trunk).
+ */
+async function against(main: string, branch: string, to?: string): Promise<{ ahead: number; behind: number; upstream: string } | null> {
+	if (!to && (await isSplit(main, branch))) return null;
+	const upstream = to ?? (await out1(main, ["rev-parse", "--symbolic-full-name", `${branch}@{upstream}`]));
 	const counts = upstream ? await out1(main, ["rev-list", "--left-right", "--count", `refs/heads/${branch}...${upstream}`]) : null;
 	if (!upstream || !counts) return null;
 	const [ahead, behind] = counts.split(/\s+/).map(Number) as [number, number];
@@ -963,8 +1022,8 @@ async function against(main: string, branch: string): Promise<{ ahead: number; b
  * Fast-forwards a branch that isn't checked out to its upstream when strictly behind: its ref only (`update-ref` with
  * the old value, so a concurrent change fails it), never a diverged one (then it says by how much).
  */
-async function forwardRef(main: string, branch: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; from?: string; to?: string }> {
-	const a = await against(main, branch);
+async function forwardRef(main: string, branch: string, to?: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; from?: string; to?: string }> {
+	const a = await against(main, branch, to);
 	if (!a || !a.behind) return {};
 	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
 	const old = await must(main, ["rev-parse", `refs/heads/${branch}`]);
@@ -978,8 +1037,8 @@ async function forwardRef(main: string, branch: string): Promise<{ forwarded?: n
  * it says by how much they diverged). `blocked` (why the checkout can't move) or a merge git refuses (untracked files in
  * the way) leaves it where it is, behind, saying why.
  */
-async function forward(main: string, branch: string, blocked: string | null = null): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } }> {
-	const a = await against(main, branch);
+async function forward(main: string, branch: string, blocked: string | null = null, to?: string): Promise<{ forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } }> {
+	const a = await against(main, branch, to);
 	if (!a || !a.behind) return {};
 	if (a.ahead) return { diverged: { ahead: a.ahead, behind: a.behind } };
 	if (blocked) {
