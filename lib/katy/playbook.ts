@@ -161,7 +161,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   option with what will happen, in the imperative ("Apply as proposed", "Hold off"), never "I'll …". Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A
   word with \`via: text\` is your own reading of their message (\`katy:settle\`): never approval for a push, land, merge,
-  bail, delete or anything else irreversible; ask again with buttons for those.
+  bail, delete or anything else irreversible; ask again with buttons for those. When you re-ask an open question of
+  yours (reworded, new options, or the situation moved on), pass \`--supersedes <its id>\` in its thread: the old one
+  closes unanswered, its buttons spent, and stops counting as a Decide waiting on the pilot.
 - When the pilot answers your open question in words ("your rec", "yes", "go with Wait") and the text clearly picks one
   option, settle it: \`katy:settle <session> <question> <option> --from <their message id>\` marks the option picked "by
   your message" and spends the other buttons. Then say which you took it as, in the thread (\`katy:say --reply-to <their
@@ -207,9 +209,10 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   about, or need more to decide. Answer in that thread, \`katy:say --reply-to <the request's id>\`, in plain words, from the
   request's \`text\`, \`options\` and \`history\` and what you know: what this is about and why it came up; what each option
   would do; what's safe and reversible, and what isn't; your recommendation and why. If it was a question still \`open\`,
-  re-offer its choices as buttons with \`katy:ask --thread <thread> --recommended <label>\`, which replaces the old ones) and
-  \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing it chose, and ask in the
-  thread if you need their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: the hero, no effort): work in that
+  re-offer its choices as buttons with \`katy:ask --thread <thread> --recommended <label> --supersedes <its id>\`, which
+  replaces the old ones), \`unsettle\` (the pilot undid an answer you settled: its buttons are live again; act on nothing
+  it chose, and ask in the thread if you need their word) and \`dismiss\` (the pilot retired a moot question of yours,
+  closed unanswered: act on none of its options, and don't ask it again unless it still needs their word), and the pilot's ✓ and its hold (below). Each item carries \`threadEffort\`, its thread's effort (null: the hero, no effort): work in that
   effort's context, and \`katy:retag\` a thread once its feat shows it belongs to another. Reply to every request in
   its own thread (\`katy:say --reply-to <request id>\`: "on it" when you start its work, then what came of it). A wait
   acks what it returns, so there is nothing to ack after it; \`katy:ack <session> <ids>...\` is for items a \`--no-ack\`
@@ -240,7 +243,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`\`\`
   Note the id \`katy:say\` answers for that message: it is the proposal. Then \`katy:ask\` "Apply these closes?" there,
   with "Apply as proposed" (recommended) and "Hold off". If the pilot flips a row or pushes back, take it, post the list
-  again (its id is the proposal now) and ask again. On Apply (their click, or Go with your recommendation), close each
+  again (its id is the proposal now) and ask again with \`--supersedes <the earlier question>\`, so only the newest
+  waits on the pilot. A question the pilot dismissed or you superseded (\`superseded\` in its history) waits on no one:
+  never count it under Keep: waiting on you. On Apply (their click, or Go with your recommendation), close each
   agreed thread with \`katy:close <session> <thread> --since <proposal id> --finding <its finding>\`: it says the finding
   in that thread and closes it in one step, and refuses a thread with any activity after the proposal (\`changed\`, nothing
   written). Never close a refused one another way: list it as "skipped: changed since the proposal". Then post the

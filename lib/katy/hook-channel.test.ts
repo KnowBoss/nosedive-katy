@@ -5,7 +5,9 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { openDecidesOf } from "./channel.ts";
 import { runCommand } from "./commands.ts";
+import { findHero, heroChannel } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { appToken, makeHero, startApp } from "./test-hero.ts";
 
@@ -563,6 +565,50 @@ const ROWS: Row[] = [
 			const land = ((await ok("thread")).items as Record<string, any>[]).find((item) => item.id === asked.id)!.options.find((option: { label: string }) => option.label === "Land").id;
 			await ok("answer", { question: asked.id, option: land, ...PILOT });
 			assert.equal((await call("unsettle", { question: asked.id, ...PILOT })).code, "picked");
+		},
+	},
+	{
+		row: "katy re-asks with --supersedes, and the pilot dismisses a moot Decide: each closes unanswered and stops waiting",
+		async run({ hero, ok, wait, call }) {
+			const decides = async () => openDecidesOf(await heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).events()).map((d) => d.id);
+			const item = async (id: string) => ((await ok("thread")).items as Record<string, any>[]).find((one) => one.id === id)!;
+			const first = await ok("ask", { session: "s1", question: "Ship A or B?", options: ["A", "B"], title: "Ship" });
+			const elsewhere = await ok("ask", { session: "s1", question: "Pick a name?", options: ["X", "Y"], title: "Name" });
+			assert.deepEqual(await decides(), [first.id, elsewhere.id]);
+			// Refusals, nothing written: no thread, another thread's question, an unknown one.
+			assert.equal((await call("ask", { session: "s1", question: "Ship A, B or C?", options: ["A", "B", "C"], title: "Ship again", supersedes: first.id })).code, "invalid");
+			assert.equal((await call("ask", { session: "s1", question: "Ship A, B or C?", options: ["A", "B", "C"], thread: first.thread, supersedes: elsewhere.id })).code, "thread-mismatch");
+			assert.equal((await call("ask", { session: "s1", question: "Ship A, B or C?", options: ["A", "B", "C"], thread: first.thread, supersedes: "0190c0de-0000-7000-8000-000000000000" })).code, "missing");
+			const again = await ok("ask", { session: "s1", question: "Ship A, B or C?", options: ["A", "B", "C"], thread: first.thread, supersedes: first.id });
+			assert.deepEqual(again.supersedes, [first.id]);
+			const old = await item(first.id);
+			assert.deepEqual([old.superseded, old.supersededBy, old.answer, old.dismissed], [true, again.id, undefined, undefined], "closed unanswered, by the re-ask");
+			assert.deepEqual(await decides(), [elsewhere.id, again.id], "the old one no longer waits");
+			assert.equal((await call("answer", { question: first.id, option: first.options[0].id, ...PILOT })).code, "superseded", "its buttons are spent");
+			assert.equal((await call("ask", { session: "s1", question: "Ship?", options: ["A"], thread: first.thread, supersedes: first.id })).code, "invalid", "superseded once");
+			// The pilot dismisses the other, moot: katy hears it, the thread stays as it was, and it no longer waits.
+			await wait();
+			assert.equal((await call("dismiss", { question: elsewhere.id, by: again.id, ...PILOT })).code, "missing", "--by names a later word of katy's in its own thread");
+			await ok("dismiss", { question: elsewhere.id, ...PILOT });
+			const [heard] = await wait();
+			assert.deepEqual([heard!.kind, heard!.action, heard!.question, heard!.thread], ["request", "dismiss", elsewhere.id, elsewhere.thread]);
+			const gone = await item(elsewhere.id);
+			assert.deepEqual([gone.superseded, gone.dismissed, gone.supersededBy], [true, true, undefined]);
+			assert.deepEqual(await decides(), [again.id]);
+			assert.equal((await call("dismiss", { question: elsewhere.id, ...PILOT })).code, "superseded", "once");
+			// A dismissal naming katy's newer word, and an answered question, which stands.
+			const third = await ok("ask", { session: "s1", question: "Ship now?", options: ["Yes"], thread: first.thread });
+			await ok("dismiss", { question: again.id, by: third.id, ...PILOT });
+			assert.equal((await item(again.id)).supersededBy, third.id);
+			await ok("answer", { question: third.id, option: third.options[0].id, ...PILOT });
+			assert.equal((await call("dismiss", { question: third.id, ...PILOT })).code, "answered");
+			assert.equal((await call("ask", { session: "s1", question: "Ship?", options: ["A"], thread: first.thread, supersedes: third.id })).code, "answered");
+			// A help request's history marks the superseded ones.
+			await wait();
+			await ok("help-request", { thread: first.thread, ...PILOT });
+			const [help] = await wait();
+			const lines = (help!.history as Record<string, any>[]).filter((line) => line.id === first.id || line.id === again.id);
+			assert.deepEqual(lines.map((line) => [line.id, line.open, line.superseded, line.supersededBy]), [[first.id, undefined, true, again.id], [again.id, undefined, true, third.id]]);
 		},
 	},
 	{

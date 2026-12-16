@@ -123,6 +123,8 @@ links:
       rel: actions.feat
   - kb/01a266e1-e59d-7e46-b72c-772838c44260.md:
       rel: actions.feat
+  - kb/01a280f4-6b4c-7819-a533-e01f2386a6ca.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -141,6 +143,7 @@ links:
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
+- [Dismiss](01a280f4-6b4c-7819-a533-e01f2386a6ca.md): The pilot dismisses a moot question of katy's: it closes unanswered, superseded, and no longer waits on them; katy hears it
 - [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed

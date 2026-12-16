@@ -190,6 +190,16 @@ export type WindDown = { state: "winding-down" | "safe"; thread: string; since: 
 export type Attention = "decide" | "look" | "fyi";
 export const ATTENTIONS: readonly Attention[] = ["decide", "look", "fyi"];
 export type ThreadAction = "closed" | "reopened" | "deleted" | "seen" | "close-request";
+/**
+ * A question closed unanswered as moot (katy-rpc 1.26.69): katy re-asked it (`ask --supersedes`, `supersededBy` the new
+ * question) or the pilot dismissed it (`dismiss`, `dismissed`, `supersededBy` the newer item they named, if any). Its
+ * buttons are spent, and it no longer counts as waiting on the pilot.
+ */
+export type Superseded = { superseded?: true; supersededBy?: string; supersededAt?: string; dismissed?: true };
+/** A question still waiting for the pilot's pick: not answered, expired or superseded. */
+export function questionOpen(question: { answer?: string; expired?: true; superseded?: true }): boolean {
+	return !question.answer && !question.expired && !question.superseded;
+}
 
 /** Who spoke for the pilot, and the app's idempotency key for the item. */
 type Who = { user?: string; device?: string; via?: string; key?: string };
@@ -200,7 +210,8 @@ export type KatyEvent =
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark }
+	/** `supersedes`: katy's own earlier open questions in the same thread this one re-asks (katy-rpc 1.26.69): they close unanswered. */
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark; supersedes?: string[] }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -234,7 +245,7 @@ export type Delivery = "queued" | "delivered" | "heard";
 export type KatyItem =
 	| { kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; status: Delivery | "answered" | "retracted" | "withdrawn"; images?: string[]; command?: KatyCommand }
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true; followUp?: FollowUpMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; replyTo?: string; answer?: string; answeredAt?: string; attention?: Attention; expired?: true; followUp?: FollowUpMark } & Superseded
 	| { kind: "answer"; id: string; at: string; question: string; option: string; label: string; thread?: string; status: Delivery; from?: string; via?: string; undone?: true }
 	| { kind: "retract"; id: string; at: string; message: string; thread?: string; status: Delivery }
 	| { kind: "thread"; id: string; at: string; thread: string; action: ThreadAction; by: "pilot" | "katy"; count?: number; status?: Delivery }
@@ -275,7 +286,7 @@ export type ThreadActionKind = (typeof THREAD_ACTIONS)[number];
 export type ThreadAsk = "help" | "status" | "proceed" | "drop" | "carry-on";
 const ASKS = new Set<string>(["help", "status", "proceed", "drop", "carry-on"]);
 /** Requests katy acts on without a word in the thread: they never count as unhandled. */
-const NO_REPLY = new Set<string>(["snooze", "wake", "hold", "go", "unsettle"]);
+const NO_REPLY = new Set<string>(["snooze", "wake", "hold", "go", "unsettle", "dismiss"]);
 /** The ✓'s requests and katy's go, each handed to katy's wait with the thread's context, holds first. */
 const CARRY = new Set<string>(["carry-on", "hold", "go"]);
 /** The longest snooze. */
@@ -288,7 +299,7 @@ export type HelpAbout = "message" | "question" | "thread";
  * A line of a thread's history, handed to katy with a request: `id`, the item it is (katy-rpc 1.26.12, so a Wrap up's
  * follow-ups can name it as `from`), and `open` on a question still waiting for the pilot's pick.
  */
-export type HelpLine = { from: "pilot" | "katy"; at: string; text: string; id?: string; open?: true };
+export type HelpLine = { from: "pilot" | "katy"; at: string; text: string; id?: string; open?: true; superseded?: true; supersededBy?: string };
 
 /** What a waiting katy is handed: everything the pilot or an app put in for it. `redelivered` when handed over before and never acked. */
 export type KatyInbound = { redelivered?: true; threadEffort?: string | null } & (
@@ -594,6 +605,11 @@ function fold(events: readonly KatyEvent[]): Folded {
 				day.push(item);
 				breakQuestions.set(event.breaktime.day, day);
 			}
+			// katy re-asked (katy-rpc 1.26.69): each earlier question it names closes unanswered, superseded by this one.
+			for (const id of event.supersedes ?? []) {
+				const old = questions.get(id);
+				if (old && !old.answer && !old.superseded) Object.assign(old, { superseded: true as const, supersededBy: event.id, supersededAt: event.at });
+			}
 			items.push(item);
 			questions.set(event.id, item);
 			if (event.replyTo) repliedTo(event.replyTo);
@@ -666,10 +682,17 @@ function fold(events: readonly KatyEvent[]): Folded {
 			// thread: it never reopens it.
 			const action = event.type === "request" ? event.data.action ?? "" : "";
 			const reads = action === "help" || action === "status" || action === "go";
-			if (thread && thread.state === "resolved" && !reads) thread.state = "open";
+			// Dismissing a moot question retires it and nothing else: the thread stays as it was (closed, snoozed or held).
+			const dismiss = action === "dismiss";
+			if (thread && thread.state === "resolved" && !reads && !dismiss) thread.state = "open";
 			if (thread && event.type === "request" && ASKS.has(action)) thread.asked = action as ThreadAsk;
-			if (thread && event.type === "request" && action !== "go") thread.snoozed = action === "snooze" ? event.data.until ?? null : null;
-			if (thread && event.type === "request") carry(thread, event.id, event.at, action, event.data);
+			if (thread && event.type === "request" && action !== "go" && !dismiss) thread.snoozed = action === "snooze" ? event.data.until ?? null : null;
+			if (thread && event.type === "request" && !dismiss) carry(thread, event.id, event.at, action, event.data);
+			// The pilot dismissed a moot question (katy-rpc 1.26.69): closed unanswered, superseded.
+			if (event.type === "request" && dismiss) {
+				const question = questions.get(event.data.question ?? "");
+				if (question && questionOpen(question)) Object.assign(question, { superseded: true as const, supersededAt: event.at, dismissed: true as const, ...(event.data.by ? { supersededBy: event.data.by } : {}) });
+			}
 			// The pilot undid an answer katy settled from their message: the question's buttons are live again.
 			if (event.type === "request" && event.data.action === "unsettle") {
 				const question = questions.get(event.data.question ?? "");
@@ -977,8 +1000,8 @@ export function presenceWithWindDown(events: readonly KatyEvent[]): PilotPresenc
 }
 
 /**
- * The Decides open in the log, as the pilot's apps fold it: katy's questions of kind decide neither answered nor
- * expired, and katy's messages of kind decide the pilot hasn't spoken after in their thread, each in a thread still
+ * The Decides open in the log, as the pilot's apps fold it: katy's questions of kind decide neither answered, expired
+ * nor superseded, and katy's messages of kind decide the pilot hasn't spoken after in their thread, each in a thread still
  * open. Not its clocks' (the idle takeover, a break).
  */
 export function openDecidesOf(events: readonly KatyEvent[]): { id: string; text: string; thread: string }[] {
@@ -990,10 +1013,15 @@ export function openDecidesOf(events: readonly KatyEvent[]): { id: string; text:
 		if (!("id" in item) || clocks.has(item.id)) return [];
 		const thread = ("thread" in item && item.thread) || item.id;
 		if (!open(thread)) return [];
-		if (item.kind === "question" && (item.attention ?? "decide") === "decide" && !item.answer && !item.expired) return [{ id: item.id, text: item.title ?? item.text, thread }];
+		if (item.kind === "question" && (item.attention ?? "decide") === "decide" && questionOpen(item)) return [{ id: item.id, text: item.title ?? item.text, thread }];
 		if (item.kind === "message" && item.from === "katy" && item.attention === "decide" && !pilotSpokeAfter(thread, index)) return [{ id: item.id, text: item.title ?? item.text, thread }];
 		return [];
 	});
+}
+
+/** The questions in the log katy re-asked or the pilot dismissed (katy-rpc 1.26.69): none of them waits on the pilot. */
+export function supersededOf(events: readonly KatyEvent[]): Set<string> {
+	return new Set(fold(events).items.flatMap((item) => item.kind === "question" && item.superseded ? [item.id] : []));
 }
 
 function extras(values: Record<string, unknown>, max = 300): Record<string, string> {
@@ -1220,7 +1248,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const what: Partial<Extract<KatyInbound, { history: HelpLine[] }>> = {};
 		if (target?.kind === "question") {
 			const label = (option?: string) => target.options.find((each) => each.id === option)?.label;
-			Object.assign(what, { text: target.text, options: target.options, open: !target.answer && !target.expired });
+			Object.assign(what, { text: target.text, options: target.options, open: questionOpen(target) });
 			if (label(target.recommended)) what.recommended = label(target.recommended);
 			if (label(target.answer)) what.answer = label(target.answer);
 		} else if (target?.kind === "message") what.text = target.text;
@@ -1231,7 +1259,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const its = "thread" in item && item.thread ? item.thread : item.id;
 			if (its !== thread) continue;
 			if (item.kind === "message") history.push({ from: item.from, at: item.at, text: cut(item.text), id: item.id });
-			else if (item.kind === "question") history.push({ from: "katy", at: item.at, text: cut(`${item.text} [${item.options.map((each) => each.label).join(" | ")}]`), id: item.id, ...(!item.answer && !item.expired ? { open: true as const } : {}) });
+			else if (item.kind === "question") history.push({ from: "katy", at: item.at, text: cut(`${item.text} [${item.options.map((each) => each.label).join(" | ")}]`), id: item.id, ...(questionOpen(item) ? { open: true as const } : {}), ...(item.superseded ? { superseded: true as const, ...(item.supersededBy ? { supersededBy: item.supersededBy } : {}) } : {}) });
 			else if (item.kind === "answer") history.push({ from: "pilot", at: item.at, text: `Picked: ${item.label}`, id: item.id });
 		}
 		return {
@@ -1422,7 +1450,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const plans = asks.map((ask, at) => {
 			const source = ask.from ? folded.items.find((item) => "id" in item && item.id === ask.from) : undefined;
 			if (ask.from && (!source || itemThread(source) !== name)) throw new KatyError(`Follow-up ${at + 1}'s item ${ask.from} is not in the thread being closed.`, 404, "missing");
-			const question = source?.kind === "question" && !source.answer && !source.expired ? source : undefined;
+			const question = source?.kind === "question" && questionOpen(source) ? source : undefined;
 			// An open question stays a Decide, whatever its count of buttons: its own, unless katy gave clearer ones.
 			const options = ask.options ?? (question ? {
 				labels: question.options.map((option) => option.label),
@@ -1604,7 +1632,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (found.state === "resolved") throw new KatyError("This thread is closed: reopen it first to leave it to katy.", 409, "closed");
 				if (found.asked === "drop") throw new KatyError("You asked katy to drop this thread: it is stopping its work and closing it.", 409, "invalid");
 				if (carried?.state === "planning" || carried?.state === "holding") throw new KatyError("You left this thread to katy already: its plan's window is still running.", 409, "already");
-				const open = [...folded.items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && !item.answer && !item.expired);
+				const open = [...folded.items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && questionOpen(item));
 				data = { action: "carry-on", about: open ? "question" : "thread", ...(open && "id" in open ? { message: open.id } : {}) };
 			} else {
 				if (carried?.state === "held") return { id: carried.id, at: carried.at, thread: name, kind: what, request: carried.id, already: true as const };
@@ -2003,9 +2031,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * (`label=hint`) and one recommended label. It marks its thread New and reopens it if closed. Asked outside a thread,
 		 * it starts one, named by `title` when given, as `say` does. `replyTo` names the pilot's message, answer or request it
 		 * answers, as `say`'s does: it goes in that thread, the item records it and the message reads answered; an app nests
-		 * the question under that message only (katy-ask-anchoring).
+		 * the question under that message only (katy-ask-anchoring). `supersedes` (katy-rpc 1.26.69) names katy's own earlier
+		 * open questions in the same thread that this one re-asks: they close unanswered, superseded by it.
 		 */
-		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
+		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown; supersedes?: readonly unknown[] } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
 			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
@@ -2014,12 +2043,26 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const { labels: clean, hints, recommended } = checkOptions(labels, opts.hints ?? [], opts.recommended);
 			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));
 			const pick = recommended ? options.find(({ label }) => label === recommended)!.id : undefined;
+			const replaces = [...new Set((opts.supersedes ?? []).map((id) => cleanId(id, "A question it supersedes")))];
+			if (replaces.length && title) throw new KatyError("--supersedes re-asks in the old question's thread: give --thread or --reply-to, not --title.", 400, "invalid");
 			return locked(async () => {
 				const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, "katy:ask");
+				if (replaces.length) {
+					if (!thread) throw new KatyError("--supersedes re-asks in the old question's thread: give --thread or --reply-to.", 400, "invalid");
+					const { items } = fold(await events());
+					for (const id of replaces) {
+						const old = items.find((item) => item.kind === "question" && item.id === id);
+						if (old?.kind !== "question") throw new KatyError(`There is no question of katy's as ${id}.`, 404, "missing");
+						if ((old.thread ?? old.id) !== thread) throw new KatyError(`${id} is in thread ${old.thread ?? old.id}, not ${thread}: katy supersedes a question only in its own thread.`, 409, "thread-mismatch");
+						if (old.answer) throw new KatyError(`${id} is already answered: it stands.`, 409, "answered");
+						if (old.superseded) throw new KatyError(`${id} is already superseded.`, 409, "invalid");
+						if (old.expired) throw new KatyError(`${id}'s buttons are spent already.`, 409, "invalid");
+					}
+				}
 				const named = thread ? undefined : titleOf(title, question);
-				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...named, ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}) };
+				const event: KatyEvent = { kind: "question", id: mint(), at: iso(), text: question, options, session, ...(thread ? { thread } : {}), ...named, ...(replyTo ? { replyTo } : {}), ...(pick ? { recommended: pick } : {}), ...(attention ? { attention } : {}), ...(replaces.length ? { supersedes: replaces } : {}) };
 				await appendNow(event);
-				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...named, ...(replyTo ? { replyTo } : {}) };
+				return { id: event.id, at: event.at, options, ...(pick ? { recommended: pick } : {}), thread: thread ?? event.id, ...named, ...(replyTo ? { replyTo } : {}), ...(replaces.length ? { supersedes: replaces } : {}) };
 			});
 		},
 
@@ -2175,7 +2218,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const who = cleanPilot(pilot);
 				return locked(async () => {
 					const { items } = fold(await events());
-					const open = [...items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && !item.answer && !item.expired);
+					const open = [...items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && questionOpen(item));
 					const chosen = open?.kind === "question" && open.recommended ? open.options.find(({ id }) => id === open.recommended) : undefined;
 					if (open?.kind !== "question" || !chosen) throw new KatyError("There is no open question of katy's with a recommendation in this thread to go with.", 409, "nothing-to-proceed");
 					// The question the pilot saw: a newer one katy asked since isn't what they agreed to.
@@ -2314,6 +2357,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const asked = fold(await events()).items.find((item) => item.kind === "question" && item.id === question);
 				if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
+				if (asked.superseded) throw new KatyError("This question was superseded: answer the newer one.", 409, "superseded");
 				const chosen = asked.options.find(({ id }) => id === option);
 				if (!chosen) throw new KatyError("That is not one of the question's options.", 400, "invalid");
 				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who };
@@ -2340,6 +2384,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
 				if (asked.expired) throw new KatyError("This question's buttons are spent: ask again.", 409, "invalid");
+				if (asked.superseded) throw new KatyError("This question was superseded: settle the newer one.", 409, "superseded");
 				const want = String(option ?? "").trim();
 				const chosen = asked.options.find(({ id }) => id === want) ?? asked.options.find(({ label }) => label.toLowerCase() === want.toLowerCase());
 				if (!chosen) throw new KatyError(`Name one of the question's options (${asked.options.map(({ id, label }) => `${label}: ${id}`).join(", ")}), not ${JSON.stringify(want)}.`, 400, "invalid");
@@ -2369,6 +2414,29 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (!asked.answer || answer?.kind !== "answer") throw new KatyError("This question has no answer to undo.", 409, "invalid");
 			if (!answer.from) throw new KatyError("You picked this one yourself: a pick stands. Tell katy in the thread instead.", 409, "picked");
 			return signal("request", { action: "unsettle", question: name, answer: answer.id, option: answer.option, label: answer.label, from: answer.from }, pilot, { thread: asked.thread ?? asked.id });
+		},
+
+		/**
+		 * The pilot dismisses a moot question of katy's (katy-rpc 1.26.69): it closes unanswered, superseded (`by`: the
+		 * newer item of katy's in its thread that replaced it, if they name one), and katy hears it. Only an open question.
+		 */
+		async dismiss(question: unknown, pilot: Pilot, by?: unknown) {
+			const name = cleanId(question, "The question");
+			const newer = given(by) ? cleanId(by, "The newer item (--by)") : undefined;
+			const { items } = fold(await events());
+			const asked = items.find((item) => item.kind === "question" && item.id === name);
+			if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
+			if (asked.answer) throw new KatyError("This question is already answered: a pick stands.", 409, "answered");
+			if (asked.superseded) throw new KatyError("This question is already superseded.", 409, "superseded");
+			if (asked.expired) throw new KatyError("This question's buttons are spent already.", 409, "invalid");
+			const thread = asked.thread ?? asked.id;
+			if (newer) {
+				const at = items.findIndex((item) => "id" in item && item.id === newer);
+				const item = items[at];
+				const katys = item?.kind === "question" || (item?.kind === "message" && item.from === "katy");
+				if (!item || !katys || itemThread(item) !== thread || at < items.indexOf(asked)) throw new KatyError(`${newer} is no later word of katy's in this question's thread.`, 404, "missing");
+			}
+			return signal("request", { action: "dismiss", question: name, ...(newer ? { by: newer } : {}) }, pilot, { thread });
 		},
 
 		/** The pilot asks katy to find work for an idle agent: a thread of its own, "Find work for <agent>: <category>". */
@@ -2606,6 +2674,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		closeRequest: (...args: Parameters<typeof api.closeRequest>) => keyed(() => api.closeRequest(...args)),
 		helpRequest: (...args: Parameters<typeof api.helpRequest>) => keyed(() => api.helpRequest(...args)),
 		unsettle: (...args: Parameters<typeof api.unsettle>) => keyed(() => api.unsettle(...args)),
+		dismiss: (...args: Parameters<typeof api.dismiss>) => keyed(() => api.dismiss(...args)),
 		threadRequest: (...args: Parameters<typeof api.threadRequest>) => keyed(() => api.threadRequest(...args)),
 		deleteThread: (...args: Parameters<typeof api.deleteThread>) => keyed(() => api.deleteThread(...args)),
 		findWork: (...args: Parameters<typeof api.findWork>) => keyed(() => api.findWork(...args)),

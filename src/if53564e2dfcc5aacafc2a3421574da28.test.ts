@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
-import { id6625cbaafb3517d9dc616ba01ef9a25 as ask } from "./id6625cbaafb3517d9dc616ba01ef9a25.ts";
+import { if53564e2dfcc5aacafc2a3421574da28 as ask } from "./if53564e2dfcc5aacafc2a3421574da28.ts";
 
 test("ask <session> <question> <options>... [--thread <id>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>]", async () => {
 	const hero = makeHero();
@@ -73,4 +73,22 @@ test("ask that starts a thread without --title names it from its question (katy-
 	assert.equal((view.items as Record<string, any>[]).find((item) => item.id === json.id)?.titleDerived, true, "so is the question item");
 	const inThread = await runImpl(ask, hero, { session: "s1", question: "And then?", options: ["a"], thread: json.id });
 	assert.equal(inThread.json.title, undefined);
+});
+
+test("ask --supersedes closes katy's earlier open questions in the thread, unanswered; comma-separated ids; refused outside the thread", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
+	const first = (await runImpl(ask, hero, { session: "s1", question: "Ship A or B?", options: ["A", "B"], title: "Ship" })).json;
+	const second = (await runImpl(ask, hero, { session: "s1", question: "Ship A or B, really?", options: ["A", "B"], thread: first.thread })).json;
+	const titled = await runImpl(ask, hero, { session: "s1", question: "?", options: ["a"], title: "T", supersedes: first.id });
+	assert.deepEqual([titled.failed, titled.json.code], [true, "invalid"], "a re-ask goes in the old question's thread");
+	const { json } = await runImpl(ask, hero, { session: "s1", question: "Ship A, B or C?", options: ["A", "B", "C"], thread: first.thread, supersedes: `${first.id},${second.id}` });
+	assert.equal(json.ok, true, json.error);
+	assert.deepEqual(json.supersedes, [first.id, second.id]);
+	const items = (await runCommand("thread", {}, { cwd: hero })).items as Record<string, any>[];
+	for (const old of [first, second]) {
+		const item = items.find((one) => one.id === old.id)!;
+		assert.deepEqual([item.superseded, item.supersededBy, item.answer], [true, json.id, undefined]);
+	}
+	assert.equal(items.find((one) => one.id === json.id)!.superseded, undefined, "the re-ask is open");
 });

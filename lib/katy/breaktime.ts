@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
+import { PRESENCE_LABELS, presenceOf, supersededOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { isPilotAction, parseDuration, setting } from "./takeover.ts";
 
 /**
@@ -146,10 +146,11 @@ function clock(at: number): string {
 	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-/** Open Decides in the log: katy's questions of kind decide (or none) not answered, expired or settled. */
+/** Open Decides in the log: katy's questions of kind decide (or none) not answered, settled or superseded. */
 function openDecides(events: readonly KatyEvent[]): number {
 	const answered = new Set(events.flatMap((event) => (event.kind === "answer" ? [event.question] : [])));
-	return events.filter((event) => event.kind === "question" && (event.attention ?? "decide") === "decide" && !event.takeover && !event.breaktime && !answered.has(event.id)).length;
+	const superseded = supersededOf(events);
+	return events.filter((event) => event.kind === "question" && (event.attention ?? "decide") === "decide" && !event.takeover && !event.breaktime && !answered.has(event.id) && !superseded.has(event.id)).length;
 }
 
 export type BreakStep = { step: "off" | "idle" | "opened" | "reminded" | "snoozed" | "done" | "wrap-up"; thread?: string; active?: string };

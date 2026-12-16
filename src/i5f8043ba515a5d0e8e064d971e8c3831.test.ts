@@ -6,7 +6,7 @@ import { runCommand } from "../lib/katy/commands.ts";
 import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
 import { i5f8043ba515a5d0e8e064d971e8c3831 as impl } from "./i5f8043ba515a5d0e8e064d971e8c3831.ts";
 import { if0848aecb3b359cfa4a3940d4682a273 as say } from "./if0848aecb3b359cfa4a3940d4682a273.ts";
-import { id6625cbaafb3517d9dc616ba01ef9a25 as ask } from "./id6625cbaafb3517d9dc616ba01ef9a25.ts";
+import { if53564e2dfcc5aacafc2a3421574da28 as ask } from "./if53564e2dfcc5aacafc2a3421574da28.ts";
 
 const FEAT = "01a25000-0000-7000-8000-0000000f0001";
 const OTHER = "01a25000-0000-7000-8000-0000000f0002";

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHero, runImpl } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
-import { id6625cbaafb3517d9dc616ba01ef9a25 as ask } from "./id6625cbaafb3517d9dc616ba01ef9a25.ts";
+import { if53564e2dfcc5aacafc2a3421574da28 as ask } from "./if53564e2dfcc5aacafc2a3421574da28.ts";
 import { i62180b1967415409bc355ea1bb9dbfd6 as answer } from "./i62180b1967415409bc355ea1bb9dbfd6.ts";
 import { i11aaa1fc782353cb8b0aab528de29e41 as word } from "./i11aaa1fc782353cb8b0aab528de29e41.ts";
 

@@ -707,12 +707,13 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
-		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>] [--supersedes <ids>]",
+		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat; --supersedes closes katy's earlier open questions there that this one re-asks",
 		async run(params, env) {
 			const options = list(params, "options");
 			const feat = await featParam(env, params);
-			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind") }), "katy", feat);
+			const supersedes = list(params, "supersedes").flatMap((ids) => ids.split(",")).map((id) => id.trim()).filter(Boolean);
+			return tagThread(env, params, await open(env).channel.ask(str(params, "session"), str(params, "question"), options, { thread: param(params, "thread"), replyTo: param(params, "reply-to"), title: param(params, "title"), hints: hints(params, options), recommended: param(params, "recommended"), attention: param(params, "kind"), supersedes }), "katy", feat);
 		},
 	},
 	{
@@ -982,6 +983,11 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => open(env).channel.threadRequest(str(params, "thread"), str(params, "kind"), pilot(params), { message: param(params, "message"), until: param(params, "until") }),
 	},
 	app("unsettle", "unsettle <question>", "The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it", (channel, params) => channel.unsettle(str(params, "question"), pilot(params))),
+	{
+		name: "dismiss", side: "app", usage: "dismiss <question> --pilot <user> [--by <id>] [--device <id>] [--via <app>]",
+		gist: "The pilot dismisses a moot question of katy's: it closes unanswered, superseded, and no longer waits on them; katy hears it",
+		run: (params, env) => open(env).channel.dismiss(str(params, "question"), pilot(params), param(params, "by")),
+	},
 	{
 		name: "help-request", side: "app", usage: "help-request <thread> --pilot <user> [--message <id>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request",

@@ -1,10 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { retryBusy } from "./channel.ts";
+import { openDecidesOf, retryBusy, supersededOf, type KatyEvent } from "./channel.ts";
 
 function fail(code: string) {
 	return Object.assign(new Error(code), { code });
 }
+
+test("a superseded question (katy's re-ask, the pilot's dismiss) leaves the open Decides; an answered one isn't superseded", () => {
+	const ask = (id: string, at: string, extra: Partial<Extract<KatyEvent, { kind: "question" }>> = {}): KatyEvent => ({ kind: "question", id, at, text: id, options: [{ id: `${id}-o`, label: "Go" }], session: "s1", ...extra });
+	const events: KatyEvent[] = [
+		ask("q1", "2026-01-01T00:00:01Z"),
+		ask("q2", "2026-01-01T00:00:02Z", { thread: "q1", supersedes: ["q1"] }),
+		ask("q3", "2026-01-01T00:00:03Z"),
+		ask("q4", "2026-01-01T00:00:04Z"),
+		{ kind: "answer", id: "a4", at: "2026-01-01T00:00:05Z", question: "q4", option: "q4-o", user: "pilot" },
+		ask("q5", "2026-01-01T00:00:06Z", { thread: "q4", supersedes: ["q4"] }),
+		{ kind: "thread", id: "c3", at: "2026-01-01T00:00:07Z", thread: "q3", action: "closed", by: "pilot", user: "pilot" },
+		{ kind: "signal", id: "d3", at: "2026-01-01T00:00:08Z", type: "request", data: { action: "dismiss", question: "q3" }, thread: "q3", user: "pilot" },
+	];
+	assert.deepEqual(openDecidesOf(events).map((d) => d.id), ["q2", "q5"], "q1 re-asked, q3's thread closed, q4 answered");
+	assert.deepEqual([...supersededOf(events)].sort(), ["q1", "q3"], "an answered question stands");
+	const reopened: KatyEvent = { kind: "thread", id: "r3", at: "2026-01-01T00:00:09Z", thread: "q3", action: "reopened", by: "pilot", user: "pilot" };
+	assert.deepEqual(openDecidesOf([...events, reopened]).map((d) => d.id), ["q2", "q5"], "dismissed stays dismissed when its thread reopens");
+	assert.deepEqual(openDecidesOf(events.slice(0, 7).concat(reopened)).map((d) => d.id), ["q2", "q3", "q5"], "without the dismiss it would wait");
+});
 
 test("retryBusy retries a file Windows holds busy, then succeeds", async () => {
 	let calls = 0;
