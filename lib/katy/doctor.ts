@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
@@ -191,13 +191,30 @@ async function coreCheck(run: DoctorRun, env: NodeJS.ProcessEnv): Promise<Doctor
 	return item("nosedive", what, "unknown", `\`${DEFAULT_NOSEDIVE} --help\` didn't answer as core (exit ${got.code})${note}`, `${DEFAULT_NOSEDIVE} --help`);
 }
 
-/** Where `npx skills add` puts a skill, per agent, in the pilot's home or the hero. */
-const SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".config/opencode/skills", ".opencode/skills", ".gemini/skills", ".github/skills"];
+/** Where `npx skills add` puts a skill, per agent, in the pilot's home (`-g`, some agents only there) or the hero (without `-g`). */
+const SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".config/opencode/skills", ".opencode/skills", ".gemini/skills", ".github/skills", ".copilot/skills", ".config/agents/skills", ".cursor/skills", ".gemini/config/skills"];
+
+/** katy's skills install per user (`-g`): a project-scope copy leaves untracked files in the hero. */
+export const SKILLS_ADD = "npx skills add -g KnowBoss/nosedive-katy";
 
 function skillCheck(hero: Hero, home: string): DoctorItem {
 	const what = "the become-katy skill";
-	const found = [home, hero.dir].flatMap((base) => SKILL_DIRS.map((dir) => join(base, dir, "become-katy", "SKILL.md"))).filter((path) => existsSync(path));
-	if (!found.length) return item("skill", what, "missing", "no become-katy skill in your home or the hero", "npx skills add KnowBoss/nosedive-katy");
+	const copies = (base: string) => SKILL_DIRS.map((dir) => join(base, dir, "become-katy", "SKILL.md")).filter((path) => existsSync(path));
+	const real = (path: string) => {
+		try {
+			return realpathSync(path);
+		} catch {
+			return path;
+		}
+	};
+	// The hero may sit at the home folder through a symlink (or be it): its copies are then the per-user ones.
+	const inHero = real(hero.dir) === real(home) ? [] : copies(hero.dir);
+	const found = [...copies(home), ...inHero];
+	if (!found.length) return item("skill", what, "missing", "no become-katy skill in your home or the hero", SKILLS_ADD);
+	if (inHero.length) {
+		const detail = `installed in the hero, where it leaves untracked files (${inHero.join(", ")}; an empty skills-lock.json stays after the remove): install it per user instead`;
+		return item("skill", what, "missing", detail, `cd ${shellQuote(hero.dir)} && npx skills remove -y become-katy braindump && ${SKILLS_ADD}`);
+	}
 	// A copy from before `--model` has its session onboard without saying its model: katy then asks it to, every start.
 	const stale = found.filter((path) => {
 		try {
@@ -207,7 +224,7 @@ function skillCheck(hero: Hero, home: string): DoctorItem {
 		}
 	});
 	return stale.length
-		? item("skill", what, "missing", `installed but out of date (it doesn't pass --model): ${stale.join(", ")}`, "npx skills add KnowBoss/nosedive-katy")
+		? item("skill", what, "missing", `installed but out of date (it doesn't pass --model): ${stale.join(", ")}`, SKILLS_ADD)
 		: item("skill", what, "ok", `installed at ${found[0]}`);
 }
 
