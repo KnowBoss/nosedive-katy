@@ -411,7 +411,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   for merge. A spec PR goes first in the hero that holds the cape's spec, when the pilot can read it, linking the
   issues.
 - **One feat per ask.** One merge ask may hold several PRs only when they all serve the same feat; PRs that serve
-  different feats get separate asks. Every PR's thread links the feat it serves, and every merge ask quotes each PR's
+  different feats get separate asks. Every PR's thread links the feat it serves. Every merge ask quotes each PR's
   \`## Value\`.
 - **Each thread carries its feat.** Give a thread the deepest feat that covers it, in the most applicable root: the
   thread's effort root if it has one, otherwise the trunk's. If two feats could fit, use their nearest common ancestor;
