@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, type Dirent, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { KatyError, SESSION } from "./channel.ts";
@@ -533,11 +533,21 @@ export const legacyBrainKey = (key: string) => key !== HERO_BRAIN_KEY && !UUID.t
 const effortsDir = (hero: Hero) => join(hero.local, "katy", "efforts");
 
 /**
- * The entries of `katy/efforts/` that may be a parked brain's folder: by name, and not a plain file. A stray file there
- * (a brain archive put there by hand) is no effort's folder: reading `<file>/BRAIN.md` would fail with ENOTDIR.
+ * The entries of `katy/efforts/` that may be a parked brain's folder: by name, and a directory (a symlink only when it
+ * leads to one). A stray file there (a brain archive put there by hand, or a link to one) is no effort's folder: reading
+ * `<file>/BRAIN.md` would fail with ENOTDIR.
  */
 function effortFolders(dir: string): string[] {
-	return readdirSync(dir, { withFileTypes: true }).filter((entry) => !entry.isFile() && NAME.test(entry.name)).map((entry) => entry.name);
+	const isFolder = (entry: Dirent) => {
+		if (entry.isDirectory()) return true;
+		if (!entry.isSymbolicLink()) return false;
+		try {
+			return statSync(join(dir, entry.name)).isDirectory();
+		} catch {
+			return false;
+		}
+	};
+	return readdirSync(dir, { withFileTypes: true }).filter((entry) => NAME.test(entry.name) && isFolder(entry)).map((entry) => entry.name);
 }
 
 /** The folders under `katy/efforts/` that hold a BRAIN.md. */

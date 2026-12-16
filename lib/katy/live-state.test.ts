@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -110,11 +110,16 @@ test("a stray file in katy/efforts/ (a brain archive put there by hand) breaks n
 	mkdirSync(local(a, "katy", "efforts", "hero"), { recursive: true });
 	writeFileSync(local(a, "katy", "efforts", "hero", "BRAIN.md"), "# parked\n");
 	writeFileSync(local(a, "katy", "efforts", "some-effort-BRAIN-archive-2026-12-16.md"), "# an old brain\n");
+	// A symlink to a file is no folder either; a symlink to a folder is one, as before.
+	symlinkSync(local(a, "katy", "efforts", "some-effort-BRAIN-archive-2026-12-16.md"), local(a, "katy", "efforts", "linked-archive.md"));
+	mkdirSync(local(a, "elsewhere"), { recursive: true });
+	writeFileSync(local(a, "elsewhere", "BRAIN.md"), "# linked\n");
+	symlinkSync(local(a, "elsewhere"), local(a, "katy", "efforts", "linked"));
 	const saved = await on.a("state", { step: "save", reason: "test" });
 	assert.equal(saved.changed, true);
-	assert.deepEqual(files(remote).filter((path) => path.includes("BRAIN")), ["katy/BRAIN.md", "katy/efforts/hero/BRAIN.md"]);
+	assert.deepEqual(files(remote).filter((path) => path.includes("BRAIN")), ["katy/BRAIN.md", "katy/efforts/hero/BRAIN.md", "katy/efforts/linked/BRAIN.md"]);
 	const hero = findHero(a, { ...process.env, NOSEDIVE_HERO: "" });
-	assert.deepEqual(listBrains(hero, []).map((one) => [one.key, one.current]), [["hero", true], ["hero", false]]);
+	assert.deepEqual(listBrains(hero, []).map((one) => [one.key, one.current]).sort(), [["hero", false], ["hero", true], ["linked", false]]);
 	assert.equal(readFileSync(local(a, "katy", "efforts", "some-effort-BRAIN-archive-2026-12-16.md"), "utf8"), "# an old brain\n", "the stray file is left as it is");
 });
 

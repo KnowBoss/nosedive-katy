@@ -632,11 +632,15 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   that section (never inside it: katy rewrites it), relay each subagent's report, and say nothing else in that thread:
   katy's SubagentStop hook records each report there, and posts Safe to switch, with how to start a new chat or compact
   this one, once nothing runs. Leaving Rest closes the thread.
-  **Compact the brain**: when BRAIN.md is past 200 lines at Safe to switch (or at Wrap up for me), katy archives it
-  unchanged to \`.nosedive/local/katy/archive/<effort-or-hero>-BRAIN-<day>.md\` (\`-2\`, \`-3\` for a same-day one; never
-  overwritten, read back byte for byte) and its message names the archive (\`presence.windDown.archive\`). Then rewrite
-  BRAIN.md into a short current state: Setup, Open PRs, Waiting Decides, Merged today, Lessons; katy's tree block as it
-  is; a line pointing to the archive. Katy's code only archives: the rewrite is yours.
+  **Compact the brain**: when BRAIN.md is past 200 lines at Safe to switch (or at Wrap up for me), not counting katy's
+  tree block and braindump, katy archives it unchanged as a backstop to
+  \`.nosedive/local/katy/archive/<effort-or-hero>-BRAIN-<day>.md\` (\`-2\`, \`-3\` for a same-day one; never overwritten,
+  read back byte for byte) and its message names the archive (\`presence.windDown.archive\`). Then, in this order: add
+  what only your chat knows; run \`katy:brain --archive\` (it archives BRAIN.md as it stands now and prints the path); at
+  once, adding nothing in between, rewrite BRAIN.md into a short current state: Setup, Open PRs, Waiting Decides, Merged
+  today, Lessons; katy's tree block as it is; a line pointing to that archive, "(local to <host>)": archives stay on the
+  machine that made them, never on the state ref. Katy's code only archives: the rewrite is yours. When the message says
+  the brain was not archived, leave BRAIN.md as it is.
 
 ### Due chores: the quality assessment
 
