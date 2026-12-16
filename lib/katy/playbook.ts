@@ -505,8 +505,8 @@ in both modes, **your own session never runs a command that can prompt**:
   branches, every effort branch on origin and your pilot's own pilot branches, leaves retired ones out (\`retired\`, with
   why), and answers \`matches\`, best first. If a strong match (not \`weak\`) of the pilot's own fits, recommend
   focusing on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its
-  branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (one
-  word of its gist, or typos alone) is a mention in your proposal, never the recommendation. A match with \`fuzzy\`
+  branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (its exact
+  words alone are one word of its gist, or none: a typo never makes a match strong) is a mention in your proposal, never the recommendation. A match with \`fuzzy\`
   (\`["martixc→matrix"]\`) took the pilot's word as a typo: say "did you mean matrix?" as you name it. Another pilot's that fits: name it and its
   pilot, and ask whether to start a new one anyway or coordinate with them, helping on theirs (\`katy:effort <name>\`
   switches to it as a helper: it stays theirs, and only a handover, \`--assign\`, changes its pilot).

@@ -766,24 +766,37 @@ test("matchWords and matchEfforts: verbs of work are filler, plurals agree, 2-le
 	assert.deepEqual(matchEfforts(efforts, "landing pages"), [{ name: "privacy", score: 1, words: ["page"], weak: true }, { name: "reports", score: 1, words: ["page"], weak: true }], "one gist word alone is weak");
 });
 
-test("typoDistance and typoBudget: inserts, deletes, changes and swaps count 1 each; under 5 letters none, from 5 one, from 7 two", () => {
+test("typoDistance and typoBudget: inserts, deletes, changes and swaps count 1 each; under 5 letters none, from 5 one, from 7 two, none with a digit", () => {
 	assert.deepEqual([["matrix", "matrix"], ["matrx", "matrix"], ["matrixx", "matrix"], ["matrex", "matrix"], ["mtarix", "matrix"], ["martixc", "matrix"]].map(([a, b]) => typoDistance(a!, b!, 2)), [0, 1, 1, 1, 1, 2]);
 	assert.equal(typoDistance("pipeline", "pipe", 2), 3, "past the most it stops at max + 1");
-	assert.deepEqual(["dive", "bills", "billng", "martixc", "dashbords"].map(typoBudget), [0, 1, 1, 2, 2]);
+	assert.deepEqual(["dive", "bills", "billng", "martixc", "dashbords", "12345", "v2release"].map(typoBudget), [0, 1, 1, 2, 2, 0, 0], "a word with a digit has none");
 });
 
-test("matchEfforts: a typo of 5 letters or more matches, marked fuzzy and weak unless another word matches exactly; short and filler words still match only exactly", () => {
+test("matchEfforts: a typo of 5 letters or more matches, marked fuzzy, and never makes a match strong; short and filler words still match only exactly", () => {
 	const efforts = [{ name: "device-matrix", gist: "Which devices run which build" }, { name: "billing", gist: "Invoices and refunds" }, { name: "ci-gates", gist: "Gates that guard every land" }];
 	assert.deepEqual(matchEfforts(efforts, "dive martixc"), [{ name: "device-matrix", score: 3, words: [], weak: true, fuzzy: ["martixc→matrix"] }], "a 7-letter word two edits off: a mention, never the recommendation");
-	assert.deepEqual(matchEfforts(efforts, "invoces"), [{ name: "billing", score: 1, words: [], weak: true, fuzzy: ["invoce→invoice"] }], "one edit off, both words singular");
-	assert.deepEqual(matchEfforts(efforts, "matrx devices"), [{ name: "device-matrix", score: 6, words: ["device"], weak: false, fuzzy: ["matrx→matrix"] }], "a typo beside an exact word: strong");
-	assert.deepEqual(matchEfforts(efforts, "billng refunds"), [{ name: "billing", score: 4, words: ["refund"], weak: false, fuzzy: ["billng→billing"] }]);
+	assert.deepEqual(matchEfforts(efforts, "invoces"), [{ name: "billing", score: 1, words: [], weak: true, fuzzy: ["invoces→invoice"] }], "one edit off as singulars, reported as typed");
+	assert.deepEqual(matchEfforts(efforts, "matrx devices"), [{ name: "device-matrix", score: 6, words: ["device"], weak: false, fuzzy: ["matrx→matrix"] }], "strong on its exact word alone (the effort's name); the typo adds score only");
+	assert.deepEqual(matchEfforts(efforts, "billng refunds"), [{ name: "billing", score: 4, words: ["refund"], weak: true, fuzzy: ["billng→billing"] }], "one gist word exact plus a typo of the name: still weak");
 	assert.deepEqual(matchEfforts(efforts, "matrex"), [{ name: "device-matrix", score: 3, words: [], weak: true, fuzzy: ["matrex→matrix"] }], "a 6-letter word one edit off");
 	assert.deepEqual(matchEfforts(efforts, "metrex"), [], "a 6-letter word two edits off: no match");
 	assert.deepEqual(matchEfforts(efforts, "gats"), [], "under 5 letters, exact only");
-	assert.deepEqual(matchEfforts(efforts, "gards"), [], "5 letters, but its singular (gard) is under 5");
+	assert.deepEqual(matchEfforts(efforts, "gards"), [], "5 letters, two edits from gates and guard");
 	assert.deepEqual(matchEfforts(efforts, "fixs the efort"), [], "filler, and typos too short, never match");
 	assert.deepEqual(matchEfforts(efforts, "billing"), [{ name: "billing", score: 3, words: ["billing"], weak: false }], "an exact match has no fuzzy");
+	assert.deepEqual(matchEfforts(efforts, "billing biling"), matchEfforts(efforts, "billing"), "an effort word counts once, however many of the pilot's words hit it");
+});
+
+test("matchEfforts: a real word is no typo of another, numbers match exactly, and a typo is tried as typed and singular", () => {
+	const settings = { name: "user-settings", gist: "Settings page for each user" };
+	assert.deepEqual(matchEfforts([settings], "testing page flow"), [{ name: "user-settings", score: 4, words: ["page"], weak: true, fuzzy: ["testing→setting"] }], "one gist word and a typo: never recommended");
+	const tests = { name: "e2e-tests", gist: "Testing every page flow" };
+	assert.deepEqual(matchEfforts([settings, tests], "testing page flow"), [{ name: "e2e-tests", score: 3, words: ["testing", "page", "flow"], weak: false }, { name: "user-settings", score: 1, words: ["page"], weak: true }], "testing is another effort's word, so no typo of setting");
+	const ticket = { name: "ticket-12346", gist: "Ticket 12346 rollout" };
+	assert.deepEqual(matchEfforts([ticket], "12345"), [], "a number is no typo of another");
+	assert.deepEqual(matchEfforts([ticket], "12346"), [{ name: "ticket-12346", score: 3, words: ["12346"], weak: false }]);
+	assert.deepEqual(matchEfforts([{ name: "release-process", gist: "How a release ships" }], "proces"), [{ name: "release-process", score: 3, words: [], weak: true, fuzzy: ["proces→process"] }], "one edit off as typed (its singular, proce, is two)");
+	assert.deepEqual(matchEfforts([{ name: "dashboards", gist: "Ops dashboards" }], "dashbords"), [{ name: "dashboards", score: 3, words: [], weak: true, fuzzy: ["dashbords→dashboard"] }], "reported as typed, matched as singular");
 });
 
 test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecated branch and bare number still read", () => {
