@@ -147,13 +147,34 @@ export type KatyCommand = { name: string; instruction?: string };
  */
 export type SignalType = "request" | "roster" | "effort" | "approval" | "approval-request" | "presence" | "activity" | "handoff";
 /**
- * The pilot's presence, held by katy and set by the pilot through an app (an afk toggle):
- * `here` (katy serves Decides one at a time), `away` (katy works on within the pilot's rules and queues every Decide) or
- * `stop` (the kill switch: no new subagents, no pushes, merges, lands or PRs; reads only, until the pilot leaves it).
+ * The pilot's presence, held by katy and set by the pilot through an app, named for what katy's team does (katy-rpc
+ * 1.26.57): Ship (stored `here`: the pilot is watching; the team builds and lands, and approvals go to them), Tidy
+ * (`away`: the pilot isn't watching, set by hand, by their AFK timer or by Wrap up for me; the team does only low-risk
+ * work and asks wait in the app; any interaction there returns them to Ship, except a Tidy set by Wrap up for me, which
+ * keeps the working day) or Rest (`stop`: no new subagents, no pushes, merges, lands or PRs; katy winds its team down,
+ * until the pilot leaves it). The stored values and the commands' wire format never change: older apps, the state ref,
+ * takeover and breaktime read them as before.
  */
 export type PilotPresenceValue = "here" | "away" | "stop";
 export const PRESENCES: readonly PilotPresenceValue[] = ["here", "away", "stop"];
 export type PilotPresence = { presence: PilotPresenceValue; since: string | null; by: string | null; from: PilotPresenceValue | null; windDown?: WindDown };
+/** A presence as the pilot sees it: its name and what katy's team does in it, in one line. */
+export type PresenceLabel = { name: string; meaning: string };
+/**
+ * Each presence's name and meaning (katy-rpc 1.26.57), carried on every presence katy answers or sends as `labels`, so
+ * apps show them rather than hard-code them: in the second person, naming no app, since every app shows them. The one
+ * place the names live: the wind-down's, takeover's and End of day's words use them too.
+ */
+export const PRESENCE_LABELS: Readonly<Record<PilotPresenceValue, PresenceLabel>> = {
+	here: { name: "Ship", meaning: "You're watching: the team builds and lands, and approvals come to you." },
+	away: { name: "Tidy", meaning: "You're not watching (set by hand, by your AFK timer or by Wrap up for me): the team does only low-risk work (reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup), nothing that needs your word and no new risky builds; its asks wait for you. Anything you do in the app returns you to Ship, except after Wrap up for me, which keeps the working day." },
+	stop: { name: "Rest", meaning: "Katy winds its team down: nothing new starts and nothing is published, running subagents stop at a safe point, and everything the next session needs is stored on disk. Only you leave Rest." },
+};
+/**
+ * The names the pilot may type for a presence: its stored value, its name (ship, tidy, rest), afk, and work and play,
+ * the names the presences had before Ship and Tidy.
+ */
+const PRESENCE_ALIASES: Readonly<Record<string, PilotPresenceValue>> = { afk: "away", ship: "here", tidy: "away", rest: "stop", work: "here", play: "away" };
 /**
  * Stop's wind-down (katy-rpc 1.26.37), marked on each of katy's messages in its "Winding down" thread: `stop` is the id
  * of the presence signal that set stop; `open` heads the thread, `report` is a subagent's safe-point report (`agent`),
@@ -902,12 +923,12 @@ export function cleanAttention(value: unknown): Attention | undefined {
 	throw new KatyError(`A message's kind is decide, look or fyi, not ${JSON.stringify(value)}.`, 400, "invalid");
 }
 
-/** The pilot's presence: here, away (afk) or stop. */
+/** The pilot's presence as stored: here (Ship), away (Tidy, or afk) or stop (Rest); each name means its stored value. */
 export function cleanPresence(value: unknown): PilotPresenceValue {
 	const text = typeof value === "string" ? value.trim().toLowerCase() : "";
-	const named = text === "afk" ? "away" : text;
+	const named = PRESENCE_ALIASES[text] ?? text;
 	if ((PRESENCES as readonly string[]).includes(named)) return named as PilotPresenceValue;
-	throw new KatyError(`The pilot's presence is here, away or stop, not ${JSON.stringify(value)}.`, 400, "invalid");
+	throw new KatyError(`The pilot's presence is ship (here), tidy (away) or rest (stop), not ${JSON.stringify(value)}.`, 400, "invalid");
 }
 
 /** The pilot's presence as the log has it: its last presence signal, else here. */

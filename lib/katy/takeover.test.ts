@@ -69,7 +69,7 @@ test("idle timer: warns at the deadline minus the lead, then marks the pilot awa
 	const presence = await c.channel.pilotPresence();
 	assert.deepEqual([presence.presence, presence.by], ["away", "timeout"]);
 	const said = (await c.channel.items()).filter((item) => item.kind === "message" && item.from === "katy").pop() as { text: string; thread?: string };
-	assert.match(said.text, /^You're away; I'm carrying on with the work\./);
+	assert.match(said.text, /^You're in Tidy; I'm carrying on with the work, low-risk only/);
 	assert.equal(said.thread, warned.thread);
 	assert.equal((await c.tick()).step, "idle", "away: no clock");
 });
@@ -200,7 +200,7 @@ test("a chat-mode terminal turn counts as activity; choosing away during a warni
 	await c.channel.setPresence("away", { user: "test-pilot" });
 	assert.equal((await c.tick()).step, "cancelled");
 	const note = (await c.channel.items(100)).filter((item) => item.kind === "message" && item.from === "katy").pop() as { text: string };
-	assert.equal(note.text, "You chose away: no warning needed.");
+	assert.equal(note.text, "You chose Tidy: no warning needed.");
 	const q = (await c.channel.items(100)).find((item) => item.kind === "question") as { text: string };
 	assert.match(q.text, /send a message, answer a question, click any button, or type/);
 });

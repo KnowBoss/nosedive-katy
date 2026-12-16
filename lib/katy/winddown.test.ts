@@ -121,7 +121,7 @@ test("leaving Stop (Here or Away) closes the Winding down thread; a new Stop ope
 	const threads = (await runCommand("thread", {}, w.cwd)).threads as { id: string; state: string }[];
 	assert.equal(threads.find((t) => t.id === first)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
 	const items = await w.inThread(first);
-	assert.match(items.at(-1)!.text!, /^You left Stop \(now Here\): katy resumes the work\. Closing this thread\./);
+	assert.match(items.at(-1)!.text!, /^You left Rest \(now Ship\): katy resumes the work\. Closing this thread\./);
 	// Again Stop, then Away: a new thread, closed in turn.
 	const second = (await w.set("stop")).presence.windDown.thread as string;
 	assert.notEqual(second, first);
@@ -129,7 +129,7 @@ test("leaving Stop (Here or Away) closes the Winding down thread; a new Stop ope
 	const after = (await runCommand("thread", {}, w.cwd)).threads as { id: string; state: string }[];
 	assert.equal(after.find((t) => t.id === second)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
 	assert.equal(after.find((t) => t.id === first)!.state, "resolved", "closed (resolved, as katy:thread calls it)");
-	assert.match((await w.inThread(second)).at(-1)!.text!, /now Away/);
+	assert.match((await w.inThread(second)).at(-1)!.text!, /now Tidy/);
 	// A subagent stopping outside Stop records nothing.
 	const out = await w.hook("agent-stop", sub("SubagentStop", "a1", { last_assistant_message: "done" }));
 	assert.equal(out.reported, undefined);
@@ -141,7 +141,7 @@ test("Safe to switch recommends a new chat with the harness's steps, or compacti
 	const old = safeText({ harness: "claude-code", connectedAt: "2026-12-15T06:00:00Z", app: "brij", now, brain: ".nosedive/local/BRAIN.md" });
 	assert.match(old, /^Safe to switch: no subagent is running, and the braindump is in the brain \(\.nosedive\/local\/BRAIN\.md\)\./);
 	assert.match(old, /Recommended: start a new chat\. In VS Code, start a new conversation with the New chat \(\+\) button in the Claude Code panel; in a terminal, type \/exit, then run claude in the hero\. Then say "katy, join brij" and accept the take-over\. Or, to keep this one, compact it \(\/compact\)\./);
-	assert.match(old, /Stop holds until you choose Here or Away/);
+	assert.match(old, /Rest holds until you choose Ship or Tidy/);
 	const recent = safeText({ harness: "claude-code", connectedAt: "2026-12-15T11:30:00Z", app: "brij", now, brain: "b" });
 	assert.match(recent, /Recommended: this chat is still small and recent \(katy connected 30 min ago\), so compact it \(\/compact\) and carry on in it\. Or start a new chat:/);
 	assert.equal(newChatSteps("codex", null), 'Start a new chat in codex, in the hero; then say "katy, join brij" and accept the take-over.');
@@ -312,7 +312,7 @@ test("the braindump replaces only a well-formed section: a stray or mismatched m
 	writeBraindump(w.hero, section("2026-12-15T11:00:00Z"));
 	brain = readFileSync(file, "utf8");
 	assert.ok(brain.startsWith(notes));
-	assert.ok(brain.includes("Stop at 2026-12-15T11:00:00Z") && !brain.includes("Stop at 2026-12-15T10:00:00Z"), "replaced, not appended");
+	assert.ok(brain.includes("Rest at 2026-12-15T11:00:00Z") && !brain.includes("Rest at 2026-12-15T10:00:00Z"), "replaced, not appended");
 	assert.equal(brain.split(`${WIND_DOWN_START}\n## ${WIND_DOWN_TITLE}`).length, 2);
 
 	// A well-formed section between notes: replaced in place, the notes on both sides kept.

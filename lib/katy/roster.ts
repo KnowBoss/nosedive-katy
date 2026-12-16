@@ -2,8 +2,9 @@ import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { blockedAgents } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
-import { KatyError } from "./channel.ts";
+import { KATY_DIR, KatyError } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 
@@ -646,7 +647,8 @@ export function lastActivity(dir: string, since: string | null = null): string |
  * `started`: the subagent katy's hooks hold the name for (its description, type, `agentId` and start), else null.
  * `unplaced`: busy over UNPLACED_AFTER with no worktree, so katy should have it run `katy:agent <name> --worktree`.
  */
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean };
+/** `blocked` (katy-rpc 1.26.57): its approval card has waited over 2 minutes (approvals.ts, BLOCKED_AFTER_MS); null otherwise. */
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
@@ -656,12 +658,13 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 	const { names, generated, migrated } = ensureRoster(hero);
 	const list = assignments(hero);
 	const held = started(hero, now);
+	const blocked = blockedAgents(join(hero.local, KATY_DIR), now);
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
 		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
 		const activeAt = w && existsSync(w.path) ? lastActivity(w.path, w.since) : r?.since ?? null;
-		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER) };
+		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));

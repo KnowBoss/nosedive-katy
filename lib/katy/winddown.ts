@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, relative } from "node:path";
-import { SCRIPTED, openDecidesOf, presenceOf, stopSignalOf, windDownMarks, windDownOf, type KatyChannel, type KatyEvent, type PilotPresenceValue, type WindDown, type WindDownMark } from "./channel.ts";
+import { SCRIPTED, openDecidesOf, PRESENCE_LABELS, presenceOf, stopSignalOf, windDownMarks, windDownOf, type KatyChannel, type KatyEvent, type PilotPresenceValue, type WindDown, type WindDownMark } from "./channel.ts";
 import { git, type Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { assignments, started, type Assignment } from "./roster.ts";
@@ -25,11 +25,11 @@ import { assignments, started, type Assignment } from "./roster.ts";
 
 export const WIND_DOWN_TITLE = "Winding down";
 /**
- * The presences by the names the pilot sees on an app's switch: the wind-down's words name a presence only through
- * these, so renaming the switch's labels is one change here.
+ * The presences by the names the pilot sees on an app's switch (Ship, Tidy, Rest: channel.ts, PRESENCE_LABELS): the
+ * wind-down's words name a presence only through these, so renaming the switch's labels is one change there.
  */
-export const PRESENCE_LABELS: Record<PilotPresenceValue, string> = { here: "Here", away: "Away", stop: "Stop" };
-const L = PRESENCE_LABELS;
+export const PRESENCE_NAMES: Record<PilotPresenceValue, string> = { here: PRESENCE_LABELS.here.name, away: PRESENCE_LABELS.away.name, stop: PRESENCE_LABELS.stop.name };
+const L = PRESENCE_NAMES;
 export const WIND_DOWN_START = "<!-- katy:wind-down -->";
 export const WIND_DOWN_END = "<!-- /katy:wind-down -->";
 /** A chat connected within this long is still recent: compacting it is enough. */
@@ -157,7 +157,8 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * notes, a marker of their own) is not katy's to replace.
  */
 const SECTION = new RegExp(
-	`${escape(WIND_DOWN_START)}\\n## ${escape(WIND_DOWN_TITLE)} \\(${escape(L.stop)} at [^)\\n]*\\)\\n\\nKaty wrote this[^\\n]*\\n\\n`
+	// A section written under Rest's earlier name (Stop) is still katy's to replace.
+	`${escape(WIND_DOWN_START)}\\n## ${escape(WIND_DOWN_TITLE)} \\((?:${escape(L.stop)}|Stop) at [^)\\n]*\\)\\n\\nKaty wrote this[^\\n]*\\n\\n`
 		+ ["In flight", "Waiting on the pilot", "PRs and dives"].map((heading) => `### ${heading}\\n\\n(?:- [^\\n]*\\n)+`).join("\\n")
 		+ escape(WIND_DOWN_END),
 	"y",

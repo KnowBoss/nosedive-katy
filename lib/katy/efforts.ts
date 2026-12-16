@@ -89,7 +89,7 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 	implement: [fw("finish"), fw("bugs"), fw("tests"), fw("tidy"), fw("pick")],
 	verify: [
-		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on a VM, and record what breaks" },
+		{ key: "live-checks", label: "Live checks and trials", hint: "Run the effort's work for real, end to end, in a browser or on an existing VM (never create one), and record what breaks" },
 		{ key: "review", label: "Review follow-ups", hint: "Act on review comments on the hero PR and its dives' diffs" },
 		{ key: "gates", label: "Gates", hint: "Every land of this effort's goals is gated: add or repair the gates they declare" },
 		fw("pick"),

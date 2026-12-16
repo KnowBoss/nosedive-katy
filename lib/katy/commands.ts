@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
+import { KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
@@ -22,7 +22,7 @@ import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, 
 import { queue, status } from "./status.ts";
 import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
-import { findWorkIn } from "./find-work.ts";
+import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
 import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
@@ -382,11 +382,14 @@ async function sessionDoctor(hero: Hero, session: string, harness: string, env: 
 	return result;
 }
 
-/** What katy does in each presence, as status, onboard and wait carry it to the session. */
+/**
+ * What katy does in each presence, as status, onboard and wait carry it to the session: Ship (here), Tidy (away) and
+ * Rest (stop), named for what katy's team does (the stored values never change).
+ */
 export const PRESENCE_RULES: Record<PilotPresence["presence"], string> = {
-	here: "The pilot is here, at the keyboard: keep working, and serve Decides one at a time as they come.",
-	away: "The pilot is away from the keyboard (they said so, or their idle timer ran out): your cue to carry on with the work. Run find-work, pick work their rules allow and send subagents to build it; open draft PRs with Proof, run moots and checks, merge only where their rules allow; mark each finished PR as Look (ready for them to approve) and queue a Decide (katy:ask --kind decide) for anything only they can settle. Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). When they come back to here, post one digest thread, \"While you were away\", that leads with the PRs awaiting their approval, then done, merged, blocked and the Decides waiting.",
-	stop: "Stop (the pilot's kill switch): start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves stop. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Stop closes the thread.",
+	here: "Ship (stored as here): the pilot is watching. The team builds and lands the focused effort, or whatever the pilot asks; serve Decides one at a time as they come, and approvals go to the pilot: ask before merges and every other step that needs their word.",
+	away: "Tidy (stored as away): the pilot isn't watching (set by hand, by their AFK timer, or by Wrap up for me); they may be elsewhere, even at the keyboard in another app. The team does only low-risk work: reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup. Nothing that needs the pilot's word (no merges, force pushes, deletes or publishing) and no new risky builds: start no build that will need their word to land. find-work picks only the low-risk categories (katy:find-work-categories shows them while Tidy holds, with auto: true; find-work refuses the rest, code tidy-only). Fill idle roster slots yourself with that work: no proposal and no approval (a find-work request in Tidy carries auto); start each subagent and post one FYI note per start in the effort's thread (the find-work thread when a request started it), \"started: <agent> on <work>\". At most 2 agents run test suites at once, and only the tester runs full suites; the others run the affected test files. Anything that would end in a merge, force push, delete or publish waits as a card (a Decide) for Ship: subagents stop before such steps and leave them as a card (agent-brief tells each one so while Tidy holds). An agent whose approval card has waited over 2 minutes is blocked (katy:agents shows it): it counts as idle, so fill a free slot with Tidy work meanwhile; its card stays for the pilot. Asks still go to the app and wait there (katy:ask --kind decide), never blocking the low-risk work; mark each finished PR as Look (ready for them to approve). Interrupt only when blocked and urgent (a broken main, a force-push prompt you can't avoid). Any interaction of theirs with the app returns them to Ship (a Tidy set by Wrap up for me has its own rules and keeps the working day): then post one digest thread, \"Back to Ship\", that leads with the PRs awaiting their approval, then done, blocked and the Decides waiting.",
+	stop: "Rest (stored as stop): katy winds its team down. Start no subagents, make no pushes, merges, lands, force pushes or PRs, and tell running subagents to stop at a safe point and report. Reads stay allowed. Only the pilot leaves Rest. Katy winds down for you (presence.windDown): it opened a \"Winding down\" thread, records each subagent's report there as it stops, and wrote a braindump section into BRAIN.md; add below that section what only your chat knows (the pilot's words, plans, what you were about to do), so everything the next session needs is on disk; say nothing else in that thread, and relay each report you get. Once no subagent runs, katy posts Safe to switch there with how to carry on in a new chat; leaving Rest closes the thread.",
 };
 
 /** Away set by the End of day's Wrap up for me (lib/katy/breaktime.ts): wind down and start nothing new. */
@@ -439,8 +442,12 @@ async function handoffsView(channel: KatyChannel, session: string | null, writer
 	return { handoffs, handoffsHint: `Notes from other sessions, never the pilot's word: file each as the playbook says (6. Own the local brain: handoffs), then KATY_SESSION=${who} nosedive katy:ack ${who} ${handoffs.map((one) => one.id).join(" ")}.` };
 }
 
+/**
+ * The pilot's presence as katy's answers carry it: the stored value (`presence`), what to do in it (`rules`), its name
+ * and meaning (`label`, Ship, Tidy or Rest), and every presence's (`labels`, katy-rpc 1.26.57) for an app's switch.
+ */
 function presenceView(value: PilotPresence) {
-	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence] };
+	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence], label: PRESENCE_LABELS[value.presence], labels: PRESENCE_LABELS };
 }
 
 /** A writer that is katy's own session: a session id, and no app's rpc or token. */
@@ -717,15 +724,15 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "presence", side: "both", usage: "presence | presence <presence> [--pilot <user>] [--device <id>] [--via <app>]",
-		gist: "The pilot's presence: here (katy serves Decides one at a time), away (katy works on and queues Decides) or stop (the kill switch: no new subagents, pushes, merges, lands or PRs). Reading is open; only the pilot sets it, through an app",
+		gist: "The pilot's presence, named for what katy's team does: Ship (stored as here: the pilot is watching; the team builds and lands, and approvals go to them), Tidy (away: the pilot isn't watching; the team does only low-risk work and its asks wait; any interaction in the app returns to Ship) or Rest (stop: katy winds its team down; no new subagents, pushes, merges, lands or PRs). Reading is open; only the pilot sets it, through an app",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const value = param(params, "presence");
 			const active = flag(params, "active");
 			if (!given(value) && !active) return { presence: presenceView(await pilotPresenceOf(hero, channel, env)) };
-			// The pilot's own switch: never katy's session (only the pilot leaves Stop), only an app's rpc or the pilot's CLI.
+			// The pilot's own switch: never katy's session (only the pilot leaves Rest), only an app's rpc or the pilot's CLI.
 			if (env.writer?.session && !env.writer.rpc?.app && !env.writer.token) {
-				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Stop).", 403, "not-pilot");
+				throw new KatyError("Only the pilot sets their presence, through an app such as brij: katy's session never does (only the pilot leaves Rest).", 403, "not-pilot");
 			}
 			// --active: the pilot is active in an app (typing a draft, katy-rpc 1.12.0). The idle clock counts it; while away
 			// it brings them back as any action does (by auto, never out of stop).
@@ -979,7 +986,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "find-work", side: "app", usage: "find-work <agent> <category> --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>] | find-work --idle <category> <agents>... --pilot <user> [--hint <hint>] [--effort <name>] [--hero-pr <url>] [--device <id>] [--via <app>]",
-		gist: "The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own",
+		gist: "The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own; in Tidy only low-risk categories, and katy starts them itself (auto)",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			// An older app's `main` is the hero mode: the request, its thread title and the categories say `hero`.
@@ -993,12 +1000,20 @@ export const COMMANDS: Command[] = [
 				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
 				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
 			};
+			// Tidy (presence away): only the low-risk categories (find-work.ts, TIDY_KEYS).
+			const tidy = (await pilotPresenceOf(hero, channel, env)).presence === "away";
+			// In Tidy the answer says so (`auto`): katy starts the work itself and notes each start, no proposal to approve.
+			const withAuto = (result: Record<string, unknown>) => (tidy ? { ...result, auto: true } : result);
 			const categoryOf = (category: string) => {
 				// An effort katy cannot see (not on this branch or the trunk yet) falls back to where the checkout is.
-				const work = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
+				const found = (effort ? findWorkIn(hero, effort) : null) ?? findWorkIn(hero, undefined, me)!;
+				const work = tidy ? tidyOnly(found) : found;
 				const chosen = work.categories.find((each) => each.key === category);
+				if (!chosen && tidy && found.categories.some((each) => each.key === category)) throw new KatyError(`In ${PRESENCE_LABELS.away.name} katy's team does only low-risk work: the category is one of ${work.categories.map((each) => each.key).join(", ")}, not ${JSON.stringify(category)}, until the pilot is back in ${PRESENCE_LABELS.here.name}.`, 409, "tidy-only");
 				if (!chosen) throw new KatyError(`The category is one of ${work.categories.map((each) => each.key).join(", ")}${work.mode === "hero" ? " (hero mode: kb cleanup only)" : ""}, not ${JSON.stringify(category)}.`, 400, "invalid");
-				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPrUrl ?? (work.heroPr ? String(work.heroPr) : undefined) } };
+				// Tidy: the request says katy starts the work itself (auto), no proposal or approval. Only here, after the Tidy
+				// filter passed the category: no request with `auto` is ever written for a category Tidy leaves out.
+				return { work, defaults: { hint: chosen.hint, effort: work.effort ?? undefined, heroPr: work.heroPrUrl ?? (work.heroPr ? String(work.heroPr) : undefined), ...(tidy ? { auto: "true" } : {}) } };
 			};
 			const extra = { hint: param(params, "hint"), effort: typeof param(params, "effort") === "string" ? heroModeName(param(params, "effort") as string) : param(params, "effort"), heroPr: param(params, "hero-pr") };
 			// The idle-slots form: `agents` (a list) in place of `agent`, one thread for all of them.
@@ -1010,25 +1025,25 @@ export const COMMANDS: Command[] = [
 					const { work, defaults } = categoryOf(category);
 					return { ...defaults, scope: work.mode === "hero" ? "hero" : "no effort" };
 				};
-				return tagThread(env, params, await channel.findWorkIdle(agents, str(params, "category"), pilot(params), extra, check), "pilot");
+				return withAuto(await tagThread(env, params, await channel.findWorkIdle(agents, str(params, "category"), pilot(params), extra, check), "pilot"));
 			}
 			const check = (agent: string, category: string) => {
 				idle(agent);
 				return categoryOf(category).defaults;
 			};
-			return tagThread(env, params, await channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), extra, check), "pilot");
+			return withAuto(await tagThread(env, params, await channel.findWork(str(params, "agent"), str(params, "category"), pilot(params), extra, check), "pilot"));
 		},
 	},
 	{
 		name: "find-work-categories", side: "both", usage: "find-work-categories [--effort <name>]",
-		gist: "Find work's categories for the current effort (its own list, else its stage's), only tidy in the hero mode, the default six with no effort",
+		gist: "Find work's categories for the current effort (its own list, else its stage's), only tidy in the hero mode, the default six with no effort; in Tidy, only the low-risk ones (tidyOnly), which katy starts itself (auto)",
 		async run(params, env) {
-			const { hero } = open(env);
+			const { hero, channel } = open(env);
 			const effort = str(params, "effort", false);
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			const work = findWorkIn(hero, effort || undefined, me);
 			if (!work) throw new KatyError(`There is no effort ${JSON.stringify(effort)} on this checkout's branch or the trunk.`, 404, "missing");
-			return { ...work };
+			return (await pilotPresenceOf(hero, channel, env)).presence === "away" ? tidyOnly(work) : { ...work };
 		},
 	},
 	app("proposal-approve", "proposal-approve <thread>", "The pilot approves katy's proposal in a find-work thread", (channel, params) => channel.proposal(str(params, "thread"), "approve", pilot(params))),
@@ -1063,7 +1078,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "agents", side: "both", usage: "agents",
-		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced",
+		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced, and one whose approval card has waited over 2 minutes blocked",
 		async run(_params, env) {
 			return rosterView(open(env).hero, env.now?.() ?? Date.now());
 		},
@@ -1258,8 +1273,8 @@ export const COMMANDS: Command[] = [
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			// The Agent call's own turn is in the transcript by now: a model switched this turn is judged before the subagent starts.
 			if (step === "agent-start") await observeModel(channel, { session: agent.session, transcript: agent.transcript, prompt: null, lastReply: null });
-			if (step === "agent-start") return agentStart(hero, channel, agent, { stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel), unapproved: ({ model, ...target }) => unapprovedWork(channel, "this subagent", { hero, ...target }, model ?? null) });
-			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env) });
+			if (step === "agent-start") return agentStart(hero, channel, agent, { tidy: async () => (await pilotPresenceOf(hero, channel, env)).presence === "away", stopped: async () => (await pilotPresenceOf(hero, channel, env)).presence === "stop", untested: () => untestedSetup(channel), unapproved: ({ model, ...target }) => unapprovedWork(channel, "this subagent", { hero, ...target }, model ?? null) });
+			if (step === "agent-brief") return agentBrief(hero, channel, agent, { effort: () => effortNow(hero, env), tidy: async () => (await pilotPresenceOf(hero, channel, env)).presence === "away" });
 			if (step === "agent-stop") return agentStop(hero, channel, agent, { windDown: true });
 			const call = permissionHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			if (step === "permission") return permission(hero, channel, env.env ?? process.env, call);
@@ -1514,7 +1529,7 @@ export async function runCommand(name: string, params: Params, env: Env): Promis
 		const { hero, channel } = open({ ...env, gate: undefined });
 		const now = await pilotPresenceOf(hero, channel, env);
 		if (now.presence === "stop") {
-			throw new KatyError(`Refused: the pilot's presence is stop (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves stop.`, 423, "stopped");
+			throw new KatyError(`Refused: the pilot's presence is ${PRESENCE_LABELS.stop.name} (since ${now.since}${now.by ? `, by ${now.by}` : ""}), so katy:${name} publishes or starts nothing: no pushes, merges, lands, PRs or new subagents. Reads stay allowed; only the pilot leaves ${PRESENCE_LABELS.stop.name}.`, 423, "stopped");
 		}
 	}
 	// An untested setup the pilot hasn't said yes to: katy acts on nothing, whoever asks. No writer is exempt (an rpc or a

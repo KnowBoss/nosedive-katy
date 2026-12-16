@@ -11,7 +11,7 @@ import { brainFile } from "./live-state.ts";
 import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, rosterView, subagentMeta, unhold, unplace, withStarted, type Assignment, type StartedFile, type StartedRecord } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -571,7 +571,7 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
  * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies. A local config katy can't
  * be sure it reads (`bad-config`): denies, with what to fix.
  */
-export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null>; unapproved?: (target: { worktree?: string; text?: string; model?: string | null }) => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null>; unapproved?: (target: { worktree?: string; text?: string; model?: string | null }) => Promise<string | null>; tidy?: () => Promise<boolean> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
 	const refused = refusedCalls(input.transcript);
@@ -626,6 +626,10 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 	}
 	if (outcome.running) return { event: "agent-start", agent: null, why: "running", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${outcome.running.agent} is running already (${outcome.running.description}); name another idle one, or leave the name out and katy picks one.` }) };
 	const busy = outcome.names.map((n) => `${n} (${placed.get(n)?.path ?? (outcome.holds.find((r) => r.agent === n)?.description || "busy")})`).join(", ");
+	// Tidy (katy-rpc 1.26.57): an agent blocked on an approval card counts as idle, so the team doesn't stall: this
+	// subagent fills its slot, unnamed, for Tidy work only; the card stays for the pilot.
+	const stuck = rosterView(hero).roster.filter((r) => r.blocked).map((r) => r.name);
+	if (stuck.length && (await opts.tidy?.())) return { event: "agent-start", agent: null, why: "tidy-blocked", printed: preToolUse({ additionalContext: `katy: roster full, but ${stuck.join(", ")} ${stuck.length === 1 ? "is" : "are"} blocked on an approval card for over 2 minutes; in Tidy this subagent fills the slot without a roster name, for low-risk Tidy work only. ${TIDY_BRIEF}` }) };
 	if (soft) return { event: "agent-start", agent: null, why: "full-soft", printed: preToolUse({ additionalContext: `katy: roster full: ${busy}. The pilot's limit is soft, so this subagent runs without a roster name.` }) };
 	return { event: "agent-start", agent: null, why: "full", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: roster full: ${busy}. Wait for one to finish, or ask the pilot to hire another (katy:hire). A name held by a subagent that isn't running any more: \`katy:agent <name> --done\` frees it.` }) };
 }
@@ -643,25 +647,32 @@ const read = (file: string) => {
  * rule and the command rules (`COMMAND_RULES`); while an effort is current, the `--at` it mints new docs with (nothing
  * in the hero mode).
  */
-export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
-	return `${agentBriefBase(name, session, description)} ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
+export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null, tidy = false): string {
+	return `${agentBriefBase(name, session, description)} ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}${tidy ? ` ${TIDY_BRIEF}` : ""}`;
 }
 
 /**
  * What a subagent of katy's session with no roster name (a subagent's own subagent, or one running unnamed under a soft
- * roster limit) is told: the command rules, and while an effort is current the `--at` it mints new docs with.
+ * roster limit or in a slot Tidy filled for a blocked agent) is told: the command rules, while an effort is current the
+ * `--at` it mints new docs with, and in Tidy the Tidy rule.
  */
-export function unnamedBriefText(effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
-	return `You are a subagent in a katy session's tree, with no roster name. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
+export function unnamedBriefText(effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null, tidy = false): string {
+	return `You are a subagent in a katy session's tree, with no roster name. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}${tidy ? ` ${TIDY_BRIEF}` : ""}`;
 }
 
 /**
  * What a resumed subagent is told when its earlier roster name now belongs to another subagent or worktree: it runs with
  * no name, and must neither register under nor free the name it had (`unnamedBriefText`, with that warning first).
  */
-export function elsewhereBriefText(name: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null): string {
-	return `You are a subagent in a katy session's tree, with no roster name. Your earlier name ${name} now works elsewhere: don't run katy:agent under it, and never --done it. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}`;
+export function elsewhereBriefText(name: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null, tidy = false): string {
+	return `You are a subagent in a katy session's tree, with no roster name. Your earlier name ${name} now works elsewhere: don't run katy:agent under it, and never --done it. ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}${tidy ? ` ${TIDY_BRIEF}` : ""}`;
 }
+
+/**
+ * What every subagent is told while the pilot's presence is Tidy at brief time (katy-rpc 1.26.57): low-risk work only,
+ * and stop before any merge, force push, delete or publish, leaving it as a card for Ship.
+ */
+export const TIDY_BRIEF = "The pilot's presence is Tidy (they aren't watching): do only low-risk work (reviews and checks, rebases, tests, docs, flaky-test fixes and cleanup). Stop before any merge, force push, delete or publish step: leave it as a card for the pilot to settle in Ship (ask, never do it), say so in your report, and carry on with other low-risk work or stop.";
 
 function agentBriefBase(name: string, session: string, description: string): string {
 	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule. Write no ad-hoc scripts (a helper file in /tmp, an inline parser, a retry loop): use an existing action, or propose a canonical action in the cape that owns the data and ask. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command (not a saved script), say so in your report, and carry on. Your name is released when you stop.`;
@@ -686,7 +697,7 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
  * agent has.
  */
-export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { effort?: () => Promise<Pick<Effort, "name" | "id" | "path" | "branch"> | null>; tidy?: () => Promise<boolean> } = {}): Promise<{ event: "agent-brief"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session || !input.agentId) return { event: "agent-brief", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-brief", agent: null, printed: null, why: "not-katy" };
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
@@ -745,12 +756,14 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		return { value: { ...value, started: [...value.started, fresh] }, result: fresh };
 	});
 	const effort = (await opts.effort?.().catch(() => null)) ?? null;
+	// Tidy at brief time: every subagent, named or not, is told to stop before merge, force push, delete or publish.
+	const tidy = (await opts.tidy?.().catch(() => false)) ?? false;
 	// Every subagent of katy's session gets the command rules, named or not.
-	if (!record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: unnamedBriefText(effort) } }), why: "unheld" };
+	if (!record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: unnamedBriefText(effort, tidy) } }), why: "unheld" };
 	// A resumed subagent whose earlier name another holds or works under: no name, and told not to use or free that one.
-	if ("elsewhere" in record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: elsewhereBriefText(record.elsewhere, effort) } }), why: "name-elsewhere" };
+	if ("elsewhere" in record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: elsewhereBriefText(record.elsewhere, effort, tidy) } }), why: "name-elsewhere" };
 	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
-	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort) } }) };
+	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort, tidy) } }) };
 }
 
 /**
