@@ -24,6 +24,9 @@ test("efforts --match <words>: the roots whose name matches, best first, an effo
 		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name)], [HERO_MODE, ["billing-api", "billing-dashboards", "onboarding"]]);
 		const none = await runImpl(impl, b.main, { match: "telemetry" });
 		assert.deepEqual(none.json.matches, []);
+		// Typos match, marked fuzzy, and weak with no exact word beside them.
+		const typo = await runImpl(impl, b.main, { match: "biling dashbords" });
+		assert.deepEqual(typo.json.matches.map((m: { name: string; score: number; weak: boolean; fuzzy?: string[] }) => [m.name, m.score, m.weak, m.fuzzy]), [["billing-dashboards", 6, true, ["biling→billing", "dashbord→dashboard"]], ["billing-api", 3, true, ["biling→billing"]]]);
 		const filler = await runImpl(impl, b.main, { match: "fix a new effort for the" });
 		assert.deepEqual([filler.json.ok, filler.json.code], [false, "invalid"]);
 		// A bare --match (core passes true) is refused, never searched for as "true".
@@ -102,6 +105,7 @@ test("the playbook: an existing effort comes before a new one; a weak match is a
 	const { playbookFor } = await import("../lib/katy/playbook.ts");
 	const text = playbookFor(null).replace(/\s+/g, " ");
 	assert.match(text, /An effort that exists comes before a new one\.\*\* .*katy:efforts --match/);
-	assert.match(text, /A `weak` match \(one word of its gist\) is a mention in your proposal, never the recommendation/);
+	assert.match(text, /A `weak` match \(one word of its gist, or typos alone\) is a mention in your proposal, never the recommendation/);
+	assert.match(text, /`fuzzy` .*"did you mean/);
 	assert.match(text, /name it and its pilot, and ask whether to start a new one anyway or coordinate with them/);
 });
