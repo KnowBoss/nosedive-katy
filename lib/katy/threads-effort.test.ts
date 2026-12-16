@@ -137,6 +137,43 @@ test("say --feat starts a thread in its feat's effort, and a trunk feat's in mai
 	}
 });
 
+test("--feat finds a feat doc in an effort root's own folder (where --at mints), in the checkout and on the effort's branch; any other id is still no-feat (#208)", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		const feat = "01a25000-0000-7000-8000-00000000a0c1";
+		const root = sh(o.main, "show", "--name-only", "--format=", c.commit).split("\n").find((p) => p.startsWith("efforts/"))!;
+		const folder = root.slice(0, root.lastIndexOf("/"));
+		const text = sh(o.main, "show", `HEAD:${root}`);
+		// Only in the root's folder: no kb/ copy anywhere.
+		commit(o.main, "a feat minted with --at", {
+			[root]: `${text.replace("\n---", `\nlinks:\n  - ${feat}.md:\n      rel: goals.feat\n---`)}\n`,
+			[`${folder}/${feat}.md`]: `---\nkind: feat\nid: ${feat}\nname: at-minted\n---\n`,
+		});
+		const env = { cwd: o.main };
+		await runCommand("connect", { session: "s1", harness: "codex" }, env);
+
+		// In the checkout, on alpha.
+		const said = await runCommand("say", { session: "s1", text: "Folder feat", title: "Folder feat", feat }, env);
+		assert.deepEqual(said.feat, { id: feat, name: "at-minted" });
+		const thread = String(said.thread);
+
+		// HEAD on main: the folder isn't in the checkout, but it is on alpha's branch.
+		await switchEffort(o, "main");
+		assert.equal(sh(o.main, "ls-files", folder), "", "the checkout holds no copy now");
+		await runCommand("thread-feat", { session: "s1", thread, feat: "none" }, env);
+		const set = await runCommand("thread-feat", { session: "s1", thread, feat: feat.toUpperCase() }, env);
+		assert.equal((set.feat as { id: string; name: string }).name, "at-minted");
+
+		const dead = "01a25000-0000-7000-8000-00000000dead";
+		await assert.rejects(runCommand("say", { session: "s1", text: "x", title: "x", feat: dead }, env), (e: Error & { code?: string }) => e.code === "no-feat");
+	} finally {
+		t.done();
+	}
+});
+
 test("katy:rpc writes an effort event when the main checkout's effort changes", async () => {
 	const t = team(1);
 	try {
