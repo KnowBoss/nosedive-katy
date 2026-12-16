@@ -242,14 +242,53 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		assert.equal(findWorkIn({ dir: o.main }, undefined, "other-pilot")?.effort, "their-spike", "its own pilot's find work is the effort's");
 		assert.equal(await currentEffortName(o.main, o.pilot), null);
 		assert.equal(await currentEffortName(o.main, "other-pilot"), "their-spike", "with no marker, its own pilot is in it");
-		// A helper can't focus on it: the trunk is this pilot's hero mode, so it would never read as their-spike here.
-		await assert.rejects(switchEffort(o, "their-spike"), /their-spike is other-pilot's and is worked on the trunk/);
 		const sw = await switchEffort(o, "main");
 		assert.equal(sw.branch, "main");
 		assert.equal((await modeOf(o)).mode, "hero", "after a switch to main, still main mode");
 		// The pilot whose effort it is works it on the trunk: for them it is current.
 		const theirs = await modeOf({ ...o, pilot: "other-pilot" });
 		assert.equal(theirs.mode === "effort" && theirs.effort.name, "their-spike");
+	} finally {
+		t.done();
+	}
+});
+
+test("a helper on another pilot's effort that records to the trunk: the switch makes it current for them (modeOf, efforts, find work, the thread's effort), its pilot unchanged; a switch to the hero leaves it", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const doc = (name: string, pilot: string) => `---\nkind: katy:effort\nid: ${name}-id\nname: ${name}\ngist: "g"\nmeta:\n  pilot: ${pilot}\n  branch: main\n---\n\n# ${name}\n`;
+		const config = readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8");
+		// pilot-b's shaping and this pilot's own spike both record to the trunk.
+		commit(o.main, "two efforts worked on the trunk", {
+			"efforts/shaping/1.md": doc("shaping", "pilot-b"),
+			"efforts/own-spike/1.md": doc("own-spike", o.pilot),
+			".nosedive/config.yaml": addRootsLine(addRootsLine(config, "efforts/shaping/1.md"), "efforts/own-spike/1.md"),
+		});
+		const head = sh(o.main, "rev-parse", "HEAD");
+		const before = (await modeOf(o));
+		assert.equal(before.mode === "effort" && before.effort.name, "own-spike", "with no marker, this pilot's own trunk effort");
+		const s = await switchEffort(o, "shaping");
+		assert.deepEqual([s.to, s.branch, s.helper], ["shaping", "main", true]);
+		const m = await modeOf(o);
+		assert.equal(m.mode === "effort" && m.effort.name, "shaping", "the helper is in shaping: the marker's effort wins over their own");
+		assert.deepEqual((await listEfforts(o)).efforts.filter((e) => e.current).map((e) => e.name), ["shaping"]);
+		const env = { ...process.env, NOSEDIVE_HERO: o.main };
+		const cats = await runCommand("find-work-categories", {}, { cwd: o.main, env });
+		assert.deepEqual([cats.mode, cats.effort], ["effort", "shaping"], JSON.stringify(cats));
+		assert.equal(findWorkIn({ dir: o.main }, undefined, o.pilot)?.effort, "shaping");
+		assert.equal(await currentEffortName(o.main, o.pilot), "shaping");
+		// Nothing written: shaping stays pilot-b's.
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), head);
+		assert.equal(sh(o.main, "status", "--porcelain", "--untracked-files=no"), "");
+		assert.equal((await readEfforts(o)).find((e) => e.name === "shaping")!.pilot, "pilot-b");
+		// The marker is this machine's checkout's, whoever reads it; a switch to the hero clears it.
+		const third = await modeOf({ ...o, pilot: "pilot-c" });
+		assert.equal(third.mode === "effort" && third.effort.name, "shaping", "the marker is this machine's: whoever reads it here");
+		await switchEffort(o, "main");
+		const back = await modeOf(o);
+		assert.equal(back.mode === "effort" && back.effort.name, "own-spike", "back to the trunk with no effort marked: their own again");
+		assert.equal((await modeOf({ ...o, pilot: "pilot-c" })).mode, "hero");
 	} finally {
 		t.done();
 	}

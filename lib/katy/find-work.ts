@@ -1,4 +1,4 @@
-import { effortOn, heroPrOf, type Iteration } from "./efforts.ts";
+import { effortOn, heroPrOf, type Iteration, markedOn } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -109,10 +109,13 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	const upstream = (ref(`${branch}@{push}`) || ref(`${branch}@{upstream}`)).replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
 	const trunk = trunkOf(hero.dir);
 	const onTrunk = branch === trunk || upstream === trunk;
-	// On the trunk, only `pilot`'s own effort that records to it is current, as efforts.ts's modeOf has it: another
-	// pilot's would hand out their effort's categories to everyone on the trunk.
-	const here = (e: Effort) => !onTrunk || e.pilot === pilot;
-	const on = effortOn(efforts, [upstream, branch], here);
+	// On the trunk, only `pilot`'s own effort that records to it is current, or another pilot's the marker names on this
+	// branch (a helper switched to it; it wins over their own), as efforts.ts's modeOf has it: any other pilot's would
+	// hand out their effort's categories to everyone on the trunk.
+	const marker = onTrunk ? markedOn(hero.dir, branch) : null;
+	const here = (e: Effort) => !onTrunk || e.pilot === pilot || e.name === marker;
+	const named = marker ? effortOn(efforts.filter((e) => e.name === marker), [upstream, branch]) : null;
+	const on = named ?? effortOn(efforts, [upstream, branch], here);
 	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
 	if (onTrunk) return { mode: "hero", branch };
 	return { mode: "none", branch };
