@@ -96,6 +96,24 @@ test("Stop opens the Winding down thread with the running subagents and writes t
 	w.h.done();
 });
 
+test("an effort switch in Rest waits for Safe to switch (the braindump is still being written), then gets past Rest", async () => {
+	const w = await windingHero();
+	await w.set("stop");
+	const code = (name: string, params: Record<string, unknown>) => runCommand(name, params, { ...w.cwd, writer: { session: "s1" } }).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+	for (const [name, params] of [["effort", { name: "nope" }], ["effort-switch", { to: "nope", pilot: "test-pilot" }]] as const) {
+		const refused = await code(name, params);
+		assert.match(refused, /^stopped: Refused for now: .*still winding down \(the "Winding down" thread\).*Wait for Safe to switch in that thread, then switch: a switch pushes only the pilot's own state/, `${name} while winding down`);
+	}
+	await w.hook("agent-stop", sub("SubagentStop", "a1"));
+	await w.hook("agent-stop", sub("SubagentStop", "a2"));
+	assert.equal((await w.presence()).windDown.state, "safe");
+	// Past Rest's gate now: the switch fails only for its own reasons (this bare hero has no pilot doc or effort).
+	assert.doesNotMatch(await code("effort", { name: "nope" }), /^stopped: /);
+	assert.doesNotMatch(await code("effort-switch", { to: "nope", pilot: "test-pilot" }), /^stopped: /);
+	assert.match(await code("effort", { new: "side" }), /^stopped: Refused: /, "--new still publishes nothing in Rest");
+	w.h.done();
+});
+
 test("Stop with nothing running posts Safe to switch at once; the braindump keeps the brain's own text", async () => {
 	const w = await windingHero();
 	await w.hook("agent-stop", sub("SubagentStop", "a1"));
@@ -142,6 +160,7 @@ test("Safe to switch recommends a new chat with the harness's steps, or compacti
 	assert.match(old, /^Safe to switch: no subagent is running, and the braindump is in the brain \(\.nosedive\/local\/BRAIN\.md\)\./);
 	assert.match(old, /Recommended: start a new chat\. In VS Code, start a new conversation with the New chat \(\+\) button in the Claude Code panel; in a terminal, type \/exit, then run claude in the hero\. Then say "katy, join brij" and accept the take-over\. Or, to keep this one, compact it \(\/compact\)\./);
 	assert.match(old, /Rest holds until you choose Ship or Tidy/);
+	assert.match(old, /Switching effort is safe now too, in Rest: .*\(katy:effort <name>\)\. A switch pushes only your own state\./, "Safe to switch says an effort switch works in Rest");
 	const recent = safeText({ harness: "claude-code", connectedAt: "2026-12-15T11:30:00Z", app: "brij", now, brain: "b" });
 	assert.match(recent, /Recommended: this chat is still small and recent \(katy connected 30 min ago\), so compact it \(\/compact\) and carry on in it\. Or start a new chat:/);
 	assert.equal(newChatSteps("codex", null), 'Start a new chat in codex, in the hero; then say "katy, join brij" and accept the take-over.');

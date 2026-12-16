@@ -500,7 +500,8 @@ in both modes, **your own session never runs a command that can prompt**:
   focusing on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its
   branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (one
   word of its gist) is a mention in your proposal, never the recommendation. Another pilot's that fits: name it and its
-  pilot, and ask whether to start a new one anyway or coordinate with them (\`katy:effort\` refuses another pilot's).
+  pilot, and ask whether to start a new one anyway or coordinate with them, helping on theirs (\`katy:effort <name>\`
+  switches to it as a helper: it stays theirs, and only a handover, \`--assign\`, changes its pilot).
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its

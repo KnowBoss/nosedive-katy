@@ -108,21 +108,46 @@ test("a checkout whose nosedive.hero names another hero is refused, unchanged", 
 	}
 });
 
-test("the target is checked before any thread opens: unknown, another pilot's, or a switch already under way", async () => {
+test("the target is checked before any thread opens: unknown, invalid, or a switch already under way", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await createEffort(o, "theirs", { pilot: "someone-else" });
 		const env = { cwd: o.main };
 		const code = async (params: Record<string, unknown>) => runCommand("effort-switch", { pilot: "test-pilot", ...params }, env).then(() => "ok", (e: { code?: string }) => e.code);
 		assert.equal(await code({ to: "nope" }), "missing");
-		assert.equal(await code({ to: "theirs" }), "refused");
 		assert.equal(await code({ to: "Bad Name" }), "invalid");
 		mkdirSync(dirname(switchingFile(o.main)), { recursive: true });
 		writeFileSync(switchingFile(o.main), JSON.stringify({ pid: process.pid, to: "alpha", since: new Date().toISOString() }));
 		assert.equal(await code({ to: "alpha" }), "switching");
 		assert.equal((await items(o.main)).threads.length, 0, "no thread opened");
+	} finally {
+		t.done();
+	}
+});
+
+test("another pilot's effort: the switch goes through as its helper (helper: true), says it stays theirs, and writes nothing to its root", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		await createEffort(o, "shaping", { pilot: "pilot-b" });
+		const env = { cwd: o.main };
+		const done = await runCommand("effort-switch", { to: "shaping", pilot: "test-pilot", via: "brij" }, env);
+		assert.deepEqual([done.state, done.to, done.branch, done.helper], ["ready", "shaping", "shaping", true]);
+		assert.equal(sh(o.main, "branch", "--show-current"), "shaping");
+		assert.equal(readMarker(o.main)?.effort, "shaping");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), sh(o.main, "rev-parse", "origin/nosedive/effort/shaping"), "no commit on the effort's branch");
+		assert.match(sh(o.main, "show", `HEAD:${sh(o.main, "ls-files", "efforts/shaping")}`), /^ {2}pilot: pilot-b$/m, "its pilot is unchanged");
+		// The Switching thread is tagged with the effort, and the ready message says whose it stays.
+		const { items: all, threads } = await items(o.main);
+		assert.equal(threads.find((x) => x.id === done.thread)!.effort, "shaping");
+		const ready = all.filter((i) => i.thread === done.thread && i.kind === "message").map((i) => i.text!).at(-1)!;
+		assert.match(ready, /^Ready: you're on \*\*shaping\*\*.*You're helping on shaping: it stays pilot-b's \(only a handover, `katy:effort --assign`, changes its pilot\)\./);
+		// The pilot's own effort is no helper's.
+		await createEffort(o, "alpha");
+		const own = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, env);
+		assert.deepEqual([own.state, own.helper], ["ready", false]);
+		assert.doesNotMatch(String(all.find((i) => i.thread === own.thread)?.text ?? ""), /helping/);
 	} finally {
 		t.done();
 	}

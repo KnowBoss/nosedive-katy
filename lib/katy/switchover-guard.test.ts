@@ -73,16 +73,22 @@ test("claimed katy: katy:effort <name> from a stray process is refused before an
 	}
 });
 
-test("the pilot's stop: katy:effort <name> and a shell's effort-switch are refused (stopped); the app's Switch stays the pilot's", async () => {
+test("the pilot's Rest, once Safe to switch: katy:effort <name> and effort-switch switch (only the pilot's own state is pushed); --new and --retire stay refused", async () => {
 	const t = team(1);
 	try {
 		const o = t.machines[0]!;
 		await createEffort(o, "alpha");
-		await runCommand("presence", { presence: "stop", pilot: "test-pilot" }, { cwd: o.main });
+		await createEffort(o, "beta");
+		// Nothing runs: Rest's wind-down posts Safe to switch at once.
+		const rest = (await runCommand("presence", { presence: "stop", pilot: "test-pilot" }, { cwd: o.main })) as { presence: { windDown?: { state: string } } };
+		assert.equal(rest.presence.windDown?.state, "safe");
 		const code = (name: string, params: Record<string, unknown>, writer?: Record<string, unknown>) => runCommand(name, params, { cwd: o.main, ...(writer ? { writer } : {}) }).then(() => "ok", (e: { code?: string }) => e.code);
-		assert.equal(await code("effort", { name: "alpha" }), "stopped");
-		assert.equal(await code("effort-switch", { to: "alpha", pilot: "test-pilot" }, {}), "stopped");
-		assert.equal(sh(o.main, "branch", "--show-current"), "main");
+		assert.equal(await code("effort", { new: "gamma" }), "stopped", "--new pushes a branch: still refused");
+		assert.equal(await code("effort", { retire: "beta" }), "stopped", "--retire: still refused");
+		assert.equal(await code("effort", { name: "alpha" }), "ok");
+		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
+		assert.equal(await code("effort-switch", { to: "beta", pilot: "test-pilot" }, {}), "ok");
+		assert.equal(sh(o.main, "branch", "--show-current"), "beta");
 		startApp(o.main);
 		assert.equal(await code("effort-switch", { to: "alpha", pilot: "test-pilot", via: "brij" }, { rpc: { app: "brij" } }), "ok");
 	} finally {

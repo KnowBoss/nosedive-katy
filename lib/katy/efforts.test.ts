@@ -192,7 +192,7 @@ test("a switch refuses a local branch of the effort's name that records elsewher
 	}
 });
 
-test("an effort of another pilot is refused, naming its pilot; a branch only origin has gets a local branch", async () => {
+test("an effort of another pilot is switched to as its helper, writing nothing; a branch only origin has gets a local branch", async () => {
 	const t = team(2);
 	try {
 		const [a, b] = t.machines as [(typeof t.machines)[0], (typeof t.machines)[0]];
@@ -203,13 +203,21 @@ test("an effort of another pilot is refused, naming its pilot; a branch only ori
 		sh(a.main, "commit", "-qam", "handover");
 		sh(a.main, "push", "-q", t.remote, "alpha:refs/heads/main");
 		sh(b.main, "pull", "-q");
-		await assert.rejects(switchEffort(b, "alpha"), /someone-else's this week/);
 		assert.equal((await listEfforts(b)).efforts[0]!.mine, false);
+		// b helps on someone-else's alpha: the switch goes through, the checkout is in alpha, and nothing is written.
+		const helped = await switchEffort(b, "alpha");
+		assert.deepEqual([helped.to, helped.branch, helped.switched, helped.helper], ["alpha", "alpha", true, true]);
+		assert.equal(readMarker(b.main)?.effort, "alpha");
+		assert.equal(sh(b.main, "rev-parse", "HEAD"), sh(b.main, "rev-parse", "origin/nosedive/effort/alpha"), "no commit: the effort's root (its pilot) is as origin has it");
+		assert.equal(sh(b.main, "status", "--porcelain", "--untracked-files=no"), "");
+		await switchEffort(b, "main");
+		assert.equal((await listEfforts(b)).efforts[0]!.pilot, "someone-else", "alpha is still someone-else's");
 		// Back to b's pilot: b has no local branch, only origin's; the switch makes one recording to it.
 		await createEffort(a, "beta");
 		sh(b.main, "fetch", "-q", "origin");
 		const s = await switchEffort(b, "beta");
 		assert.equal(s.branch, "beta");
+		assert.equal(s.helper, false, "b's own effort");
 		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/effort/beta");
 	} finally {
 		t.done();
@@ -234,6 +242,8 @@ test("on the trunk, another pilot's effort that records to the trunk never makes
 		assert.equal(findWorkIn({ dir: o.main }, undefined, "other-pilot")?.effort, "their-spike", "its own pilot's find work is the effort's");
 		assert.equal(await currentEffortName(o.main, o.pilot), null);
 		assert.equal(await currentEffortName(o.main, "other-pilot"), "their-spike", "with no marker, its own pilot is in it");
+		// A helper can't focus on it: the trunk is this pilot's hero mode, so it would never read as their-spike here.
+		await assert.rejects(switchEffort(o, "their-spike"), /their-spike is other-pilot's and is worked on the trunk/);
 		const sw = await switchEffort(o, "main");
 		assert.equal(sw.branch, "main");
 		assert.equal((await modeOf(o)).mode, "hero", "after a switch to main, still main mode");
