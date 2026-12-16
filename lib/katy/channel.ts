@@ -225,7 +225,9 @@ export type KatyEvent =
 	/** A thread's feat, a kb doc id (null: none), set or cleared by katy; `name` is the doc's name when it was set. */
 	| { kind: "feat"; id: string; at: string; thread: string; feat: string | null; name?: string; by: "katy"; session: string }
 	/** Katy filed these items (a chat message and the replies that answer it) into `thread`; a `title` names a thread it starts. */
-	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string };
+	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string }
+	/** The pilot (through an app) or katy parked a thread (an idea or spec kept for later), or unparked it (katy-rpc 1.26.74). */
+	| ({ kind: "park"; id: string; at: string; thread: string; parked: boolean; by: "pilot" | "katy"; session?: string } & Who);
 
 /** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
 export type Delivery = "queued" | "delivered" | "heard";
@@ -250,7 +252,13 @@ export type KatyItem =
  */
 /** `titleDerived`: katy made the title up from the first sentence of what started it (katy-thread-titles); an app may prefer that text. */
 /** `feat`: the kb doc the thread is about, by id, with the name it had when katy set it (an app reads `katy:thread`'s, current). */
-export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat };
+/**
+ * `parked`, `parkedAt`, `parkedBy` (katy-rpc 1.26.74), only while the thread is parked: an idea or spec kept for later,
+ * left out of a Sweep's rows and weighed lightly by an app's sweep nudge. Unlike a snooze it has no wake time; it ends
+ * on an unpark, or on activity, as a snooze does: the pilot's message or quick action there, a question of katy's
+ * there (it waits on the pilot), or a close or delete.
+ */
+export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat; parked?: true; parkedAt?: string; parkedBy?: "pilot" | "katy" };
 export type ThreadFeat = { id: string; name?: string };
 
 /**
@@ -408,6 +416,12 @@ function fold(events: readonly KatyEvent[]): Folded {
 		thread.updatedAt = at;
 		return thread;
 	};
+	/** Activity ends a park, as it ends a snooze. */
+	const unpark = (thread: KatyThread) => {
+		delete thread.parked;
+		delete thread.parkedAt;
+		delete thread.parkedBy;
+	};
 	const forKaty = (item: KatyItem & { id: string }) => {
 		byId.set(item.id, item);
 		delivery.set(item.id, { status: "queued", delivered: false });
@@ -456,6 +470,13 @@ function fold(events: readonly KatyEvent[]): Folded {
 		}
 		if (event.kind === "feat") {
 			feats.set(event.thread, event.feat ? { id: event.feat, ...(event.name ? { name: event.name } : {}) } : null);
+			continue;
+		}
+		if (event.kind === "park") {
+			// Not activity: parking leaves the thread's place in the feed (updatedAt) as it was.
+			const thread = threads.get(event.thread);
+			if (thread && event.parked && thread.state === "open") Object.assign(thread, { parked: true as const, parkedAt: event.at, parkedBy: event.by });
+			else if (thread && !event.parked) unpark(thread);
 			continue;
 		}
 		if (event.kind === "assign") {
@@ -518,6 +539,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 					// The pilot spoke in it: awake again. A held ✓ has their word; one whose window runs is held by it (the safe
 					// reading of "proceed safely": katy answers them, and starts nothing of its plan).
 					thread.snoozed = null;
+					unpark(thread);
 					if (thread.carried?.state === "held") thread.carried = null;
 					else if (thread.carried?.state === "planning" || thread.carried?.state === "holding") {
 						thread.carried = { ...thread.carried, state: "held" };
@@ -576,6 +598,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 			if (thread) {
 				thread.asked = null;
 				thread.new = true;
+				// A question waits on the pilot: the thread is live again.
+				unpark(thread);
 				if (thread.state === "resolved") thread.state = "open";
 				// katy asks on the way through its plan: its word after the go, as a finding is.
 				if (thread.carried?.state === "going") thread.carried = null;
@@ -625,6 +649,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 			if (event.action === "closed") {
 				thread.state = "resolved";
 				thread.checking = false;
+				unpark(thread);
 				// Closed before the go (the pilot's own close, or katy's): nothing goes.
 				if (thread.carried && thread.carried.state !== "going") thread.carried = null;
 			} else if (event.action === "reopened") thread.state = "open";
@@ -633,6 +658,7 @@ function fold(events: readonly KatyEvent[]): Folded {
 				thread.checking = false;
 				thread.new = false;
 				thread.carried = null;
+				unpark(thread);
 				delete thread.title;
 			} else if (event.action === "seen") thread.new = false;
 			else if (event.action === "close-request") thread.checking = true;
@@ -669,6 +695,8 @@ function fold(events: readonly KatyEvent[]): Folded {
 			if (thread && thread.state === "resolved" && !reads) thread.state = "open";
 			if (thread && event.type === "request" && ASKS.has(action)) thread.asked = action as ThreadAsk;
 			if (thread && event.type === "request" && action !== "go") thread.snoozed = action === "snooze" ? event.data.until ?? null : null;
+			// The pilot's quick action ends a park; katy's own clocks (a snooze's wake, the ✓'s go) don't.
+			if (thread && event.type === "request" && action !== "go" && action !== "wake") unpark(thread);
 			if (thread && event.type === "request") carry(thread, event.id, event.at, action, event.data);
 			// The pilot undid an answer katy settled from their message: the question's buttons are live again.
 			if (event.type === "request" && event.data.action === "unsettle") {
@@ -1027,7 +1055,7 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
 		}
 		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
 		if (event.kind === "assign") return event.thread === thread;
-		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat") return event.thread === thread;
+		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "park") return event.thread === thread;
 		if (event.kind === "withdraw") return ids.has(event.id);
 		return false;
 	};
@@ -1699,6 +1727,25 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (was === (feat?.id ?? null)) return { thread: name, feat: was, changed: false };
 				await appendNow({ kind: "feat", id: mint(), at: iso(), thread: name, feat: feat?.id ?? null, ...(feat ? { name: feat.name } : {}), by: "katy", session });
 				return { thread: name, feat: feat?.id ?? null, changed: true };
+			});
+		},
+		/**
+		 * Parks a thread (an idea or spec kept for later: out of a Sweep's rows, weighed lightly by an app's sweep nudge) or
+		 * unparks it (katy-rpc 1.26.74), as the pilot through an app or as katy's `session`: idempotent, a `park` event only
+		 * when it changes. Only an open thread parks; a deleted one is refused. Activity unparks it on its own (KatyThread).
+		 */
+		async park(thread: unknown, parked: boolean, by: { pilot: Pilot } | { session: string }) {
+			const name = cleanId(thread, "A thread");
+			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
+			if ("session" in by) await holder(by.session);
+			return locked(async () => {
+				const { thread: found } = await threadOf(name);
+				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				if (parked && found.state !== "open") throw new KatyError("Only an open thread parks: reopen it first.", 409, "invalid");
+				if (Boolean(found.parked) === parked) return { thread: name, parked, ...(found.parkedAt ? { at: found.parkedAt } : {}), changed: false };
+				const event: KatyEvent = { kind: "park", id: mint(), at: iso(), thread: name, parked, ...who };
+				await appendNow(event);
+				return { thread: name, parked, ...(parked ? { at: event.at } : {}), changed: true };
 			});
 		},
 		/**

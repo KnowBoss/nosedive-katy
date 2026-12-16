@@ -228,7 +228,11 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   with its count: \`✅ Close (n)\`, \`🔁 Keep: work running (n)\`, \`⏳ Keep: waiting on you (n)\`, \`💡 Keep: parked idea
   or spec (n)\`; leave out an empty group, and no separate legend. One thread per line, in every group (never several
   packed into one line): \`N. <title>: <one-line reason>\`, N its number in the list you were given (for a close, the
-  finding you'd close it with). End with the line \`Close N, keep M.\`:
+  finding you'd close it with). Parked threads (\`parked: true\` in \`katy:thread\`: ideas and specs kept for later) are
+  no rows: the instruction names them in one line at its end, \`Parked (N): <title>, <title>, …\`; copy it as it is
+  just above the last line, and review none of them. From chat, list them that way yourself. Review parked threads row
+  by row only in a sweep of parked threads: the pilot asks for one, or its instruction says it is one and lists them as
+  its rows. End with the line \`Close N, keep M.\`:
   \`\`\`
   ✅ Close (1)
   1. Retry the flaky upload test: fixed by the retry PR, CI green since
@@ -236,6 +240,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   ⏳ Keep: waiting on you (1)
   2. Pick the cache size: your answer on the open question decides it
 
+  Parked (2): Dark mode idea, Offline sync spec
   Close 1, keep 1.
   \`\`\`
   Note the id \`katy:say\` answers for that message: it is the proposal. Then \`katy:ask\` "Apply these closes?" there,
@@ -243,7 +248,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   again (its id is the proposal now) and ask again. On Apply (their click, or Go with your recommendation), close each
   agreed thread with \`katy:close <session> <thread> --since <proposal id> --finding <its finding>\`: it says the finding
   in that thread and closes it in one step, and refuses a thread with any activity after the proposal (\`changed\`, nothing
-  written). Never close a refused one another way: list it as "skipped: changed since the proposal". Then post the
+  written). Never close a refused one another way: list it as "skipped: changed since the proposal". Park each row kept
+  as a parked idea or spec, \`katy:park <session> <thread>\`, so the next sweep leaves it out (the pilot's word or your
+  question there unparks it; \`katy:unpark\` when its work starts). Then post the
   summary in the Sweep thread (closed, kept and skipped, each by its title) and \`katy:close\` the Sweep thread itself. On
   Hold off, close nothing, say so, and leave the Sweep thread open. The pilot can reopen any closed thread.
 - The pilot's ✓ ("Leave this to katy") comes as three \`request\`s, each with the thread's \`title\` and \`history\`:
