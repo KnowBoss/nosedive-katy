@@ -369,12 +369,30 @@ export function findWorkFor(mode: Mode): FindWork {
 	return { effort: null, heroPr: null, stage: null, mode: "none", categories: [...FIND_WORK] };
 }
 
-export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean };
+/**
+ * A picker row. `established`: the trunk lists the effort's root (its id; its path when it has none), so it is on the
+ * trunk; false while the root rides only its effort branch (minted, not merged yet), and again once a retire took it off
+ * the trunk. Read from origin's trunk as last fetched (no network), the local trunk when origin has none.
+ */
+export type Row = Effort & { current: boolean; local: string | null; split: boolean; worktrees: number; mine: boolean; established: boolean };
+
+/** The trunk's effort roots, as `established` reads them: origin's trunk as last fetched, else the local trunk, else none. */
+export async function trunkRoots(main: string, trunk: string): Promise<{ ids: Set<string>; paths: Set<string> }> {
+	let rev: string | null = null;
+	for (const r of [`refs/remotes/origin/${trunk}`, `refs/heads/${trunk}`]) if (!rev && (await out1(main, ["rev-parse", "-q", "--verify", `${r}^{commit}`]))) rev = r;
+	const on = rev ? await effortsAt(main, rev) : [];
+	return { ids: new Set(on.map((e) => e.id).filter(Boolean)), paths: new Set(on.map((e) => e.path)) };
+}
+
+/** Whether the trunk's roots (`trunkRoots`) hold effort `e`'s root. */
+export const isEstablished = (e: Pick<Effort, "id" | "path">, on: { ids: Set<string>; paths: Set<string> }) => (e.id ? on.ids.has(e.id) : on.paths.has(e.path));
 
 /** The picker's rows: the effort roots only (never a bare branch), with each one's local branch and the worktrees recording to it. */
 export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts: Row[]; trunk: string }> {
 	const efforts = await readEfforts(o);
 	const mode = await modeOf(o, efforts);
+	const trunk = await trunkOf(o.main);
+	const onTrunk = await trunkRoots(o.main, trunk);
 	const targets = await recordTargets(o.main);
 	const wt = (await git(o.main, ["worktree", "list", "--porcelain"])).stdout;
 	const rows: Row[] = [];
@@ -387,16 +405,16 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 			if (branchOfRef(targets.get(b)) === e.branch) n++;
 		}
 		const local = await localBranchOf(o.main, e);
-		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot });
+		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local, split: local ? !!(await isSplit(o.main, local)) : false, worktrees: n, mine: e.pilot === o.pilot, established: isEstablished(e, onTrunk) });
 	}
-	return { mode, efforts: rows, trunk: await trunkOf(o.main) };
+	return { mode, efforts: rows, trunk };
 }
 
 /** The efforts as markdown. */
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`];
+		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : ["branch only (its root isn't on the trunk yet)"])];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
