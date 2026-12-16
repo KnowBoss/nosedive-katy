@@ -405,7 +405,7 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 // ---- the roster, kept by hooks (goal katy-agent-hooks: mechanical, not left to the model)
 
 /** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
-export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; agentId: string | null; agentTranscript: string | null; transcript: string | null; lastReply?: string | null };
+export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; model?: string | null; agentId: string | null; agentTranscript: string | null; transcript: string | null; lastReply?: string | null };
 
 /**
  * An agent hook's input. On PreToolUse `agent_id` is the caller's (a subagent's own Agent call) and a missing
@@ -425,6 +425,8 @@ export function agentHookInput(text: string): AgentHookInput {
 			description: s(input.description) ?? "",
 			prompt: typeof input.prompt === "string" ? input.prompt : "",
 			type: pre ? s(input.subagent_type) ?? "general-purpose" : typeof value.agent_type === "string" ? value.agent_type.trim() : "",
+			// The model a PreToolUse call asks the subagent to run on (`tool_input.model`); null: the session's own.
+			model: pre ? s(input.model) : null,
 			agentId: pre ? null : s(value.agent_id),
 			agentTranscript: s(value.agent_transcript_path),
 			transcript: s(value.transcript_path),
@@ -569,7 +571,7 @@ const preToolUse = (fields: Record<string, string>) => JSON.stringify({ hookSpec
  * full: ..."), or with `subagents-limit: soft` warns and lets it run unnamed. Stopped: denies. A local config katy can't
  * be sure it reads (`bad-config`): denies, with what to fix.
  */
-export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
+export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { stopped?: () => Promise<boolean>; untested?: () => Promise<string | null>; unapproved?: (target: { worktree?: string; text?: string; model?: string | null }) => Promise<string | null> } = {}): Promise<{ event: "agent-start"; agent: string | null; printed: string | null; why?: string }> {
 	if (!input.session) return { event: "agent-start", agent: null, printed: null, why: "no-session" };
 	if ((await channel.claim())?.session !== input.session) return { event: "agent-start", agent: null, printed: null, why: "not-katy" };
 	const refused = refusedCalls(input.transcript);
@@ -578,11 +580,17 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 		return { event: "agent-start", agent: null, printed: null, why: "subagent" };
 	}
 	if (await opts.stopped?.()) return { event: "agent-start", agent: null, why: "stopped", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: "katy: the pilot's presence is stop: start no subagents until they leave it." }) };
+	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
+	const asked = namedIn(input.prompt);
+	// Work for a KnowBoss repo on a model that isn't approved (approved-models.ts): denied, whatever the pilot said yes to.
+	// The subagent's work reaches the work tree katy gave its name (katy:agent), else the hero's, and any KnowBoss repo its brief names.
+	// It runs on the session's model, or on the one the call names (`model`), judged too.
+	const placedAt = asked ? placed.get(asked)?.path : undefined;
+	const unapproved = await opts.unapproved?.({ ...(placedAt ? { worktree: placedAt } : {}), text: `${input.description}\n${input.prompt}`, model: input.model ?? null });
+	if (unapproved) return { event: "agent-start", agent: null, why: "unapproved-model", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${unapproved}` }) };
 	// An untested setup the pilot hasn't said yes to (tested-setups.ts): no subagents until they do.
 	const untested = await opts.untested?.();
 	if (untested) return { event: "agent-start", agent: null, why: "untested-setup", printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${untested}` }) };
-	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a] as const] : [])));
-	const asked = namedIn(input.prompt);
 	const lead = leadName(input.description);
 	type Outcome = { agent: string | null; names: string[]; running?: StartedRecord; holds: StartedRecord[] };
 	let outcome: Outcome;
