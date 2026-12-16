@@ -2434,7 +2434,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const at = items.findIndex((item) => "id" in item && item.id === newer);
 				const item = items[at];
 				const katys = item?.kind === "question" || (item?.kind === "message" && item.from === "katy");
-				if (!item || !katys || itemThread(item) !== thread || at < items.indexOf(asked)) throw new KatyError(`${newer} is no later word of katy's in this question's thread.`, 404, "missing");
+				if (!item || !katys || itemThread(item) !== thread || at <= items.indexOf(asked)) throw new KatyError(`${newer} is no later word of katy's in this question's thread.`, 404, "missing");
 			}
 			return signal("request", { action: "dismiss", question: name, ...(newer ? { by: newer } : {}) }, pilot, { thread });
 		},

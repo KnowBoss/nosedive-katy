@@ -598,6 +598,8 @@ const ROWS: Row[] = [
 			assert.equal((await call("dismiss", { question: elsewhere.id, ...PILOT })).code, "superseded", "once");
 			// A dismissal naming katy's newer word, and an answered question, which stands.
 			const third = await ok("ask", { session: "s1", question: "Ship now?", options: ["Yes"], thread: first.thread });
+			assert.equal((await call("dismiss", { question: again.id, by: again.id, ...PILOT })).code, "missing", "--by never names the dismissed question itself");
+			assert.equal((await item(again.id)).superseded, undefined, "refused: nothing dismissed");
 			await ok("dismiss", { question: again.id, by: third.id, ...PILOT });
 			assert.equal((await item(again.id)).supersededBy, third.id);
 			await ok("answer", { question: third.id, option: third.options[0].id, ...PILOT });
