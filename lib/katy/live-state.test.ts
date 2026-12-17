@@ -388,6 +388,14 @@ test("a carried list carried again keeps one Carried from line, naming the brain
 	const gamma = freshBrain({ key: "id-gamma", name: "gamma" }, { ref: { key: "id-beta", name: "beta" }, text: beta }, at);
 	assert.equal(waitingOnPilot(gamma), "Carried from effort beta's brain: still open there until settled.\n\n- Merge #12?");
 	assert.equal(gamma.match(/Carried from/g)?.length, 1, gamma);
+	const carry = (text: string) => waitingOnPilot(freshBrain("hero", { ref: { key: "id-beta", name: "beta" }, text }, at));
+	const line = (label: string) => `Carried from ${label}'s brain: still open there until settled.`;
+	// Only katy's own labels are dropped: a line naming a brain katy never labels is the pilot's, and is kept.
+	assert.equal(carry(`## Waiting on the pilot\n\n${line("Monday")}\n`), `${line("effort beta")}\n\n${line("Monday")}`);
+	// The rest keeps its indentation (an indented code block after a carried line stays one).
+	assert.equal(carry(`## Waiting on the pilot\n\n${line("effort alpha")}\n\n    example\n- Merge #12?\n`), `${line("effort beta")}\n\n    example\n- Merge #12?`);
+	// A list that was only carried lines carries nothing: no empty section.
+	assert.equal(carry(`## Waiting on the pilot\n\n${line("effort alpha")}\n\n${line("the hero")}\n`), null);
 });
 
 test("three switches through fresh brains carry the list once, under one Carried from line, and a failed one still rolls back", async () => {
