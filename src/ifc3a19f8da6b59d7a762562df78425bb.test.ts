@@ -20,6 +20,9 @@ test("effort --new <name> [--branch <branch>] [--lead <lead>] [--pilot <pilot>] 
 		assert.equal(same.json.created.lead, "sam", "the same lead by both flags is taken");
 		const clash = await runImpl(impl, o.main, { new: "epsilon", lead: "sam", pilot: "alex" });
 		assert.deepEqual([clash.json.ok, clash.json.code], [false, "invalid"]);
+		// A lead on more than one line would not read back as written: refused before any commit, by either flag.
+		for (const flag of ["lead", "pilot"]) assert.deepEqual(((j) => [j.ok, j.code])((await runImpl(impl, o.main, { new: "zeta", [flag]: "Sam\nLee" })).json), [false, "invalid"], flag);
+		assert.equal((await runImpl(impl, o.main, { new: "zeta", lead: "sam" })).json.created.lead, "sam", "nothing of the refused zeta was made");
 	} finally {
 		t.done();
 	}

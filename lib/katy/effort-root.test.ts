@@ -47,6 +47,9 @@ test("readEffortRoot reads meta from the meta: block only: a lead, branch, stage
 		assert.deepEqual(readEffortRoot(doc("01a25000-0000-7000-8000-0000000002b3", "  lead: sam\n", listOutside), "g.md")!.findWork, [], "a find-work list outside meta isn't the effort's");
 		const own = "  lead: sam\n  find-work:\n    - key: docs\n      label: Docs\n      hint: \"Write them\"\n";
 		assert.deepEqual(readEffortRoot(doc("01a25000-0000-7000-8000-0000000002b4", own), "h.md")!.findWork, [{ key: "docs", label: "Docs", hint: "Write them" }]);
+		assert.deepEqual(readEffortRoot(doc("01a25000-0000-7000-8000-0000000002b5", own.replace("find-work:", "other:")), "h.md")!.findWork, [], "rows under another meta key aren't find work's");
+		const after = `${own}  other:\n    - key: x\n      label: X\n      hint: h\n`;
+		assert.deepEqual(readEffortRoot(doc("01a25000-0000-7000-8000-0000000002b6", after), "h.md")!.findWork.map((c) => c.key), ["docs"], "the list ends at the next meta key");
 	}));
 
 test("readEffortRoot reads CRLF docs and only katy's or the bridge's effort kind", () =>
