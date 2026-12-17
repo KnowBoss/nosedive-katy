@@ -2090,10 +2090,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			// One line: a pasted line break or tab is a space in a thread list.
 			const named = cleanShort(typeof title === "string" ? title.replace(/\s+/g, " ") : title, "a title", 120);
 			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
-			if ("session" in by) await holder(by.session);
 			return locked(async () => {
+				// The claim is checked under the log's lock, which a take-over takes too: a session the claim left while this
+				// waited on the lock writes nothing (taken-over).
+				if ("session" in by) await holder(by.session);
 				const { thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				// The same text as a derived title is still a change: it confirms the title, which is no longer derived.
 				if (found.title === named && !found.titleDerived) return { thread: name, title: named, changed: false };
 				const event: KatyEvent = { kind: "title", id: mint(), at: iso(), thread: name, title: named, ...who };
 				await appendNow(event);
