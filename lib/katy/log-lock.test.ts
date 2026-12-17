@@ -248,13 +248,20 @@ async function deadPid(): Promise<number> {
 
 test("a slow holder keeps its lock fresh: a waiter is never let in before it is done", async (t) => {
 	const { local, log } = hero(t);
-	const slow = createKatyChannel(local, { apps: () => [], lockStaleMs: 200 });
-	const waiter = createKatyChannel(local, { apps: () => [], lockStaleMs: 200 });
+	// The holder holds 2.5 stale windows, so only its heartbeat (a touch every quarter window) keeps a waiter out; the
+	// window is wide enough that a loaded machine (a full suite in parallel) never stalls a beat for a whole one. Staleness
+	// is the lock's mtime against the wall clock, so a fake clock can't stand in for it.
+	const stale = 1_000;
+	let held!: () => void;
+	const holds = new Promise<void>((resolve) => { held = resolve; });
+	// The gate runs under the lock: the waiter starts only once the slow holder has it, however slow the machine.
+	const slow = createKatyChannel(local, { apps: () => [], lockStaleMs: stale, gate: async () => held() });
+	const waiter = createKatyChannel(local, { apps: () => [], lockStaleMs: stale });
 	const holding = slow.transact(async () => {
-		await new Promise((resolve) => setTimeout(resolve, 900));
+		await new Promise((resolve) => setTimeout(resolve, stale * 2.5));
 		return { append: [{ kind: "message", id: "slow", at: "2026-12-01T00:00:00.000Z", from: "pilot", text: "slow", user: "x" } as KatyEvent], result: undefined };
 	});
-	await new Promise((resolve) => setTimeout(resolve, 50));
+	await holds;
 	const told = await waiter.tell("after", PILOT);
 	await holding;
 	assert.deepEqual(ids(onDisk(log)), ["slow", told.id], "the waiter's write came after the slow holder's, never inside it");
