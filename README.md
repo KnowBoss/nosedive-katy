@@ -299,7 +299,8 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 | `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it. An effort's description is its root doc's body as written (front matter dropped, relative links, `href` and `src` made the doc's URL on the effort branch, images its raw file on GitHub; mermaid stays a code block, shown as code on Azure DevOps), then one line per scope with its PRs' counts by state (`**tool**: 31 merged · 4 open · 2 draft`); nothing trimmed or added. Over the cap (3950 characters on Azure DevOps, 65486 on GitHub) it is refused, `too-long` with `length`, `cap` and `cut`, and the PR left as it is. With no effort root: overview kept, feats as `##` to `####` headings by parent (deeper, bold bullets), each with its commits, its doc's `## Diagram` (an uploaded image on Azure DevOps, by `mmdc`) and `## Proof`, trimmed to the cap (commit lines first, then gists, then diagrams become links); `--dry-run` answers the `body`; records `hero-pr` |
 | `katy:pr --list` / `--attach <number> [--effort]` / `--upload <file>` | both | Open PRs of the effort and its dives' work branches; records an existing PR; an image for the overview (Azure DevOps) |
 | `katy:pr --ready-check [--effort <name>]` / `katy:pr <ref>... --ready-check` | both | Read only: is each PR ready to ask the pilot to merge? The flag and the refs go in any order (`katy:pr --ready-check <ref>...` runs it too). A `<ref>` is `owner/name#<n>` or a number of the hero's origin; none is the current effort's PR. One line: per PR its state, draft, head, `ci`, `dco`, `behindMain`, `mergeable`, whether its `## Proof` names the head, whether its `## Value` is there and filled (`value`), `ready` and the named `blockers`. Needs open, not draft, CI and DCO green on the head, not behind, mergeable, a current Proof and a filled Value (whatever else is true, a Proof of n/a included); a check it can't read is a blocker. Moot findings, an independent check and the pilot's word stay the caller's (katy-rpc 1.26.10; Value 1.26.64) |
-| `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat and answers the lease push for a subagent to run with the pilot's word; run again once pushed: describe, realign. Refused on an iteration branch (`iteration`, katy-rpc 1.26.61) |
+| `katy:push [--dry-run]` | agent | Compacts the effort's branch into one commit per feat (`root(<scope>)` for a root's, `katy:` for changes to KATY.md alone) and answers the lease push for a subagent to run with the pilot's word; run again once pushed: describe, realign. Refused on an iteration branch (`iteration`, katy-rpc 1.26.61) |
+| `katy:push --close-iteration [--dry-run]` | agent | Closes the iteration the checkout records to, in one flow over three runs ([iterations](#efforts-the-hero-pr-and-push)): merges the trunk in and pushes it, fast-forwards the effort's branch to it, compacts it and answers the lease push; once pushed, describes the PR as `<effort title>: iteration <n>`; once merged, cuts iteration n+1. Refused off an iteration (`no-iteration`) |
 | `katy:assess [--repos <names>] [--baseline-until <date>]` / `--write <file> [--dry-run]` | agent | The quality assessment, opt-in by KATY.md's `## Quality assessment` section: pulls each repo's numbers through gh or az (no model); commits katy's report, counts and links only, to the section's target branch, linked from its Reports |
 | `katy:asker --cwd <dir> [--session <id>] [--agent-id <id>] [--agent-type <type>] [--dive <id>]` | app | Who asks for an approval (KATY, the roster name where the command runs, else a subagent of KATY), with the feat and dive, for an app's approve hook |
 | `katy:build start <thing>... [--feat <id>] [--session <id>]` / `list [--all]` / `show <id>` / `note <id> <what> <text>... [--by] [--ref] [--state] [--proof] [--check] [--owner] [--fix] [--why]` / `ready <id>` / `close <id> [--reason]` | agent | "katy, build <thing>": the build record (thing, feat, dives, PRs with Proof and check, decisions, blocking questions, friction and its fixes), kept on the state ref so a compaction loses nothing; `--check` takes a verdict first (`pass: …` or `fail: …`), a pass naming what ran; placeholder Proof (`no`, `none`, `n/a`, empty) is refused; only `ready` marks a build ready, giving the one report, refused (`not-ready`, `details.missing`, each with the `katy:build note` that fixes it) while anything is missing or a check failed, and `closed` on a closed build |
@@ -340,6 +341,26 @@ always wins: a branch that is some effort's own branch is never another's iterat
 effort's branch: `katy:pr` and `--ensure` read and describe that branch on origin, not the iteration's unmerged commits,
 and `katy:push` refuses on an iteration (code `iteration`), since it compacts and force-pushes the effort's branch alone
 (katy-rpc 1.26.61).
+
+An iteration is whatever reaches the trunk in one PR, with no fixed length. `katy:push --close-iteration`, run from
+iteration n, closes it in one flow, its state kept in `.nosedive/local/katy/push.json` between runs:
+
+1. It merges origin's trunk into the iteration (and the effort's branch, when the iteration lacks it), in memory with
+   `git merge-tree`, fast-forwards the checkout and pushes the iteration plainly; a conflict is refused, naming its files,
+   with nothing pushed. It then fast-forwards the effort's branch to the iteration, a plain push.
+2. It compacts the effort's branch onto the trunk as `katy:push` does (one commit per feat, `root(<scope>)` for a root's,
+   `katy: <summary>` for changes to KATY.md alone, no records or bookkeeping; commits the trunk holds under other hashes
+   left out, as a rebase drops them) and answers the lease push for a subagent to run with the pilot's word.
+3. Run again once origin has it: it realigns, and describes the effort's PR, titled mechanically
+   `<effort title>: iteration <n>` (the title is the root's first `#` heading), with the root as its description.
+4. Run again once the pilot merged that PR (until then it answers `waiting`, changing nothing): it cuts iteration n+1
+   from the trunk (with the effort's branch merged in when the PR merged by rebase, so the next close fast-forwards it
+   again), commits `root(<effort>): start iteration <n+1>` setting the root's `meta.iteration`, moves the local branch
+   onto it (`git reset --keep`) and pushes it plainly with `-u`, so the local branch records to it.
+
+Only the effort's branch is ever force-pushed (the lease push, on the pilot's word); every iteration push is plain.
+`katy:pr --ensure` titles an effort's PR `<effort title>: iteration <n>` too, whenever an iteration is known: the one the
+checkout records to, else the root's `meta.iteration`; with none, the title names the branch's feats as before.
 
 The PR provider follows origin's raw URL: `gh` for GitHub, `az repos` for Azure DevOps; set `katy:` `pr-provider: gh|az`
 in `.nosedive/local/config.yaml` (or `KATY_PR_PROVIDER`) for another host. A missing or logged-out CLI is a status with a
