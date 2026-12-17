@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { type ChildProcess, fork } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -167,33 +167,53 @@ export function perfWarm(value: unknown): number {
 /** How long one command's worker may take, cold and warm runs together, before it is killed (KATY_PERF_TIMEOUT_MS overrides). */
 const workerTimeout = (env: NodeJS.ProcessEnv) => Number(env.KATY_PERF_TIMEOUT_MS) > 0 ? Number(env.KATY_PERF_TIMEOUT_MS) : 300_000;
 
+/** Kills a worker and everything it started: its process group on POSIX (it leads one, being forked detached), else just it. */
+function killTree(child: ChildProcess) {
+	try {
+		if (child.pid && process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+		else child.kill("SIGKILL");
+	} catch {
+		/* gone */
+	}
+}
+
 /**
  * Times `command` in a fresh node process in `heroDir` (this module, forked as a worker): its first call there (cold),
  * then `warm` more. The worker's environment names no katy session or app token (KATY_SESSION, KATY_TOKEN,
- * KATY_APP_PID), so it reads as an unnamed rpc does and can never act as katy or an app.
+ * KATY_APP_PID), so it reads as an unnamed rpc does and can never act as katy or an app. On POSIX the worker leads a
+ * process group of its own, so a timeout kills it and every git or other child it started: none outlives the run.
+ * `script` is the worker to fork (this module; a test may give its own).
  */
-export function timeInWorker(heroDir: string, command: string, warm: number, env: NodeJS.ProcessEnv = process.env): Promise<{ cold: Sample; warm: Sample[] }> {
+export function timeInWorker(heroDir: string, command: string, warm: number, env: NodeJS.ProcessEnv = process.env, script = fileURLToPath(import.meta.url)): Promise<{ cold: Sample; warm: Sample[] }> {
 	const { KATY_SESSION: _s, KATY_TOKEN: _t, KATY_APP_PID: _a, ...rest } = env;
 	return new Promise((resolve, reject) => {
-		const child = fork(fileURLToPath(import.meta.url), [command, String(warm)], {
+		const child = fork(script, [command, String(warm)], {
 			cwd: heroDir,
 			env: { ...rest, NOSEDIVE_HERO: heroDir, KATY_PERF_WORKER: "1" },
 			// A test runner's own flags (node --test) must not make the worker a test file.
 			execArgv: process.execArgv.filter((arg) => !arg.startsWith("--test")),
 			stdio: ["ignore", "ignore", "pipe", "ipc"],
+			detached: process.platform !== "win32",
 		});
 		let stderr = "";
 		let answer: { cold: Sample; warm: Sample[] } | null = null;
+		let timedOut = 0;
 		child.stderr?.on("data", (chunk) => (stderr += chunk));
 		child.on("message", (message) => (answer = message as { cold: Sample; warm: Sample[] }));
-		const timer = setTimeout(() => child.kill("SIGKILL"), workerTimeout(env));
+		const ms = workerTimeout(env);
+		const timer = setTimeout(() => {
+			timedOut = ms;
+			killTree(child);
+		}, ms);
 		child.on("error", (error) => {
 			clearTimeout(timer);
+			killTree(child);
 			reject(error);
 		});
 		child.on("exit", (code, signal) => {
 			clearTimeout(timer);
 			if (answer) return resolve(answer);
+			if (timedOut) return reject(new KatyError(`katy:perf's worker for ${command} timed out after ${timedOut} ms; it and its children were killed.`, 504, "perf-timeout"));
 			// node's crash report ends with its version: the error line is the one naming an Error.
 			const said = stderr.split("\n").map((line) => line.trim()).filter((line) => line && !/^Node\.js v/.test(line));
 			const why = said.find((line) => /^\w*Error\b/.test(line)) ?? said.pop();
@@ -202,13 +222,20 @@ export function timeInWorker(heroDir: string, command: string, warm: number, env
 	});
 }
 
-/** katy:perf's answer: each command's timings, in the order asked, timed one after another (never side by side). */
-export async function perfReport(cwd: string, params: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env) {
+/** The progress line katy:perf writes on stderr as it starts timing a command. */
+export const perfProgress = (command: string, index: number, count: number, warm: number) => `katy:perf: timing ${command} (${index + 1}/${count}): cold${warm ? ` + ${warm} warm` : ""}`;
+
+/**
+ * katy:perf's answer: each command's timings, in the order asked, timed one after another (never side by side).
+ * `progress` hears one line per command as it starts (the CLI writes it on stderr).
+ */
+export async function perfReport(cwd: string, params: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env, progress: (line: string) => void = () => undefined) {
 	const commands = perfCommands(params.commands);
 	const warm = perfWarm(params.warm);
 	const hero = findHero(cwd, env);
 	const results: PerfResult[] = [];
-	for (const command of commands) {
+	for (const [index, command] of commands.entries()) {
+		progress(perfProgress(command, index, commands.length, warm));
 		const timed = await timeInWorker(hero.dir, command, warm, env);
 		results.push({ command, cold: timed.cold, warm: warmOf(timed.warm) });
 	}
@@ -242,8 +269,19 @@ export function perfTable(results: PerfResult[]): string {
  * its parent. katy's modules are loaded before the clock starts, so cold means caches cold, not module parsing.
  */
 async function perfWorker(): Promise<void> {
-	const tracker = trackSpawns();
 	const [command = "", warmArg = "0"] = process.argv.slice(2);
+	// The parent checks too; the worker re-checks, so it runs only a read even when started some other way.
+	if (!(PERF_READS as readonly string[]).includes(command)) throw new KatyError(`katy:perf times reads only: ${PERF_READS.join(", ")}; not ${command || "(none)"}.`, 400, "invalid");
+	// A parent gone (killed, Ctrl-C) must not leave this worker or its children running on: end the whole group.
+	process.on("disconnect", () => {
+		try {
+			if (process.platform !== "win32") process.kill(-process.pid, "SIGKILL");
+		} catch {
+			/* not a group leader */
+		}
+		process.exit(1);
+	});
+	const tracker = trackSpawns();
 	const run = () => runCommand(command, {}, { cwd: process.cwd(), writer: { rpc: {} } });
 	const cold = await measure(run, tracker);
 	const warm: Sample[] = [];

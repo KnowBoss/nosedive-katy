@@ -18,7 +18,8 @@ async function run(cwd: string, args: Args = {}) {
 		failed = true;
 	}
 	assert.equal(out.length, 1, JSON.stringify(out));
-	return { json: JSON.parse(out[0]!) as Record<string, any>, table: err.join("\n"), failed };
+	const progress = err.filter((line) => line.startsWith("katy:perf: "));
+	return { json: JSON.parse(out[0]!) as Record<string, any>, progress, table: err.filter((line) => !progress.includes(line)).join("\n"), failed };
 }
 
 /** What a run spawned, per command, cold and warm: the part a fixed fixture fixes. */
@@ -50,6 +51,8 @@ test("perf [--commands <names>] [--warm <n>]", async () => {
 			// Each of them asks git about the hero's worktrees, branches or efforts.
 			assert.ok(r.cold.spawns.programs.git > 0, JSON.stringify(r.cold.spawns));
 		}
+		// A progress line on stderr per command, as each starts.
+		assert.deepEqual(first.progress, ["katy:perf: timing status (1/3): cold + 1 warm", "katy:perf: timing agents (2/3): cold + 1 warm", "katy:perf: timing efforts (3/3): cold + 1 warm"]);
 		// The table: a header and one row per command.
 		const rows = first.table.split("\n");
 		assert.equal(rows.length, 4, first.table);

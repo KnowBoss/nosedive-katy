@@ -50,11 +50,11 @@ export async function hook(step: "pre-compact" | "session-start" | "user-prompt"
 
 /**
  * `katy:perf`: times katy's read commands in fresh processes of its own (lib/katy/perf.ts) and prints the report as one
- * line of JSON, with a short table on stderr. Not one of the rpc's commands: it never runs over, or beside, an app's rpc.
+ * line of JSON, with a progress line per command and a short table on stderr. Not one of the rpc's commands: it never runs over, or beside, an app's rpc.
  */
 export async function perf(args: Args, ctx: Ctx): Promise<void> {
 	try {
-		const report = await perfReport(ctx.cwd, args as Record<string, unknown>);
+		const report = await perfReport(ctx.cwd, args as Record<string, unknown>, process.env, (line) => ctx.err(line));
 		ctx.err(perfTable(report.results));
 		ctx.out(JSON.stringify({ ok: true, ...report }));
 	} catch (error) {

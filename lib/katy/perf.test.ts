@@ -1,8 +1,61 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { gitSubcommand, measure, perfCommands, perfTable, perfWarm, programOf, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
-import { makeHero } from "./test-hero.ts";
+import { gitSubcommand, measure, perfCommands, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { makeHero, tempDir } from "./test-hero.ts";
+
+/** Whether process `pid` still runs (a zombie, ended but not yet reaped, counts as gone). */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return false;
+	}
+	if (process.platform !== "linux") return true;
+	try {
+		return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+	} catch {
+		return false;
+	}
+}
+
+test("the worker itself runs only reads, whoever starts it", async () => {
+	const hero = makeHero();
+	// timeInWorker does not check: the worker must refuse on its own.
+	await assert.rejects(timeInWorker(hero, "tell", 0), (error: { code?: string; message: string }) => error.code === "perf-failed" && /reads only.*not tell/.test(error.message));
+	await assert.rejects(timeInWorker(hero, "", 0), /reads only.*not \(none\)/);
+});
+
+test("a timed-out worker is killed with every child it started", { skip: process.platform === "win32" && "process groups are POSIX" }, async () => {
+	const dir = tempDir("katy-perf-");
+	const pidFile = join(dir, "child.pid");
+	// A worker that starts a long-lived child (as a hung git would be) and never answers.
+	const worker = join(dir, "hang.mjs");
+	writeFileSync(worker, [
+		`import { spawn } from "node:child_process";`,
+		`import { writeFileSync } from "node:fs";`,
+		`const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });`,
+		`writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));`,
+		`setInterval(() => {}, 1000);`,
+	].join("\n"));
+	const started = Date.now();
+	await assert.rejects(timeInWorker(dir, "status", 0, { ...process.env, KATY_PERF_TIMEOUT_MS: "1500" }, worker), (error: { code?: string; message: string }) => error.code === "perf-timeout" && /timed out after 1500 ms/.test(error.message));
+	assert.ok(Date.now() - started < 10_000, "the timeout ends the run");
+	assert.ok(existsSync(pidFile), "the worker started its child before the timeout");
+	const pid = Number(readFileSync(pidFile, "utf8"));
+	const until = Date.now() + 5_000;
+	while (alive(pid) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+	const left = alive(pid);
+	if (left) process.kill(pid, "SIGKILL");
+	assert.equal(left, false, "the worker's child did not outlive it");
+});
+
+test("perf's progress line names the command, its place and its runs", () => {
+	assert.equal(perfProgress("status", 0, 3, 3), "katy:perf: timing status (1/3): cold + 3 warm");
+	assert.equal(perfProgress("efforts", 2, 3, 0), "katy:perf: timing efforts (3/3): cold");
+});
 
 test("gitSubcommand skips git's global options; programOf names the program", () => {
 	assert.equal(gitSubcommand(["-C", "/x", "-c", "a=b", "--no-pager", "rev-parse", "HEAD"]), "rev-parse");
