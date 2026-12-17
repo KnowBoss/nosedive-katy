@@ -145,10 +145,40 @@ test("askRuleFor: quoted assignments, wrapper flag values, line continuations an
 	assert.equal(ask("Bash(*NODE_OPTIONS=*)", "node app.js"), false);
 });
 
+test("askRuleFor: the documented wrappers, leading redirections and a backslash-newline inside a word", () => {
+	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
+	const rule = "Bash(git push --force *)";
+	// Claude Code's permissions docs list `command`, `builtin` and zsh's `noglob` as stripped wrappers; not `command -v` or `nocorrect`.
+	assert.equal(ask(rule, "command git push --force x"), true);
+	assert.equal(ask(rule, "builtin git push --force x"), true);
+	assert.equal(ask(rule, "noglob git push --force x"), true);
+	assert.equal(ask("Bash(git *)", "command -v git"), false, "`command -v` looks a command up, it runs none");
+	assert.equal(ask(rule, "nocorrect git push --force x"), false, "`nocorrect` isn't stripped");
+	// A leading redirection and its target come before the command bash runs.
+	assert.equal(ask(rule, "> /tmp/o git push --force x"), true);
+	assert.equal(ask(rule, ">/tmp/o git push --force x"), true);
+	assert.equal(ask(rule, "2>> /tmp/e git push --force x"), true);
+	assert.equal(ask(rule, "2>/dev/null git push --force x"), true);
+	assert.equal(ask(rule, "2>&1 git push --force x"), true, "`>&` is a redirection, not a background `&`");
+	assert.equal(ask(rule, "&> /tmp/o git push --force x"), true);
+	assert.equal(ask(rule, "< /tmp/i FOO=bar timeout 5 git push --force x"), true);
+	assert.equal(ask(rule, "cd /tmp/x && > /tmp/o git push --force x"), true);
+	assert.equal(ask(rule, "> /tmp/o git status"), false);
+	assert.equal(ask(rule, "git push --force x 2>&1"), true, "a trailing redirection stays in the matched text");
+	assert.equal(ask("Bash(git status)", "sleep 1 & git status"), true, "a plain `&` still separates");
+	// Bash removes a backslash-newline outright: inside a word it joins the word; whitespace around it still separates.
+	assert.equal(ask(rule, "git push --forc\\\ne x"), true);
+	assert.equal(ask(rule, "git push --forc\\\r\ne x"), true);
+	assert.equal(ask(rule, "gi\\\nt push --force x"), true);
+	assert.equal(ask(rule, "git push\\\n --force x"), true);
+	assert.equal(ask(rule, "git push\\\n--force x"), false, "no whitespace around it: bash reads `push--force`");
+	assert.equal(ask(rule, "echo a\\\\\ngit push --force x"), true, "an escaped backslash leaves the newline a separator");
+});
+
 test("askRuleFor: a long command against many rules, and a long rule, are fast", () => {
 	const rules: string[] = [];
 	for (let i = 0; i < 120; i += 1) rules.push(i % 3 === 0 ? `Bash(tool${i} *)` : i % 3 === 1 ? `Bash(*tool${i}*)` : `Bash(tool${i} * -${i}*)`);
-	for (const command of [";".repeat(20000), "$(".repeat(10000), "git status && ".repeat(1540)]) {
+	for (const command of [";".repeat(20000), "$(".repeat(10000), "git status && ".repeat(1540), "> /tmp/o ".repeat(2200), "2>&1 ".repeat(4000), "a\\\n".repeat(6000)]) {
 		const start = performance.now();
 		assert.equal(askRuleFor("Bash", { command }, rules), null);
 		const ms = performance.now() - start;
