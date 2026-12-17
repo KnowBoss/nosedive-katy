@@ -10,7 +10,7 @@ import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
 import { ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
 import { verdict } from "./ready.ts";
-import { clearPending, pendingState, type Plan, planPush, readPending, realign, writePending } from "./push.ts";
+import { clearPending, type Pending, pendingState, type Plan, planPush, readPending, realign, writePending } from "./push.ts";
 import { type CloseRefusal, cutNext, mergeIn, nextIteration, pushIn } from "./close-iteration.ts";
 import { pilotByGitEmail } from "./state.ts";
 
@@ -468,6 +468,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);
+	if (!dryRun) refuseClobber(pending, null);
 	// A close's pending push is --close-iteration's to finish.
 	if (pending && !pending.iteration && pending.branch === effort.branch && !dryRun) {
 		const state = await pendingState(o.main, pending, remote);
@@ -492,6 +493,17 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (dryRun) return { step: "push", dryRun: true, command: plan.command, steps, then: "katy:push again once pushed: ensure the PR, then realign" };
 	writePending(o.main, { effort: effort.name, branch: effort.branch, old: plan.old!, tip: plan.tip!, at: new Date().toISOString() });
 	return { step: "push", command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push again: ensure the PR, then realign" };
+}
+
+/**
+ * Refuses (`pending`) to start a push or close while push.json holds another one's close waiting for its PR to merge
+ * (`phase: merge`): writing over it would lose the PR and the iteration's tip that cutting the next iteration needs.
+ * Any other pending push is replanned at no cost, so it may be replaced, as before.
+ */
+function refuseClobber(pending: Pending | null, mine: Pending | null): void {
+	if (!pending || pending === mine || pending.phase !== "merge" || !pending.iteration) return;
+	const why = `push.json holds ${pending.effort}'s close of ${pending.iteration.branch}, waiting for its PR${pending.pr ? ` ${pending.pr}` : ""} to merge: finish it first (switch back and run katy:push --close-iteration once it merged), or remove .nosedive/local/katy/push.json to drop it`;
+	throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "pending");
 }
 
 /** A push plan's check, condense and compact steps, as katy:push answers them. */
@@ -523,12 +535,18 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 	};
 	const pending = readPending(o.main);
 	const mine = pending && pending.iteration && pending.branch === effort.branch && pending.iteration.n === iteration.n ? pending : null;
-	if (mine && !dryRun && mine.phase === "merge") {
+	refuseClobber(pending, mine);
+	// A dry run under way says what the next real run does, never plans the first step again.
+	if (mine && dryRun) {
+		const then = mine.phase === "merge" ? `the next run checks whether PR ${mine.pr ?? "(none recorded)"} merged: if so it cuts ${next.branch}; if ${iteration.branch} moved on since, it starts over with it; else it waits` : `the next run, once origin has ${mine.tip.slice(0, 12)} on ${effort.branch}, describes the PR; until then it plans again`;
+		return { step: "pending", dryRun: true, iteration, next, phase: mine.phase ?? "push", pr: mine.pr ?? null, tip: mine.tip, then };
+	}
+	if (mine && mine.phase === "merge") {
 		// 3. After the merge: the PR's state, else whether the trunk holds the compacted tip.
 		const trunk = await trunkOf(o.main);
 		const chosen = await heroProvider(hero, t);
 		const got = mine.pr && chosen.provider ? await chosen.provider.get(mine.pr) : null;
-		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
+		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${iteration.branch}:refs/remotes/origin/${iteration.branch}`]);
 		const onTrunk = (await git(o.main, ["merge-base", "--is-ancestor", mine.tip, `refs/remotes/origin/${trunk}`])).code === 0;
 		const state = got?.ok ? got.pr.state : onTrunk ? "merged" : null;
 		const pr = { id: mine.pr ?? null, state, ...(got?.ok ? { url: got.pr.url } : got ? { hint: got.hint } : {}) };
@@ -536,13 +554,19 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			clearPending(o.main);
 			throw new KatyRefusal(`close refused: the PR${mine.pr ? ` ${mine.pr}` : ""} was closed unmerged: nothing cut; katy:push --close-iteration starts over`, { steps: [{ step: "merged", ok: false, pr }] }, "closed");
 		}
-		if (state !== "merged" && !onTrunk) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], then: `merge the PR (the pilot's word), then katy:push --close-iteration again: it cuts ${next.branch} from ${trunk}` };
-		const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote });
-		if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
-		clearPending(o.main);
-		return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
-	}
-	if (mine && !dryRun) {
+		const merged = state === "merged" || onTrunk;
+		// Review asked for more: the iteration moved on since the close, so the close starts over from step 1 with it.
+		const onIter = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${iteration.branch}^{commit}`]);
+		const moved = !merged && !!onIter && !!mine.source && onIter !== mine.source;
+		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], then: `merge the PR (the pilot's word), then katy:push --close-iteration again: it cuts ${next.branch} from ${trunk}; push more to ${iteration.branch} first and the close starts over with it` };
+		if (merged) {
+			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote });
+			if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
+			clearPending(o.main);
+			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
+		}
+		// Kept until the new close is planned: a refusal on the way leaves this one as it was.
+	} else if (mine) {
 		const state = await pendingState(o.main, mine, remote);
 		if (state === "pushed") {
 			// 4. Described: realign first (the hero-pr commit lands on the new tip), then the PR, titled for the iteration.
@@ -560,22 +584,24 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		if (state === "moved") clearPending(o.main);
 	}
 	// 1 and 2: merge in, push the iteration, fast-forward the effort's branch; then 3, the compaction and its lease push.
-	const merged = await mergeIn({ main: o.main, effort, iteration, remote });
+	// A close starting over after review: origin's effort branch is its own earlier compaction (the described tip, or the
+	// lease a restart already printed), which the iteration doesn't hold; the new lease push replaces it.
+	const replaces = !mine ? null : mine.phase === "merge" ? mine.tip : mine.source && mine.old !== mine.source ? mine.old : null;
+	const merged = await mergeIn({ main: o.main, effort, iteration, remote, replaces });
 	if ("why" in merged) return refuse(merged);
 	const mergeStep = { step: "merge", ok: true, iteration: iteration.branch, from: merged.start, to: merged.tip, merges: merged.merges };
-	const ffStep = (pushed: boolean) => ({ step: "fast-forward", ok: true, branch: effort.branch, from: merged.effort, to: merged.tip, pushed });
-	if (dryRun) {
-		const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote, at: merged.tip });
-		const steps = [mergeStep, ffStep(false), ...planSteps(plan, effort)];
-		if (plan.refusals.length) throw new KatyRefusal(`close refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps });
-		return { step: "close-iteration", dryRun: true, iteration, next, command: plan.command, steps, then: `a real run pushes ${iteration.branch} and fast-forwards ${effort.branch} (plain pushes), then prints this lease push` };
-	}
+	const ffStep = (pushed: boolean) => ({ step: "fast-forward", ok: true, branch: effort.branch, from: merged.effort, to: merged.tip, pushed, ...(merged.replacing ? { replacing: merged.effort } : {}) });
+	// The plan comes first, on the effort's branch as it will be once fast-forwarded: any refusal stops the close before
+	// anything is pushed or moved. Its lease is that tip, which the fast-forward then puts on origin (or, starting over,
+	// the earlier compaction the push replaces).
+	const lease = merged.replacing ? merged.effort : merged.tip;
+	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote, at: merged.tip, lease });
+	if (plan.refusals.length) throw new KatyRefusal(`close refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)] });
+	if (dryRun) return { step: "close-iteration", dryRun: true, iteration, next, command: plan.command, steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)], then: `a real run pushes ${iteration.branch} and fast-forwards ${effort.branch} (plain pushes), then prints this lease push` };
 	const pushed = await pushIn({ main: o.main, effort, iteration, merged, remote });
 	if ("why" in pushed) return refuse(pushed, [mergeStep]);
-	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote });
 	const steps = [{ ...mergeStep, pushed: pushed.pushed.includes(iteration.branch) }, ffStep(pushed.pushed.includes(effort.branch)), ...planSteps(plan, effort)];
-	if (plan.refusals.length) throw new KatyRefusal(`close refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps });
-	writePending(o.main, { effort: effort.name, branch: effort.branch, old: plan.old!, tip: plan.tip!, at: new Date().toISOString(), iteration, source: merged.tip, phase: "push" });
+	writePending(o.main, { effort: effort.name, branch: effort.branch, old: lease, tip: plan.tip!, at: new Date().toISOString(), iteration, source: merged.tip, phase: "push" });
 	return { step: "close-iteration", iteration, next, command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push --close-iteration again: describe the PR" };
 }
 

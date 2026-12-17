@@ -102,10 +102,12 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		assert.equal(h.host.prs[0]!.branch, EFFORT);
 		assert.equal(readPending(o.main)?.phase, "merge");
 
-		// Not merged yet: it waits, cutting nothing.
+		// Not merged yet: it waits, cutting nothing; a dry run says what the next run does, never plans step 1 again.
 		const waiting = await runCommand("push", { "close-iteration": true }, env);
 		assert.equal(waiting.step, "waiting");
 		assert.equal(h.remoteTip(ITER2), "");
+		const pendingDry = await runCommand("push", { "close-iteration": true, "dry-run": true }, env);
+		assert.deepEqual([pendingDry.step, pendingDry.phase, pendingDry.pr], ["pending", "merge", "41"]);
 
 		// 5: merged by rebase onto a trunk that moved on (main gets the commits under new hashes), then .2 is cut from main
 		// and recorded in the root.
@@ -172,6 +174,76 @@ test("katy:push --close-iteration refuses off an iteration, and on a conflict me
 		sh(o.main, "branch", "--set-upstream-to", `origin/${EFFORT}`, "alpha");
 		const off = (await runCommand("push", { "close-iteration": true, "dry-run": true }, env).catch((x: unknown) => x)) as { code: string };
 		assert.equal(off.code, "no-iteration");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("katy:push --close-iteration fails closed and keeps its state: a plan refusal or a dirty iteration worktree pushes nothing, a waiting close can't be overwritten, review work restarts it, an existing next iteration is refused", async () => {
+	const h = await onIteration();
+	try {
+		const { o, env } = h;
+		const refusal = (params: Record<string, unknown>) => runCommand("push", params, env).then(() => null, (e: { code: string; message: string; details: { steps: { refusals?: { items?: string[] }[] }[] } }) => e);
+		const tips = () => [h.remoteTip(ITER1), h.remoteTip(EFFORT), sh(o.main, "rev-parse", "HEAD")];
+
+		// A landed dive not dropped: refused by the plan, before the iteration or the effort's branch is pushed.
+		const dive = "01a25730-0000-7000-8000-0000000000dd";
+		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n", [`kb/${dive}.md`]: `---\nkind: dive\nid: ${dive}\nname: 0000dd.chat.x\nmeta:\n  feat: x\n  outcome: landed\n---\n` });
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+		h.trunkWork("trunk.txt", "trunk work");
+		let before = tips();
+		const landed = await refusal({ "close-iteration": true });
+		assert.equal(landed?.code, "refused");
+		assert.match(landed!.message, /landed dives not yet dropped/);
+		assert.deepEqual(tips(), before, "nothing pushed, the checkout unmoved");
+		sh(o.main, "rm", "-q", `kb/${dive}.md`);
+		commit(o.main, "feat(chat.x): drop its landed dive 0000dd");
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+
+		// Another worktree recording to the iteration with uncommitted changes: refused, naming it.
+		sh(o.main, "fetch", "-q", "origin");
+		const wt = join(h.t.root, "wt-iter");
+		sh(o.main, "worktree", "add", "-q", "-b", "iter-home", wt, `origin/${ITER1}`);
+		sh(o.main, "branch", "-q", "--set-upstream-to", `origin/${ITER1}`, "iter-home");
+		writeFileSync(join(wt, "chat.txt"), "dirty\n");
+		before = tips();
+		const dirty = await refusal({ "close-iteration": true });
+		assert.match(dirty!.message, /a worktree recording to nosedive\/effort\/alpha\.1 holds work the close would leave out/);
+		assert.ok(dirty!.details.steps.at(-1)!.refusals![0]!.items!.some((i) => i.startsWith(wt) && i.endsWith("uncommitted changes")));
+		assert.deepEqual(tips(), before);
+		sh(o.main, "worktree", "remove", "--force", wt);
+
+		// Closed, pushed and described: the close waits for its PR to merge.
+		const run = await runCommand("push", { "close-iteration": true }, env);
+		runPrinted(String(run.command));
+		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+
+		// Another effort's push can't overwrite the waiting close.
+		await createEffort(o, "beta");
+		await switchEffort(o, "beta");
+		assert.equal((await refusal({}))?.code, "pending");
+		await switchEffort(o, "alpha");
+		assert.equal(readPending(o.main)?.phase, "merge");
+
+		// Review asks for more: pushed to the iteration, the close starts over with it.
+		commit(o.main, "feat(chat.x): after review", { "review.txt": "review\n" });
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+		const again = await runCommand("push", { "close-iteration": true }, env);
+		assert.equal(again.step, "close-iteration");
+		const subjects = (again.steps as Record<string, any>[]).find((s) => s.step === "compact")!.feats.map((f: { subject: string }) => f.subject);
+		assert.ok(subjects.includes("feat(chat.x): threads (and 1 more)"), subjects.join("; "));
+		runPrinted(String(again.command));
+		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+
+		// Merged, but origin has .2 already: refused with how to take it up; the checkout is left as it was.
+		h.host.prs[0]!.state = "merged";
+		sh(o.main, "push", "-q", "origin", `origin/main:refs/heads/${ITER2}`);
+		const head = sh(o.main, "rev-parse", "HEAD");
+		const exists = await refusal({ "close-iteration": true });
+		assert.equal(exists?.code, "not-cut");
+		assert.match(exists!.message, /origin already has nosedive\/effort\/alpha\.2: take it up by hand: .*reset --keep origin\/nosedive\/effort\/alpha\.2/);
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), head);
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), `origin/${ITER1}`);
 	} finally {
 		h.t.done();
 	}

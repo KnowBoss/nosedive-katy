@@ -434,7 +434,7 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 		});
 		const c = checkLength(body, origin.host);
 		if (!c.cut) return [];
-		return [{ id: "effort-pr", what: `${mode.effort.name}'s PR description`, detail: `its root, ${mode.effort.path}, renders to ${c.length} characters, over the ${c.cap}-character cap: katy:pr --ensure refuses it (too-long)`, fix: `cut ${c.cut} characters from ${mode.effort.path}` }];
+		return [{ id: "effort-pr", what: `${mode.effort.name}'s PR description`, detail: `its root, ${mode.effort.path}, renders to ${c.length} characters, over the ${c.cap}-character cap: katy:pr --ensure describes the PR with a summary of it, linking the full root`, fix: `summarise ${mode.effort.path} (cut ${c.cut} characters) so the PR shows it whole` }];
 	} catch {
 		return [];
 	}

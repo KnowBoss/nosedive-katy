@@ -381,10 +381,13 @@ heads-down and for how long. Reply to every message, even if only "on it".
   renders no mermaid in a PR description: there \`--ensure\` uploads each diagram as an image (mermaid-cli,
   \`mmdc\`), and \`katy:pr --upload\` takes any other image; a video goes in as a link, never inline.
 - **An effort's PR description is its root doc.** \`katy:pr --ensure\` writes the effort root's body as it stands on
-  the pushed branch, relative links made absolute, then one line per scope with its PRs' counts by state; it trims
-  nothing and adds nothing. So write the effort's story in its root, summarise its PRs there rather than list them,
-  and keep the root under the host's cap (3950 characters on Azure DevOps): over it, \`--ensure\` refuses
-  (\`too-long\`, saying how much to cut) and the PR keeps its old description. \`katy:doctor\` warns when it is over.
+  the pushed branch, relative links made absolute, then one line per scope with its PRs' counts by state; it lists no
+  commits (the host shows them). So write the effort's story in its root: every open PR or issue as a full link (its
+  GitHub or Azure DevOps URL, never \`#<n>\` shorthand), merged work summarised by theme with no numbers, and checkboxes
+  ticked as the work stands (the PR shows the root's own). Keep the root under the host's cap (3950 characters on Azure
+  DevOps): over it, \`--ensure\` sends a summary (the sections that fit, kept whole) with a link to the full root on its
+  branch, never a cut one, and \`katy:doctor\` warns. An effort in iterations has its PR titled
+  \`<effort title>: iteration <n>\`.
 - **An effort root names its PR by URL and its branch as \`hero-branch\`.** \`meta.hero-pr\` is the PR's full URL and
   \`meta.hero-branch\` the branch it comes from; \`katy:pr --ensure\` and \`--attach\` write both. \`meta.branch\` and a bare
   \`hero-pr\` number are deprecated forms, still read: when \`katy:doctor\` warns of one, run \`katy:pr --attach\` on that

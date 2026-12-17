@@ -173,9 +173,14 @@ async function onTrunkAlready(main: string, base: string, tip: string): Promise<
 	if (!boundary.length) return new Set();
 	const fork = boundary.length === 1 ? boundary[0]! : await out1(main, ["merge-base", "--octopus", ...boundary]);
 	if (!fork || (await out1(main, ["rev-parse", base])) === fork) return new Set();
-	const theirs = new Set((await patchIds(main, [`${fork}..${base}`])).values());
-	if (!theirs.size) return new Set();
-	return new Set([...(await patchIds(main, [`${base}..${tip}`]))].filter(([, id]) => theirs.has(id)).map(([sha]) => sha));
+	const mine = await patchIds(main, [`${base}..${tip}`]);
+	if (!mine.size) return new Set();
+	// Only the trunk's commits touching the range's files can be copies of its commits (a copy touches the same files, so
+	// its patch over them alone is the whole patch): the trunk's side is read for those paths only, never its whole history.
+	const files = [...new Set(((await out1(main, ["log", "--no-merges", "--no-renames", "--name-only", "--format=", `${base}..${tip}`])) ?? "").split("\n").filter(Boolean))];
+	if (!files.length) return new Set();
+	const theirs = new Set((await patchIds(main, [`${fork}..${base}`, "--", ...files.map((f) => `:(literal)${f}`)])).values());
+	return new Set([...mine].filter(([, id]) => theirs.has(id)).map(([sha]) => sha));
 }
 
 // ---- the plan
@@ -219,6 +224,11 @@ export type PlanOpts = {
 	 * branch as it will be once fast-forwarded to the iteration.
 	 */
 	at?: string;
+	/**
+	 * The lease the printed push holds, when origin's branch isn't `at`: a close started over after review replaces its own
+	 * earlier compaction on origin, which the iteration doesn't hold, so that branch is never fast-forwarded to `at`.
+	 */
+	lease?: string;
 };
 
 /** The worktrees of the hero (the main checkout included) whose branch records to `branch`, with any dive on deck there. */
@@ -389,7 +399,7 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	}
 	plan.tip = tip;
 	// The push is offered only for a clean plan: any refusal leaves nothing to run.
-	if (!plan.refusals.length) plan.command = `git -C ${main} push --force-with-lease=${branch}:${plan.old} ${remote} ${tip}:refs/heads/${branch}`;
+	if (!plan.refusals.length) plan.command = `git -C ${main} push --force-with-lease=${branch}:${o.lease ?? plan.old} ${remote} ${tip}:refs/heads/${branch}`;
 	return plan;
 }
 
