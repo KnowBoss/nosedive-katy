@@ -204,7 +204,11 @@ export function askRules(projectDir: string, env: NodeJS.ProcessEnv = process.en
 	return [...new Set(rules)];
 }
 
-/** What Claude Code strips before it matches a Bash rule (its wrappers), plus the shell's keywords that start a command. */
+/**
+ * What Claude Code strips before it matches a Bash rule, as its permissions docs list them: `timeout`, `time`, `nice`,
+ * `nohup`, `stdbuf`, the builtins `command` (not `command -v`) and `builtin`, zsh's `noglob` (not `nocorrect`), and
+ * `xargs`; plus the shell's keywords that start a command.
+ */
 const BASH_WRAPPERS = new Set(["timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "xargs"]);
 const BASH_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "exec"]);
 /** A wrapper's flags that take the next word as their value (`timeout -s KILL 30`, `stdbuf -o L`). */
@@ -215,14 +219,19 @@ const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
 };
 /** One shell word: unquoted runs and quoted strings, side by side (an unclosed quote runs to the end). */
 const BASH_WORD = /(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g;
+/** A redirection's operator at the start of a word (`>`, `2>>`, `&>`, `<<<`, `>&`, `<>`, `>|`): its target follows, joined or as the next word. */
+const BASH_REDIRECT = /^(?:\d+|&)?(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>])/;
 
-/** A piece's command, past its leading keywords, wrappers and assignments; and the assignments it passed, in order. */
+/** A piece's command, past its leading keywords, wrappers, redirections and assignments; and the assignments it passed, in order. */
 function commandStart(words: string[]): { start: number; assigns: string[] } {
 	const assigns: string[] = [];
 	let i = 0;
 	while (i < words.length) {
 		const word = words[i]!;
 		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push(word); i += 1; continue; }
+		// A leading redirection (`> /tmp/o git push`, `2>/dev/null git push`) and its target: bash runs the command after it.
+		const redirect = BASH_REDIRECT.exec(word);
+		if (redirect) { i += redirect[0].length === word.length ? 2 : 1; continue; }
 		if (BASH_KEYWORDS.has(word)) { i += 1; continue; }
 		if (!BASH_WRAPPERS.has(word) || (word === "command" && words[i + 1] === "-v")) break;
 		const valued = WRAPPER_VALUE_FLAGS[word];
@@ -234,15 +243,19 @@ function commandStart(words: string[]): { start: number; assigns: string[] } {
 }
 
 /**
- * The subcommands Claude Code matches a Bash rule against, read loosely: backslash-newlines joined, split on its
- * separators (`&&`, `||`, `;`, `|`, `|&`, `&`, newlines) and on substitutions and subshells (`$(`, `` ` ``, `(`, `)`), even
- * inside quotes (more pieces only err towards a match), into quoted words, spaces collapsed, each with its leading
- * assignments (`A=b`), keywords (`do`, `then`) and wrappers (`timeout 30`, `nice -n 5`) dropped, and again with its
- * assignments kept (so `*NODE_OPTIONS=*` can match); each both as written and with quotes and backslashes removed.
+ * The subcommands Claude Code matches a Bash rule against, read loosely: backslash-newlines removed (as bash removes
+ * them, so `--forc\<newline>e` is `--force`; whitespace around one still separates words), split on its separators
+ * (`&&`, `||`, `;`, `|`, `|&`, `&` but not a redirection's `&>`, `>&` or `<&`, newlines) and on substitutions and
+ * subshells (`$(`, `` ` ``, `(`, `)`), even inside quotes (more pieces only err towards a match), into quoted words,
+ * spaces collapsed, each with its leading assignments (`A=b`), keywords (`do`, `then`), redirections (`> out`) and
+ * wrappers (`timeout 30`, `nice -n 5`) dropped, and again with its assignments kept (so `*NODE_OPTIONS=*` can match);
+ * each both as written and with quotes and backslashes removed.
  */
 function bashSubcommands(command: string): string[] {
 	const out = new Set<string>();
-	for (const piece of command.replace(/\\\r?\n/g, " ").split(/&&|\|\||\|&|[;|&\n\r`()]|\$\(/)) {
+	// An escaped backslash (`\\`) stays as written, so the newline after it still separates.
+	const joined = command.replace(/\\(?:\\|\r?\n)/g, (escape) => escape === "\\\\" ? escape : "");
+	for (const piece of joined.split(/&&|\|\||\|&|(?<![<>])&(?!>)|[;|\n\r`()]|\$\(/)) {
 		const written = piece.match(BASH_WORD);
 		if (!written) continue;
 		for (const words of [written, written.map((w) => w.replace(/["'\\]/g, ""))]) {
