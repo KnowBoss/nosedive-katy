@@ -204,6 +204,23 @@ test("divesAt and planPush: dives in an effort root's folder (efforts/<name>/) c
 	}
 });
 
+test("planPush: an open dive the trunk already holds is refused only when the branch changed its doc, in an effort's folder too and whichever copy changed", async () => {
+	const h = await hero();
+	try {
+		const id = (n: string) => `01a25730-0000-7000-8000-0000000000${n}`;
+		const open = "---\nkind: dive\n---\n";
+		// On the trunk already: x unchanged, y and z changed on the branch; z has a copy in kb/ and in efforts/alpha/.
+		h.commit("feat(chat.x): dives", { [`efforts/alpha/${id("2a")}.md`]: open, [`efforts/alpha/${id("2b")}.md`]: open, [`kb/${id("2c")}.md`]: open, [`efforts/alpha/${id("2c")}.md`]: open });
+		sh(h.o.main, "push", "-q", "origin", "HEAD:refs/heads/main");
+		h.commit("feat(chat.x): pack two", { [`efforts/alpha/${id("2b")}.md`]: `${open}\n## Pack\n`, [`efforts/alpha/${id("2c")}.md`]: `${open}\n## Pack\n` });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.packed, [id("2b"), id("2c")]);
+	} finally {
+		h.t.done();
+	}
+});
+
 test("katy:push: --dry-run plans and changes nothing; a run answers the push; once pushed, a rerun describes the PR and realigns", async () => {
 	const h = await hero();
 	try {
