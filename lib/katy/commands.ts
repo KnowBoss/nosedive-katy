@@ -1099,6 +1099,13 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
+		name: "close-iteration-request", side: "app", usage: "close-iteration-request --next <next> --pilot <user> [--effort <name>] [--branch <branch>] [--device <id>] [--via <app>]",
+		gist: "The pilot asks katy to close the effort's iteration (katy:push --close-iteration), in a thread of its own; --next says what follows the merge: the next iteration, or done (retire the effort)",
+		async run(params, env) {
+			return tagThread(env, params, await open(env).channel.closeIterationRequest(pilot(params), param(params, "next"), { effort: param(params, "effort"), branch: param(params, "branch") }), "pilot");
+		},
+	},
+	{
 		name: "effort-switch", side: "app", usage: "effort-switch <to> --pilot <user> [--from <name>] [--branch <branch>] [--device <id>] [--via <app>]",
 		gist: "The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): a Switching thread, a stand-by message, then katy prepares the git environment and says ready or what failed",
 		run: (params, env) => effortSwitchCommand(params, env),
@@ -1472,7 +1479,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "push", side: "katy", usage: "push [--dry-run] | push --close-iteration [--dry-run]",
+		name: "push", side: "katy", usage: "push [--dry-run] | push --close-iteration [--done] [--dry-run]",
 		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow",
 		run: (params, env) => pushCommand(params, env),
 	},
