@@ -1,4 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { Args, Ctx } from "nosedive-core";
+import { KatyError } from "./channel.ts";
 import { failure, runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
 import { writerFromEnv } from "./guard.ts";
@@ -12,16 +15,40 @@ import { perfReport, perfTable } from "./perf.ts";
 /** A failure already printed as JSON: nosedive only turns it into exit code 1. */
 export class KatyFailed extends Error {}
 
-export async function cli(name: string, args: Args, ctx: Ctx): Promise<void> {
+export async function cli(name: string, args: Args, ctx: Ctx, textInto?: string): Promise<void> {
 	try {
+		// `--text-file <path>` (say's text, ask's question): read here, so the command sees only the text, never the path.
+		const params = textInto ? await textFromFile(args, ctx, textInto) : (args as Record<string, unknown>);
 		// Who runs it: katy's session (KATY_SESSION) or an app's process (KATY_TOKEN); conversation writes from neither are refused while katy is claimed.
-		ctx.out(JSON.stringify(await runCommand(name, args as Record<string, unknown>, { cwd: ctx.cwd, writer: writerFromEnv(process.env) })));
+		ctx.out(JSON.stringify(await runCommand(name, params, { cwd: ctx.cwd, writer: writerFromEnv(process.env) })));
 	} catch (error) {
 		const failed = failure(error);
 		ctx.out(JSON.stringify(failed));
 		// nosedive sets the exit code from a thrown error: 1, with the message on stderr too.
 		throw new KatyFailed(failed.error);
 	}
+}
+
+/**
+ * `--text-file <path>`, or `-` for stdin: the text a long `katy:say` or `katy:ask` would otherwise pass as one quoted
+ * argument, which a harness can't parse and so asks the pilot to approve. Returns the args with the file's text under
+ * `into` and no `textFile`, so neither the path nor the flag reaches the command or the thread. Trailing line breaks
+ * are dropped; the file is only read, never deleted. An unreadable or blank file is refused (`invalid`).
+ */
+export async function textFromFile(args: Args, ctx: Ctx, into: string): Promise<Record<string, unknown>> {
+	const { textFile = (args as Record<string, unknown>)["text-file"], "text-file": _, ...rest } = args as Record<string, unknown>;
+	if (typeof textFile !== "string" || !textFile) throw new KatyError("Give --text-file <path>, or - to read stdin.", 400, "invalid");
+	let text: string;
+	try {
+		// A relative path is the shell's, from the process's own directory: ctx.cwd is the hero under NOSEDIVE_HERO.
+		text = textFile === "-" ? await ctx.stdin() : await readFile(resolve(textFile), "utf8");
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		throw new KatyError(`Can't read --text-file ${textFile}${code ? ` (${code})` : ""}.`, 400, "invalid");
+	}
+	text = text.replace(/[\r\n]+$/, "");
+	if (!text.trim()) throw new KatyError(`--text-file ${textFile === "-" ? "- (stdin)" : textFile} is empty: nothing to ${into === "question" ? "ask" : "say"}.`, 400, "invalid");
+	return { ...rest, [into]: text };
 }
 
 /**

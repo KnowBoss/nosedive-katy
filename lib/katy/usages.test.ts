@@ -77,6 +77,23 @@ test("core's parser sends effort --new with --lead, or its older alias --pilot, 
 	assert.deepEqual(at("effort --new alpha"), { usage, lead: undefined, pilot: undefined });
 });
 
+test("core's parser sends say and ask with --text-file to their file usage, ask's options still arguments", async () => {
+	const match = await matchUsage();
+	const usagesOf = (name: string) => COMMANDS.find((each) => each.name === name)!.usage.split(" | ");
+	const say = usagesOf("say");
+	assert.equal(match(say, ["say", "s1", "hello", "--reply-to", "m1"]).index, 0);
+	const fromFile = match(say, ["say", "s1", "--text-file", "/tmp/msg.md", "--reply-to", "m1"]);
+	assert.equal(fromFile.index, 1);
+	assert.deepEqual([fromFile.args.textFile, fromFile.args.replyTo, fromFile.args.text], ["/tmp/msg.md", "m1", undefined]);
+	assert.equal(match(say, ["say", "s1", "--text-file", "-"]).args.textFile, "-");
+	assert.throws(() => match(say, ["say", "s1", "stray", "--text-file", "/tmp/msg.md"]), /no usage matches/, "a text and a file together match neither");
+	const ask = usagesOf("ask");
+	assert.equal(match(ask, ["ask", "s1", "Ship?", "Yes", "No"]).index, 0);
+	const asked = match(ask, ["ask", "s1", "--text-file", "q.md", "Yes", "Hold off", "--recommended", "Yes"]);
+	assert.equal(asked.index, 1);
+	assert.deepEqual([asked.args.textFile, asked.args.options, asked.args.question], ["q.md", ["Yes", "Hold off"], undefined]);
+});
+
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
 		for (const usage of command.usage.split(" | ")) {
