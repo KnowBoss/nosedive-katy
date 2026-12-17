@@ -380,6 +380,39 @@ test("a new brain links the brain it replaced and carries its Waiting on the pil
 	assert.doesNotMatch(brainOf(dir), /Replaced/);
 });
 
+test("a carried list carried again keeps one Carried from line, naming the brain it was carried from last (#234)", () => {
+	const at = new Date("2026-01-01");
+	const alpha = "## Waiting on the pilot\n\n- Merge #12?\n";
+	const hero = freshBrain("hero", { ref: { key: "id-alpha", name: "alpha" }, text: alpha }, at);
+	const beta = freshBrain({ key: "id-beta", name: "beta" }, { ref: { key: "hero", name: "hero" }, text: hero }, at);
+	const gamma = freshBrain({ key: "id-gamma", name: "gamma" }, { ref: { key: "id-beta", name: "beta" }, text: beta }, at);
+	assert.equal(waitingOnPilot(gamma), "Carried from effort beta's brain: still open there until settled.\n\n- Merge #12?");
+	assert.equal(gamma.match(/Carried from/g)?.length, 1, gamma);
+});
+
+test("three switches through fresh brains carry the list once, under one Carried from line, and a failed one still rolls back", async () => {
+	const dir = makeHero();
+	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
+	const alpha = { key: ALPHA, name: "alpha" };
+	const main = { key: "hero", name: "hero" };
+	const beta = { key: "id-beta", name: "beta" };
+	const gamma = { key: "id-gamma", name: "gamma" };
+	writeBrain(dir, "2026-12-10: katy, on alpha.\n\n## Waiting on the pilot\n\n- Merge #12?\n- Pick a name for the flag.\n");
+	await switchBrain(hero, alpha, main);
+	await switchBrain(hero, main, beta);
+	const betaText = brainOf(dir);
+	await switchBrain(hero, beta, gamma);
+	const text = brainOf(dir);
+	assert.equal(text.match(/Carried from/g)?.length, 1, text);
+	assert.equal(waitingOnPilot(text), "Carried from effort beta's brain: still open there until settled.\n\n- Merge #12?\n- Pick a name for the flag.");
+	assert.equal(text.match(/Merge #12\?/g)?.length, 1, text);
+	assert.equal(text.match(/Pick a name for the flag\./g)?.length, 1, text);
+	// The third switch fails and is put back: its fresh brain is recognised and dropped, beta's is live again.
+	await switchBrain(hero, gamma, beta, { link: false });
+	assert.equal(brainOf(dir), betaText);
+	assert.equal(existsSync(brainDir(dir, gamma.key)), false, "gamma's fresh brain is not parked");
+});
+
 test("a failed switch putting the brain back parks nothing new: the fresh brain it started (link, carried list) is dropped", async () => {
 	const dir = makeHero();
 	const hero = findHero(dir, { NOSEDIVE_HERO: "" });

@@ -757,17 +757,22 @@ export function waitingOnPilot(text: string): string | null {
 
 const brainLabel = (ref: BrainRef) => (ref.key === HERO_BRAIN_KEY ? "the hero" : `effort ${ref.name}`);
 
+/** A waiting list without the "Carried from …" lines an earlier switch put on top, so a carried list names one brain, not a stack. */
+const withoutCarriedLines = (waiting: string) => waiting.replace(/^(?:Carried from .*'s brain: still open there until settled\.(?:\n+|$))+/, "").trim();
+
 /**
  * A fresh brain for `to`: katy's tree block on top when katy read its tree (`treeBlock`: the overview), then a dated line naming
  * it; when a brain was replaced, a line linking it (its effort's name and where it is parked) and its
- * `## Waiting on the pilot`, marked as carried. A plain string is both key and name.
+ * `## Waiting on the pilot`, marked as carried from it (one such line: an earlier switch's is dropped, never stacked). A plain
+ * string is both key and name.
  */
 export function freshBrain(toRef: string | BrainRef, replaced: { ref: BrainRef; text: string } | null = null, at = new Date(), tree: EffortTree | null = null): string {
 	const to = asRef(toRef);
 	const parts = [`${at.toISOString().slice(0, 10)}: katy started this brain for ${brainLabel(to)}.`];
 	if (replaced) {
 		parts.push(`Replaced ${brainLabel(replaced.ref)}'s brain, parked at \`${brainPath(replaced.ref.key)}\` (\`.nosedive/local/${brainPath(replaced.ref.key)}\` here; \`katy:brain ${replaced.ref.key}\` reads it).`);
-		const waiting = waitingOnPilot(replaced.text);
+		const carried = waitingOnPilot(replaced.text);
+		const waiting = carried ? withoutCarriedLines(carried) : null;
 		if (waiting) parts.push(`## Waiting on the pilot\n\nCarried from ${brainLabel(replaced.ref)}'s brain: still open there until settled.\n\n${waiting}`);
 	}
 	const started = `${parts.join("\n\n")}\n`;
