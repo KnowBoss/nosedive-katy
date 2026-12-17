@@ -8,6 +8,7 @@ import { freshBrain } from "./live-state.ts";
 import { findHero } from "./hero.ts";
 import { HERO_MODE } from "./hero-mode.ts";
 import { planSwitch, prepareSwitch } from "./switchover.ts";
+import { tempDir } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
 
 // Issue #113: on a switch to an effort, katy reads its root doc and feat tree into BRAIN.md: a fresh brain opens with a
@@ -426,9 +427,8 @@ test("the doc parser reads YAML's null and ~ as no value", () => {
 });
 
 test("the tree reads the docs in the effort root's own folder, where --at mints them, as well as kb/", async () => {
-	const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
-	const { tmpdir } = await import("node:os");
-	const main = mkdtempSync(join(tmpdir(), "katy-tree-"));
+	const { mkdirSync, writeFileSync } = await import("node:fs");
+	const main = tempDir("katy-tree-");
 	const ROOT = "01a26000-0000-7000-8000-000000000003";
 	mkdirSync(join(main, "kb"));
 	mkdirSync(join(main, "efforts", "delta"), { recursive: true });
@@ -449,9 +449,8 @@ test("a fresh brain that replaced one opens with the effort's summary, then link
 });
 
 test("a dive nosedive-work links by dives.feat, or that names its feat only in meta.feat, reads its state from its own meta", async () => {
-	const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
-	const { tmpdir } = await import("node:os");
-	const main = mkdtempSync(join(tmpdir(), "katy-tree-"));
+	const { mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+	const main = tempDir("katy-tree-");
 	try {
 		const ROOT = "01a26000-0000-7000-8000-000000000004";
 		const [JUMPED, PACKED_D, LANDED, BAILED, BARE, META_PACKED] = ["d4", "d5", "d6", "d7", "d8", "d9"].map((n) => `01a26000-0000-7000-8000-0000000000${n}`);

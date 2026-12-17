@@ -13,15 +13,26 @@ process.env.KATY_DOCTOR_RUN ??= "off";
 // Nor nosedive's `next`, which an effort switch quotes in the brain: its tests pass a fake.
 process.env.KATY_NEXT_RUN ??= "off";
 
-/** The temp dirs the running test made: removed after it, and whatever is left when the process exits. */
+/**
+ * Every temp dir this process's tests made. Each is removed after the test that made it, and all of them again when the
+ * process exits: a late async write (a save still running when its test ended) can re-create a dir after its test.
+ */
 const made: string[] = [];
-const removeMade = () => {
-	for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+let removed = 0;
+const remove = (dirs: string[]) => {
+	for (const dir of dirs) {
+		try {
+			rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+		} catch { /* a write raced it (ENOTEMPTY, EBUSY): the exit sweep tries again */ }
+	}
 };
-afterEach(removeMade);
-process.on("exit", removeMade);
+afterEach(() => {
+	remove(made.slice(removed));
+	removed = made.length;
+});
+process.on("exit", () => remove(made));
 
-/** A temp dir (`<prefix>XXXXXX` in the OS temp dir) removed after the test that made it. */
+/** A temp dir (`<prefix>XXXXXX` in the OS temp dir) removed after the test that made it, and again at exit. */
 export function tempDir(prefix: string): string {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	made.push(dir);

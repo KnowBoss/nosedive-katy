@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
@@ -11,7 +10,7 @@ import { findHero, heroChannel } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateBrains, migrateHeroBrain } from "./live-state.ts";
 import { newByEffort } from "./team.ts";
-import { makeHero } from "./test-hero.ts";
+import { makeHero, tempDir } from "./test-hero.ts";
 import { commit, PILOT, sh, team } from "./test-team.ts";
 
 // The mode with no effort is called hero (katy-rpc 1.26.22): `hero` focuses on the hero, `main` stays an alias wherever
@@ -232,14 +231,14 @@ test("a switch back to the hero takes an older katy's parked main brain", async 
 });
 
 test("a save moves an older katy's main brain on the state ref to hero", async () => {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
 	sh(a, "config", "user.email", "pilot@example.com");
 	sh(a, "config", "user.name", "Pilot");
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: mkdtempSync(join(tmpdir(), "katy-home-")) };
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: tempDir("katy-home-") };
 	const ref = "refs/nosedive/pilot/test-pilot/state";
 	const files = () => sh(remote, "ls-tree", "-r", "--name-only", ref).split("\n").filter((path) => path.startsWith("katy/efforts/"));
 	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
@@ -285,14 +284,14 @@ test("an effort an older katy let take the name hero never takes the hero mode's
 });
 
 test("a save migrates the brains only under the switch lock: while a switch holds it, the save moves nothing; the lock is released after", async () => {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
 	sh(a, "config", "user.email", "pilot@example.com");
 	sh(a, "config", "user.name", "Pilot");
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: mkdtempSync(join(tmpdir(), "katy-home-")) };
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: tempDir("katy-home-") };
 	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
 	brainMarker(a, "alpha");
 	park(a, "main", "main mode's brain\n");
@@ -313,14 +312,14 @@ test("a save migrates the brains only under the switch lock: while a switch hold
 const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
 
 test("a save leaves a dead switch's record to reapSwitch and migrates nothing; a dead save's own record is reaped as no switch", async () => {
-	const remote = mkdtempSync(join(tmpdir(), "katy-remote-"));
+	const remote = tempDir("katy-remote-");
 	sh(remote, "init", "-q", "--bare", "-b", "main");
 	const a = makeHero();
 	sh(a, "remote", "add", "origin", remote);
 	sh(a, "push", "-q", "origin", "main");
 	sh(a, "config", "user.email", "pilot@example.com");
 	sh(a, "config", "user.name", "Pilot");
-	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: mkdtempSync(join(tmpdir(), "katy-home-")) };
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot", NOSEDIVE_USER_DIR: tempDir("katy-home-") };
 	writeFileSync(local(a, "BRAIN.md"), "alpha's live brain\n");
 	brainMarker(a, "alpha");
 	park(a, "main", "main mode's brain\n");
