@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
 import { renameBusySync } from "./busy-rename.ts";
+import { catFileBatch } from "./catfile.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
@@ -348,36 +349,118 @@ export function rootsOf(config: string): string[] {
 	return [...block.matchAll(/^[ \t]+-\s*(\S+)\s*$/gm)].map((m) => unq(m[1]!));
 }
 
-/** The effort roots a commit's config lists: every `roots:` entry whose doc is of the effort kind, wherever it lives. */
-export async function effortsAt(main: string, rev: string): Promise<Effort[]> {
-	const cfg = await git(main, ["show", `${rev}:.nosedive/config.yaml`]);
-	if (cfg.code !== 0) return [];
-	const out: Effort[] = [];
-	for (const path of rootsOf(cfg.stdout)) {
-		const doc = await git(main, ["show", `${rev}:${path}`]);
-		const e = doc.code === 0 ? parseEffort(doc.stdout, path) : null;
-		if (e) out.push(e);
+// The effort scan, cached by commit. A commit's tree never changes, so the efforts a commit's config lists are read once
+// per sha and kept for the process's life (an rpc asks on every change): a scan with no tip moved costs the ref listing
+// alone. The blobs of the commits not seen yet come from two `git cat-file --batch` calls (the configs, then the roots
+// they list), not a `git show` per file. Bounded: past EFFORT_CACHE_MAX commits the oldest is dropped.
+
+const EFFORT_CACHE_MAX = 2000;
+const effortCache = new Map<string, Effort[]>();
+/** Every cached commit's efforts dropped (tests, and a caller that wants a cold scan to measure). */
+export const clearEffortCache = () => effortCache.clear();
+/** How many commits' efforts the cache holds (for tests). */
+export const effortCacheSize = () => effortCache.size;
+
+const CONFIG = ".nosedive/config.yaml";
+
+/** A cached commit's efforts as fresh objects: callers compare efforts by identity within one scan, and may change them. */
+const copyOf = (list: readonly Effort[]): Effort[] => list.map((e) => structuredClone(e));
+
+/**
+ * The efforts of each commit in `shas` (full commit shas): from the cache, else read with two `cat-file --batch` calls
+ * for all the commits not seen yet. A commit whose read failed (git died or timed out) maps to none and isn't cached.
+ */
+async function effortsOfCommits(main: string, shas: readonly string[]): Promise<Map<string, Effort[]>> {
+	const out = new Map<string, Effort[]>();
+	const waits: [string, Promise<Effort[] | null>][] = [];
+	const fresh: string[] = [];
+	for (const s of new Set(shas)) {
+		const hit = effortCache.get(s);
+		const reading = inFlight.get(s);
+		if (hit) out.set(s, hit);
+		else if (reading) waits.push([s, reading]);
+		else fresh.push(s);
+	}
+	if (fresh.length) {
+		// Scans that overlap (an rpc answers requests at once) share one read of a commit, not one each.
+		const read = readCommits(main, fresh).finally(() => {
+			for (const s of fresh) inFlight.delete(s);
+		});
+		for (const s of fresh) {
+			const one = read.then((m) => m?.get(s) ?? null);
+			inFlight.set(s, one);
+			waits.push([s, one]);
+		}
+	}
+	for (const [s, p] of waits) out.set(s, (await p) ?? []);
+	return out;
+}
+
+/** The reads of `effortsOfCommits` running now, by commit. */
+const inFlight = new Map<string, Promise<Effort[] | null>>();
+
+/** The efforts of commits not seen yet, cached: two `cat-file --batch` calls for them all. Null when git failed (nothing cached). */
+async function readCommits(main: string, shas: readonly string[]): Promise<Map<string, Effort[]> | null> {
+	const cfgs = await catFileBatch(main, shas.map((s) => `${s}:${CONFIG}`));
+	if (!cfgs) return null;
+	const roots = new Map<string, string[]>();
+	for (const s of shas) {
+		const cfg = cfgs.get(`${s}:${CONFIG}`);
+		roots.set(s, cfg?.type === "blob" ? rootsOf(cfg.text) : []);
+	}
+	const docs = await catFileBatch(main, shas.flatMap((s) => roots.get(s)!.map((p) => `${s}:${p}`)));
+	if (!docs) return null;
+	const out = new Map<string, Effort[]>();
+	for (const s of shas) {
+		const list: Effort[] = [];
+		for (const path of roots.get(s)!) {
+			const doc = docs.get(`${s}:${path}`);
+			const e = doc?.type === "blob" ? parseEffort(doc.text, path) : null;
+			if (e) list.push(e);
+		}
+		if (effortCache.size >= EFFORT_CACHE_MAX) effortCache.delete(effortCache.keys().next().value!);
+		effortCache.set(s, list);
+		out.set(s, list);
 	}
 	return out;
 }
 
+/** The effort roots a commit's config lists: every `roots:` entry whose doc is of the effort kind, wherever it lives. */
+export async function effortsAt(main: string, rev: string): Promise<Effort[]> {
+	const sha = await out1(main, ["rev-parse", "-q", "--verify", `${rev}^{commit}`]);
+	if (!sha) return [];
+	return copyOf((await effortsOfCommits(main, [sha])).get(sha) ?? []);
+}
+
 /**
- * The revs efforts are read from, first wins: HEAD, the trunk's tip on origin, then the local branches and the effort and
- * pilot branches on origin (an effort's root rides its own branch until it lands). One rev per distinct tip. A branch
- * only finds roots: one holding none adds nothing.
+ * The tips efforts are read from, first wins: HEAD, the trunk's tip on origin, then the local branches and the effort and
+ * pilot branches on origin (an effort's root rides its own branch until it lands). One commit per distinct tip, listed
+ * by one `for-each-ref` (plus HEAD's and the trunk's names). A branch only finds roots: one holding none adds nothing.
  */
 async function sources(main: string, pilot: string): Promise<string[]> {
-	const trunk = await trunkOf(main);
-	const revs = ["HEAD", `refs/remotes/origin/${trunk}`];
-	const listed = await out1(main, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`]);
-	for (const r of (listed ?? "").split("\n").filter(Boolean)) if (!DIVE_BRANCH.test(r.replace(/^refs\/heads\//, ""))) revs.push(r);
+	const [trunk, head] = await Promise.all([trunkOf(main), out1(main, ["rev-parse", "-q", "--verify", "HEAD^{commit}"])]);
+	const trunkRef = `refs/remotes/origin/${trunk}`;
+	const patterns = ["refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`];
+	// for-each-ref's match: the whole name, or a prefix up to a slash. The trunk's pattern only finds the trunk's tip.
+	const branchRef = (ref: string) => patterns.some((p) => ref === p || ref.startsWith(p.endsWith("/") ? p : `${p}/`));
+	const listed = await out1(main, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)", trunkRef, ...patterns]);
+	// A ref's commit: its own object, or the commit an annotated tag peels to (what `<ref>^{commit}` resolves).
+	const tips = new Map<string, string>();
+	const order: string[] = [];
+	for (const line of (listed ?? "").split("\n")) {
+		const m = line.match(/^([0-9a-f]+) (\S+) ([0-9a-f]*) (\S*) (.+)$/);
+		if (!m) continue;
+		const sha = m[2] === "commit" ? m[1]! : m[4] === "commit" ? m[3]! : null;
+		if (!sha) continue;
+		tips.set(m[5]!, sha);
+		if (branchRef(m[5]!) && !DIVE_BRANCH.test(m[5]!.replace(/^refs\/heads\//, ""))) order.push(m[5]!);
+	}
 	const seen = new Set<string>();
 	const live: string[] = [];
-	for (const r of revs) {
-		const sha = await out1(main, ["rev-parse", "-q", "--verify", `${r}^{commit}`]);
+	for (const sha of [head, tips.get(trunkRef), ...order.map((r) => tips.get(r))]) {
 		if (sha && !seen.has(sha)) {
 			seen.add(sha);
-			live.push(r);
+			live.push(sha);
 		}
 	}
 	return live;
@@ -385,9 +468,11 @@ async function sources(main: string, pilot: string): Promise<string[]> {
 
 /** Every effort root visible to this pilot (HEAD first, then the trunk, then the branches that may carry one), by name. */
 export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
+	const tips = await sources(o.main, o.pilot);
+	const at = await effortsOfCommits(o.main, tips);
 	const seen = new Map<string, Effort>();
-	for (const rev of await sources(o.main, o.pilot)) for (const e of await effortsAt(o.main, rev)) if (!seen.has(e.name)) seen.set(e.name, e);
-	return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+	for (const sha of tips) for (const e of at.get(sha) ?? []) if (!seen.has(e.name)) seen.set(e.name, e);
+	return copyOf([...seen.values()].sort((a, b) => a.name.localeCompare(b.name)));
 }
 
 /**
@@ -427,20 +512,23 @@ export function effortOn<E extends { branch: string }>(list: readonly E[], names
 	return null;
 }
 
+/** The repo facts `localOf` reads, when a caller asking for many efforts read them once: the trunk, `recordTargets`, HEAD's branch. */
+export type LocalFacts = { trunk: string; targets: Map<string, string | null>; head: string | null };
+
 /**
  * The local branch that records to an effort's branch (its record target, or a branch of that very name), or to one of its
  * iterations (`<effort branch>.<n>`, unless that is some effort of `others`' own branch), else null, with the iteration it
  * records to. Feat (`<feat id>`) and dive branches are worktrees' homes, not the main checkout's: left out. The checked-out
  * branch wins, then one recording to the effort's branch itself, then one named like the effort, then the first by name.
  */
-export async function localOf(main: string, e: Effort, others: readonly { branch: string }[] = []): Promise<{ branch: string; iteration: Iteration | null } | null> {
+export async function localOf(main: string, e: Effort, others: readonly { branch: string }[] = [], known?: LocalFacts): Promise<{ branch: string; iteration: Iteration | null } | null> {
 	// An effort worked on the trunk: its local branch is one named for it, never any branch that happens to track the trunk.
-	const trunk = await trunkOf(main);
+	const trunk = known?.trunk ?? (await trunkOf(main));
 	if (e.branch === trunk) {
 		const t = await trunkLocalOf(main, e, trunk);
 		return t.branch ? { branch: t.branch, iteration: null } : null;
 	}
-	const targets = await recordTargets(main);
+	const targets = known?.targets ?? (await recordTargets(main));
 	const feat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 	const found: { branch: string; iteration: Iteration | null }[] = [];
 	for (const [b, t] of [...targets].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -453,7 +541,7 @@ export async function localOf(main: string, e: Effort, others: readonly { branch
 		}
 	}
 	if (!found.length) return null;
-	const head = await headBranch(main);
+	const head = known ? known.head : await headBranch(main);
 	const pick = (xs: typeof found) => xs.find((f) => f.branch === e.name) ?? xs[0];
 	return found.find((f) => f.branch === head) ?? pick(found.filter((f) => !f.iteration)) ?? pick(found.filter((f) => f.iteration))!;
 }
@@ -569,6 +657,7 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 	const trunk = await trunkOf(o.main);
 	const onTrunk = await trunkRoots(o.main, trunk);
 	const targets = await recordTargets(o.main);
+	const known: LocalFacts = { trunk, targets, head: await headBranch(o.main) };
 	const wt = (await git(o.main, ["worktree", "list", "--porcelain"])).stdout;
 	const rows: Row[] = [];
 	for (const e of efforts) {
@@ -579,7 +668,7 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 			if (!path || !b || path === o.main) continue;
 			if (effortOn(efforts, [branchOfRef(targets.get(b))])?.effort === e) n++;
 		}
-		const local = await localOf(o.main, e, efforts);
+		const local = await localOf(o.main, e, efforts, known);
 		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local: local?.branch ?? null, iteration: local?.iteration ?? null, split: local ? !!(await isSplit(o.main, local.branch)) : false, worktrees: n, mine: e.pilot === o.pilot, established: isEstablished(e, onTrunk) });
 	}
 	return { mode, efforts: rows, trunk };
