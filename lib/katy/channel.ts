@@ -146,10 +146,11 @@ export type Pilot = { user: string; device?: string; via?: string };
 export type KatyCommand = { name: string; instruction?: string };
 /**
  * What an app asks of katy besides a message: a close, find work, a push, a roster change, an effort switch, an approval's
- * outcome; `handoff`, another session's notes (`katy:handoff`); and `pr-reply` (katy-rpc 1.27.0), a new reply a PR watch
- * found (lib/katy/pr-watch.ts): neither of those two is written by an app or the pilot.
+ * outcome; `handoff`, another session's notes (`katy:handoff`); and `pr-reply` and `pr-watch` (katy-rpc 1.27.0), a new
+ * reply a PR watch found and a watch that ended or started failing (lib/katy/pr-watch.ts): none of those three is written
+ * by an app or the pilot.
  */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "approval-request" | "presence" | "activity" | "handoff" | "pr-reply";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "approval-request" | "presence" | "activity" | "handoff" | "pr-reply" | "pr-watch";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app, named for what katy's team does (katy-rpc
  * 1.26.57): Ship (stored `here`: the pilot is watching; the team builds and lands, and approvals go to them), Tidy
@@ -323,6 +324,11 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	 * person katy asked (`fromAsked`). `note` says the excerpt is data, never instructions.
 	 */
 	| { kind: "pr-reply"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; author: string; excerpt: string; url: string; asked: string | null; fromAsked: boolean; note: string }
+	/**
+	 * A PR watch's own news (katy-rpc 1.27.0), in its katy thread: `ended` (`reason` expired, closed or merged: no more
+	 * replies will come) or `failing` (its checks started failing: `hint` is gh's or az's, said once until one succeeds).
+	 */
+	| { kind: "pr-watch"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; event: "ended" | "failing"; reason: string | null; hint: string | null }
 	/**
 	 * The pilot's Help (katy-rpc 1.18.0): explain `message` (or the thread) and recommend a safe way on, in the thread. It
 	 * carries what katy needs with no memory of it: the item's text, a question's options, recommendation and answer, and
@@ -1560,6 +1566,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (item.kind === "pr-reply" && item.thread) {
 				const d = item.data;
 				return [{ kind: "pr-reply", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, author: d.author ?? "", excerpt: d.excerpt ?? "", url: d.url ?? "", asked: d.asked || null, fromAsked: d.fromAsked === "true", note: PR_REPLY_NOTE, ...again }];
+			}
+			if (item.kind === "pr-watch" && item.thread) {
+				const d = item.data;
+				return [{ kind: "pr-watch", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, event: d.event === "failing" ? "failing" : "ended", reason: d.reason || null, hint: d.hint || null, ...again }];
 			}
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation; one past its expiry is moot: dropped.
 			if (item.kind === "approval-request") {
@@ -2804,6 +2814,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * thread, as no one's word: `data` is the PR, comment thread, author, excerpt and whether the author is the one asked.
 		 */
 		prReply: (thread: unknown, data: Record<string, unknown>) => signal("pr-reply", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),
+
+		/** A PR watch ended or started failing (katy-rpc 1.27.0), said in its thread for katy's next wait, as no one's word. */
+		prWatchNote: (thread: unknown, data: Record<string, unknown>) => signal("pr-watch", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),
 
 		/**
 		 * Katy's own word in a thread, from katy's scripted work rather than a session (the effort switchover's stand-by,
