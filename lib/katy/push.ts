@@ -346,11 +346,16 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	// An open (packed or held) dive whose doc the branch changed: its ref was cut from the branch's history, which the
 	// compaction rewrites, so jumping it after the push would replay commits that live on under other hashes and conflict
 	// (as three packed dives once were). Refused, listed: land, bail or drop them first.
-	const blobs = async (rev: string) => new Map((await must(main, ["ls-tree", "-r", rev])).split("\n").flatMap((l) => {
-		const [, blob, path] = l.match(/^\S+ blob (\S+)\t(.*)$/) ?? [];
-		const id = path?.match(DOC_PATH)?.[1];
-		return blob && id ? [[id, blob] as const] : [];
-	}));
+	// Every copy of a dive's doc counts (its id in kb/ and an effort's folder alike): a change to any of them is a change.
+	const blobs = async (rev: string) => {
+		const out = new Map<string, string>();
+		for (const l of (await must(main, ["ls-tree", "-r", rev])).split("\n")) {
+			const [, blob, path] = l.match(/^\S+ blob (\S+)\t(.*)$/) ?? [];
+			const id = path?.match(DOC_PATH)?.[1];
+			if (blob && id) out.set(id, [out.get(id), `${path} ${blob}`].filter(Boolean).join("\n"));
+		}
+		return out;
+	};
 	const [onBranch, onBase] = [await blobs(plan.old), await blobs(plan.base)];
 	dives.packed = dives.packed.filter((d) => !onTrunk.packed.includes(d) || onBranch.get(d) !== onBase.get(d));
 	plan.packed = dives.packed;
