@@ -3,6 +3,7 @@ import { failure, runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
 import { writerFromEnv } from "./guard.ts";
 import { abandonWaitingCard } from "./hooks.ts";
+import { perfReport, perfTable } from "./perf.ts";
 
 /**
  * Runs one katy command for `nosedive katy:<name>` and prints its answer as one line of JSON. A failure prints
@@ -44,6 +45,22 @@ export async function hook(step: "pre-compact" | "session-start" | "user-prompt"
 		// Silent: no hero, no katy, no pilot.
 	} finally {
 		if (step === "permission") for (const signal of signals) process.off(signal, stopped);
+	}
+}
+
+/**
+ * `katy:perf`: times katy's read commands in fresh processes of its own (lib/katy/perf.ts) and prints the report as one
+ * line of JSON, with a short table on stderr. Not one of the rpc's commands: it never runs over, or beside, an app's rpc.
+ */
+export async function perf(args: Args, ctx: Ctx): Promise<void> {
+	try {
+		const report = await perfReport(ctx.cwd, args as Record<string, unknown>);
+		ctx.err(perfTable(report.results));
+		ctx.out(JSON.stringify({ ok: true, ...report }));
+	} catch (error) {
+		const failed = failure(error);
+		ctx.out(JSON.stringify(failed));
+		throw new KatyFailed(failed.error);
 	}
 }
 
