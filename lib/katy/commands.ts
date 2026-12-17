@@ -714,7 +714,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>] | say <session> --text-file <path> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title; --feat sets the thread's feat",
 		async run(params, env) {
 			const feat = await featParam(env, params);
@@ -722,7 +722,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>] | ask <session> --text-file <path> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat",
 		async run(params, env) {
 			const options = list(params, "options");
