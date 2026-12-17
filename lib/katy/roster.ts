@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { blockedAgents, pendingApprovals } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { KATY_DIR, KatyError } from "./channel.ts";
-import { git, type Hero } from "./hero.ts";
+import { configGet, configMap, git, gitAsync, gitBin, type Hero } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 
 // Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
@@ -504,21 +504,44 @@ export function fire(hero: Hero, name: string): void {
 	});
 }
 
+const WORKTREE_CONFIG_ON = ["config", "--bool", "--get", "extensions.worktreeConfig"];
+
 /** Whether the repo reads per-worktree config (`extensions.worktreeConfig`); katy never sets it. */
 export function worktreeConfigOn(dir: string): boolean {
-	return git(dir, "config", "--bool", "--get", "extensions.worktreeConfig").out === "true";
+	return git(dir, ...WORKTREE_CONFIG_ON).out === "true";
+}
+
+/** worktreeConfigOn, without blocking. */
+export async function worktreeConfigOnAsync(dir: string): Promise<boolean> {
+	return (await gitAsync(dir, ...WORKTREE_CONFIG_ON)).out === "true";
 }
 
 export type WorktreeAgent = { agent: string | null; feat: string | null; dive: string | null; since: string | null };
 
+/** A worktree's own `nosedive.*` config (`--worktree`), in one git call: what worktreeAgent and the `nosedive.pr` read. */
+const OWN_CONFIG = ["config", "--worktree", "-z", "--get-regexp", "^nosedive\\."];
+
+/** A worktree's agent from its own config (as OWN_CONFIG lists it). */
+const agentOf = (config: Map<string, string>): WorktreeAgent => {
+	const agent = configGet(config, "nosedive.agent");
+	return { agent, feat: configGet(config, "nosedive.feat"), dive: configGet(config, "nosedive.dive"), since: agent ? configGet(config, "nosedive.agentSince") : null };
+};
+
 /** A worktree's own `nosedive.agent`, `nosedive.feat`, `nosedive.dive` and `nosedive.agentSince` (ISO); null when unset. */
 export function worktreeAgent(dir: string): WorktreeAgent {
-	const get = (key: string) => {
-		const r = git(dir, "config", "--worktree", "--get", key);
-		return r.ok ? r.out || null : null;
-	};
-	const agent = get("nosedive.agent");
-	return { agent, feat: get("nosedive.feat"), dive: get("nosedive.dive"), since: agent ? get("nosedive.agentSince") : null };
+	return agentOf(ownConfig(dir));
+}
+
+/** A worktree's own `nosedive.*` config, read once (empty when git can't read it). */
+function ownConfig(dir: string): Map<string, string> {
+	const r = spawnSync(gitBin(), ["-C", dir, ...OWN_CONFIG], { encoding: "utf8", windowsHide: true });
+	return r.status === 0 ? configMap(r.stdout ?? "") : new Map();
+}
+
+/** ownConfig, without blocking. */
+async function ownConfigAsync(dir: string): Promise<Map<string, string>> {
+	const r = await gitAsync(dir, ...OWN_CONFIG);
+	return r.ok ? configMap(r.raw) : new Map();
 }
 
 /**
@@ -567,20 +590,32 @@ function writeExternal(hero: Pick<Hero, "local">, list: ExternalRecord[]): void 
 	}
 }
 
+const BRANCH_OF = ["symbolic-ref", "-q", "--short", "HEAD"];
+const ORIGIN_OF = ["remote", "get-url", "origin"];
+const NONE = { ok: false, out: "" };
+const gitValue = (r: { ok: boolean; out: string }) => (r.ok && r.out ? r.out : null);
+
 /** A work tree's branch now (null when detached or gone). */
-const branchOf = (dir: string) => {
-	const r = existsSync(dir) ? git(dir, "symbolic-ref", "-q", "--short", "HEAD") : { ok: false, out: "" };
-	return r.ok && r.out ? r.out : null;
-};
+const branchOf = (dir: string) => gitValue(existsSync(dir) ? git(dir, ...BRANCH_OF) : NONE);
 
 /** A work tree's origin URL now (null with no origin or gone). */
-const originOf = (dir: string) => {
-	const r = existsSync(dir) ? git(dir, "remote", "get-url", "origin") : { ok: false, out: "" };
-	return r.ok && r.out ? r.out : null;
+const originOf = (dir: string) => gitValue(existsSync(dir) ? git(dir, ...ORIGIN_OF) : NONE);
+
+/** An outside record as an assignment: its branch and repo as read now, the recorded ones when they can't be read. */
+const externalAs = (r: ExternalRecord, branch: { ok: boolean; out: string }, origin: { ok: boolean; out: string }): Assignment => ({ path: r.path, branch: gitValue(branch) ?? r.branch, repo: gitValue(origin) ?? r.repo, pr: r.pr, external: true, agent: r.agent, feat: r.feat, dive: r.dive, since: r.since });
+
+/** An outside record as an assignment: its branch and origin URL read now. */
+const fromExternal = (r: ExternalRecord): Assignment => {
+	const here = existsSync(r.path);
+	return externalAs(r, here ? git(r.path, ...BRANCH_OF) : NONE, here ? git(r.path, ...ORIGIN_OF) : NONE);
 };
 
-/** An outside record as an assignment: its branch and repo read now, the recorded ones when it can't be read. */
-const fromExternal = (r: ExternalRecord): Assignment => ({ path: r.path, branch: branchOf(r.path) ?? r.branch, repo: originOf(r.path) ?? r.repo, pr: r.pr, external: true, agent: r.agent, feat: r.feat, dive: r.dive, since: r.since });
+/** fromExternal, without blocking. */
+const fromExternalAsync = async (r: ExternalRecord): Promise<Assignment> => {
+	if (!existsSync(r.path)) return externalAs(r, NONE, NONE);
+	const [branch, origin] = await Promise.all([gitAsync(r.path, ...BRANCH_OF), gitAsync(r.path, ...ORIGIN_OF)]);
+	return externalAs(r, branch, origin);
+};
 
 /** A path with its symlinks resolved (git reports real paths; a hero may be reached through a link), else resolved as is. */
 const realPath = (path: string) => {
@@ -592,19 +627,35 @@ const realPath = (path: string) => {
 };
 
 /** Every worktree of the hero but its main checkout, with its assignment, then the work trees outside the hero an agent works in. */
-export function assignments(hero: Pick<Hero, "dir" | "local">): Assignment[] {
-	const on = worktreeConfigOn(hero.dir);
-	const list = git(hero.dir, "worktree", "list", "--porcelain");
-	const main = realPath(hero.dir);
-	const own = (list.ok ? parseWorktrees(list.out) : [])
-		.filter((w) => realPath(w.path) !== main)
-		.map((w) => {
-			const here = on && existsSync(w.path);
-			const pr = here ? git(w.path, "config", "--worktree", "--get", "nosedive.pr") : { ok: false, out: "" };
-			return { path: w.path, branch: w.branch, repo: null, pr: pr.ok && pr.out ? pr.out : null, external: false, ...(here ? worktreeAgent(w.path) : { agent: null, feat: null, dive: null, since: null }) };
-		});
+export function assignments(hero: Pick<Hero, "dir" | "local">, on = worktreeConfigOn(hero.dir)): Assignment[] {
+	const own = heroWorktrees(hero, git(hero.dir, ...WORKTREE_LIST)).map((w) => ownAs(w, on && existsSync(w.path) ? ownConfig(w.path) : null));
 	return [...own, ...readExternal(hero).map(fromExternal)];
 }
+
+/**
+ * assignments, without blocking: each worktree's own config read in one git call, the worktrees in parallel (at most
+ * GIT_CONCURRENCY git processes at once). The same list, in the same order.
+ */
+export async function assignmentsAsync(hero: Pick<Hero, "dir" | "local">, on?: boolean): Promise<Assignment[]> {
+	const [configOn, list] = await Promise.all([on ?? worktreeConfigOnAsync(hero.dir), gitAsync(hero.dir, ...WORKTREE_LIST)]);
+	const own = Promise.all(heroWorktrees(hero, list).map(async (w) => ownAs(w, configOn && existsSync(w.path) ? await ownConfigAsync(w.path) : null)));
+	const outside = Promise.all(readExternal(hero).map(fromExternalAsync));
+	return [...await own, ...await outside];
+}
+
+const WORKTREE_LIST = ["worktree", "list", "--porcelain"];
+
+/** The hero's worktrees, its main checkout left out, from `git worktree list --porcelain`. */
+const heroWorktrees = (hero: Pick<Hero, "dir">, list: { ok: boolean; out: string }) => {
+	const main = realPath(hero.dir);
+	return (list.ok ? parseWorktrees(list.out) : []).filter((w) => realPath(w.path) !== main);
+};
+
+/** A hero worktree as an assignment, from its own config (null: not read, with no per-worktree config or no checkout). */
+const ownAs = (w: { path: string; branch: string | null }, config: Map<string, string> | null): Assignment => ({
+	path: w.path, branch: w.branch, repo: null, pr: config ? configGet(config, "nosedive.pr") : null, external: false,
+	...(config ? agentOf(config) : { agent: null, feat: null, dive: null, since: null }),
+});
 
 /** At most this many changed files' mtimes are read for a worktree's last activity. */
 export const ACTIVITY_FILES = 200;
@@ -615,13 +666,27 @@ export const ACTIVITY_FILES = 200;
  * none is known.
  */
 export function lastActivity(dir: string, since: string | null = null): string | null {
-	const times: number[] = [];
-	const head = git(dir, "log", "-1", "--format=%ct");
-	if (head.ok && head.out) times.push(Number(head.out) * 1000);
+	const head = git(dir, ...HEAD_TIME);
 	// Raw, not trimmed: a porcelain line starts with its status columns, a space among them.
-	const st = spawnSync("git", ["-C", dir, "status", "--porcelain=v1", "-z", "--untracked-files=all"], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
-	if (st.status === 0) {
-		const parts = st.stdout.split("\0");
+	const st = spawnSync(gitBin(), ["-C", dir, ...CHANGED], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+	return activityOf(dir, since, head, st.status === 0 ? st.stdout : null);
+}
+
+/** lastActivity, without blocking: its two git calls run together. */
+export async function lastActivityAsync(dir: string, since: string | null = null): Promise<string | null> {
+	const [head, st] = await Promise.all([gitAsync(dir, ...HEAD_TIME), gitAsync(dir, ...CHANGED)]);
+	return activityOf(dir, since, head, st.ok ? st.raw : null);
+}
+
+const HEAD_TIME = ["log", "-1", "--format=%ct"];
+const CHANGED = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
+
+/** The last activity from HEAD's commit time (`head`), `git status -z` (`changed`, null when it failed) and `since`. */
+function activityOf(dir: string, since: string | null, head: { ok: boolean; out: string }, changed: string | null): string | null {
+	const times: number[] = [];
+	if (head.ok && head.out) times.push(Number(head.out) * 1000);
+	if (changed !== null) {
+		const parts = changed.split("\0");
 		const paths: string[] = [];
 		for (let i = 0; i < parts.length && paths.length < ACTIVITY_FILES; i++) {
 			const entry = parts[i]!;
@@ -654,9 +719,31 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
  * `full`: every name is busy, so the next subagent katy starts gets none (an app says so rather than show nothing).
  */
-export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; cardEnded: boolean; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" } {
-	const { names, generated, migrated } = ensureRoster(hero);
-	const list = assignments(hero);
+export function rosterView(hero: Hero, now = Date.now()): RosterView {
+	const names = ensureRoster(hero);
+	const on = worktreeConfigOn(hero.dir);
+	const list = assignments(hero, on);
+	return rosterOf(hero, now, names, on, list, (w) => lastActivity(w.path, w.since));
+}
+
+/**
+ * rosterView, without blocking: the rpc's `agents` (and brij's roster) keep every other call answered while it reads
+ * the worktrees, in parallel (at most GIT_CONCURRENCY git processes at once). The same view.
+ */
+export async function rosterViewAsync(hero: Hero, now = Date.now()): Promise<RosterView> {
+	const names = ensureRoster(hero);
+	const on = await worktreeConfigOnAsync(hero.dir);
+	const list = await assignmentsAsync(hero, on);
+	// Only the busy names' worktrees are read for their last activity.
+	const busy = names.names.map((name) => list.find((a) => a.agent === name) ?? null).filter((w): w is Assignment => Boolean(w && existsSync(w.path)));
+	const times = new Map(await Promise.all(busy.map(async (w) => [w, await lastActivityAsync(w.path, w.since)] as const)));
+	return rosterOf(hero, now, names, on, list, (w) => times.get(w) ?? null);
+}
+
+export type RosterView = { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; cardEnded: boolean; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" };
+
+/** The roster view from what was read: the roster, whether per-worktree config is on, the assignments and each one's last activity. */
+function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { names: string[]; generated: string[]; migrated: string[] }, on: boolean, list: Assignment[], activity: (w: Assignment) => string | null): RosterView {
 	const held = started(hero, now);
 	const katyDir = join(hero.local, KATY_DIR);
 	const blocked = blockedAgents(katyDir, now);
@@ -668,12 +755,12 @@ export function rosterView(hero: Hero, now = Date.now()): { roster: RosterEntry[
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
 		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
-		const activeAt = w && existsSync(w.path) ? lastActivity(w.path, w.since) : r?.since ?? null;
+		const activeAt = w && existsSync(w.path) ? activity(w) : r?.since ?? null;
 		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
-	return { roster, ...(fillers.length ? { fillers } : {}), full: roster.every((r) => r.busy), generated, migrated, config: configFile(hero), worktreeConfig: worktreeConfigOn(hero.dir), limit: rosterLimit(read(configFile(hero))) };
+	return { roster, ...(fillers.length ? { fillers } : {}), full: roster.every((r) => r.busy), generated, migrated, config: configFile(hero), worktreeConfig: on, limit: rosterLimit(read(configFile(hero))) };
 }
 
 /** A pull request's URL, as `--pr` takes it. */
@@ -1027,8 +1114,11 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 	});
 }
 
-/** The names katy's hooks hold for over UNPLACED_AFTER with no worktree yet (read only: no roster is made). */
-export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now()): { name: string; description: string; since: string }[] {
-	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+/**
+ * The names katy's hooks hold for over UNPLACED_AFTER with no worktree yet (read only: no roster is made). `list`: the
+ * assignments when the caller has read them already (assignmentsAsync, on the rpc's paths).
+ */
+export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now(), list: readonly Assignment[] = assignments(hero)): { name: string; description: string; since: string }[] {
+	const placed = new Set(list.flatMap((a) => (a.agent ? [a.agent] : [])));
 	return started(hero, now).filter((r) => !placed.has(r.agent) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER).map((r) => ({ name: r.agent, description: r.description, since: r.since }));
 }

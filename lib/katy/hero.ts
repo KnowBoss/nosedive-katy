@@ -1,16 +1,81 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createKatyChannel } from "./channel.ts";
+import { gitBin, gitMissing } from "./gitx.ts";
+
+export { gitBin };
 
 /** The hero katy works for: its main checkout (worktrees share it), its id and the title of its root doc. */
 export type Hero = { dir: string; id: string; name: string; title: string | null; local: string };
 
 export function git(cwd: string, ...args: string[]): { ok: boolean; out: string } {
-	const res = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true });
+	const res = spawnSync(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true });
+	gitMissing(res.error);
 	return { ok: res.status === 0, out: (res.stdout ?? "").trim() };
 }
+
+/** At most this many of gitAsync's processes run at once, in this process; the rest wait their turn. */
+export const GIT_CONCURRENCY = 8;
+let running = 0;
+const waiting: (() => void)[] = [];
+
+/** Runs `job` in one of GIT_CONCURRENCY slots: a finished job hands its slot straight to the next one waiting. */
+async function inSlot<T>(job: () => Promise<T>): Promise<T> {
+	if (running < GIT_CONCURRENCY) running++;
+	else await new Promise<void>((resolve) => waiting.push(resolve));
+	try {
+		return await job();
+	} finally {
+		const next = waiting.shift();
+		if (next) next();
+		else running--;
+	}
+}
+
+/**
+ * `git` without blocking: the rpc keeps answering while it runs. `out` is trimmed as git()'s is; `raw` is stdout as git
+ * wrote it (a porcelain line may start with a space). At most GIT_CONCURRENCY run at once.
+ */
+export function gitAsync(cwd: string, ...args: string[]): Promise<{ ok: boolean; out: string; raw: string }> {
+	return inSlot(() => new Promise((done) => {
+		execFile(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+			gitMissing(error);
+			const raw = typeof stdout === "string" ? stdout : "";
+			done({ ok: !error, out: raw.trim(), raw });
+		});
+	}));
+}
+
+/** How many of gitAsync's processes run now, and how many calls wait for a slot (for tests). */
+export const gitSlots = () => ({ running, waiting: waiting.length });
+
+/**
+ * A `git config -z --get-regexp` listing as a map: each key (its section and name lowercased, as git compares them; a
+ * subsection kept as written) to its last value, as `git config --get` gives it ("" for a key with no value).
+ */
+export function configMap(z: string): Map<string, string> {
+	const map = new Map<string, string>();
+	for (const entry of z.split("\0")) {
+		if (!entry) continue;
+		const at = entry.indexOf("\n");
+		const key = at < 0 ? entry : entry.slice(0, at);
+		map.set(configKey(key), at < 0 ? "" : entry.slice(at + 1));
+	}
+	return map;
+}
+
+/** A config key as git matches it: section and name lowercased, a subsection between them kept as it is. */
+export function configKey(key: string): string {
+	const first = key.indexOf(".");
+	const last = key.lastIndexOf(".");
+	if (first < 0) return key.toLowerCase();
+	return `${key.slice(0, first).toLowerCase()}${key.slice(first, last)}${key.slice(last).toLowerCase()}`;
+}
+
+/** A key's value in a configMap, as `git config --get <key>` trimmed, or null when unset or empty. */
+export const configGet = (map: Map<string, string>, key: string): string | null => map.get(configKey(key))?.trim() || null;
 
 /** The main checkout of the repo `cwd` is in, so a session in any worktree talks on the one channel. */
 export function mainCheckout(cwd: string): string {

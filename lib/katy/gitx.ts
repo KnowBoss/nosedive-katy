@@ -1,9 +1,43 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type ChildProcess, spawn } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 
 // Async git for the team commands (efforts, PRs, push): katy keeps answering while they fetch. Never prompts.
 
 export type Run = { code: number; stdout: string; stderr: string };
+
+let found: { path: string | undefined; bin: string } | null = null;
+
+/**
+ * The git binary: the first executable `git` on PATH, looked up once per PATH value. Spawning plain `git` makes every
+ * call try each PATH entry in turn (a long PATH with git far down costs a dozen failed execs per call). On Windows, or
+ * with no git found on an absolute PATH entry, plain `git` (the system's own lookup).
+ */
+export function gitBin(env: NodeJS.ProcessEnv = process.env): string {
+	const path = env.PATH;
+	if (found && found.path === path) return found.bin;
+	let bin = "git";
+	if (process.platform !== "win32") {
+		for (const dir of new Set((path ?? "").split(delimiter))) {
+			if (!dir || !isAbsolute(dir)) continue;
+			const file = join(dir, "git");
+			try {
+				accessSync(file, constants.X_OK);
+				if (!statSync(file).isFile()) continue;
+				bin = file;
+				break;
+			} catch { /* not here */ }
+		}
+	}
+	found = { path, bin };
+	return bin;
+}
+
+/** Forgets the git binary found when a spawn of it failed with ENOENT (git moved or reinstalled): the next call looks again. */
+export function gitMissing(error: unknown): void {
+	if ((error as { code?: unknown } | null | undefined)?.code === "ENOENT") found = null;
+}
 
 // A deadline for every git call made inside `withGitTimeout` (the effort switchover's fetches and its state save's
 // push): a stalled connection fails the call instead of holding the switch, and its lock, for as long as the rpc lives.
@@ -47,7 +81,7 @@ export function gitDeadline(child: ChildProcess, finish: (why: string) => void):
 /** Runs git in `dir`, with `input` on stdin and `env` added to the environment. */
 export function git(dir: string, args: string[], input?: string, env?: Record<string, string>): Promise<Run> {
 	return new Promise((resolve) => {
-		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env } });
+		const child = spawn(gitBin(), ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env } });
 		let stdout = "";
 		let stderr = "";
 		let settled = false;
@@ -60,7 +94,10 @@ export function git(dir: string, args: string[], input?: string, env?: Record<st
 		const disarm = gitDeadline(child, (why) => done({ code: -1, stdout, stderr: `${stderr}${stderr && !stderr.endsWith("\n") ? "\n" : ""}${why}` }));
 		child.stdout!.on("data", (chunk) => (stdout += chunk));
 		child.stderr!.on("data", (chunk) => (stderr += chunk));
-		child.on("error", (error) => done({ code: -1, stdout, stderr: stderr + error.message }));
+		child.on("error", (error) => {
+			gitMissing(error);
+			done({ code: -1, stdout, stderr: stderr + error.message });
+		});
 		child.on("close", (code) => done({ code: code ?? -1, stdout, stderr }));
 		if (child.stdin) {
 			child.stdin.on("error", () => undefined); // a git that exits early closes its stdin; its exit code tells
