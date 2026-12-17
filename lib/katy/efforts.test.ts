@@ -47,6 +47,20 @@ test("rootsOf reads core's `{ root: <path>, capes: inherit }` entries beside pla
 	assert.deepEqual(rootsOf("id: h\nroots: [kb/a.md, { root: efforts/b/2.md, capes: inherit }, \"efforts/c/3.md\"]\n"), ["kb/a.md", "efforts/b/2.md", "efforts/c/3.md"]);
 	assert.deepEqual(rootsOf("roots:\n  - { capes: inherit }\n  - kb/a.md\n"), ["kb/a.md"], "a mapping naming no root is skipped");
 	assert.deepEqual([rootEntryPath(" { root: efforts/a/1.md, capes: inherit } "), rootEntryPath("'kb/a.md'"), rootEntryPath("{ capes: inherit }"), rootEntryPath("")], ["efforts/a/1.md", "kb/a.md", null, null]);
+	assert.deepEqual(rootsOf("roots:\n  - root: efforts/a/1.md\n    capes: inherit\n  - capes: inherit\n    root: efforts/b/2.md\n  - kb/a.md # the primary\nid: h\n"), ["efforts/a/1.md", "efforts/b/2.md", "kb/a.md"], "block mappings, either key first, and a trailing comment");
+});
+
+test("addRootsLine and dropRootsLine edit a flow-style roots: as a block, never adding a second roots: key", () => {
+	const flow = "id: h\nroots: [kb/a.md, { root: efforts/a/1.md, capes: inherit }]\n";
+	assert.equal(dropRootsLine(flow, "efforts/a/1.md"), "id: h\nroots:\n  - kb/a.md\n");
+	assert.equal(dropRootsLine(flow, "efforts/none.md"), flow, "nothing to drop: unchanged");
+	assert.equal(dropRootsLine("id: h\nroots: [efforts/a/1.md]\n", "efforts/a/1.md"), "id: h\n");
+	assert.equal(addRootsLine(flow, "efforts/a/1.md"), flow, "already listed: unchanged");
+	assert.equal(addRootsLine(flow, "efforts/b/2.md", { inherit: true }), "id: h\nroots:\n  - kb/a.md\n  - { root: efforts/a/1.md, capes: inherit }\n  - { root: efforts/b/2.md, capes: inherit }\n");
+	assert.equal(addRootsLine("id: h\nroots: []\n", "efforts/a/1.md"), "id: h\nroots:\n  - efforts/a/1.md\n");
+	const block = "roots:\n  - kb/a.md\n  - root: efforts/a/1.md\n    capes: inherit\n  - efforts/c/3.md\nid: h\n";
+	assert.equal(dropRootsLine(block, "efforts/a/1.md"), "roots:\n  - kb/a.md\n  - efforts/c/3.md\nid: h\n", "a block mapping goes whole");
+	assert.equal(addRootsLine(block, "efforts/b/2.md"), "roots:\n  - kb/a.md\n  - root: efforts/a/1.md\n    capes: inherit\n  - efforts/b/2.md\n  - efforts/c/3.md\nid: h\n", "sorted after a block mapping, not inside it");
 });
 
 test("addRootsLine writes either form, sorted by path among the efforts/ entries of both forms, and is idempotent across forms", () => {

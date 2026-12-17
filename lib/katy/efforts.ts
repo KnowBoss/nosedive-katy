@@ -301,15 +301,48 @@ export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch"
 }
 
 /**
- * The path of one `roots:` entry, in either of core's forms: a plain path, or a one-line mapping
- * `{ root: <path>, capes: inherit }` (a root that also wears the primary root's capes). Null when it names none.
+ * The path of one `roots:` entry, in either of core's forms: a plain path, or a mapping `{ root: <path>, capes: inherit }`
+ * (a root that also wears the primary root's capes), written in flow style or as a block mapping's `key: value` pairs
+ * joined by commas. A trailing comment is dropped. Null when it names none.
  */
 export function rootEntryPath(entry: string): string | null {
-	const s = entry.trim();
-	if (!s.startsWith("{")) return unq(s) || null;
-	const m = /[{,]\s*root\s*:\s*([^,}\s]+)/.exec(s);
+	const s = entry.replace(/\s+#.*$/, "").trim();
+	const flow = s.startsWith("{");
+	if (!flow && !/^[\w-]+\s*:(\s|$)/.test(s)) return unq(s) || null;
+	const m = /(?:^|,)\s*root\s*:\s*([^,}\s]+)/.exec(flow ? s.slice(1) : s);
 	return m ? unq(m[1]!) || null : null;
 }
+
+/**
+ * The entries of the block-style `roots:` whose key line is `start`: each one's first line, its end (exclusive, the
+ * further lines of a block mapping such as `- root: <path>` then `capes: inherit` included) and the path it names.
+ */
+function blockItems(lines: readonly string[], start: number): { at: number; end: number; path: string | null }[] {
+	const out: { at: number; end: number; path: string | null }[] = [];
+	let i = start + 1;
+	while (i < lines.length && /^[ \t]+-(\s|$)/.test(lines[i]!)) {
+		let end = i + 1;
+		while (end < lines.length && /^[ \t]{3,}[^\s-]/.test(lines[end]!)) end++;
+		const entry = [lines[i]!.replace(/^[ \t]+-[ \t]*/, ""), ...lines.slice(i + 1, end).map((l) => l.trim())].join(", ");
+		out.push({ at: i, end, path: rootEntryPath(entry) });
+		i = end;
+	}
+	return out;
+}
+
+/** A config's lines (no trailing blank ones), a flow-style `roots: [a, b]` rewritten as a block, so every reader and writer sees one shape. */
+function rootsLines(config: string): string[] {
+	const lines = config.replace(/\n*$/, "").split("\n");
+	const i = lines.findIndex((l) => /^roots:\s*\[[^\]]*\]\s*$/.test(l));
+	if (i >= 0) {
+		const items = flowItems(/\[([^\]]*)\]/.exec(lines[i]!)![1]!).map((s) => s.trim()).filter(Boolean);
+		lines.splice(i, 1, ...(items.length ? ["roots:", ...items.map((s) => `  - ${s}`)] : []));
+	}
+	return lines;
+}
+
+/** The line of a config's block-style `roots:` key, or -1. */
+const rootsKey = (lines: readonly string[]) => lines.findIndex((l) => /^roots:\s*$/.test(l));
 
 /** A flow sequence's items, split on the commas outside `{ … }`. */
 function flowItems(s: string): string[] {
@@ -332,10 +365,9 @@ function flowItems(s: string): string[] {
 
 /** The paths of a config's `roots:`, block (`  - <entry>`) or flow (`roots: [a, b]`) style, each entry plain or `{ root: <path>, capes: inherit }`. */
 export function rootsOf(config: string): string[] {
-	const text = config.replace(/\r\n/g, "\n");
-	const flow = text.match(/^roots:\s*\[([^\]]*)\]\s*$/m);
-	const entries = flow ? flowItems(flow[1]!) : [...(text.match(/^roots:\s*\n((?:[ \t]+-[^\n]*\n?)*)/m)?.[1] ?? "").matchAll(/^[ \t]+-[ \t]*(.*?)\s*$/gm)].map((m) => m[1]!);
-	return entries.map(rootEntryPath).filter((p): p is string => p !== null);
+	const lines = rootsLines(config.replace(/\r\n/g, "\n"));
+	const start = rootsKey(lines);
+	return start < 0 ? [] : blockItems(lines, start).flatMap((it) => (it.path === null ? [] : [it.path]));
 }
 
 // The effort scan, cached by commit. A commit's tree never changes, so the efforts a commit's config lists are read once
@@ -707,50 +739,48 @@ export function uuid7(now = Date.now()): string {
 	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** The path a `roots:` block line (`  - <entry>`) names, plain or `{ root: <path>, capes: inherit }`; null for any other line. */
-const blockPath = (l: string): string | null => (/^ {2}- /.test(l) ? rootEntryPath(l.slice(4)) : null);
-
-/** The end (exclusive) of the `roots:` block that starts at `start`. */
-function blockEnd(lines: readonly string[], start: number): number {
-	let end = start + 1;
-	while (end < lines.length && /^ {2}- /.test(lines[end]!)) end++;
-	return end;
-}
-
 /**
  * A `roots:` block with one more root, kept sorted by path among the `efforts/` entries (after the last root when there
  * are none). With `inherit` it is written `{ root: <path>, capes: inherit }`, so the root wears the primary root's capes
- * too. A path already listed, in either form, leaves the config as it is.
+ * too. A path already listed, in either form, leaves the config as it is; a flow-style `roots: [...]` is rewritten as a
+ * block, so there is never a second `roots:` key.
  */
 export function addRootsLine(config: string, path: string, opts: { inherit?: boolean } = {}): string {
-	const lines = config.replace(/\n*$/, "").split("\n").filter((l, _, all) => l !== "" || all.length > 1);
-	if (lines.length === 1 && lines[0] === "") lines.pop();
+	const same = `${config.replace(/\n*$/, "")}\n`;
+	const lines = rootsLines(config).filter((l, _, all) => l !== "" || all.length > 1);
 	const item = opts.inherit ? `  - { root: ${path}, capes: inherit }` : `  - ${path}`;
-	const start = lines.findIndex((l) => l === "roots:");
+	const start = rootsKey(lines);
 	if (start < 0) return `${lines.length ? `${lines.join("\n")}\n` : ""}roots:\n${item}\n`;
-	const end = blockEnd(lines, start);
-	if (lines.slice(start + 1, end).some((l) => blockPath(l) === path)) return `${lines.join("\n")}\n`;
-	const effort = (i: number) => blockPath(lines[i]!)?.startsWith("efforts/") ?? false;
-	let at = end;
-	let first = -1;
-	for (let i = start + 1; i < end; i++) if (first < 0 && effort(i)) first = i;
+	const items = blockItems(lines, start);
+	if (items.some((it) => it.path === path)) return same;
+	const effort = (k: number) => items[k]?.path?.startsWith("efforts/") ?? false;
+	let at = items.length ? items[items.length - 1]!.end : start + 1;
+	const first = items.findIndex((_, k) => effort(k));
 	if (first >= 0 && path.startsWith("efforts/")) {
-		at = first;
-		while (at < end && effort(at) && blockPath(lines[at]!)! < path) at++;
+		let k = first;
+		while (k < items.length && effort(k) && items[k]!.path! < path) k++;
+		at = k < items.length ? items[k]!.at : at;
 	}
 	lines.splice(at, 0, item);
 	return `${lines.join("\n")}\n`;
 }
 
-/** A `roots:` block without a root, in either form (and without `roots:` when it was the last). */
+/**
+ * A `roots:` block without a root, in either form, a block mapping's further lines included (and without `roots:` when
+ * it was the last). A flow-style `roots: [...]` it drops from is rewritten as a block; a config without the path is
+ * left as it is.
+ */
 export function dropRootsLine(config: string, path: string): string {
-	const lines = config.replace(/\n*$/, "").split("\n");
-	const start = lines.findIndex((l) => l === "roots:");
-	if (start < 0) return `${lines.join("\n")}\n`;
-	const end = blockEnd(lines, start);
-	const kept = lines.filter((l, i) => !(i > start && i < end && blockPath(l) === path));
-	if (kept[start + 1] === undefined || !/^ {2}- /.test(kept[start + 1]!)) kept.splice(start, 1);
-	return `${kept.join("\n")}\n`;
+	const same = `${config.replace(/\n*$/, "")}\n`;
+	const lines = rootsLines(config);
+	const start = rootsKey(lines);
+	if (start < 0) return same;
+	const items = blockItems(lines, start);
+	const drop = items.filter((it) => it.path === path);
+	if (!drop.length) return same;
+	for (const it of drop.reverse()) lines.splice(it.at, it.end - it.at);
+	if (drop.length === items.length) lines.splice(start, 1);
+	return `${lines.join("\n")}\n`;
 }
 
 /** The effort root's text, of katy's kind: its owner as `meta.lead`, never the deprecated `meta.pilot`. */
