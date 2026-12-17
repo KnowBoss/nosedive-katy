@@ -816,7 +816,7 @@ test("an effort's lead: meta.lead, else the deprecated meta.pilot (warned of onc
 		parseEffort(old, "efforts/alpha/a.md");
 		assert.deepEqual([a.lead, a.deprecated], ["alex", ["pilot"]]);
 		assert.equal(warned.length, 1, "one warning for the doc, read twice");
-		assert.match(warned[0]!, /01a25000-0000-7000-8000-0000000001a1 names its lead as meta\.pilot, which is deprecated: rename it meta\.lead/);
+		assert.match(warned[0]!, /^katy: effort root efforts\/alpha\/a\.md \(01a25000-0000-7000-8000-0000000001a1\) names its lead as meta\.pilot, which is deprecated: rename it meta\.lead/);
 		// Another doc with only pilot warns on its own.
 		parseEffort(doc("01a25000-0000-7000-8000-0000000001a2", "  pilot: alex\n"), "efforts/alpha/b.md");
 		assert.equal(warned.length, 2, "once per doc");
@@ -843,6 +843,21 @@ test("writers emit meta.lead: a new root, and a handover renames a deprecated me
 	const both = "---\nkind: katy:effort\nid: x\nname: alpha\nmeta:\n  pilot: alex\n  lead: alex\n  hero-branch: b\n---\n";
 	assert.equal(withLead(both, "sam"), "---\nkind: katy:effort\nid: x\nname: alpha\nmeta:\n  lead: sam\n  hero-branch: b\n---\n", "pilot dropped beside lead");
 	assert.equal(withLead(made, "sam"), made.replace("lead: alex", "lead: sam"));
+});
+
+test("an effort's lead is read and written only as a direct key of meta: an indented lead or pilot line elsewhere is neither", () => {
+	// A block-scalar gist whose text holds an indented `lead:` line, before a root still on the deprecated meta.pilot.
+	const doc = "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000001b1\nname: alpha\ngist: |\n  lead: mallory\n  pilot: mallory\nmeta:\n  pilot: alex\n  hero-branch: b\n---\n\n# Alpha\n";
+	const sink = legacyLead.warn;
+	legacyLead.warn = () => {};
+	try {
+		const e = parseEffort(doc, "efforts/alpha/a.md")!;
+		assert.deepEqual([e.lead, e.deprecated], ["alex", ["pilot"]], "the gist's line never names the lead");
+	} finally {
+		legacyLead.warn = sink;
+	}
+	assert.equal(withLead(doc, "sam"), "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000001b1\nname: alpha\ngist: |\n  lead: mallory\n  pilot: mallory\nmeta:\n  lead: sam\n  hero-branch: b\n---\n\n# Alpha\n", "a handover renames meta.pilot and leaves the gist alone");
+	assert.equal(setMeta(doc, "hero-pr", "https://example.test/o/r/pull/1").split("\n").slice(5, 11).join("\n"), "  lead: mallory\n  pilot: mallory\nmeta:\n  pilot: alex\n  hero-branch: b\n  hero-pr: https://example.test/o/r/pull/1", "setMeta adds to meta, never into the gist");
 });
 
 test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecated branch and bare number still read", () => {
