@@ -93,7 +93,30 @@ test("core's parser sends say and ask with --text-file to their file usage, ask'
 	assert.equal(asked.index, 1);
 	assert.deepEqual([asked.args.textFile, asked.args.options, asked.args.question], ["q.md", ["Yes", "Hold off"], undefined]);
 	// The file forms are the CLI's alone: the usage the rpc's ready event lists for an app has no --text-file.
-	for (const name of ["say", "ask"]) assert.doesNotMatch(COMMANDS.find((each) => each.name === name)!.usage, /--text-file/, `${name}'s rpc usage`);
+	for (const name of ["say", "ask", "propose", "close", "handoff"]) assert.doesNotMatch(COMMANDS.find((each) => each.name === name)!.usage, /--text-file/, `${name}'s rpc usage`);
+});
+
+test("core's parser sends propose, close and handoff with --text-file to their file usage", async () => {
+	const match = await matchUsage();
+	const usagesOf = (name: string) => { const command = COMMANDS.find((each) => each.name === name)!; return [...command.usage.split(" | "), ...command.cliUsage!.split(" | ")]; };
+	const propose = usagesOf("propose");
+	assert.equal(match(propose, ["propose", "s1", "Fix it", "--thread", "t1"]).index, 0);
+	const proposed = match(propose, ["propose", "s1", "--text-file", "say.md", "--thread", "t1"]);
+	assert.equal(proposed.index, 1);
+	assert.deepEqual([proposed.args.textFile, proposed.args.thread, proposed.args.text], ["say.md", "t1", undefined]);
+	assert.throws(() => match(propose, ["propose", "s1", "stray", "--text-file", "say.md"]), /no usage matches/, "a text and a file together match neither");
+	const close = usagesOf("close");
+	assert.equal(match(close, ["close", "s1", "t1", "--finding", "Done."]).index, 0);
+	assert.equal(match(close, ["close", "t1", "--pilot", "p"]).index, 1);
+	const closed = match(close, ["close", "s1", "t1", "--text-file", "say.md", "--since", "m1"]);
+	assert.equal(closed.index, 2);
+	assert.deepEqual([closed.args.session, closed.args.thread, closed.args.textFile, closed.args.since, closed.args.finding], ["s1", "t1", "say.md", "m1", undefined]);
+	assert.throws(() => match(close, ["close", "s1", "t1", "--text-file", "say.md", "--finding", "Done."]), /no usage matches/, "a finding and a file together match neither");
+	const handoff = usagesOf("handoff");
+	assert.equal(match(handoff, ["handoff", "notes", "--from", "x"]).index, 0);
+	const handed = match(handoff, ["handoff", "--text-file", "handoff.md", "--from", "x"]);
+	assert.equal(handed.index, 1);
+	assert.deepEqual([handed.args.textFile, handed.args.from, handed.args.text], ["handoff.md", "x", undefined]);
 });
 
 test("core's parser binds watch-pr's args as the command reads them", async () => {

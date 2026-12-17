@@ -160,8 +160,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - A long text (several lines, quotes, a list) goes in a file, not in a quoted argument or a heredoc a harness stops to
   ask the pilot about: write it with your harness's own file-write tool to \`.nosedive/local/katy/drafts/say.md\` in the
   hero (overwrite that one file each time), then \`katy:say <session> --text-file say.md --reply-to <id>\`; \`katy:ask
-  <session> --text-file say.md <options>...\` reads its question the same way, its options still arguments. Only files
-  in that drafts dir are read.
+  <session> --text-file say.md <options>...\` reads its question the same way, its options still arguments, and so do
+  \`katy:propose <session> --text-file say.md --thread <id>\` and a finding, \`katy:close <session> <thread> --text-file
+  say.md\` (in place of \`--finding\`). Only files in that drafts dir are read.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Label each
   option with what will happen, in the imperative ("Apply as proposed", "Hold off"), never "I'll …". Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A

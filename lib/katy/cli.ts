@@ -17,10 +17,13 @@ import { perfReport, perfTable } from "./perf.ts";
 /** A failure already printed as JSON: nosedive only turns it into exit code 1. */
 export class KatyFailed extends Error {}
 
-export async function cli(name: string, args: Args, ctx: Ctx, textInto?: "text" | "question"): Promise<void> {
+/** The parameter a `--text-file` usage fills: say's, propose's and handoff's text, ask's question, close's finding. */
+export type TextInto = "text" | "question" | "finding";
+
+export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInto): Promise<void> {
 	try {
-		// `--text-file <path>` (say's text, ask's question): read here, so the command sees only the text, never the path.
-		const params = textInto ? await textFromFile(args, ctx, textInto) : (args as Record<string, unknown>);
+		// `--text-file <path>`: read here, so the command sees only the text, never the path.
+		const params = textInto ? await textFromFile(args, ctx, textInto, name) : (args as Record<string, unknown>);
 		// Who runs it: katy's session (KATY_SESSION) or an app's process (KATY_TOKEN); conversation writes from neither are refused while katy is claimed.
 		ctx.out(JSON.stringify(await runCommand(name, params, { cwd: ctx.cwd, writer: writerFromEnv(process.env) })));
 	} catch (error) {
@@ -36,12 +39,16 @@ export function draftsDir(hero: Hero): string {
 	return join(hero.local, "katy", "drafts");
 }
 
+/** What an empty `--text-file` leaves a command with nothing to do: "nothing to <verb>". */
+const NOTHING_TO: Record<string, string> = { say: "say", ask: "ask", propose: "propose", close: "close with", handoff: "hand off" };
+
 /** A draft's most bytes: MAX_TEXT characters at up to 4 bytes each, refused before it is read into memory. */
 const MAX_DRAFT_BYTES = MAX_TEXT * 4;
 
 /**
- * `--text-file <path>`, or `-` for stdin: the text a long `katy:say` or `katy:ask` would otherwise pass as one quoted
- * argument, which a harness can't parse and so asks the pilot to approve. Returns the args with the text under `into`
+ * `--text-file <path>`, or `-` for stdin: the text a long `katy:say`, `katy:ask`, `katy:propose`, `katy:close` finding or
+ * `katy:handoff` would otherwise pass as one quoted argument, which a harness can't parse and so asks the pilot to
+ * approve. `command` names the command in a refusal. Returns the args with the text under `into`
  * and no `textFile`, so neither the path nor the flag reaches the command or the thread. Trailing line breaks are
  * dropped; the file is only read, never deleted. All refusals are `invalid`, with nothing said:
  * - the file must be in the hero's drafts dir (`.nosedive/local/katy/drafts/`; a relative path is taken from there),
@@ -49,11 +56,11 @@ const MAX_DRAFT_BYTES = MAX_TEXT * 4;
  * - it must be a regular file, opened without following a symlink, of at most MAX_DRAFT_BYTES, checked before reading;
  * - it must be readable and not blank.
  */
-export async function textFromFile(args: Args, ctx: Ctx, into: "text" | "question"): Promise<Record<string, unknown>> {
+export async function textFromFile(args: Args, ctx: Ctx, into: TextInto, command = "say"): Promise<Record<string, unknown>> {
 	const { textFile, ...rest } = args as Record<string, unknown>;
 	if (typeof textFile !== "string" || !textFile) throw new KatyError("Give --text-file <path>, or - to read stdin.", 400, "invalid");
 	const text = (textFile === "-" ? await ctx.stdin() : await readDraft(textFile, ctx)).replace(/[\r\n]+$/, "");
-	if (!text.trim()) throw new KatyError(`--text-file ${textFile === "-" ? "- (stdin)" : textFile} is empty: nothing to ${into === "question" ? "ask" : "say"}.`, 400, "invalid");
+	if (!text.trim()) throw new KatyError(`--text-file ${textFile === "-" ? "- (stdin)" : textFile} is empty: nothing to ${NOTHING_TO[command] ?? command}.`, 400, "invalid");
 	return { ...rest, [into]: text };
 }
 
