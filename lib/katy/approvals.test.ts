@@ -161,6 +161,9 @@ test("askRuleFor: the documented wrappers, leading redirections and a backslash-
 	assert.equal(ask(rule, "2>/dev/null git push --force x"), true);
 	assert.equal(ask(rule, "2>&1 git push --force x"), true, "`>&` is a redirection, not a background `&`");
 	assert.equal(ask(rule, "&> /tmp/o git push --force x"), true);
+	assert.equal(ask(rule, ">| /tmp/o git push --force x"), true, "`>|` is a redirection, not a pipe");
+	assert.equal(ask(rule, "2>|/tmp/o git push --force x"), true);
+	assert.equal(ask(rule, "echo x | git push --force y"), true, "a plain `|` still separates");
 	assert.equal(ask(rule, "< /tmp/i FOO=bar timeout 5 git push --force x"), true);
 	assert.equal(ask(rule, "cd /tmp/x && > /tmp/o git push --force x"), true);
 	assert.equal(ask(rule, "> /tmp/o git status"), false);

@@ -245,7 +245,7 @@ function commandStart(words: string[]): { start: number; assigns: string[] } {
 /**
  * The subcommands Claude Code matches a Bash rule against, read loosely: backslash-newlines removed (as bash removes
  * them, so `--forc\<newline>e` is `--force`; whitespace around one still separates words), split on its separators
- * (`&&`, `||`, `;`, `|`, `|&`, `&` but not a redirection's `&>`, `>&` or `<&`, newlines) and on substitutions and
+ * (`&&`, `||`, `;`, `|`, `|&`, `&` but not a redirection's `&>`, `>&`, `<&` or `>|`, newlines) and on substitutions and
  * subshells (`$(`, `` ` ``, `(`, `)`), even inside quotes (more pieces only err towards a match), into quoted words,
  * spaces collapsed, each with its leading assignments (`A=b`), keywords (`do`, `then`), redirections (`> out`) and
  * wrappers (`timeout 30`, `nice -n 5`) dropped, and again with its assignments kept (so `*NODE_OPTIONS=*` can match);
@@ -255,7 +255,7 @@ function bashSubcommands(command: string): string[] {
 	const out = new Set<string>();
 	// An escaped backslash (`\\`) stays as written, so the newline after it still separates.
 	const joined = command.replace(/\\(?:\\|\r?\n)/g, (escape) => escape === "\\\\" ? escape : "");
-	for (const piece of joined.split(/&&|\|\||\|&|(?<![<>])&(?!>)|[;|\n\r`()]|\$\(/)) {
+	for (const piece of joined.split(/&&|\|\||\|&|(?<![<>])&(?!>)|(?<!>)\||[;\n\r`()]|\$\(/)) {
 		const written = piece.match(BASH_WORD);
 		if (!written) continue;
 		for (const words of [written, written.map((w) => w.replace(/["'\\]/g, ""))]) {
