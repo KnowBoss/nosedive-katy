@@ -64,6 +64,19 @@ test("core's parser sends each pr form to its usage", async () => {
 	assert.deepEqual(at("pr owner/name#80 --ready-check"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80"] } });
 });
 
+test("core's parser sends effort --new with --lead, or its older alias --pilot, to the one usage", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "effort")!.usage.split(" | ");
+	const at = (argv: string) => {
+		const { index, args } = match(usages, argv.split(" "));
+		return { usage: usages[index], lead: args.lead, pilot: args.pilot };
+	};
+	const usage = "effort --new <name> [--branch <branch>] [--lead <lead>] [--pilot <pilot>] [--from <effort>]";
+	assert.deepEqual(at("effort --new alpha --lead sam"), { usage, lead: "sam", pilot: undefined });
+	assert.deepEqual(at("effort --new alpha --pilot sam"), { usage, lead: undefined, pilot: "sam" }, "the old usage still parses");
+	assert.deepEqual(at("effort --new alpha"), { usage, lead: undefined, pilot: undefined });
+});
+
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
 		for (const usage of command.usage.split(" | ")) {
