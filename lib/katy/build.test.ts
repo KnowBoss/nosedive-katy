@@ -79,13 +79,19 @@ test("a build whose text names a port survives the state ref whole: scrubbed fie
 	const { remote, a, b, on } = twoMachines();
 	const A = on(a, "a");
 	const B = on(b, "b");
-	const { id } = (await A("build", { step: "start", thing: "serve hello on port 8080", session: "s1" })).build;
+	// Started at 2026-12-18T08:00:04.242Z, whose ms (the start event's seq) hold the port's and the pid's digits: a number
+	// that happens to contain them is no machine-local value, only a field naming them is.
+	const started = 1_797_580_804_242;
+	assert.equal(new Date(started).toISOString(), "2026-12-18T08:00:04.242Z");
+	const { id } = (await runCommand("build", { step: "start", thing: "serve hello on port 8080", session: "s1" }, { cwd: a, env: { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "test-pilot" }, now: () => started })).build as { id: string };
 	await A("build", { step: "note", id, what: "decision", text: "keep port 8080, the app's", by: "Test Pilot" });
 	await A("build", { step: "note", id, what: "log", text: "ran it from /tmp/hello-run, pid 4242" });
 	await A("state", { step: "save", reason: "test" });
 	const onRef = sh(remote, "show", `${REF}:katy/builds/${id}.jsonl`);
 	assert.equal(onRef.split("\n").length, 3, "every event is on the ref: start, decision, log");
-	assert.doesNotMatch(onRef, /8080|4242|\/tmp\//, "no machine-local value reaches the ref");
+	assert.match(onRef, new RegExp(`"seq":${started}`), "the seq holding 8080 and 4242 is on the ref");
+	const values = onRef.split("\n").flatMap((line) => Object.values(JSON.parse(line) as Record<string, unknown>).filter((value): value is string => typeof value === "string"));
+	assert.deepEqual(values.filter((value) => /\b(?:8080|4242)\b|\/tmp\//.test(value)), [], "no machine-local value reaches the ref");
 	await B("state", { step: "restore" });
 	const there = (await B("build", { step: "show", id })).build;
 	assert.equal(there.thing, "<machine-local>", "the value naming a port is redacted whole; the start event stays");
