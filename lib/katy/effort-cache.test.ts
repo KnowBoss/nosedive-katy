@@ -40,7 +40,7 @@ async function legacyReadEfforts(o: EffortOpts): Promise<Effort[]> {
 	return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-const doc = (name: string, gist = `The ${name} effort`, pilot = "test-pilot", branch = `nosedive/effort/${name}`) => effortDoc({ id: `${name}-id`, name, pilot, branch, gist });
+const doc = (name: string, gist = `The ${name} effort`, lead = "test-pilot", branch = `nosedive/effort/${name}`) => effortDoc({ id: `${name}-id`, name, lead, branch, gist });
 
 /** Puts an effort root on the checkout's branch (its doc and its roots line), committed. */
 function addEffort(main: string, name: string, text = doc(name)) {

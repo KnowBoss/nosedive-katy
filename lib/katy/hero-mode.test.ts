@@ -125,7 +125,7 @@ test("hero is a reserved effort name: never minted, and an effort that took it f
 		const id = "01a26000-0000-7000-8000-0000000000e0";
 		const path = `efforts/hero/${id}.md`;
 		commit(o.main, "an older katy's effort named hero", {
-			[path]: effortDoc({ id, name: "hero", pilot: PILOT, branch: "nosedive/effort/hero", gist: "An effort named hero" }),
+			[path]: effortDoc({ id, name: "hero", lead: PILOT, branch: "nosedive/effort/hero", gist: "An effort named hero" }),
 			".nosedive/config.yaml": addRootsLine(readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8"), path),
 		});
 		await createEffort(o, "alpha");

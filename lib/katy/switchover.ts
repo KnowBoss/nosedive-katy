@@ -45,7 +45,7 @@ export async function planSwitch(o: EffortOpts, to: string): Promise<SwitchPlan>
 	const effort = hero ? null : (efforts.find((e) => e.name === name) ?? null);
 	if (!hero && !effort) throw new KatyError(`There is no effort named ${name} (katy:efforts lists them).`, 404, "missing");
 	const mode = await modeOf(o, efforts);
-	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null, helper: !!effort && effort.pilot !== o.pilot };
+	return { o, to: name, effort, from: mode.mode === "effort" ? mode.effort.name : mode.mode === "hero" ? HERO_MODE : null, helper: !!effort && effort.lead !== o.pilot };
 }
 
 export type Worktree = { path: string; branch: string; context: string | null };
@@ -323,8 +323,8 @@ async function prepare(hero: Hero, plan: SwitchPlan, opts: PrepareOptions): Prom
 
 const bullets = (lines: string[]) => lines.map((l) => `- ${l}`).join("\n");
 
-/** What the ready message says when the effort is another pilot's: this pilot helps on it, and its pilot stays theirs. */
-export const helperText = (effort: Pick<Effort, "name" | "pilot">) => `You're helping on ${effort.name}: it stays ${effort.pilot}'s (only a handover, \`katy:effort --assign\`, changes its pilot). Push your work to its branch plainly; compacting it (\`katy:push\`) and its PR (\`katy:pr --ensure\`, \`--attach\`) are ${effort.pilot}'s.`;
+/** What the ready message says when another pilot leads the effort: this pilot helps on it, and its lead stays theirs. */
+export const helperText = (effort: Pick<Effort, "name" | "lead">) => `You're helping on ${effort.name}: it stays ${effort.lead}'s, its lead (only a handover, \`katy:effort --assign\`, changes its lead). Push your work to its branch plainly; compacting it (\`katy:push\`) and its PR (\`katy:pr --ensure\`, \`--attach\`) are ${effort.lead}'s.`;
 
 function readyText(to: string, branch: string | null, effort: Effort | null, config: Record<string, string | null>, did: string[], fix: string[], worktrees: Worktree[], helper = false): string {
 	const where = effort ? `**${to}**, on \`${branch}\` (recording to \`${effort.branch}\`${effort.heroPr ? `, PR #${effort.heroPr}` : ", no PR yet"})` : `**the hero** (no effort or PR in context, on the trunk), on \`${branch}\``;

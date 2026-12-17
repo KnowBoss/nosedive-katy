@@ -107,5 +107,5 @@ test("the playbook: an existing effort comes before a new one; a weak match is a
 	assert.match(text, /An effort that exists comes before a new one\.\*\* .*katy:efforts --match/);
 	assert.match(text, /A `weak` match \(its exact words alone are one word of its gist, or none: a typo never makes a match strong\) is a mention in your proposal, never the recommendation/);
 	assert.match(text, /`fuzzy` .*"did you mean/);
-	assert.match(text, /name it and its pilot, and ask whether to start a new one anyway or coordinate with them/);
+	assert.match(text, /name it and its lead, and ask whether to start a new one anyway or coordinate with them/);
 });
