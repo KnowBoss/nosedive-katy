@@ -4,7 +4,8 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { configMap, findHero, gitAsync, gitBin, gitSlots, GIT_CONCURRENCY } from "./hero.ts";
+import { withGitTimeout } from "./gitx.ts";
+import { configMap, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY } from "./hero.ts";
 import { assign, assignments, assignmentsAsync, externalFile, rosterView, rosterViewAsync, worktreeAgent } from "./roster.ts";
 import { serveRpc } from "./rpc.ts";
 import { parseWorktrees, worktrees } from "./status.ts";
@@ -119,6 +120,32 @@ test("gitAsync: git's answer as git() gives it, trimmed, with the raw output too
 	const all = await Promise.all(calls);
 	assert.ok(all.every((r) => r.ok && r.out === "true"));
 	assert.deepEqual(gitSlots(), { running: 0, waiting: 0 });
+});
+
+test("gitAsync: a hung git is killed at the deadline, the call is not ok, and its slot is freed", { skip: process.platform === "win32" ? "a shell git shim" : false }, async () => {
+	assert.ok(GIT_ASYNC_TIMEOUT_MS >= 30_000, "a generous deadline outside a scope");
+	const dir = makeHero();
+	// A git that hangs, its sleep a child of its own: killing the shim leaves the sleep holding the pipes open.
+	const shim = tempDir("katy-hung-git-");
+	writeFileSync(join(shim, "git"), "#!/bin/sh\nsleep 10\n");
+	chmodSync(join(shim, "git"), 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${shim}:${path}`;
+	try {
+		const started = performance.now();
+		// One more than the slots: the last waits, and runs once a hung one is killed.
+		const calls = withGitTimeout(300, () => Promise.all(Array.from({ length: GIT_CONCURRENCY + 1 }, () => gitAsync(dir, "status"))));
+		assert.deepEqual(gitSlots(), { running: GIT_CONCURRENCY, waiting: 1 });
+		const all = await calls;
+		const took = performance.now() - started;
+		assert.ok(all.every((r) => !r.ok && r.out === ""), JSON.stringify(all));
+		assert.ok(took < 5_000, `killed at the deadline, not when git ended: ${Math.round(took)} ms`);
+		assert.deepEqual(gitSlots(), { running: 0, waiting: 0 });
+	} finally {
+		process.env.PATH = path;
+	}
+	// The slots serve the next call.
+	assert.equal((await gitAsync(dir, "rev-parse", "--is-inside-work-tree")).out, "true");
 });
 
 test("status's worktrees and the roster read in one config call each give what the per-key reads gave", async () => {

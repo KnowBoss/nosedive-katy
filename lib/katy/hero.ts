@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createKatyChannel } from "./channel.ts";
-import { gitBin, gitMissing } from "./gitx.ts";
+import { gitBin, gitMissing, gitScopeTimeout } from "./gitx.ts";
 
 export { gitBin };
 
@@ -34,13 +34,18 @@ async function inSlot<T>(job: () => Promise<T>): Promise<T> {
 	}
 }
 
+/** gitAsync's deadline outside a `withGitTimeout` scope: a hung git is killed then, so it can't hold a slot forever. */
+export const GIT_ASYNC_TIMEOUT_MS = 60_000;
+
 /**
  * `git` without blocking: the rpc keeps answering while it runs. `out` is trimmed as git()'s is; `raw` is stdout as git
- * wrote it (a porcelain line may start with a space). At most GIT_CONCURRENCY run at once.
+ * wrote it (a porcelain line may start with a space). At most GIT_CONCURRENCY run at once. Past the scope's git
+ * deadline, else GIT_ASYNC_TIMEOUT_MS, git is killed and the call is not ok.
  */
 export function gitAsync(cwd: string, ...args: string[]): Promise<{ ok: boolean; out: string; raw: string }> {
+	const timeout = gitScopeTimeout() ?? GIT_ASYNC_TIMEOUT_MS;
 	return inSlot(() => new Promise((done) => {
-		execFile(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+		execFile(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout, killSignal: "SIGKILL" }, (error, stdout) => {
 			gitMissing(error);
 			const raw = typeof stdout === "string" ? stdout : "";
 			done({ ok: !error, out: raw.trim(), raw });
