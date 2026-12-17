@@ -120,6 +120,46 @@ test("askRuleFor: a Bash rule matches each whole subcommand from its first word,
 	assert.equal(ask("Bash(a*b*b)", "abb"), true);
 });
 
+test("askRuleFor: quoted assignments, wrapper flag values, line continuations and kept assignments", () => {
+	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
+	// A quoted assignment value is one word, spaces and all.
+	assert.equal(ask("Bash(kill * -*)", `FOO="a b" kill 5 -9`), true);
+	assert.equal(ask("Bash(kill * -*)", `FOO='a b' BAR=c kill 5 -9`), true);
+	assert.equal(ask("Bash(kill * -*)", `FOO="a b" echo kill 5 -9`), false);
+	// A wrapper flag's value is the wrapper's, not the command.
+	assert.equal(ask("Bash(git push --force *)", "timeout -s KILL 30 git push --force x"), true);
+	assert.equal(ask("Bash(git push --force *)", "timeout --kill-after 5 30 git push --force x"), true);
+	assert.equal(ask("Bash(git push --force *)", "stdbuf -o L git push --force"), true);
+	assert.equal(ask("Bash(git push --force *)", "nice -n 5 git push --force x"), true);
+	assert.equal(ask("Bash(git push --force *)", "timeout -sKILL 30 git push --force x"), true, "a joined value is one word");
+	assert.equal(ask("Bash(git push --force *)", "git push --force x"), true, "no wrapper still matches");
+	assert.equal(ask("Bash(git push --force *)", "timeout -s KILL 30 git status"), false);
+	// A backslash-newline continues the command.
+	assert.equal(ask("Bash(git push --force *)", "git push \\\n  --force x"), true);
+	assert.equal(ask("Bash(git push --force *)", "git push \\\r\n  --force x"), true);
+	assert.equal(ask("Bash(git push --force *)", "git push\n--force x"), false, "a bare newline still separates");
+	// An assignment rule matches the command with its assignments kept; dropping them still matches the command alone.
+	assert.equal(ask("Bash(*NODE_OPTIONS=*)", "NODE_OPTIONS=--require=/tmp/x.js node app.js"), true);
+	assert.equal(ask("Bash(*NODE_OPTIONS=*)", "timeout 30 NODE_OPTIONS=--require=/tmp/x.js node app.js"), true);
+	assert.equal(ask("Bash(node *)", "NODE_OPTIONS=--require=/tmp/x.js node app.js"), true);
+	assert.equal(ask("Bash(*NODE_OPTIONS=*)", "node app.js"), false);
+});
+
+test("askRuleFor: a long command against many rules, and a long rule, are fast", () => {
+	const rules: string[] = [];
+	for (let i = 0; i < 120; i += 1) rules.push(i % 3 === 0 ? `Bash(tool${i} *)` : i % 3 === 1 ? `Bash(*tool${i}*)` : `Bash(tool${i} * -${i}*)`);
+	for (const command of [";".repeat(20000), "$(".repeat(10000), "git status && ".repeat(1540)]) {
+		const start = performance.now();
+		assert.equal(askRuleFor("Bash", { command }, rules), null);
+		const ms = performance.now() - start;
+		assert.ok(ms < 50, `${JSON.stringify(command.slice(0, 14))}… took ${ms.toFixed(1)} ms`);
+	}
+	const start = performance.now();
+	assert.equal(askRuleFor("Bash", { command: "ls" }, [`a${" ".repeat(50000)}(`]), null);
+	const ms = performance.now() - start;
+	assert.ok(ms < 50, `a long-whitespace rule took ${ms.toFixed(1)} ms`);
+});
+
 test("askRuleFor: a many-star rule on a long command is linear time, no backtracking", () => {
 	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
 	const long = `kill ${"a".repeat(5000)}`;
