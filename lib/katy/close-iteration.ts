@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+import { worktreesOn } from "./push.ts";
 import { bookkeepingCommit, canMove, type Iteration, isSplit, setMeta, setRecordTarget } from "./efforts.ts";
 import { git, must, out1, trunkOf, why } from "./gitx.ts";
 
@@ -24,6 +26,11 @@ export type MergedIn = {
 	/** The iteration's tip once the trunk and the effort's branch are in: the effort's branch is fast-forwarded to it. */
 	tip: string;
 	merges: { from: string; commit: string }[];
+	/**
+	 * Origin's effort branch is this close's own earlier compaction (the close started over after review): it isn't merged
+	 * in or fast-forwarded, and the lease push replaces it.
+	 */
+	replacing: boolean;
 };
 
 const ancestor = async (main: string, a: string, b: string) => (await git(main, ["merge-base", "--is-ancestor", a, b])).code === 0;
@@ -42,7 +49,7 @@ async function onOrigin(main: string, remote: string, branch: string): Promise<b
  * `git merge-tree` and `commit-tree`. Writes commit objects only: no ref, no working tree. A conflict is refused, naming
  * its files: merge by hand first.
  */
-export async function mergeIn(o: { main: string; effort: CloseEffort; iteration: Iteration; remote?: string }): Promise<MergedIn | CloseRefusal> {
+export async function mergeIn(o: { main: string; effort: CloseEffort; iteration: Iteration; remote?: string; replaces?: string | null }): Promise<MergedIn | CloseRefusal> {
 	const { main, effort, iteration } = o;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
@@ -58,6 +65,16 @@ export async function mergeIn(o: { main: string; effort: CloseEffort; iteration:
 	if (stuck) return { step: "check", why: stuck };
 	const head = (await rev(main, "HEAD"))!;
 	const onIter = has ? await rev(main, `refs/remotes/origin/${iteration.branch}`) : null;
+	// The other worktrees recording to the iteration: a dive on deck, uncommitted changes or unpushed commits there would
+	// be left out of the close.
+	const others: string[] = [];
+	for (const w of await worktreesOn(main, iteration.branch)) {
+		if (resolve(w.path) === resolve(main)) continue;
+		if (w.dive) others.push(`${w.path}: dive ${w.dive} on deck`);
+		else if ((await out1(w.path, ["status", "--porcelain", "--untracked-files=no"])) !== "") others.push(`${w.path}: uncommitted changes`);
+		else if (onIter ? !(await ancestor(main, (await rev(w.path, "HEAD")) ?? "HEAD", onIter)) : true) others.push(`${w.path}: commits origin's ${iteration.branch} lacks`);
+	}
+	if (others.length) return { step: "check", why: `a worktree recording to ${iteration.branch} holds work the close would leave out: pack or land its dive, commit and push it first`, items: others };
 	const onEffort = await rev(main, `refs/remotes/origin/${effort.branch}`);
 	const onTrunk = await rev(main, `refs/remotes/origin/${trunk}`);
 	if (!onEffort || !onTrunk) return { step: "check", why: `origin has no ${onEffort ? trunk : effort.branch}` };
@@ -68,7 +85,8 @@ export async function mergeIn(o: { main: string; effort: CloseEffort; iteration:
 	}
 	let tip = start;
 	const merges: MergedIn["merges"] = [];
-	for (const [from, sha] of [[trunk, onTrunk], [effort.branch, onEffort]] as const) {
+	const replacing = !!o.replaces && onEffort === o.replaces;
+	for (const [from, sha] of [[trunk, onTrunk], ...(replacing ? [] : [[effort.branch, onEffort]])] as const) {
 		if (await ancestor(main, sha, tip)) continue;
 		const m = await git(main, ["merge-tree", "--write-tree", "--no-messages", "--name-only", tip, sha]);
 		const [tree, ...files] = m.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -80,7 +98,7 @@ export async function mergeIn(o: { main: string; effort: CloseEffort; iteration:
 		tip = r.stdout.trim();
 		merges.push({ from, commit: tip });
 	}
-	return { trunk, head, iteration: onIter, effort: onEffort, start, tip, merges };
+	return { trunk, head, iteration: onIter, effort: onEffort, start, tip, merges, replacing };
 }
 
 /**
@@ -101,7 +119,7 @@ export async function pushIn(o: { main: string; effort: CloseEffort; iteration: 
 		if (p.code !== 0) return { step: "merge", why: `couldn't push ${iteration.branch} (a plain push): ${why(p)}` };
 		pushed.push(iteration.branch);
 	}
-	if (merged.effort !== merged.tip) {
+	if (!merged.replacing && merged.effort !== merged.tip) {
 		const p = await git(main, ["push", "-q", remote, `${merged.tip}:refs/heads/${effort.branch}`]);
 		if (p.code !== 0) return { step: "fast-forward", why: `couldn't fast-forward ${effort.branch} to ${iteration.branch} (a plain push): ${why(p)}` };
 		pushed.push(effort.branch);
@@ -118,10 +136,10 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
 
 /**
  * Step 5, once the iteration's PR merged: the next iteration cut from origin's trunk, with a `root(<effort>): start
- * iteration <n+1>` commit that sets the effort root's `meta.iteration` (when the trunk has the root), the local branch
- * `git reset --keep` onto it, and pushed plainly with `-u` so the local branch records to it (a split checkout keeps its
+ * iteration <n+1>` commit that sets the effort root's `meta.iteration` (when the trunk has the root), pushed plainly,
+ * then the local branch `git reset --keep` onto it and set to record to it, as `push -u` does (a split checkout keeps its
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
- * behind), or origin already has the next iteration.
+ * behind), or origin already has the next iteration (the refusal says how to take it up).
  */
 export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string }): Promise<Cut | CloseRefusal> {
 	const { main, effort, iteration, local } = o;
@@ -132,11 +150,14 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	if (stuck) return { step: "next", why: stuck };
 	// Commits since the close are left behind by the cut: only katy's record of the closed iteration's PR may be (the next
 	// PR records its own), never work.
-	const extra = ((await out1(main, ["log", "--format=%h %s", `${o.source}..HEAD`])) ?? "").split("\n").filter(Boolean).filter((l) => !/^\S+ feat\([^)]*\): record its hero PR \d+$/.test(l));
+	const log = await out1(main, ["log", "--format=%h %s", `${o.source}..HEAD`]);
+	if (log === null) return { step: "next", why: `couldn't list ${local}'s commits since ${iteration.branch} was closed (${o.source.slice(0, 12)}): nothing cut` };
+	const extra = log.split("\n").filter(Boolean).filter((l) => !/^\S+ feat\([^)]*\): record its hero PR \d+$/.test(l));
 	if (extra.length) return { step: "next", why: `${local} holds commits made after ${iteration.branch} was closed: they would be left behind; move them to a branch of their own (or drop them) and run it again`, items: extra };
+	const adopt = `take it up by hand: git -C ${main} fetch origin ${next.branch}, git -C ${main} reset --keep origin/${next.branch}, git -C ${main} branch --set-upstream-to origin/${next.branch} ${local}`;
 	const has = await onOrigin(main, remote, next.branch);
 	if (has === null) return { step: "next", why: `couldn't ask ${remote} for ${next.branch}` };
-	if (has) return { step: "next", why: `${remote} already has ${next.branch}: switch to it (git branch --set-upstream-to origin/${next.branch} ${local}) rather than cut it again` };
+	if (has) return { step: "next", why: `${remote} already has ${next.branch}: ${adopt}` };
 	const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${effort.branch}:refs/remotes/origin/${effort.branch}`]);
 	if (f.code !== 0) return { step: "next", why: `couldn't fetch ${trunk} and ${effort.branch}: ${why(f)}` };
 	const trunkTip = (await rev(main, `refs/remotes/origin/${trunk}`))!;
@@ -157,11 +178,14 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 		const text = `${setMeta(doc, "iteration", String(next.n)).replace(/\n*$/, "")}\n`;
 		commit = await bookkeepingCommit(main, base, { files: new Map([[effort.path, text]]), message: `root(${effort.name}): start iteration ${next.n}\n` });
 	} else notes.push(`${trunk} has no ${effort.path}: the new iteration isn't recorded in the effort root`);
-	const reset = await git(main, ["reset", "-q", "--keep", commit]);
-	if (reset.code !== 0) return { step: "next", why: `couldn't move ${local} onto ${next.branch}: ${why(reset)}` };
-	const split = await isSplit(main, local);
-	const push = await git(main, ["push", "-q", ...(split ? [] : ["-u"]), remote, `HEAD:refs/heads/${next.branch}`]);
+	// Pushed first, so a failed push leaves the checkout as it was and a rerun cuts again; then the local branch moves onto
+	// it and records to it, as `push -u` sets (a split checkout's push config repointed).
+	const push = await git(main, ["push", "-q", remote, `${commit}:refs/heads/${next.branch}`]);
 	if (push.code !== 0) return { step: "next", why: `couldn't push ${next.branch} (a plain push): ${why(push)}` };
-	if (split) await setRecordTarget(main, local, next.branch, split);
+	const g = await git(main, ["fetch", "-q", remote, `+refs/heads/${next.branch}:refs/remotes/origin/${next.branch}`]);
+	if (g.code !== 0) return { step: "next", why: `${next.branch} is pushed, but couldn't be fetched back: ${why(g)}; ${adopt}` };
+	const reset = await git(main, ["reset", "-q", "--keep", commit]);
+	if (reset.code !== 0) return { step: "next", why: `${next.branch} is pushed, but ${local} couldn't move onto it: ${why(reset)}; ${adopt}` };
+	await setRecordTarget(main, local, next.branch, await isSplit(main, local));
 	return { branch: next.branch, n: next.n, local, base, commit, recorded: doc !== null, notes };
 }

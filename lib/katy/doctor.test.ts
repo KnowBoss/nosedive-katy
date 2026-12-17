@@ -328,7 +328,7 @@ test("doctor warns, never fails, when the current effort's root renders a PR des
 		writeFileSync(root, doc);
 		const over = await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") });
 		const want = effortDescription(doc, { root: "x", link: () => null }).length;
-		assert.deepEqual(over.warnings?.map((w) => [w.id, w.fix]), [["effort-pr", `cut ${want - GITHUB_BODY_MAX} characters from ${root.slice(o.main.length + 1)}`]]);
+		assert.deepEqual(over.warnings?.map((w) => [w.id, w.fix]), [["effort-pr", `summarise ${root.slice(o.main.length + 1)} (cut ${want - GITHUB_BODY_MAX} characters) so the PR shows it whole`]]);
 		assert.match(over.warnings![0]!.detail, new RegExp(`renders to ${want} characters, over the ${GITHUB_BODY_MAX}-character cap`));
 		assert.ok(!over.failing.includes("effort-pr"), "a warning, not a failing item");
 	} finally {

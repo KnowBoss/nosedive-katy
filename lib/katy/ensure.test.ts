@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs } from "./ensure.ts";
+import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs, summariseEffort } from "./ensure.ts";
 import { docLink, providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
@@ -827,31 +827,35 @@ test("katy:pr --ensure renders an effort's PR description as its root's body, li
 	}
 });
 
-test("katy:pr --ensure refuses an effort description over the cap, too-long with its length, the cap and the cut, and leaves the PR as it is; a dry run says the same", async () => {
+test("katy:pr --ensure summarises an effort root over the host's cap: whole sections while they fit, then a note linking the full root and naming the rest; never cut mid-line", async () => {
 	const { t, a } = hero();
 	try {
-		const long = `${rootDoc()}\n${"A line of the effort's story, said at some length.\n".repeat(80)}`;
+		const story = "A line of the effort's story, said at some length.\n".repeat(80);
+		const long = `${rootDoc({ goals: true })}\n## State of iteration 1\n\n${story}\n## Next iteration\n\n- [ ] Bundles for dive state\n`;
 		withRoot(a, long);
-		const want = effortDescription(long, { root: ROOT, link: () => null });
-		assert.ok(want.length > BODY_MAX && want.length < GITHUB_BODY_MAX, `${want.length}`);
+		const full = effortDescription(long, { root: ROOT, link: () => null });
+		assert.ok(full.length > BODY_MAX && full.length < GITHUB_BODY_MAX, `${full.length}`);
 		const host = fakeHost([{ id: "7", title: "old", body: "the old description", draft: true, branch: BRANCH, target: "main", state: "open" }], {});
 		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, host.run) });
-		assert.equal(r.action, "too-long");
-		assert.deepEqual([r.length, r.cap, r.cut], [want.length, BODY_MAX, want.length - BODY_MAX]);
-		assert.match(r.hint!, new RegExp(`is ${want.length} characters, over the ${BODY_MAX}-character cap on Azure DevOps: cut ${want.length - BODY_MAX} from its root, \`${ROOT}\``));
-		assert.deepEqual([host.prs[0]!.title, host.prs[0]!.body], ["old", "the old description"], "the PR is left as it is");
-		assert.ok(!host.calls.some((c) => c.includes("update")), "nothing written");
-		const dry = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, host.run), dryRun: true });
-		assert.deepEqual([dry.action, dry.length, dry.cap, dry.cut, dry.hint], [r.action, r.length, r.cap, r.cut, r.hint]);
-		assert.equal(dry.body!.length, want.length, "the dry run answers the body it would have written");
-		// None open: none made either.
-		const none = fakeHost();
-		const n = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(ADO, none.run) });
-		assert.equal(n.action, "too-long");
-		assert.equal(none.prs.length, 0);
-		// GitHub's cap is its own: the same doc fits there.
+		assert.equal(r.action, "updated");
+		const body = host.prs[0]!.body;
+		assert.ok(body.length <= BODY_MAX, `${body.length}`);
+		const rootUrl = `https://dev.azure.com/example-org/example-project/_git/nosedive?path=${encodeURIComponent(`/${ROOT}`)}&version=GB${encodeURIComponent(BRANCH)}`;
+		assert.ok(body.startsWith("# Devex\n\n## Goals\n"), "the opening and the sections that fit are kept whole");
+		assert.ok(body.includes("## Next iteration\n\n- [ ] Bundles for dive state"), "a later section that fits is kept, its checkbox as in the root");
+		assert.ok(!body.includes("State of iteration 1\n"), "the section too long to fit is left out, never cut");
+		assert.ok(body.endsWith(`This is a summary, to fit the host's limit: the full effort root is [${ROOT.split("/").pop()}](${rootUrl}), with "State of iteration 1" too.`), body.slice(-400));
+		assert.match(r.hint!, /over the 3950-character cap: the description is a summary of it, linking the full root/);
+		// GitHub's cap is its own: the same root goes whole there.
 		const gh = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, provider: prov(GH, fakeHost().run), dryRun: true });
 		assert.deepEqual([gh.action, gh.cut], ["would-create", 0]);
+		assert.ok(!gh.body!.includes("This is a summary"));
+		// An opening too long for the cap keeps its paragraphs while they fit.
+		const head = summariseEffort(`# Devex\n\n${"word ".repeat(500)}\n\n${"more ".repeat(500)}\n\n## Goals\n\n- one`, ["**tool**: 1 merged"], { cap: 3950, root: ROOT, rootUrl: "https://example.test/root" });
+		assert.ok(head.length <= 3950, `${head.length}`);
+		assert.ok(head.startsWith("# Devex\n\nword ") && !head.includes("more more"), head.slice(0, 80));
+		assert.ok(head.endsWith(`[${ROOT.split("/").pop()}](https://example.test/root).\n\n**tool**: 1 merged`), head.slice(-300));
+		assert.ok(head.includes("## Goals\n\n- one"), "a later section that fits is kept");
 	} finally {
 		t.done();
 	}

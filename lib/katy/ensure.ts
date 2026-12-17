@@ -704,17 +704,62 @@ export function absoluteLinks(body: string, root: string, link: DocLink): string
  * links made absolute (`absoluteLinks`), then one line per scope that lists PRs, its name and its PRs' counts by state
  * (`**tool**: 31 merged · 4 open · 2 draft`). Nothing is trimmed and nothing added: `checkLength` says whether it fits.
  */
-export function effortDescription(doc: string, o: { root: string; link: DocLink; scopes?: ScopeCount[] }): string {
+export function effortDescription(doc: string, o: { root: string; link: DocLink; scopes?: ScopeCount[]; cap?: number; rootUrl?: string | null }): string {
 	const body = doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "").trim();
 	const counts = (o.scopes ?? []).filter((s) => s.links.length).map((s) => repoHeader(s.repo, s.links));
-	return [absoluteLinks(body, o.root, o.link), ...counts].filter(Boolean).join("\n\n");
+	const full = [absoluteLinks(body, o.root, o.link), ...counts].filter(Boolean).join("\n\n");
+	if (!o.cap || full.length <= o.cap || !o.rootUrl) return full;
+	return summariseEffort(absoluteLinks(body, o.root, o.link), counts, { cap: o.cap, root: o.root, rootUrl: o.rootUrl });
+}
+
+/** The note that ends a summarised effort description: the full root's link, and the sections left out. */
+export const summaryNote = (root: string, rootUrl: string, left: string[]) =>
+	`This is a summary, to fit the host's limit: the full effort root is [${posix.basename(root)}](${rootUrl})${left.length ? `, with ${left.map((h) => `"${h}"`).join(", ")} too` : ""}.`;
+
+/**
+ * An effort root too long for the host's cap, summarised, never cut mid-line: its sections (`## ` headings, outside
+ * fences) kept whole in order while they fit, the rest named in a closing note linking the full root on its branch, then
+ * the scopes' count lines. An opening section that can't fit whole keeps its paragraphs while they fit.
+ */
+export function summariseEffort(body: string, counts: string[], o: { cap: number; root: string; rootUrl: string }): string {
+	const sections: string[][] = [[]];
+	let fence: string | null = null;
+	for (const line of body.split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
+		if (f) fence = !fence ? f[0]! : f[0] === fence ? null : fence;
+		if (!fence && !f && /^## /.test(line) && sections.at(-1)!.length) sections.push([]);
+		sections.at(-1)!.push(line);
+	}
+	const text = (s: string[]) => s.join("\n").trim();
+	const heading = (s: string[]) => s[0]!.replace(/^##\s+/, "").trim();
+	const join = (kept: string[], left: string[]) => [...kept, summaryNote(o.root, o.rootUrl, left), ...counts].filter(Boolean).join("\n\n");
+	const [first, ...rest] = sections;
+	let kept: string[] = [];
+	const left: string[] = [];
+	// The opening section: whole when it fits with the note naming every later section, else paragraph by paragraph.
+	const allLeft = rest.map(heading);
+	if (join([text(first!)], allLeft).length <= o.cap) kept.push(text(first!));
+	else {
+		const paras: string[] = [];
+		for (const p of text(first!).split(/\n{2,}/)) {
+			if (join([...paras, p], allLeft).length > o.cap) break;
+			paras.push(p);
+		}
+		kept = paras.length ? [paras.join("\n\n")] : [];
+	}
+	// Each later section kept when it fits with the note naming every section after it (the worst case), so the end fits.
+	rest.forEach((s, i) => {
+		if (join([...kept, text(s)], [...left, ...rest.slice(i + 1).map(heading)]).length <= o.cap) kept.push(text(s));
+		else left.push(heading(s));
+	});
+	return join(kept, left);
 }
 
 /**
  * Renders the effort root `doc` (the file at `root`) as its PR's description: its scopes' `prs:` asked of their hosts
  * (`prStates`, each call given up after `ms`, all after `deadline`), each scope named as `scopeName` says from `rev`.
  */
-export async function renderEffort(o: { main: string; rev: string; root: string; doc: string; link: DocLink; run?: Runner; ms?: number; deadline?: number }): Promise<string> {
+export async function renderEffort(o: { main: string; rev: string; root: string; doc: string; link: DocLink; run?: Runner; ms?: number; deadline?: number; cap?: number; rootUrl?: string | null }): Promise<string> {
 	const front = o.doc.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
 	const scopes = scopePrs(front);
 	// Asked a scope at a time, round the scopes, so the lookups left after each repo's own call reach every scope.
@@ -723,7 +768,7 @@ export async function renderEffort(o: { main: string; rev: string; root: string;
 	const counted = await Promise.all(
 		scopes.map(async (s) => ({ repo: await scopeName(o.main, o.rev, s.key), links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) })),
 	);
-	return effortDescription(o.doc, { root: o.root, link: o.link, scopes: counted });
+	return effortDescription(o.doc, { root: o.root, link: o.link, scopes: counted, ...(o.cap ? { cap: o.cap } : {}), ...(o.rootUrl ? { rootUrl: o.rootUrl } : {}) });
 }
 
 /** What trimming took to keep the description under the cap. */
@@ -965,7 +1010,8 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	// An effort's description is its root's body as written (a root that can't be read, or renders to nothing, leaves
 	// the description to the changes).
 	const rootDoc = o.root ? await git(o.main, ["show", `origin/${branch}:${o.root}`]) : null;
-	const effortBody = o.root && rootDoc?.code === 0 ? (await renderEffort({ main: o.main, rev: `origin/${branch}`, root: o.root, doc: rootDoc.stdout, link: docLink(p.origin, branch), run: o.run ?? runCmd })) || null : null;
+	// Over the host's cap, the root is summarised and the full root linked on its branch, never cut mid-line.
+	const effortBody = o.root && rootDoc?.code === 0 ? (await renderEffort({ main: o.main, rev: `origin/${branch}`, root: o.root, doc: rootDoc.stdout, link: docLink(p.origin, branch), run: o.run ?? runCmd, cap: capOf(host), rootUrl: docUrl(p.origin, branch, o.root) })) || null : null;
 	// An effort in iterations: its PR's title is mechanical, the effort's title and the iteration it lands.
 	const iteration = rootDoc?.code === 0 ? (o.iteration ?? rootIteration(rootDoc.stdout)) : null;
 	const titled = iteration && rootDoc?.code === 0 ? iterationTitle(effortTitle(rootDoc.stdout, o.effort), iteration) : null;
@@ -982,6 +1028,7 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	// once, and found again by its source's hash in the description's image alt text on every later run.
 	const images = diagramImages(pr.body);
 	const notes = new Set<string>();
+	if (effortBody?.includes("This is a summary, to fit the host's limit")) notes.add(`the effort's root is over the ${capOf(host)}-character cap: the description is a summary of it, linking the full root, \`${o.root}\``);
 	if (effortBody !== null && o.overview !== undefined) notes.add(`an effort's PR description is its root, \`${o.root}\`: --overview is left unused, so write it there`);
 	// An effort root's mermaid goes as written on both hosts (code on Azure DevOps): its length is what is checked.
 	const sources = () => effortBody !== null ? [] : [...Object.values(pictures).flatMap((x) => (x.diagram ? [x.diagram] : [])), ...mermaidBlocks(given ?? "").map((b) => b.source)];
