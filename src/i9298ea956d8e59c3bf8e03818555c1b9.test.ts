@@ -63,6 +63,25 @@ test("perf [--commands <names>] [--warm <n>]", async () => {
 		const again = await run(dir, { warm: "1" });
 		assert.deepEqual(spawnsOf(again.json), spawnsOf(first.json));
 
+		// KATY_PERF_CONCURRENT runs each sample's calls at once, as overlapping rpc requests: three status calls share
+		// their git reads of the worktrees, so they spawn more than one call but fewer than three.
+		assert.equal(first.json.concurrent, 1);
+		process.env.KATY_PERF_CONCURRENT = "3";
+		try {
+			const three = await run(dir, { commands: "status", warm: "1" });
+			assert.equal(three.failed, false, JSON.stringify(three.json));
+			assert.equal(three.json.concurrent, 3);
+			assert.deepEqual(three.progress, ["katy:perf: timing status (1/1): cold + 1 warm, 3 at once"]);
+			const single = first.json.results[0].warm.spawns.total as number;
+			const shared = three.json.results[0].warm.spawns.total as number;
+			assert.ok(shared > single && shared < 3 * single, `3 at once spawned ${shared}, one ${single}`);
+			process.env.KATY_PERF_CONCURRENT = "9";
+			const bad = await run(dir, { commands: "status", warm: "0" });
+			assert.deepEqual([bad.failed, bad.json.code], [true, "invalid"]);
+		} finally {
+			delete process.env.KATY_PERF_CONCURRENT;
+		}
+
 		// It never takes an app's rpc slot: nothing is written where a named katy:rpc records itself.
 		assert.equal(existsSync(join(dir, ".nosedive", "local", "katy", "rpc")), false);
 

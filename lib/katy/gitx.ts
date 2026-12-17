@@ -64,12 +64,15 @@ export function gitSpawnScope(): { detached?: boolean } {
 	return limits.getStore()?.detached && process.platform !== "win32" ? { detached: true } : {};
 }
 
+/** A local read's deadline outside a `withGitTimeout` scope (gitAsync's, cat-file's): a hung git is killed then. */
+export const GIT_READ_TIMEOUT_MS = 60_000;
+
 /**
- * Arms the current git deadline, if any, on `child`: past it, the child is killed and `finish` called at once (a stalled
- * transport's helpers may hold the pipes open long after). Returns the disarm.
+ * Arms the current git deadline on `child`, the scope's else `fallbackMs` (none with neither): past it, the child is
+ * killed and `finish` called at once (a stalled transport's helpers may hold the pipes open long after). Returns the disarm.
  */
-export function gitDeadline(child: ChildProcess, finish: (why: string) => void): () => void {
-	const ms = gitScopeTimeout();
+export function gitDeadline(child: ChildProcess, finish: (why: string) => void, fallbackMs?: number): () => void {
+	const ms = gitScopeTimeout() ?? fallbackMs;
 	if (!ms) return () => undefined;
 	const timer = setTimeout(() => {
 		child.kill("SIGKILL");

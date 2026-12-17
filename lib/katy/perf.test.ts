@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gitSubcommand, measure, perfCommands, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { gitSubcommand, measure, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 /** Whether process `pid` still runs (a zombie, ended but not yet reaped, counts as gone). */
@@ -55,6 +55,14 @@ test("a timed-out worker is killed with every child it started", { skip: process
 test("perf's progress line names the command, its place and its runs", () => {
 	assert.equal(perfProgress("status", 0, 3, 3), "katy:perf: timing status (1/3): cold + 3 warm");
 	assert.equal(perfProgress("efforts", 2, 3, 0), "katy:perf: timing efforts (3/3): cold");
+	assert.equal(perfProgress("status", 0, 1, 3, 3), "katy:perf: timing status (1/1): cold + 3 warm, 3 at once");
+});
+
+test("KATY_PERF_CONCURRENT: 1 to 8 calls at once, 1 when unset", () => {
+	assert.equal(perfConcurrent({}), 1);
+	assert.equal(perfConcurrent({ KATY_PERF_CONCURRENT: "" }), 1);
+	assert.equal(perfConcurrent({ KATY_PERF_CONCURRENT: "3" }), 3);
+	for (const bad of ["0", "9", "2.5", "x"]) assert.throws(() => perfConcurrent({ KATY_PERF_CONCURRENT: bad }), /1 to 8/, bad);
 });
 
 test("gitSubcommand skips git's global options; programOf names the program", () => {

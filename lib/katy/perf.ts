@@ -164,6 +164,19 @@ export function perfWarm(value: unknown): number {
 	return n;
 }
 
+/**
+ * `KATY_PERF_CONCURRENT`: how many calls of a command each sample runs at once, 1 to 8 (default 1), as overlapping rpc
+ * requests (an app's load asking status twice, brij and /katy together) run them. A sample's time is the whole batch's,
+ * its spawns all of theirs.
+ */
+export function perfConcurrent(env: NodeJS.ProcessEnv): number {
+	const value = env.KATY_PERF_CONCURRENT;
+	if (value === undefined || value === "") return 1;
+	const n = Number(value);
+	if (!Number.isInteger(n) || n < 1 || n > 8) throw new KatyError("KATY_PERF_CONCURRENT takes 1 to 8.", 400, "invalid");
+	return n;
+}
+
 /** How long one command's worker may take, cold and warm runs together, before it is killed (KATY_PERF_TIMEOUT_MS overrides). */
 const workerTimeout = (env: NodeJS.ProcessEnv) => Number(env.KATY_PERF_TIMEOUT_MS) > 0 ? Number(env.KATY_PERF_TIMEOUT_MS) : 300_000;
 
@@ -182,12 +195,19 @@ function killTree(child: ChildProcess) {
  * then `warm` more. The worker's environment names no katy session or app token (KATY_SESSION, KATY_TOKEN,
  * KATY_APP_PID), so it reads as an unnamed rpc does and can never act as katy or an app. On POSIX the worker leads a
  * process group of its own, so a timeout kills it and every git or other child it started: none outlives the run.
- * `script` is the worker to fork (this module; a test may give its own).
+ * `script` is the worker to fork (this module; a test may give its own). Each sample runs `KATY_PERF_CONCURRENT` calls at
+ * once (perfConcurrent).
  */
 export function timeInWorker(heroDir: string, command: string, warm: number, env: NodeJS.ProcessEnv = process.env, script = fileURLToPath(import.meta.url)): Promise<{ cold: Sample; warm: Sample[] }> {
 	const { KATY_SESSION: _s, KATY_TOKEN: _t, KATY_APP_PID: _a, ...rest } = env;
+	let concurrent: number;
+	try {
+		concurrent = perfConcurrent(env);
+	} catch (error) {
+		return Promise.reject(error);
+	}
 	return new Promise((resolve, reject) => {
-		const child = fork(script, [command, String(warm)], {
+		const child = fork(script, [command, String(warm), String(concurrent)], {
 			cwd: heroDir,
 			env: { ...rest, NOSEDIVE_HERO: heroDir, KATY_PERF_WORKER: "1" },
 			// A test runner's own flags (node --test) must not make the worker a test file.
@@ -223,7 +243,7 @@ export function timeInWorker(heroDir: string, command: string, warm: number, env
 }
 
 /** The progress line katy:perf writes on stderr as it starts timing a command. */
-export const perfProgress = (command: string, index: number, count: number, warm: number) => `katy:perf: timing ${command} (${index + 1}/${count}): cold${warm ? ` + ${warm} warm` : ""}`;
+export const perfProgress = (command: string, index: number, count: number, warm: number, concurrent = 1) => `katy:perf: timing ${command} (${index + 1}/${count}): cold${warm ? ` + ${warm} warm` : ""}${concurrent > 1 ? `, ${concurrent} at once` : ""}`;
 
 /**
  * katy:perf's answer: each command's timings, in the order asked, timed one after another (never side by side).
@@ -232,14 +252,15 @@ export const perfProgress = (command: string, index: number, count: number, warm
 export async function perfReport(cwd: string, params: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env, progress: (line: string) => void = () => undefined) {
 	const commands = perfCommands(params.commands);
 	const warm = perfWarm(params.warm);
+	const concurrent = perfConcurrent(env);
 	const hero = findHero(cwd, env);
 	const results: PerfResult[] = [];
 	for (const [index, command] of commands.entries()) {
-		progress(perfProgress(command, index, commands.length, warm));
+		progress(perfProgress(command, index, commands.length, warm, concurrent));
 		const timed = await timeInWorker(hero.dir, command, warm, env);
 		results.push({ command, cold: timed.cold, warm: warmOf(timed.warm) });
 	}
-	return { node: process.version, platform: process.platform, warmRuns: warm, results };
+	return { node: process.version, platform: process.platform, warmRuns: warm, concurrent, results };
 }
 
 /** The top git subcommands of a sample, most first: `show 12, rev-parse 4`. */
@@ -264,12 +285,12 @@ export function perfTable(results: PerfResult[]): string {
 }
 
 /**
- * The worker's side (`<this file> <command> <warm>`, forked by timeInWorker with KATY_PERF_WORKER): counts this process's
+ * The worker's side (`<this file> <command> <warm> <at once>`, forked by timeInWorker with KATY_PERF_WORKER): counts this process's
  * child processes, times `command` as an unnamed rpc runs it, once cold and `warm` times more, and sends the samples to
  * its parent. katy's modules are loaded before the clock starts, so cold means caches cold, not module parsing.
  */
 async function perfWorker(): Promise<void> {
-	const [command = "", warmArg = "0"] = process.argv.slice(2);
+	const [command = "", warmArg = "0", atOnce = "1"] = process.argv.slice(2);
 	// The parent checks too; the worker re-checks, so it runs only a read even when started some other way.
 	if (!(PERF_READS as readonly string[]).includes(command)) throw new KatyError(`katy:perf times reads only: ${PERF_READS.join(", ")}; not ${command || "(none)"}.`, 400, "invalid");
 	// A parent gone (killed, Ctrl-C) must not leave this worker or its children running on: end the whole group.
@@ -282,7 +303,10 @@ async function perfWorker(): Promise<void> {
 		process.exit(1);
 	});
 	const tracker = trackSpawns();
-	const run = () => runCommand(command, {}, { cwd: process.cwd(), writer: { rpc: {} } });
+	const one = () => runCommand(command, {}, { cwd: process.cwd(), writer: { rpc: {} } });
+	// Overlapping calls, as an rpc answering requests at once runs them.
+	const n = Math.max(1, Number(atOnce) || 1);
+	const run = () => (n === 1 ? one() : Promise.all(Array.from({ length: n }, one)));
 	const cold = await measure(run, tracker);
 	const warm: Sample[] = [];
 	for (let i = 0; i < Number(warmArg); i++) warm.push(await measure(run, tracker));

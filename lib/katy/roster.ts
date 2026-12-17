@@ -5,7 +5,8 @@ import { dirname, join, resolve } from "node:path";
 import { blockedAgents, pendingApprovals } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { KATY_DIR, KatyError } from "./channel.ts";
-import { configGet, configMap, git, gitAsync, gitBin, type Hero } from "./hero.ts";
+import { gitMissing } from "./gitx.ts";
+import { configGet, configMap, git, gitAsync, gitBin, type Hero, sharedRead } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 
 // Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
@@ -513,8 +514,14 @@ export function worktreeConfigOn(dir: string): boolean {
 
 /** worktreeConfigOn, without blocking. */
 export async function worktreeConfigOnAsync(dir: string): Promise<boolean> {
-	return (await gitAsync(dir, ...WORKTREE_CONFIG_ON)).out === "true";
+	return (await readConfigOn(dir)).on;
 }
+
+/** worktreeConfigOn, without blocking, `unread` when git timed out (so whether it is on is unknown); overlapping calls share one read. */
+const readConfigOn = (dir: string) => sharedRead(`config-on\0${dir}`, async () => {
+	const r = await gitAsync(dir, ...WORKTREE_CONFIG_ON);
+	return { on: r.out === "true", unread: Boolean(r.timedOut) };
+});
 
 export type WorktreeAgent = { agent: string | null; feat: string | null; dive: string | null; since: string | null };
 
@@ -535,20 +542,22 @@ export function worktreeAgent(dir: string): WorktreeAgent {
 /** A worktree's own `nosedive.*` config, read once (empty when git can't read it). */
 function ownConfig(dir: string): Map<string, string> {
 	const r = spawnSync(gitBin(), ["-C", dir, ...OWN_CONFIG], { encoding: "utf8", windowsHide: true });
+	gitMissing(r.error);
 	return r.status === 0 ? configMap(r.stdout ?? "") : new Map();
 }
 
-/** ownConfig, without blocking. */
-async function ownConfigAsync(dir: string): Promise<Map<string, string>> {
+/** ownConfig, without blocking; `unread` when git timed out (who works there is unknown, not no one). */
+async function ownConfigAsync(dir: string): Promise<{ config: Map<string, string>; unread: boolean }> {
 	const r = await gitAsync(dir, ...OWN_CONFIG);
-	return r.ok ? configMap(r.raw) : new Map();
+	return { config: r.ok ? configMap(r.raw) : new Map(), unread: Boolean(r.timedOut) };
 }
 
 /**
  * Where a subagent works: a hero worktree, or (`external`) a git work tree outside the hero, with its repo (origin URL,
  * null for a hero worktree or a repo with no origin). `pr` is the pull request its work goes to, when katy named one.
+ * `unread`: its own config read timed out, so its null agent, feat, dive and pr are unknown, not unset.
  */
-export type Assignment = { path: string; branch: string | null; repo: string | null; pr: string | null; external: boolean } & WorktreeAgent;
+export type Assignment = { path: string; branch: string | null; repo: string | null; pr: string | null; external: boolean; unread?: true } & WorktreeAgent;
 
 /** An agent working outside the hero, as `agents.json` keeps it. */
 type ExternalRecord = { path: string; agent: string; repo: string | null; branch: string | null; pr: string | null; feat: string | null; dive: string | null; since: string };
@@ -634,13 +643,28 @@ export function assignments(hero: Pick<Hero, "dir" | "local">, on = worktreeConf
 
 /**
  * assignments, without blocking: each worktree's own config read in one git call, the worktrees in parallel (at most
- * GIT_CONCURRENCY git processes at once). The same list, in the same order.
+ * GIT_CONCURRENCY git processes at once). The same list, in the same order. Overlapping calls share one read (sharedRead).
  */
 export async function assignmentsAsync(hero: Pick<Hero, "dir" | "local">, on?: boolean): Promise<Assignment[]> {
-	const [configOn, list] = await Promise.all([on ?? worktreeConfigOnAsync(hero.dir), gitAsync(hero.dir, ...WORKTREE_LIST)]);
-	const own = Promise.all(heroWorktrees(hero, list).map(async (w) => ownAs(w, configOn && existsSync(w.path) ? await ownConfigAsync(w.path) : null)));
-	const outside = Promise.all(readExternal(hero).map(fromExternalAsync));
-	return [...await own, ...await outside];
+	return (await readAssignments(hero, on)).list;
+}
+
+/**
+ * assignmentsAsync's read, with whether per-worktree config is on (`on`, read when not given) and `unread`: whether the
+ * worktree list or `extensions.worktreeConfig` timed out (the hero's worktrees, and who works in them, unknown).
+ * Overlapping calls with no `on` given (status's and agents') share one read.
+ */
+function readAssignments(hero: Pick<Hero, "dir" | "local">, on?: boolean): Promise<{ list: Assignment[]; on: boolean; unread: boolean }> {
+	const read = async () => {
+		const [configOn, list] = await Promise.all([on === undefined ? readConfigOn(hero.dir) : { on, unread: false }, gitAsync(hero.dir, ...WORKTREE_LIST)]);
+		const own = Promise.all(heroWorktrees(hero, list).map(async (w) => {
+			const mine = configOn.on && existsSync(w.path) ? await ownConfigAsync(w.path) : null;
+			return ownAs(w, mine?.config ?? null, mine?.unread);
+		}));
+		const outside = Promise.all(readExternal(hero).map(fromExternalAsync));
+		return { list: [...await own, ...await outside], on: configOn.on, unread: configOn.unread || Boolean(list.timedOut) };
+	};
+	return on === undefined ? sharedRead(`assignments\0${hero.dir}\0${hero.local}`, read) : read();
 }
 
 const WORKTREE_LIST = ["worktree", "list", "--porcelain"];
@@ -652,9 +676,10 @@ const heroWorktrees = (hero: Pick<Hero, "dir">, list: { ok: boolean; out: string
 };
 
 /** A hero worktree as an assignment, from its own config (null: not read, with no per-worktree config or no checkout). */
-const ownAs = (w: { path: string; branch: string | null }, config: Map<string, string> | null): Assignment => ({
+const ownAs = (w: { path: string; branch: string | null }, config: Map<string, string> | null, unread = false): Assignment => ({
 	path: w.path, branch: w.branch, repo: null, pr: config ? configGet(config, "nosedive.pr") : null, external: false,
 	...(config ? agentOf(config) : { agent: null, feat: null, dive: null, since: null }),
+	...(unread ? { unread: true as const } : {}),
 });
 
 /** At most this many changed files' mtimes are read for a worktree's last activity. */
@@ -669,14 +694,20 @@ export function lastActivity(dir: string, since: string | null = null): string |
 	const head = git(dir, ...HEAD_TIME);
 	// Raw, not trimmed: a porcelain line starts with its status columns, a space among them.
 	const st = spawnSync(gitBin(), ["-C", dir, ...CHANGED], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+	gitMissing(st.error);
 	return activityOf(dir, since, head, st.status === 0 ? st.stdout : null);
 }
 
 /** lastActivity, without blocking: its two git calls run together. */
 export async function lastActivityAsync(dir: string, since: string | null = null): Promise<string | null> {
-	const [head, st] = await Promise.all([gitAsync(dir, ...HEAD_TIME), gitAsync(dir, ...CHANGED)]);
-	return activityOf(dir, since, head, st.ok ? st.raw : null);
+	return (await readActivity(dir, since)).at;
 }
+
+/** lastActivity, without blocking, `unread` when a git call timed out (the time may be older than the truth); overlapping calls share one read. */
+const readActivity = (dir: string, since: string | null) => sharedRead(`activity\0${dir}\0${since ?? ""}`, async () => {
+	const [head, st] = await Promise.all([gitAsync(dir, ...HEAD_TIME), gitAsync(dir, ...CHANGED)]);
+	return { at: activityOf(dir, since, head, st.ok ? st.raw : null), unread: Boolean(head.timedOut || st.timedOut) };
+});
 
 const HEAD_TIME = ["log", "-1", "--format=%ct"];
 const CHANGED = ["status", "--porcelain=v1", "-z", "--untracked-files=all"];
@@ -728,19 +759,25 @@ export function rosterView(hero: Hero, now = Date.now()): RosterView {
 
 /**
  * rosterView, without blocking: the rpc's `agents` (and brij's roster) keep every other call answered while it reads
- * the worktrees, in parallel (at most GIT_CONCURRENCY git processes at once). The same view.
+ * the worktrees, in parallel (at most GIT_CONCURRENCY git processes at once). The same view, with `unread` when a git
+ * read timed out. Overlapping calls (and a status's) share their git reads.
  */
 export async function rosterViewAsync(hero: Hero, now = Date.now()): Promise<RosterView> {
 	const names = ensureRoster(hero);
-	const on = await worktreeConfigOnAsync(hero.dir);
-	const list = await assignmentsAsync(hero, on);
+	const { list, on, unread } = await readAssignments(hero);
 	// Only the busy names' worktrees are read for their last activity.
 	const busy = names.names.map((name) => list.find((a) => a.agent === name) ?? null).filter((w): w is Assignment => Boolean(w && existsSync(w.path)));
-	const times = new Map(await Promise.all(busy.map(async (w) => [w, await lastActivityAsync(w.path, w.since)] as const)));
-	return rosterOf(hero, now, names, on, list, (w) => times.get(w) ?? null);
+	const times = new Map(await Promise.all(busy.map(async (w) => [w, await readActivity(w.path, w.since)] as const)));
+	const view = rosterOf(hero, now, names, on, list, (w) => times.get(w)?.at ?? null);
+	const unknown = new Set([...(unread ? [hero.dir] : []), ...list.filter((a) => a.unread).map((a) => a.path), ...busy.filter((w) => times.get(w)?.unread).map((w) => w.path)]);
+	return unknown.size ? { ...view, unread: [...unknown] } : view;
 }
 
-export type RosterView = { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; cardEnded: boolean; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft" };
+/**
+ * `unread` (async only): the work trees whose git reads timed out, the hero's main checkout when its worktree list or
+ * `extensions.worktreeConfig` did: who works there, or when it was last active, is unknown, not idle.
+ */
+export type RosterView = { roster: RosterEntry[]; fillers?: { filling: string; label: string; card: string; cardEnded: boolean; since: string; description: string; agentId: string | null }[]; full: boolean; generated: string[]; migrated: string[]; config: string; worktreeConfig: boolean; limit: "hard" | "soft"; unread?: string[] };
 
 /** The roster view from what was read: the roster, whether per-worktree config is on, the assignments and each one's last activity. */
 function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { names: string[]; generated: string[]; migrated: string[] }, on: boolean, list: Assignment[], activity: (w: Assignment) => string | null): RosterView {
