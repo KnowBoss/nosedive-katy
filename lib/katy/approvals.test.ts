@@ -81,7 +81,7 @@ test("askRules and askRuleFor: the pilot's ask rules, read loosely so they err t
 	assert.deepEqual(rules, ["Bash(git push:*)", "Bash(*katy:state compact*)", "WebFetch(domain:example.com)", "mcp__github"]);
 	const bash = (command: string) => askRuleFor("Bash", { command }, rules);
 	assert.equal(bash("git push origin feature"), "Bash(git push:*)");
-	assert.equal(bash("cd x && git push"), "Bash(git push:*)", "anywhere in the line");
+	assert.equal(bash("cd x && git push"), "Bash(git push:*)", "any subcommand");
 	assert.equal(bash(`g''it  push origin main`), "Bash(git push:*)", "quotes and spaces don't hide it");
 	assert.equal(bash("npx -y nosedive@dev katy:state compact"), "Bash(*katy:state compact*)");
 	assert.equal(bash("git status"), null);
@@ -90,6 +90,32 @@ test("askRules and askRuleFor: the pilot's ask rules, read loosely so they err t
 	assert.equal(askRuleFor("Read", { file_path: "/x" }, rules), null);
 	assert.equal(askRuleFor("Bash", { command: "ls" }, ["Bash"]), "Bash");
 	assert.deepEqual(askRules(tempDir("katy-none-"), { CLAUDE_CONFIG_DIR: tempDir("katy-none-user-") }), []);
+});
+
+test("askRuleFor: a Bash rule matches each whole subcommand from its first word, as Claude Code's does", () => {
+	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
+	// A pattern's literal parts aren't searched for anywhere in the line: `kill` inside `skills/` and a `-` are no match.
+	assert.equal(ask("Bash(kill * -*)", "git -C /tmp/repo show origin/b:.claude/skills/moot/sage.mjs"), false);
+	assert.equal(ask("Bash(kill * -*)", "pkill -f node"), false, "the first word is kill, not one ending in it");
+	assert.equal(ask("Bash(kill * -*)", "kill 123 -s TERM"), true);
+	assert.equal(ask("Bash(kill * -*)", "kill -9 123"), false, "`* -*` needs a word before the dash one, as the harness reads it");
+	assert.equal(ask("Bash(kill -9 *)", "kill -9 123"), true);
+	assert.equal(ask("Bash(kill * -*)", "cd /tmp/x && kill 1 -9"), true, "ask rules apply to any subcommand");
+	assert.equal(ask("Bash(kill * -*)", "ls; kill 1 -9 | cat"), true);
+	assert.equal(ask("Bash(kill * -*)", "echo $(kill 1 -9)"), true, "a command substitution's command too");
+	assert.equal(ask("Bash(kill * -*)", "timeout 5 kill 1 -9"), true, "a wrapper is dropped");
+	assert.equal(ask("Bash(kill * -*)", "FOO=bar kill 1 -9"), true, "an assignment is dropped");
+	assert.equal(ask("Bash(kill * -*)", "echo kill 1 -9"), false);
+	// A trailing ` *` (or `:*`) also matches the bare command; its space is a word boundary.
+	assert.equal(ask("Bash(ls *)", "ls"), true);
+	assert.equal(ask("Bash(ls:*)", "ls -la"), true);
+	assert.equal(ask("Bash(ls *)", "lsof"), false);
+	assert.equal(ask("Bash(ls*)", "lsof"), true);
+	assert.equal(ask("Bash(git log * main)", "git log main"), false);
+	assert.equal(ask("Bash(git log * main)", "git log --oneline main"), true);
+	assert.equal(ask("Bash(npm run build)", "npm run build --watch"), false, "no `*`: the exact command");
+	assert.equal(ask("Bash(kill *'*)", "kill '1'"), true, "a quote in the rule is literal");
+	assert.equal(ask("Bash(kill *'*)", "kill 123"), false);
 });
 
 const fields = (extra: Partial<CardFields> = {}): CardFields => ({ event: "PermissionRequest", tool: "Bash", command: "ls", summary: "run `ls`", label: "Bash", hint: "", grade: "low", askRule: null, asker: "KATY", askerShort: "KATY", askerKind: "katy", agent: null, cwd: "/w", session: "s1", agentId: null, agentType: null, feat: null, dive: null, ...extra });
