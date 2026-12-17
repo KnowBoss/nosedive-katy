@@ -11,7 +11,7 @@ import { brainFile } from "./live-state.ts";
 import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -493,6 +493,37 @@ export function refusedCalls(transcript: string | null): Set<string> {
 	return out;
 }
 
+/** An Agent call of katy's session whose subagent Claude Code has launched: its call (`tool`) and description. */
+export type Launch = { tool: string; description: string | null };
+
+/**
+ * The subagents katy's session transcript shows launched, by `agent_id`: each main-chain tool_result whose
+ * `toolUseResult` names an `agentId` (a background call's "Async agent launched successfully", or a foreground call's
+ * finished one), with its tool_use_id and description. SubagentStart carries only `agent_id` and `agent_type`, and
+ * Claude Code writes the subagent's meta file (its `toolUseId`) only after SubagentStart's hooks have run, so this is
+ * how a starting background subagent finds its own Agent call: its launch result is in the transcript before its
+ * SubagentStart (checked on 2.1.321). Only the transcript's last TRANSCRIPT_TAIL bytes are read.
+ */
+export function launchedCalls(transcript: string | null): Map<string, Launch> {
+	const out = new Map<string, Launch>();
+	const text = transcriptTail(transcript);
+	if (text === null) return out;
+	const s = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+	for (const line of text.split("\n")) {
+		if (!line.includes('"tool_result"') || !line.includes('"agentId"')) continue;
+		try {
+			const entry = JSON.parse(line) as Entry & { toolUseResult?: { agentId?: unknown; description?: unknown } };
+			if (entry.isSidechain) continue;
+			const agentId = s(entry.toolUseResult?.agentId);
+			const content = entry.message?.content;
+			if (!agentId || !Array.isArray(content)) continue;
+			const tool = s((content as { type?: string; tool_use_id?: unknown }[]).find((b) => b?.type === "tool_result")?.tool_use_id);
+			if (tool) out.set(agentId, { tool, description: s(entry.toolUseResult?.description) });
+		} catch { /* not JSON */ }
+	}
+	return out;
+}
+
 /** A transcript's last TRANSCRIPT_TAIL bytes, null when there is none to read. A cut first line isn't JSON, so callers skip it. */
 function transcriptTail(transcript: string | null): string | null {
 	if (!transcript) return null;
@@ -707,10 +738,13 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * Each is told the command rules; a subagent that takes no name is told only those (`unnamedBriefText`). Claude Code's
  * internal agents (an empty type) take nothing. First, holds and noted calls whose Agent call katy's
  * transcript has refused (refused after agent-start: a deny rule, the classifier, the pilot, another hook) are dropped,
- * so a refused call's name and task never pass to the next subagent. Where Claude Code's meta file for the subagent
- * says more: the hold of its own Agent call is its own whatever type it was held as; one a subagent started takes no
+ * so a refused call's name and task never pass to the next subagent. Where Claude Code's meta file for the subagent, or
+ * (none yet, as for any fresh subagent: Claude Code writes it after SubagentStart) its launch result in katy's
+ * transcript (launchedCalls), says more: the hold of its own Agent call is its own whatever type it was held as; one a subagent started takes no
  * name; and katy's own subagent no hold names (agent-start wasn't loaded, or ran for another type) takes the name its
- * description opens with, else the first idle one, so the roster never shows a running subagent idle. A worktree its
+ * description opens with, else the first idle one, so the roster never shows a running subagent idle. Parallel starts
+ * reach SubagentStart in any order, so call order is only the fallback, and never takes a hold whose call the
+ * transcript shows launched another subagent. A worktree its
  * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
  * agent has.
  */
@@ -720,7 +754,13 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	if (!input.type) return { event: "agent-brief", agent: null, printed: null, why: "internal" };
 	const placed = new Map(assignments(hero).flatMap((a) => (a.agent ? [[a.agent, a.since] as const] : [])));
 	const transcript = agentTranscriptOf(input.transcript, input.agentId) ?? input.agentTranscript;
-	const meta = subagentMeta(transcript);
+	// Claude Code writes the meta file after SubagentStart's hooks, so a fresh subagent has none yet: its Agent call is
+	// found by its launch result in katy's transcript instead (katy's own call, so depth 1).
+	const launches = launchedCalls(input.transcript);
+	const launch = launches.get(input.agentId);
+	const meta: SubagentMeta | null = subagentMeta(transcript) ?? (launch ? { toolUseId: launch.tool, description: launch.description, agentType: null, spawnDepth: 1, finished: false } : null);
+	// The Agent calls another subagent was launched from: their holds are never this one's.
+	const othersCalls = new Set([...launches].filter(([id]) => id !== input.agentId).map(([, l]) => l.tool));
 	const refused = refusedCalls(input.transcript);
 	const record = withStarted<StartedRecord | { elsewhere: string } | null>(hero, (found, now, freed) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
@@ -751,7 +791,8 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 			return { value: nested ? { ...value, nested: value.nested.filter((n) => n !== nested) } : value, result: null };
 		}
 		// The oldest pending call of this type, katy's hold or (depth unknown) a subagent's own call, takes this subagent.
-		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type);
+		// Never one whose Agent call the transcript shows launched another subagent.
+		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && othersCalls.has(r.tool)));
 		const nested = meta?.spawnDepth === 1 ? undefined : value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
 		if (hold) return take(hold);
