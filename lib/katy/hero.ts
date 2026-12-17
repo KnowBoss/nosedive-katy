@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createKatyChannel } from "./channel.ts";
-import { gitBin, gitMissing, gitScopeTimeout } from "./gitx.ts";
+import { GIT_READ_TIMEOUT_MS, gitBin, gitMissing, gitScopeTimeout } from "./gitx.ts";
 
 export { gitBin };
 
@@ -35,23 +35,53 @@ async function inSlot<T>(job: () => Promise<T>): Promise<T> {
 }
 
 /** gitAsync's deadline outside a `withGitTimeout` scope: a hung git is killed then, so it can't hold a slot forever. */
-export const GIT_ASYNC_TIMEOUT_MS = 60_000;
+export const GIT_ASYNC_TIMEOUT_MS = GIT_READ_TIMEOUT_MS;
+
+/** gitAsync's answer. `timedOut`: git was killed at its deadline, so a reader must take what it asked as unknown, not as none. */
+export type GitAsync = { ok: boolean; out: string; raw: string; timedOut?: true };
 
 /**
  * `git` without blocking: the rpc keeps answering while it runs. `out` is trimmed as git()'s is; `raw` is stdout as git
  * wrote it (a porcelain line may start with a space). At most GIT_CONCURRENCY run at once. Past the scope's git
- * deadline, else GIT_ASYNC_TIMEOUT_MS, git is killed and the call is not ok.
+ * deadline, else GIT_ASYNC_TIMEOUT_MS, git is killed and the call is not ok, with `timedOut`. Never prompts.
  */
-export function gitAsync(cwd: string, ...args: string[]): Promise<{ ok: boolean; out: string; raw: string }> {
+export function gitAsync(cwd: string, ...args: string[]): Promise<GitAsync> {
 	const timeout = gitScopeTimeout() ?? GIT_ASYNC_TIMEOUT_MS;
 	return inSlot(() => new Promise((done) => {
-		execFile(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout, killSignal: "SIGKILL" }, (error, stdout) => {
+		execFile(gitBin(), ["-C", cwd, ...args], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout, killSignal: "SIGKILL", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (error, stdout) => {
 			gitMissing(error);
 			const raw = typeof stdout === "string" ? stdout : "";
-			done({ ok: !error, out: raw.trim(), raw });
+			// node sets `killed` only when it killed git itself: at the deadline, or past maxBuffer (which says so in its code).
+			const e = error as { killed?: boolean; code?: unknown } | null;
+			const timedOut = Boolean(e?.killed) && e?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+			done({ ok: !error, out: raw.trim(), raw, ...(timedOut ? { timedOut: true as const } : {}) });
 		});
 	}));
 }
+
+const sharing = new Map<string, Promise<unknown>>();
+
+/**
+ * Overlapping reads share one run: a call of `read` under `key` while one runs (an rpc answers requests at once, so two
+ * apps' status calls overlap) gets that run's answer, a copy of its own, in place of starting another. The scope's git
+ * deadline is part of the key, so a call never shares a read held to a deadline other than its own.
+ */
+export function sharedRead<T>(key: string, read: () => Promise<T>): Promise<T> {
+	const k = `${key}\0${gitScopeTimeout() ?? ""}`;
+	let run = sharing.get(k) as Promise<T> | undefined;
+	if (!run) {
+		const started: Promise<T> = Promise.resolve().then(read).finally(() => {
+			if (sharing.get(k) === started) sharing.delete(k);
+		});
+		sharing.set(k, started);
+		run = started;
+	}
+	// Each caller its own copy: one changing its answer never changes another's.
+	return run.then((value) => structuredClone(value));
+}
+
+/** How many shared reads run now (for tests). */
+export const sharedReads = () => sharing.size;
 
 /** How many of gitAsync's processes run now, and how many calls wait for a slot (for tests). */
 export const gitSlots = () => ({ running, waiting: waiting.length });

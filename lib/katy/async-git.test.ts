@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
-import { withGitTimeout } from "./gitx.ts";
-import { configMap, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY } from "./hero.ts";
+import { catFileBatch } from "./catfile.ts";
+import { GIT_READ_TIMEOUT_MS, gitDeadline, withGitTimeout } from "./gitx.ts";
+import { configMap, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY, sharedReads } from "./hero.ts";
+import { trackSpawns } from "./perf.ts";
 import { assign, assignments, assignmentsAsync, externalFile, rosterView, rosterViewAsync, worktreeAgent } from "./roster.ts";
 import { serveRpc } from "./rpc.ts";
-import { parseWorktrees, worktrees } from "./status.ts";
-import { makeHero, tempDir } from "./test-hero.ts";
+import { parseWorktrees, readWorktrees, worktrees } from "./status.ts";
+import { makeHero, rosterHero, tempDir } from "./test-hero.ts";
 
 // The rpc's status and agents read the hero's worktrees with async git, in parallel, one config call per worktree in
 // place of one per key. These tests hold the new reads to what the old per-key, synchronous ones gave, and show the
@@ -113,7 +115,7 @@ test("gitAsync: git's answer as git() gives it, trimmed, with the raw output too
 	const dir = makeHero();
 	const head = await gitAsync(dir, "symbolic-ref", "--short", "-q", "HEAD");
 	assert.deepEqual([head.ok, head.out, head.raw], [true, "main", "main\n"]);
-	assert.equal((await gitAsync(dir, "config", "--get", "no.such")).ok, false);
+	assert.deepEqual(await gitAsync(dir, "config", "--get", "no.such"), { ok: false, out: "", raw: "" }, "a plain failure, not a timeout");
 	// Many at once: GIT_CONCURRENCY run, the rest wait their turn, and all answer.
 	const calls = Array.from({ length: GIT_CONCURRENCY * 3 }, () => gitAsync(dir, "rev-parse", "--is-inside-work-tree"));
 	assert.deepEqual(gitSlots(), { running: GIT_CONCURRENCY, waiting: GIT_CONCURRENCY * 2 });
@@ -138,7 +140,7 @@ test("gitAsync: a hung git is killed at the deadline, the call is not ok, and it
 		assert.deepEqual(gitSlots(), { running: GIT_CONCURRENCY, waiting: 1 });
 		const all = await calls;
 		const took = performance.now() - started;
-		assert.ok(all.every((r) => !r.ok && r.out === ""), JSON.stringify(all));
+		assert.ok(all.every((r) => !r.ok && r.out === "" && r.timedOut), JSON.stringify(all));
 		assert.ok(took < 5_000, `killed at the deadline, not when git ended: ${Math.round(took)} ms`);
 		assert.deepEqual(gitSlots(), { running: 0, waiting: 0 });
 	} finally {
@@ -256,4 +258,146 @@ test("the rpc answers other calls while a slow status or agents reads the worktr
 		input.end();
 		await done;
 	}
+});
+
+const POSIX_ONLY = { skip: process.platform === "win32" ? "a shell git shim" : false };
+
+/** The real git, for a shim to run on to. */
+const realGit = () => (gitBin() === "git" ? "/usr/bin/git" : gitBin());
+
+/** A `git` shim first on PATH (a fresh PATH, so gitBin looks git up again), running `body`; `restore` puts PATH back. */
+function gitShim(body: string) {
+	const dir = tempDir("katy-git-shim-");
+	const file = join(dir, "git");
+	writeFileSync(file, `#!/bin/sh\n${body}\n`);
+	chmodSync(file, 0o755);
+	const path = process.env.PATH;
+	process.env.PATH = `${dir}:${path}`;
+	return { file, restore: () => void (process.env.PATH = path) };
+}
+
+test("gitAsync never prompts: git runs with GIT_TERMINAL_PROMPT=0", POSIX_ONLY, async () => {
+	const dir = makeHero();
+	const was = process.env.GIT_TERMINAL_PROMPT;
+	process.env.GIT_TERMINAL_PROMPT = "1";
+	const shim = gitShim(`printf '%s' "$GIT_TERMINAL_PROMPT"`);
+	try {
+		assert.equal((await gitAsync(dir, "fetch")).out, "0");
+	} finally {
+		shim.restore();
+		if (was === undefined) delete process.env.GIT_TERMINAL_PROMPT;
+		else process.env.GIT_TERMINAL_PROMPT = was;
+	}
+});
+
+test("catFileBatch spawns gitBin's git, looks git up again when it is gone, and a hung one is killed at its deadline", POSIX_ONLY, async () => {
+	const dir = makeHero();
+	const real = realGit();
+	// A working shim, found by gitBin and spawned: then removed, so the cached path fails with ENOENT once.
+	const shim = gitShim(`exec ${JSON.stringify(real)} "$@"`);
+	try {
+		assert.equal((await catFileBatch(dir, ["HEAD"]))?.get("HEAD")?.type, "commit");
+		assert.equal(gitBin(), shim.file, "cat-file ran the git gitBin found");
+		rmSync(shim.file);
+		assert.equal(await catFileBatch(dir, ["HEAD"]), null, "the cached git is gone");
+		assert.notEqual(gitBin(), shim.file, "gitMissing forgot it");
+		assert.equal((await catFileBatch(dir, ["HEAD"]))?.get("HEAD")?.type, "commit", "the next read finds git again");
+	} finally {
+		shim.restore();
+	}
+	// A cat-file that hangs: killed at the scope's deadline, the read failed (null), not hung.
+	const hung = gitShim("exec sleep 10");
+	try {
+		const started = performance.now();
+		assert.equal(await withGitTimeout(300, () => catFileBatch(dir, ["HEAD"])), null);
+		assert.ok(performance.now() - started < 5_000, "killed at the deadline");
+	} finally {
+		hung.restore();
+	}
+});
+
+test("gitDeadline: with no scope, the fallback deadline kills the child; with neither, none is armed", POSIX_ONLY, async () => {
+	assert.ok(GIT_READ_TIMEOUT_MS >= 30_000, "a generous fallback for local reads");
+	const child = spawn("sleep", ["10"], { stdio: ["ignore", "pipe", "pipe"] });
+	const started = performance.now();
+	const why = await new Promise<string>((resolve) => gitDeadline(child, resolve, 200));
+	assert.match(why, /timed out after 200 ms/);
+	assert.ok(performance.now() - started < 5_000);
+	await new Promise((resolve) => child.once("exit", resolve));
+	assert.equal(child.signalCode, "SIGKILL");
+	const other = spawn("sleep", ["0.3"], { stdio: "ignore" });
+	let fired = false;
+	const disarm = gitDeadline(other, () => (fired = true));
+	await new Promise((resolve) => other.once("exit", resolve));
+	disarm();
+	assert.equal(fired, false);
+});
+
+test("the roster's synchronous own-config read looks git up again when it is gone", POSIX_ONLY, () => {
+	const { a } = rosterHero();
+	const shim = gitShim(`exec ${JSON.stringify(realGit())} "$@"`);
+	try {
+		assert.deepEqual(worktreeAgent(a), { agent: null, feat: null, dive: null, since: null });
+		assert.equal(gitBin(), shim.file);
+		rmSync(shim.file);
+		worktreeAgent(a);
+		assert.notEqual(gitBin(), shim.file, "gitMissing forgot the git that is gone");
+	} finally {
+		shim.restore();
+	}
+});
+
+test("overlapping status and agents reads share one run: the same git calls as one, each caller its own copy", async () => {
+	const { dir, a } = rosterHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	assign(hero, "ada-stone", a);
+	const tracker = trackSpawns();
+	try {
+		const spawned = async (fn: () => Promise<unknown>) => {
+			tracker.reset();
+			const answer = await fn();
+			return { answer, git: tracker.counts().programs.git ?? 0 };
+		};
+		const one = await spawned(() => worktrees(hero));
+		assert.ok(one.git > 0);
+		const three = await spawned(() => Promise.all([worktrees(hero), worktrees(hero), worktrees(hero)]));
+		assert.equal(three.git, one.git, "three overlapping worktree reads spawn what one does");
+		const [x, y] = three.answer as unknown[][];
+		assert.deepEqual(x, one.answer);
+		assert.notEqual(x, y, "each caller gets a copy of its own");
+		// agents (rosterViewAsync) and status (assignmentsAsync, for its unplaced agents) share their reads too.
+		const now = Date.now();
+		const roster = await spawned(() => rosterViewAsync(hero, now));
+		const both = await spawned(() => Promise.all([rosterViewAsync(hero, now), rosterViewAsync(hero, now), assignmentsAsync(hero)]));
+		assert.equal(both.git, roster.git, "agents twice and status's assignments: one read");
+		assert.deepEqual((both.answer as unknown[])[0], roster.answer);
+		assert.equal(sharedReads(), 0, "nothing held once the reads end");
+		// Shared, never cached: a later call reads again.
+		assert.equal((await spawned(() => worktrees(hero))).git, one.git);
+	} finally {
+		tracker.stop();
+	}
+});
+
+test("a timed-out read is unknown: status's dirt is null, not clean, and agents lists the work trees it couldn't read", POSIX_ONLY, async () => {
+	const { dir, a, b } = rosterHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	assign(hero, "ada-stone", a);
+	assert.deepEqual((await worktrees(hero)).map((w) => w.dirty), [false, false], "clean when read");
+	// `git status` and per-worktree config reads hang; everything else runs.
+	const shim = gitShim(`case " $* " in *" status "*|*" --worktree "*) exec sleep 10;; esac\nexec ${JSON.stringify(realGit())} "$@"`);
+	try {
+		const trees = await withGitTimeout(500, () => readWorktrees(hero));
+		assert.equal(trees.unread, false);
+		assert.deepEqual(trees.list.map((w) => [w.path, w.dirty]), [[a, null], [b, null]], "unknown, never clean");
+		const view = await withGitTimeout(500, () => rosterViewAsync(hero));
+		assert.deepEqual(view.unread?.sort(), [a, b].sort(), "who works there is unknown, not idle");
+		const list = await withGitTimeout(500, () => assignmentsAsync(hero));
+		assert.ok(list.filter((w) => !w.external).every((w) => w.unread), JSON.stringify(list));
+	} finally {
+		shim.restore();
+	}
+	// Read again with git answering: known, and no unread.
+	assert.equal((await rosterViewAsync(hero)).unread, undefined);
+	assert.equal((await rosterViewAsync(hero)).roster.find((r) => r.name === "ada-stone")?.busy, true);
 });
