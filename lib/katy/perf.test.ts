@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { test } from "node:test";
+import { gitSubcommand, measure, perfCommands, perfTable, perfWarm, programOf, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { makeHero } from "./test-hero.ts";
+
+test("gitSubcommand skips git's global options; programOf names the program", () => {
+	assert.equal(gitSubcommand(["-C", "/x", "-c", "a=b", "--no-pager", "rev-parse", "HEAD"]), "rev-parse");
+	assert.equal(gitSubcommand(["--version"]), "(none)");
+	assert.equal(programOf("spawn", ["/usr/bin/git", []]), "git");
+	assert.equal(programOf("execFile", ["C:/Program Files/Git/cmd/git.exe", []]), "git");
+	assert.equal(programOf("exec", ["gh pr view 1"]), "gh");
+	assert.equal(programOf("fork", ["worker.ts"]), "node");
+});
+
+test("trackSpawns counts each child_process call once, ES module imports included, and stop restores them", async () => {
+	const hero = makeHero();
+	const tracker = trackSpawns();
+	try {
+		// The named imports above are bound before the wrap: syncBuiltinESMExports makes them see it.
+		spawnSync("git", ["-C", hero, "rev-parse", "HEAD"]);
+		execFileSync("git", ["-C", hero, "show", "-s", "HEAD"]);
+		await new Promise((resolve) => execFile("git", ["-C", hero, "rev-parse", "HEAD"], resolve));
+		await new Promise((resolve) => spawn(process.execPath, ["-e", ""]).on("close", resolve));
+		assert.deepEqual(tracker.counts(), { total: 4, programs: { git: 3, node: 1 }, git: { "rev-parse": 2, show: 1 } });
+		tracker.reset();
+		assert.deepEqual(tracker.counts(), { total: 0, programs: {}, git: {} });
+	} finally {
+		tracker.stop();
+	}
+	spawnSync("git", ["--version"]);
+	assert.equal(tracker.counts().total, 0, "no longer counted once stopped");
+});
+
+test("measure reports wall time, the longest event-loop stall and the spawns", async () => {
+	const tracker = trackSpawns();
+	try {
+		const blocked = await measure(async () => {
+			const until = Date.now() + 60;
+			while (Date.now() < until) { /* a synchronous stall */ }
+			spawnSync("git", ["--version"]);
+		}, tracker);
+		assert.ok(blocked.ok);
+		assert.ok(blocked.ms >= 60, JSON.stringify(blocked));
+		assert.ok(blocked.stallMs >= 50, JSON.stringify(blocked));
+		assert.equal(blocked.spawns.total, 1);
+		const idle = await measure(() => new Promise((resolve) => setTimeout(resolve, 30)), tracker);
+		assert.ok(idle.stallMs < 25, JSON.stringify(idle));
+		assert.equal(idle.spawns.total, 0, "reset per call");
+		const failed = await measure(async () => {
+			throw Object.assign(new Error("nope"), { code: "missing" });
+		}, tracker);
+		assert.deepEqual([failed.ok, failed.error, failed.code], [false, "nope", "missing"]);
+	} finally {
+		tracker.stop();
+	}
+});
+
+test("perf's flags: reads only, warm 0 to 20; warm runs as a median; a table per command", () => {
+	assert.deepEqual(perfCommands(undefined), ["status", "agents", "efforts"]);
+	assert.deepEqual(perfCommands("efforts, thread efforts"), ["efforts", "thread"]);
+	assert.throws(() => perfCommands("status,tell"), (error: { code?: string; message: string }) => error.code === "invalid" && /reads only.*not tell/.test(error.message));
+	assert.equal(perfWarm(undefined), 3);
+	assert.equal(perfWarm("0"), 0);
+	assert.throws(() => perfWarm("21"), /0 to 20/);
+	const spawns = (total: number, git: Record<string, number> = {}): SpawnCounts => ({ total, programs: total ? { git: total } : {}, git });
+	const s = (ms: number, stallMs: number, total: number): Sample => ({ ms, stallMs, spawns: spawns(total), ok: true });
+	assert.equal(warmOf([]), null);
+	assert.deepEqual(warmOf([s(30, 1, 5), s(10, 4, 5), s(20, 2, 3)]), { runs: 3, ms: 20, stallMs: 4, spawns: spawns(3), ok: true });
+	const table = perfTable([{ command: "efforts", cold: { ...s(2100.5, 12, 501), spawns: spawns(501, { "rev-parse": 194, show: 307 }) }, warm: { ...s(40, 3, 2), runs: 3 } }]).split("\n");
+	assert.equal(table.length, 2);
+	assert.match(table[0]!, /^command\s+cold ms\s+warm ms\s+stall ms cold\/warm\s+spawns cold\/warm\s+top git \(cold\)$/);
+	assert.match(table[1]!, /^efforts\s+2100\.5\s+40\s+12\/3\s+501\/2\s+show 307, rev-parse 194$/);
+});

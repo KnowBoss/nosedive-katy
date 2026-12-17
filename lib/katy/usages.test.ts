@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { COMMANDS } from "./commands.ts";
 import { frontMatter } from "./hero.ts";
+import { PERF_USAGE } from "./perf.ts";
 
 const kb = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "kb");
 const actions = readdirSync(kb).map((file) => readFileSync(join(kb, file), "utf8")).filter((text) => frontMatter(text, "kind") === "action");
@@ -14,6 +15,11 @@ test("each action doc's usages are the ones katy's command serves", () => {
 		const name = frontMatter(text, "name")!;
 		const usages = [...text.matchAll(/^ {4}- (.+)$/gm)].map((match) => match[1]!);
 		if (name === "rpc") continue;
+		// katy:perf is the CLI's own, never served over the rpc: its doc lists its one usage.
+		if (name === "perf") {
+			assert.deepEqual(usages, [PERF_USAGE], "perf's usages");
+			continue;
+		}
 		const command = COMMANDS.find((each) => each.name === name);
 		assert.ok(command, `katy has a command ${name}`);
 		assert.deepEqual(usages, command.usage.split(" | "), `${name}'s usages`);
@@ -36,6 +42,11 @@ test("core's parser reads every katy usage", async () => {
 		// No argv matches a usage that parses; a usage core can't read throws its grammar error instead.
 		assert.throws(() => match(usages, ["\u0000"]), /^Error: no usage matches /, `${command.name}: ${command.usage}`);
 	}
+});
+
+test("core's parser reads katy:perf's usage, its args named as perfReport reads them", async () => {
+	const match = await matchUsage();
+	assert.deepEqual(match([PERF_USAGE], ["perf", "--commands", "efforts,thread", "--warm", "0"]).args, { commands: "efforts,thread", warm: "0" });
 });
 
 test("core's parser sends each pr form to its usage", async () => {
