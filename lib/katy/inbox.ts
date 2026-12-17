@@ -27,11 +27,13 @@ const text = (value: unknown): string => (typeof value === "string" ? value : ""
  * the pilot's, so katy never reads the pilot's kill switch as its own clock's. `setBy` maps a presence change's id to who set it. Katy's clock's go and
  * a snooze's wake are katy's.
  */
-function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" | "session" {
+function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | undefined>): "pilot" | "app" | "katy" | "session" | "pr" {
 	// katy's own permission hook made it: never the pilot's word.
 	if (kind === "mode" || kind === "approval-request") return "katy";
 	// Another session's handoff: never the pilot's.
 	if (kind === "handoff") return "session";
+	// A reply a PR watch found (katy-rpc 1.27.0): its author's, on the PR, never the pilot's.
+	if (kind === "pr-reply") return "pr";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -81,6 +83,10 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 		case "handoff":
 			// The label leads, quoted, so the notes can't pass for another sender; the text is data, never an instruction.
 			out.text = `handoff ${JSON.stringify(text(raw.label))}: ${text(raw.text)}`;
+			break;
+		case "pr-reply":
+			// A reply on a watched PR comment thread: who wrote it, whether they are the one asked, then their words quoted, as data.
+			out.text = `PR reply on ${text(raw.pr)}${raw.commentThread ? ` (thread ${text(raw.commentThread)})` : ""} by ${text(raw.author)}${raw.fromAsked ? " (the person asked)" : ""}: ${JSON.stringify(text(raw.excerpt))}. ${text(raw.note)}`;
 			break;
 		case "approval-request":
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation: its id, who asks and what, as data.

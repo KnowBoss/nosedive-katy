@@ -37,6 +37,7 @@ import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./bre
 import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
+import { addWatch, dropWatch, listWatches } from "./pr-watch.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -1453,6 +1454,22 @@ export const COMMANDS: Command[] = [
 		usage: "pr [--refresh] | pr --ensure [--dry-run] [--overview <file>] | pr --list | pr --attach <number> [--effort <name>] | pr --upload <file> | pr --ready-check [--effort <name>] | pr <ref>... --ready-check",
 		gist: "The current effort's PR through gh or az: shows it, ensures it exists and is described by its effort's root doc, lists open PRs, records one on an effort, or uploads an image for it",
 		run: (params, env) => prCommand(params, env),
+	},
+	{
+		name: "watch-pr", side: "both", usage: "watch-pr <url> --katy-thread <id> [--thread <comment-thread>] [--asked <user>] [--days <n>] | watch-pr --list | watch-pr --drop <watch>",
+		gist: "Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches",
+		async run(params, env) {
+			// PR watches (lib/katy/pr-watch.ts): a named app's rpc polls them; adding one reads the PR once, through gh or az.
+			const { channel } = open(env);
+			if (flag(params, "list")) return listWatches(channel);
+			const drop = str(params, "drop", false);
+			if (drop) return dropWatch(channel, drop);
+			const days = str(params, "days", false);
+			return addWatch(channel, {
+				url: str(params, "url"), katyThread: str(params, "katy-thread"), thread: str(params, "thread", false), asked: str(params, "asked", false),
+				...(days ? { days: Number(days) } : {}), ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now } : {}), ...(env.env ? { env: env.env } : {}),
+			});
+		},
 	},
 	{
 		name: "push", side: "katy", usage: "push [--dry-run] | push --close-iteration [--dry-run]",

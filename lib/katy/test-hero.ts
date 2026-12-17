@@ -12,6 +12,8 @@ import { findHero } from "./hero.ts";
 process.env.KATY_DOCTOR_RUN ??= "off";
 // Nor nosedive's `next`, which an effort switch quotes in the brain: its tests pass a fake.
 process.env.KATY_NEXT_RUN ??= "off";
+// Nor gh or az for a PR watch: its tests pass a fake run; through the CLI every call fails as if neither were installed.
+process.env.KATY_PR_WATCH_RUN ??= "off";
 
 /**
  * Every temp dir this process's tests make is inside one private dir of its own (`katy-test-XXXXXX` in the OS temp dir,

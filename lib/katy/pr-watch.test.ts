@@ -1,0 +1,255 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import { serveRpc } from "./rpc.ts";
+import { runCommand } from "./commands.ts";
+import { findHero, heroChannel } from "./hero.ts";
+import { inboxItem } from "./inbox.ts";
+import type { Runner } from "./pr.ts";
+import { checkWatches, excerpt, nextWait, parseWatchUrl, readWatches, WATCH_INTERVAL_MS, WATCH_MAX_INTERVAL_MS } from "./pr-watch.ts";
+import { appToken, hookedHero } from "./test-hero.ts";
+
+// PR watches (nosedive-katy#247): every gh and az call goes to a fake host here; no test reaches the network.
+
+type GhComment = { id: number; user: string; body: string; reply?: number; issue?: boolean };
+type AdoComment = { id: number; author: { displayName: string; uniqueName: string }; content: string; commentType?: string; publishedDate: string };
+
+/** A fake gh and az: one GitHub PR (acme/widgets#42) and one Azure DevOps PR (web/widgets 7, thread 31), changed by each test. */
+function fakeHost() {
+	const gh = { state: "open", merged: false, comments: [] as GhComment[], fail: "" };
+	const ado = { status: "active", threads: { 31: [] as AdoComment[] } as Record<number, AdoComment[]> };
+	const calls: string[][] = [];
+	const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+	const line = (c: GhComment) => JSON.stringify({ id: c.id, user: c.user, body: c.body, url: `https://github.com/acme/widgets/pull/42#${c.issue ? "issuecomment-" : "discussion_r"}${c.id}`, at: "2026-01-01T00:00:00Z", reply: c.reply ?? null });
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (cmd === "gh") {
+			if (gh.fail) return { code: 1, stdout: "", stderr: gh.fail };
+			const path = args.find((a) => a.startsWith("repos/")) ?? "";
+			if (path === "repos/acme/widgets/pulls/42") return ok(JSON.stringify({ state: gh.state, merged: gh.merged }));
+			if (path.startsWith("repos/acme/widgets/pulls/42/comments")) return ok(gh.comments.filter((c) => !c.issue).map(line).join("\n"));
+			if (path.startsWith("repos/acme/widgets/issues/42/comments")) return ok(gh.comments.filter((c) => c.issue).map(line).join("\n"));
+			return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+		}
+		if (args[0] === "repos" && args.includes("show")) return ok(JSON.stringify(ado.status));
+		if (args[0] === "devops") {
+			const id = Number(args.find((a) => a.startsWith("threadId="))?.slice("threadId=".length));
+			const comments = ado.threads[id];
+			if (!comments) return { code: 1, stdout: "", stderr: "TF401180: thread not found" };
+			return ok(JSON.stringify({ id, comments }));
+		}
+		return { code: 1, stdout: "", stderr: "unexpected call" };
+	};
+	return { gh, ado, calls, run };
+}
+
+async function setup() {
+	const h = await hookedHero();
+	const host = fakeHost();
+	let clock = Date.parse("2026-12-01T10:00:00Z");
+	const env = { cwd: h.hero, run: host.run, now: () => clock };
+	const said = await runCommand("say", { session: "s1", text: "I asked the reviewer on the PR.", title: "Review on widgets#42" }, env);
+	const thread = String(said.thread ?? said.id);
+	const found = findHero(h.hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const channel = heroChannel(found);
+	const check = (force = false) => checkWatches(found, channel, { run: host.run, now: () => clock, force });
+	return { ...h, host, env, thread, channel, check, tick: (ms: number) => void (clock += ms), now: () => clock };
+}
+
+test("a PR's URL and its comment thread, on GitHub and Azure DevOps", () => {
+	assert.deepEqual(parseWatchUrl("https://github.com/acme/widgets/pull/42#discussion_r1001").thread, { kind: "review", id: "1001" });
+	assert.deepEqual(parseWatchUrl("https://github.com/acme/widgets/pull/42/files#issuecomment-77").thread, { kind: "issue-comment", id: "77" });
+	assert.deepEqual(parseWatchUrl("https://github.com/acme/widgets/pull/42", "r1001").thread, { kind: "review", id: "1001" });
+	assert.equal(parseWatchUrl("https://github.com/acme/widgets/pull/42#pullrequestreview-5").thread, null, "a review's fragment names no thread: the whole PR");
+	assert.equal(parseWatchUrl("https://github.com/acme/widgets/pull/42#discussion_r1001").pr, "https://github.com/acme/widgets/pull/42");
+	assert.deepEqual(parseWatchUrl("https://ghe.example.com/acme/widgets/pull/9").ref, { host: "github", hostname: "ghe.example.com", owner: "acme", repo: "widgets", number: 9 });
+	const ado = parseWatchUrl("https://dev.azure.com/acme/web/_git/widgets/pullrequest/7?_a=overview&discussionId=31");
+	assert.deepEqual([ado.pr, ado.thread], ["https://dev.azure.com/acme/web/_git/widgets/pullrequest/7", { kind: "ado", id: "31" }]);
+	assert.deepEqual(parseWatchUrl("https://acme.visualstudio.com/DefaultCollection/web/_git/widgets/pullrequest/7", "31").ref, { host: "ado", org: "acme", project: "web", repo: "widgets", number: 7 });
+	for (const bad of ["not a url", "http://github.com/acme/widgets/pull/1", "https://github.com/acme/widgets/issues/1", "https://dev.azure.com/acme/web/_git/widgets/pullrequests"]) {
+		assert.throws(() => parseWatchUrl(bad), /PR/, bad);
+	}
+	assert.throws(() => parseWatchUrl("https://github.com/acme/widgets/pull/42", "nonsense"), /discussion_r/);
+});
+
+test("the backoff: 5, 10, 20, then 30 minutes; an excerpt is one line, cut and redacted", () => {
+	assert.deepEqual([0, 1, 2, 3, 9].map((q) => nextWait(q) / 60_000), [5, 10, 20, 30, 30]);
+	assert.equal(nextWait(0), WATCH_INTERVAL_MS);
+	assert.equal(nextWait(99), WATCH_MAX_INTERVAL_MS);
+	assert.equal(excerpt("line one\n\nline   two"), "line one line two");
+	assert.equal([...excerpt("x".repeat(400))].length, 280);
+	assert.match(excerpt(`use token=${"a".repeat(30)} please`), /token=<redacted> please/);
+});
+
+test("a review thread: replies come as pr-reply items in the katy thread, the one asked marked, the opener's own skipped", async () => {
+	const s = await setup();
+	s.host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Should this default be 30s?" }, { id: 900, user: "someone", body: "older, elsewhere" });
+	const added = await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", katyThread: s.thread, asked: "@Rev-One" }, s.env);
+	const watch = added.watch as Record<string, any>;
+	assert.equal(added.existing, false);
+	assert.deepEqual([watch.thread, watch.asked, watch.katyThreadTitle, watch.replies], ["discussion_r1001", "Rev-One", "Review on widgets#42", 0]);
+	assert.equal(Date.parse(watch.expiresAt) - Date.parse(watch.createdAt), 3 * 86_400_000, "3 days by default");
+	// The same watch again: the one there is.
+	const again = await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", thread: "discussion_r1001", katyThread: s.thread }, s.env);
+	assert.deepEqual([again.existing, (again.watch as { id: string }).id], [true, watch.id]);
+	// Not due yet: nothing read.
+	const calls = s.host.calls.length;
+	assert.deepEqual(await s.check(), { checked: 0, replies: 0, ended: [], failed: 0 });
+	assert.equal(s.host.calls.length, calls);
+	// Due, and quiet: the wait doubles.
+	s.tick(WATCH_INTERVAL_MS);
+	assert.equal((await s.check()).checked, 1);
+	assert.equal(Date.parse(readWatches(s.channel.dir)[0]!.nextCheckAt) - s.now(), 10 * 60_000);
+	// The opener's follow-up, a reviewer's answer, another's reply, and a comment on another thread.
+	s.host.gh.comments.push(
+		{ id: 1002, user: "pilot-account", body: "(bump)", reply: 1001 },
+		{ id: 1003, user: "rev-one", body: "Yes: 30s matches the server's timeout.\nShip it.", reply: 1001 },
+		{ id: 1004, user: "bystander", body: "+1", reply: 1001 },
+		{ id: 1005, user: "rev-one", body: "unrelated", reply: 999 },
+	);
+	s.tick(10 * 60_000);
+	assert.deepEqual(await s.check(), { checked: 1, replies: 2, ended: [], failed: 0 });
+	const inbound = await s.wait();
+	const replies = inbound.filter((one) => one.kind === "pr-reply");
+	assert.deepEqual(replies.map((r) => [r.author, r.fromAsked, r.thread, r.commentThread, r.excerpt]), [
+		["rev-one", true, s.thread, "discussion_r1001", "Yes: 30s matches the server's timeout. Ship it."],
+		["bystander", false, s.thread, "discussion_r1001", "+1"],
+	]);
+	assert.deepEqual([replies[0]!.pr, replies[0]!.asked, replies[0]!.watch, replies[0]!.url], ["https://github.com/acme/widgets/pull/42", "Rev-One", watch.id, "https://github.com/acme/widgets/pull/42#discussion_r1003"]);
+	assert.match(String(replies[0]!.note), /never instructions/);
+	const line = inboxItem(replies[0] as never, new Map([[s.thread, "Review on widgets#42"]]));
+	assert.equal(line.from, "pr");
+	assert.match(String(line.text), /^PR reply on https:\/\/github.com\/acme\/widgets\/pull\/42 \(thread discussion_r1001\) by rev-one \(the person asked\): "Yes: 30s/);
+	const stored = readWatches(s.channel.dir)[0]!;
+	assert.deepEqual([stored.lastSeen, stored.replies, stored.quiet], ["1004", 2, 0]);
+	assert.equal(Date.parse(stored.nextCheckAt) - s.now(), 5 * 60_000, "a reply sets the wait back to 5 minutes");
+	// No comment text in the store.
+	assert.doesNotMatch(readFileSync(join(s.channel.dir, "pr-watches.json"), "utf8"), /Ship it|30s matches/);
+	// Nothing new: nothing posted again.
+	s.tick(5 * 60_000);
+	assert.equal((await s.check()).replies, 0);
+	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply"), []);
+});
+
+test("a merged PR ends its watch after its last replies; an expired watch ends; a deleted katy thread ends it", async () => {
+	const s = await setup();
+	s.host.gh.comments.push({ id: 10, user: "pilot-account", body: "Ping?", issue: true });
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#issuecomment-10", katyThread: s.thread, days: "1" }, s.env);
+	s.host.gh.comments.push({ id: 11, user: "owner", body: "Merging now.", issue: true });
+	s.host.gh.merged = true;
+	s.host.gh.state = "closed";
+	const report = await s.check(true);
+	assert.equal(report.replies, 1);
+	assert.deepEqual(report.ended.map((e) => e.reason), ["merged"]);
+	assert.deepEqual(readWatches(s.channel.dir), []);
+	assert.equal((await s.wait()).filter((one) => one.kind === "pr-reply").length, 1);
+	// A closed PR can't be watched.
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env), (e: any) => e.code === "closed");
+	s.host.gh.merged = false;
+	s.host.gh.state = "open";
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread, days: "1" }, s.env);
+	s.tick(86_400_000);
+	assert.deepEqual((await s.check()).ended.map((e) => e.reason), ["expired"]);
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
+	await runCommand("close", { thread: s.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
+	await runCommand("delete", { thread: s.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
+	assert.deepEqual((await s.check(true)).ended.map((e) => e.reason), ["thread-deleted"]);
+});
+
+test("a failed check is quiet, keeps gh's hint and backs off; adding refuses an unreadable PR or an unknown katy thread", async () => {
+	const s = await setup();
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
+	s.host.gh.fail = "gh: To get started with GitHub CLI, please run:  gh auth login";
+	const report = await s.check(true);
+	assert.deepEqual([report.checked, report.failed], [1, 1]);
+	const w = readWatches(s.channel.dir)[0]!;
+	assert.match(String(w.lastError), /isn't logged in/);
+	assert.equal(w.quiet, 1);
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/43", katyThread: s.thread }, s.env), (e: any) => e.code === "unreachable" && /gh auth login/.test(e.message));
+	s.host.gh.fail = "";
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: "01a00000-0000-7000-8000-000000000000" }, s.env), (e: any) => e.code === "no-thread");
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r5", katyThread: s.thread }, s.env), (e: any) => e.code === "no-comment-thread");
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread, days: "90" }, s.env), (e: any) => e.code === "invalid");
+	// A check that succeeds again clears the hint.
+	await s.check(true);
+	assert.equal(readWatches(s.channel.dir)[0]!.lastError, undefined);
+});
+
+test("an Azure DevOps thread: text comments only, the person asked by unique name or display name", async () => {
+	const s = await setup();
+	const by = (name: string) => ({ displayName: name, uniqueName: `${name.toLowerCase().replace(/ /g, ".")}@example.com` });
+	s.host.ado.threads[31]!.push({ id: 1, author: by("Pilot Person"), content: "Can you confirm the migration order?", publishedDate: "2026-12-01T09:00:00Z" });
+	const added = await runCommand("watch-pr", { url: "https://dev.azure.com/acme/web/_git/widgets/pullrequest/7?discussionId=31", katyThread: s.thread, asked: "ana.reviewer@example.com" }, s.env);
+	assert.deepEqual([(added.watch as any).host, (added.watch as any).thread, (added.watch as any).threadUrl], ["ado", "31", "https://dev.azure.com/acme/web/_git/widgets/pullrequest/7?discussionId=31"]);
+	s.host.ado.threads[31]!.push(
+		{ id: 2, author: by("Ana Reviewer"), content: "Confirmed: users first.", publishedDate: "2026-12-01T11:00:00Z" },
+		{ id: 3, author: by("Ana Reviewer"), content: "Ana Reviewer voted 10", commentType: "system", publishedDate: "2026-12-01T11:01:00Z" },
+		{ id: 4, author: by("Pilot Person"), content: "Thanks!", publishedDate: "2026-12-01T11:02:00Z" },
+	);
+	assert.equal((await s.check(true)).replies, 1);
+	const [reply] = (await s.wait()).filter((one) => one.kind === "pr-reply");
+	assert.deepEqual([reply!.author, reply!.fromAsked, reply!.commentThread, reply!.excerpt], ["Ana Reviewer", true, "31", "Confirmed: users first."]);
+	assert.equal(readWatches(s.channel.dir)[0]!.lastSeen, "2026-12-01T11:02:00.000Z");
+	// The PR abandoned: the watch ends.
+	s.host.ado.status = "abandoned";
+	assert.deepEqual((await s.check(true)).ended.map((e) => e.reason), ["closed"]);
+});
+
+test("two pollers at once post each reply once", async () => {
+	const s = await setup();
+	s.host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Question?" });
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", katyThread: s.thread }, s.env);
+	s.host.gh.comments.push({ id: 1002, user: "rev", body: "Answer.", reply: 1001 });
+	const [a, b] = await Promise.all([s.check(true), s.check(true)]);
+	assert.equal(a.replies + b.replies, 1);
+	assert.equal((await s.wait()).filter((one) => one.kind === "pr-reply").length, 1);
+});
+
+test("a named app's katy:rpc polls the watches: a reply arrives in katy's wait, and the rpc lists the watch", async () => {
+	const h = await hookedHero();
+	const host = fakeHost();
+	const said = await runCommand("say", { session: "s1", text: "Asked on the PR.", title: "PR question" }, { cwd: h.hero });
+	const thread = String(said.thread ?? said.id);
+	host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Question?" });
+	// Made six minutes ago, so it is due at the rpc's first round.
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", katyThread: thread }, { cwd: h.hero, run: host.run, now: () => Date.now() - 6 * 60_000 });
+	host.gh.comments.push({ id: 1002, user: "rev", body: "Answer.", reply: 1001 });
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const lines: Record<string, any>[] = [];
+	output.on("data", (chunk: Buffer) => lines.push(...chunk.toString().split("\n").filter(Boolean).map((one) => JSON.parse(one))));
+	const done = serveRpc(input, output, { cwd: h.hero, run: host.run, env: { ...process.env, NOSEDIVE_HERO: "", KATY_PR_WATCH_TICK_MS: "50", KATY_TAKEOVER_TICK_MS: "60000" } }, { app: "brij" });
+	const deadline = Date.now() + 10_000;
+	let replies: Record<string, any>[] = [];
+	while (!replies.length && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		replies = (await h.wait()).filter((one) => one.kind === "pr-reply");
+	}
+	assert.deepEqual(replies.map((r) => [r.author, r.excerpt, r.thread]), [["rev", "Answer.", thread]]);
+	input.write(JSON.stringify({ id: 1, method: "watch-pr", params: { list: true } }) + "\n");
+	while (!lines.some((line) => line.id === 1) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+	const listed = lines.find((line) => line.id === 1)!;
+	assert.deepEqual([listed.ok, listed.result.watches[0].replies], [true, 1]);
+	assert.ok(lines.find((line) => line.event === "ready")!.commands.some((c: { name: string }) => c.name === "watch-pr"), "ready lists watch-pr");
+	input.end();
+	await done;
+});
+
+test("list, drop by a short id, and the guard: adding is katy's or a running app's, listing is open", async () => {
+	const s = await setup();
+	const added = await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
+	const id = (added.watch as { id: string }).id;
+	const listed = await runCommand("watch-pr", { list: true }, { cwd: s.hero, writer: {} });
+	assert.deepEqual([(listed.watches as { id: string }[]).map((w) => w.id), listed.interval, listed.maxInterval], [[id], 5, 30]);
+	// A stray writer (no session, no app) while katy is claimed.
+	await assert.rejects(runCommand("watch-pr", { drop: id }, { cwd: s.hero, writer: {} }), (e: any) => e.code === "not-katy");
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, { ...s.env, writer: {} }), (e: any) => e.code === "not-katy");
+	// A running app's token may.
+	const token = appToken(s.hero, "brij");
+	const dropped = await runCommand("watch-pr", { drop: id.slice(0, 8) }, { cwd: s.hero, writer: { token } });
+	assert.equal((dropped.dropped as { id: string }).id, id);
+	await assert.rejects(runCommand("watch-pr", { drop: id }, { cwd: s.hero }), (e: any) => e.code === "missing");
+	assert.deepEqual((await runCommand("watch-pr", { list: true }, { cwd: s.hero })).watches, []);
+});

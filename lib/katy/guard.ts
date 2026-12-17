@@ -23,6 +23,8 @@ export const GUARDED = new Set([
 	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
 	// `log --rotate` rewrites the log (lib/katy/rotate.ts); `log` and `log --thread` only read it.
 	"log",
+	// `watch-pr` adds or drops a watch whose replies land in a thread (lib/katy/pr-watch.ts); `watch-pr --list` only reads.
+	"watch-pr",
 ]);
 
 /** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */
@@ -110,6 +112,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
 	// log with no --rotate reads it: open to all.
 	if (name === "log" && none(params.rotate)) return;
+	// watch-pr --list reads the watches: open to all.
+	if (name === "watch-pr" && !none(params.list)) return;
 	const claim = await channel.claim();
 	if (!claim) return;
 	const app = writer.rpc?.app;

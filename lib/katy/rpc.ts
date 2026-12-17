@@ -18,6 +18,7 @@ import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
 import { APPROVER, approvalsDir, expireApprovals, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
 import { watch as watchDir } from "node:fs";
+import { startWatchPoller, WATCH_TICK_MS } from "./pr-watch.ts";
 
 /** A kb doc's `name:` in the hero (a feat's, for End of day's in-flight lines), or null. */
 const docName = (dir: string, id: string): string | null => (/^[0-9a-f-]{36}$/.test(id) ? docRef(id, [dir]).name || null : null);
@@ -31,7 +32,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.26.83";
+export const RPC_VERSION = "1.27.0";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 /**
@@ -273,6 +274,9 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		}, tickMs);
 		clock.unref();
 	}
+	// PR watches (lib/katy/pr-watch.ts, katy-rpc 1.27.0) are polled here too, in an app's named rpc, for the same reason:
+	// it runs as long as the app does. Two apps' pollers never post a reply twice (checkWatches).
+	const stopWatches = options.app ? startWatchPoller(hero, channel, { ...(env.run ? { run: env.run } : {}), ...(env.env ? { env: env.env } : {}), tickMs: Number(env.env?.KATY_PR_WATCH_TICK_MS ?? process.env.KATY_PR_WATCH_TICK_MS) || WATCH_TICK_MS }) : () => undefined;
 	const lines = createInterface({ input, terminal: false });
 	let parentWatch: NodeJS.Timeout | undefined;
 	if (options.watchParent || appPid) {
@@ -387,6 +391,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	} finally {
 		if (parentWatch) clearInterval(parentWatch);
 		if (clock) clearInterval(clock);
+		stopWatches();
 		unwatch();
 		releaseSlot();
 	}
