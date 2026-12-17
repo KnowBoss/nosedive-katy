@@ -207,29 +207,51 @@ export function askRules(projectDir: string, env: NodeJS.ProcessEnv = process.en
 /** What Claude Code strips before it matches a Bash rule (its wrappers), plus the shell's keywords that start a command. */
 const BASH_WRAPPERS = new Set(["timeout", "time", "nice", "nohup", "stdbuf", "command", "builtin", "noglob", "xargs"]);
 const BASH_KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!", "{", "(", "exec"]);
+/** A wrapper's flags that take the next word as their value (`timeout -s KILL 30`, `stdbuf -o L`). */
+const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
+	timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+	nice: new Set(["-n", "--adjustment"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+};
+/** One shell word: unquoted runs and quoted strings, side by side (an unclosed quote runs to the end). */
+const BASH_WORD = /(?:[^\s"']|"[^"]*"?|'[^']*'?)+/g;
+
+/** A piece's command, past its leading keywords, wrappers and assignments; and the assignments it passed, in order. */
+function commandStart(words: string[]): { start: number; assigns: string[] } {
+	const assigns: string[] = [];
+	let i = 0;
+	while (i < words.length) {
+		const word = words[i]!;
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) { assigns.push(word); i += 1; continue; }
+		if (BASH_KEYWORDS.has(word)) { i += 1; continue; }
+		if (!BASH_WRAPPERS.has(word) || (word === "command" && words[i + 1] === "-v")) break;
+		const valued = WRAPPER_VALUE_FLAGS[word];
+		i += 1;
+		// A wrapper's own flags and values (`-n 5`, `-oL`, `-s KILL`, a duration) before the command it runs.
+		while (i < words.length && /^(-.*|\d[\d.]*[smhd]?)$/.test(words[i]!)) i += valued?.has(words[i]!) ? 2 : 1;
+	}
+	return { start: Math.min(i, words.length), assigns };
+}
 
 /**
- * The subcommands Claude Code matches a Bash rule against, read loosely: split on its separators (`&&`, `||`, `;`, `|`,
- * `|&`, `&`, newlines) and on substitutions and subshells (`$(`, `` ` ``, `(`, `)`), even inside quotes (more pieces only
- * err towards a match), spaces collapsed, each with its leading assignments (`A=b`), keywords (`do`, `then`) and wrappers
- * (`timeout 30`, `nice -n 5`) dropped; each piece both as written and with quotes and backslashes removed.
+ * The subcommands Claude Code matches a Bash rule against, read loosely: backslash-newlines joined, split on its
+ * separators (`&&`, `||`, `;`, `|`, `|&`, `&`, newlines) and on substitutions and subshells (`$(`, `` ` ``, `(`, `)`), even
+ * inside quotes (more pieces only err towards a match), into quoted words, spaces collapsed, each with its leading
+ * assignments (`A=b`), keywords (`do`, `then`) and wrappers (`timeout 30`, `nice -n 5`) dropped, and again with its
+ * assignments kept (so `*NODE_OPTIONS=*` can match); each both as written and with quotes and backslashes removed.
  */
 function bashSubcommands(command: string): string[] {
-	const out: string[] = [];
-	for (const piece of command.split(/&&|\|\||\|&|[;|&\n\r`()]|\$\(/).flatMap((p) => [p, p.replace(/["'\\]/g, "")])) {
-		const words = piece.trim().split(/\s+/).filter(Boolean);
-		let i = 0;
-		while (i < words.length) {
-			const word = words[i]!;
-			if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) || BASH_KEYWORDS.has(word)) { i += 1; continue; }
-			if (!BASH_WRAPPERS.has(word) || (word === "command" && words[i + 1] === "-v")) break;
-			i += 1;
-			// A wrapper's own flags and values (`-n 5`, `-oL`, a duration) before the command it runs.
-			while (i < words.length && /^(-.*|\d[\d.]*[smhd]?)$/.test(words[i]!)) i += 1;
+	const out = new Set<string>();
+	for (const piece of command.replace(/\\\r?\n/g, " ").split(/&&|\|\||\|&|[;|&\n\r`()]|\$\(/)) {
+		const written = piece.match(BASH_WORD);
+		if (!written) continue;
+		for (const words of [written, written.map((w) => w.replace(/["'\\]/g, ""))]) {
+			const { start, assigns } = commandStart(words);
+			if (start < words.length) out.add(words.slice(start).join(" "));
+			if (assigns.length > 0) out.add([...assigns, ...words.slice(start)].join(" "));
 		}
-		if (i < words.length) out.push(words.slice(i).join(" "));
 	}
-	return out;
+	return [...out];
 }
 
 /** Whether `text` matches a glob whose only wildcard is `*` (any text), in linear time: no regex, so no backtracking. */
@@ -255,6 +277,19 @@ function globMatch(parts: string[], text: string): boolean {
  * This approximates Claude Code's own matcher, to label a card; it never decides what prompts.
  */
 function bashPattern(spec: string): (sub: string) => boolean {
+	let matcher = BASH_PATTERNS.get(spec);
+	if (!matcher) {
+		if (BASH_PATTERNS.size >= 1000) BASH_PATTERNS.clear();
+		matcher = compileBashPattern(spec);
+		BASH_PATTERNS.set(spec, matcher);
+	}
+	return matcher;
+}
+
+/** Each rule's compiled pattern, by its specifier: the same few rules are read on every call. */
+const BASH_PATTERNS = new Map<string, (sub: string) => boolean>();
+
+function compileBashPattern(spec: string): (sub: string) => boolean {
 	const pattern = spec.replace(/\s+/g, " ").trim().replace(/:\*$/, " *");
 	if (pattern.endsWith(" *") && pattern.indexOf("*") === pattern.length - 1) {
 		const bare = pattern.slice(0, -2);
@@ -268,19 +303,21 @@ function bashPattern(spec: string): (sub: string) => boolean {
  * The first `ask` rule a call looks like, else null. A rule for the call's tool with no specifier, or any specifier on a
  * tool other than Bash, matches (loose, so it errs towards "matches"). A Bash rule matches as Claude Code's does: its
  * pattern against each whole subcommand (`bashSubcommands`), from the first word, `*` any text; so `Bash(kill * -*)`
- * matches `kill -9 1` and `cd x && kill 1 -9`, never `git show x:skills/kill-it`. An MCP rule naming a server
+ * matches `kill 1 -9` and `cd x && kill 1 -9`, never `git show x:skills/kill-it`. An MCP rule naming a server
  * (`mcp__srv`) matches its tools. Claude Code's own matching decides what prompts; this only labels a card.
  */
 export function askRuleFor(tool: string, input: Record<string, unknown>, rules: string[]): string | null {
+	let subs: string[] | null = null;
 	for (const rule of rules) {
-		const m = /^([^()]+?)\s*(?:\((.*)\))?$/s.exec(rule);
+		// No lazy name and `\s*` side by side: that pair is quadratic on a long run of spaces.
+		const m = /^([^()]+)(?:\((.*)\))?$/s.exec(rule);
 		if (!m) continue;
 		const name = m[1]!.trim();
 		const spec = m[2];
 		if (name !== tool && !(name.startsWith("mcp__") && !name.slice(5).includes("__") && tool.startsWith(`${name}__`))) continue;
 		if (spec === undefined || spec.trim() === "" || spec.trim() === "*" || tool !== "Bash") return rule;
-		const matches = bashPattern(spec);
-		if (bashSubcommands(typeof input.command === "string" ? input.command : "").some(matches)) return rule;
+		subs ??= bashSubcommands(typeof input.command === "string" ? input.command : "");
+		if (subs.some(bashPattern(spec))) return rule;
 	}
 	return null;
 }
