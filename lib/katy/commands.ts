@@ -57,7 +57,8 @@ export type Env = { cwd: string; approvalSigner?: Signer; env?: NodeJS.ProcessEn
  * in the hero (katy:handoff), never katy itself.
  */
 export type Side = "katy" | "app" | "both" | "session";
-export type Command = { name: string; usage: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
+/** `usage`: what the rpc and the CLI both serve; `cliUsage`: usages only the CLI serves (it reads a file or stdin first), kept out of the rpc's ready list. */
+export type Command = { name: string; usage: string; cliUsage?: string; side: Side; gist: string; run(params: Params, env: Env): Promise<Record<string, unknown>> };
 
 /** A wait shorter than a shell's usual two-minute limit on one command, so any harness can run it as is. */
 export const WAIT_DEFAULT = 110;
@@ -557,7 +558,7 @@ export const COMMANDS: Command[] = [
 				signoff: await currentSignoff(hero, channel, session || null, env),
 				rules: rules(hero),
 				brain: await brainReport(hero, env),
-				commands: COMMANDS.filter((command) => command.side !== "app" && command.side !== "session").map(({ name, usage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, gist })),
+				commands: COMMANDS.filter((command) => command.side !== "app" && command.side !== "session").map(({ name, usage, cliUsage, gist }) => ({ command: `nosedive katy:${name}`, usage: `katy:${usage}`, ...(cliUsage ? { cliUsage: `katy:${cliUsage}` } : {}), gist })),
 				// Chat mode is the default: no wait, the session's own turns are the loop. Hook mode is for words naming an app.
 				// With a known session, status runs as katy's own (KATY_SESSION), so it lists the handoffs waiting for katy.
 				next: you === "connected"
@@ -714,7 +715,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>] | say <session> --text-file <path> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]",
+		name: "say", side: "katy", usage: "say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]", cliUsage: "say <session> --text-file <path> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]",
 		gist: "Katy tells the pilot something (markdown): in a thread, as the reply to a message (marking it heard and answered), or as a new thread with a title; --feat sets the thread's feat",
 		async run(params, env) {
 			const feat = await featParam(env, params);
@@ -722,7 +723,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>] | ask <session> --text-file <path> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
+		name: "ask", side: "katy", usage: "ask <session> <question> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]", cliUsage: "ask <session> --text-file <path> <options>... [--thread <id>] [--reply-to <id>] [--title <title>] [--hint:<n> <hint>]... [--recommended <label>] [--effort <name>] [--kind <kind>] [--feat <id>]",
 		gist: "Katy asks the pilot a question with buttons (each option a minted id, hints as <label>=<hint>, one recommended), in a thread, as the reply to the pilot's message (--reply-to) or as a new thread with a title; it marks the thread New; --feat sets the thread's feat",
 		async run(params, env) {
 			const options = list(params, "options");

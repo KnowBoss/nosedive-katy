@@ -22,7 +22,7 @@ test("each action doc's usages are the ones katy's command serves", () => {
 		}
 		const command = COMMANDS.find((each) => each.name === name);
 		assert.ok(command, `katy has a command ${name}`);
-		assert.deepEqual(usages, command.usage.split(" | "), `${name}'s usages`);
+		assert.deepEqual(usages, [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])], `${name}'s usages`);
 	}
 });
 
@@ -38,7 +38,7 @@ const matchUsage = async (): Promise<MatchUsage> => {
 test("core's parser reads every katy usage", async () => {
 	const match = await matchUsage();
 	for (const command of COMMANDS) {
-		const usages = command.usage.split(" | ");
+		const usages = [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])];
 		// No argv matches a usage that parses; a usage core can't read throws its grammar error instead.
 		assert.throws(() => match(usages, ["\u0000"]), /^Error: no usage matches /, `${command.name}: ${command.usage}`);
 	}
@@ -79,7 +79,7 @@ test("core's parser sends effort --new with --lead, or its older alias --pilot, 
 
 test("core's parser sends say and ask with --text-file to their file usage, ask's options still arguments", async () => {
 	const match = await matchUsage();
-	const usagesOf = (name: string) => COMMANDS.find((each) => each.name === name)!.usage.split(" | ");
+	const usagesOf = (name: string) => { const command = COMMANDS.find((each) => each.name === name)!; return [...command.usage.split(" | "), ...command.cliUsage!.split(" | ")]; };
 	const say = usagesOf("say");
 	assert.equal(match(say, ["say", "s1", "hello", "--reply-to", "m1"]).index, 0);
 	const fromFile = match(say, ["say", "s1", "--text-file", "/tmp/msg.md", "--reply-to", "m1"]);
@@ -92,11 +92,13 @@ test("core's parser sends say and ask with --text-file to their file usage, ask'
 	const asked = match(ask, ["ask", "s1", "--text-file", "q.md", "Yes", "Hold off", "--recommended", "Yes"]);
 	assert.equal(asked.index, 1);
 	assert.deepEqual([asked.args.textFile, asked.args.options, asked.args.question], ["q.md", ["Yes", "Hold off"], undefined]);
+	// The file forms are the CLI's alone: the usage the rpc's ready event lists for an app has no --text-file.
+	for (const name of ["say", "ask"]) assert.doesNotMatch(COMMANDS.find((each) => each.name === name)!.usage, /--text-file/, `${name}'s rpc usage`);
 });
 
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
-		for (const usage of command.usage.split(" | ")) {
+		for (const usage of [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])]) {
 			for (const match of usage.matchAll(/(\S+)\.\.\./g)) {
 				const before = match[1]!;
 				const ok = /^<[a-z-]+>$/.test(before) || /^\[--[a-z-]+:<[a-z-]+> <[a-z-]+>\]$/.test(`${usage.slice(usage.lastIndexOf("[", match.index!), match.index! + before.length)}`);
