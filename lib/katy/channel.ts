@@ -1892,7 +1892,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (!thread) return {};
 			// A well-formed id that names no thread would start a stray one an app can't find: refused, as --reply-to is.
 			if (thread !== UNSORTED_THREAD && !foldOf(await events()).threads.has(thread)) {
-				throw new KatyError(`There is no thread ${thread}: give the id of the message that started it (katy:thread lists them), --reply-to <the pilot's message id>, or leave --thread off to start one.`, 404, "missing");
+				// A proposal can't start a thread (say refuses one with no thread), so its hint names only the ways that work.
+				const instead = command === "katy:propose" ? "the find-work thread's id (katy:thread lists them), or --reply-to <its request's id>" : "the id of the message that started it (katy:thread lists them), --reply-to <the pilot's message id>, or leave --thread off to start one";
+				throw new KatyError(`There is no thread ${thread}: give ${instead}.`, 404, "missing");
 			}
 			return { thread };
 		}
