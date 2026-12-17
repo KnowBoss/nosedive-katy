@@ -21,7 +21,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, assignmentsAsync, busyNames, ensureRoster, fire, hire, release, rosterViewAsync, started, unplaced } from "./roster.ts";
+import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterViewAsync, started, unplacedAsync } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -793,13 +793,14 @@ export const COMMANDS: Command[] = [
 			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
-			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now(), await assignmentsAsync(hero));
+			// A timed-out assignment read lists none, with `unplacedUnknown`: a name may already be placed there.
+			const { list: unplacedAgents, unknown: unplacedUnknown } = await unplacedAsync(hero, env.now?.() ?? Date.now());
 			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read
 			// only; a brain status can't read fails only `brains` (empty, with `brainsError`), never the status.
 			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
 			// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
 			const effort = await effortNow(hero, env);
-			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, iteration: await iterationNow(hero.dir, effort), at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, model: modelView(await channel.claim()), ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, iteration: await iterationNow(hero.dir, effort), at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, model: modelView(await channel.claim()), ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{

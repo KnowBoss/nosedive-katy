@@ -37,8 +37,17 @@ async function inSlot<T>(job: () => Promise<T>): Promise<T> {
 /** gitAsync's deadline outside a `withGitTimeout` scope: a hung git is killed then, so it can't hold a slot forever. */
 export const GIT_ASYNC_TIMEOUT_MS = GIT_READ_TIMEOUT_MS;
 
-/** gitAsync's answer. `timedOut`: git was killed at its deadline, so a reader must take what it asked as unknown, not as none. */
-export type GitAsync = { ok: boolean; out: string; raw: string; timedOut?: true };
+/**
+ * gitAsync's answer. `timedOut`: git was killed at its deadline, so a reader must take what it asked as unknown, not as
+ * none. `exit`, on a failure: git's exit code, or the spawn's error code (`ENOENT`) when git never ran.
+ */
+export type GitAsync = { ok: boolean; out: string; raw: string; timedOut?: true; exit?: number | string };
+
+/**
+ * Whether a `git config --get` or `--get-regexp` read failed, so what it asked is unknown: it timed out, or git failed
+ * with anything but exit 1, which only says no key matched.
+ */
+export const configUnread = (r: GitAsync): boolean => !r.ok && (Boolean(r.timedOut) || r.exit !== 1);
 
 /**
  * `git` without blocking: the rpc keeps answering while it runs. `out` is trimmed as git()'s is; `raw` is stdout as git
@@ -54,7 +63,8 @@ export function gitAsync(cwd: string, ...args: string[]): Promise<GitAsync> {
 			// node sets `killed` only when it killed git itself: at the deadline, or past maxBuffer (which says so in its code).
 			const e = error as { killed?: boolean; code?: unknown } | null;
 			const timedOut = Boolean(e?.killed) && e?.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-			done({ ok: !error, out: raw.trim(), raw, ...(timedOut ? { timedOut: true as const } : {}) });
+			const exit = typeof e?.code === "number" || typeof e?.code === "string" ? e.code : undefined;
+			done({ ok: !error, out: raw.trim(), raw, ...(timedOut ? { timedOut: true as const } : {}), ...(error && exit !== undefined && !timedOut ? { exit } : {}) });
 		});
 	}));
 }
