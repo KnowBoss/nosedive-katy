@@ -120,6 +120,52 @@ test("hook agent-brief: a background launch's own result (no is_error) comes bef
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "bg-1", "a1"], ["milo-hart", "bg-2", "a2"], ["iris-quill", "bg-3", "a3"]]);
 });
 
+test("hook agent-brief: parallel starts whose SubagentStart comes out of call order each get their own name and brief, by their launch result", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const transcript = join(hero, "s1.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const named = (tool: string, name: string) => JSON.stringify({ session_id: "s1", transcript_path: transcript, hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description: `${name}: ${tool} work`, prompt: `You are ${name}. Do ${tool}.`, subagent_type: "general-purpose", run_in_background: true } });
+	const use = (ids: string[]) => line({ type: "assistant", message: { role: "assistant", content: ids.map((id) => ({ type: "tool_use", id, name: "Agent", input: {} })) } });
+	// Claude Code's background launch result: the call's tool_use_id, and in toolUseResult the subagent's agentId.
+	const launched = (tool: string, agent: string, name: string) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content: [{ type: "text", text: `Async agent launched successfully.\nagentId: ${agent}` }] }] }, toolUseResult: { isAsync: true, status: "async_launched", agentId: agent, description: `${name}: ${tool} work` } });
+	const start = (agent: string) => brief(hero, JSON.stringify({ session_id: "s1", transcript_path: transcript, hook_event_name: "SubagentStart", agent_id: agent, agent_type: "general-purpose" }));
+	// One message, three Agent calls: each PreToolUse holds its brief's name, in call order.
+	await runHook(agentStart, hero, named("p-1", "ada-voss"));
+	await runHook(agentStart, hero, named("p-2", "milo-hart"));
+	await runHook(agentStart, hero, named("p-3", "iris-quill"));
+	writeFileSync(transcript, use(["p-1", "p-2", "p-3"]) + launched("p-1", "x1", "ada-voss") + launched("p-2", "x2", "milo-hart") + launched("p-3", "x3", "iris-quill"));
+	// Their SubagentStarts arrive in another order (and no meta file yet: Claude Code writes it after the hook).
+	const third = await start("x3");
+	const first = await start("x1");
+	const second = await start("x2");
+	assert.match(third.additionalContext, /^You are iris-quill, a katy subagent \(iris-quill: p-3 work\)/);
+	assert.match(first.additionalContext, /^You are ada-voss, a katy subagent \(ada-voss: p-1 work\)/);
+	assert.match(second.additionalContext, /^You are milo-hart, a katy subagent \(milo-hart: p-2 work\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "p-1", "x1"], ["milo-hart", "p-2", "x2"], ["iris-quill", "p-3", "x3"]]);
+});
+
+test("hook agent-brief: a subagent whose launch the transcript doesn't show yet never takes a hold another subagent's launch claims", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const transcript = join(hero, "s1.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const launched = (tool: string, agent: string) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content: [{ type: "text", text: "Async agent launched successfully." }] }] }, toolUseResult: { isAsync: true, status: "async_launched", agentId: agent, description: `task ${tool}` } });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: transcript });
+	await runHook(agentStart, hero, withTranscript(pre("q-1")));
+	await runHook(agentStart, hero, withTranscript(pre("q-2")));
+	await runHook(agentStart, hero, withTranscript(pre("q-3")));
+	// Only q-1's launch is in the transcript, and it names y1: y3 starts first and falls back to call order, past q-1.
+	writeFileSync(transcript, launched("q-1", "y1"));
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "y3")))).additionalContext, /^You are milo-hart, a katy subagent \(task q-2\)/);
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "y1")))).additionalContext, /^You are ada-voss, a katy subagent \(task q-1\)/);
+	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "q-1", "y1"], ["milo-hart", "q-2", "y3"], ["iris-quill", "q-3", null]]);
+});
+
 /** Claude Code's own record of a subagent, beside its transcript: `<session>/subagents/agent-<id>.meta.json`. */
 const writeMeta = (hero: string, agent: string, meta: Record<string, unknown>) => {
 	const dir = join(hero, "s1", "subagents");
