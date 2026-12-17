@@ -460,8 +460,11 @@ message is heard. `thread` shows every thread's state (open, resolved, deleted, 
 Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it. The lock
 is held briefly: a write reads and folds the log before it takes the lock, and under it reads only what was appended
 meanwhile (a process keeps what it read, so a read parses only the new lines); a plain append reads nothing. A thread
-delete writes the new log first and puts it in place under the lock only if nothing was appended since, else makes it
-again there, so a rewrite never loses an append.
+delete writes the new log first, from the whole log read afresh, and renames it in place under the lock only over that
+very file (inode, length, mtime and ctime checked just before), else makes it again there, so a rewrite never loses an
+append; a rewrite sweeps the temp files of a process that died before its rename. The lock names its owner (`owner`:
+pid and token), and its holder keeps it fresh while it works: a waiter takes it aside only when its owner's process is
+gone or it went untouched for 10 s, and puts back one it finds was not the stale lock it looked at.
 
 ## Subagents: the roster
 

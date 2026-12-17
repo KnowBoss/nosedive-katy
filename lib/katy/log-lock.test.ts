@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -57,20 +58,31 @@ test("a rewrite never loses an append: parallel appenders, here and in other pro
 			}
 		}
 	});
-	// In other processes: each appends with no cache of this one's.
+	// In other processes: each appends with no cache of this one's, and goes on (at least 15 times) until every delete and
+	// ten whole-log rewrites are in the log, so the deletes and rewrites run while they append.
 	const channelUrl = new URL("./channel.ts", import.meta.url).href;
 	const child = `const { createKatyChannel } = await import(process.argv[1]);
 const channel = createKatyChannel(process.argv[2], { apps: () => [] });
 const ids = [];
-for (let n = 0; n < 15; n++) { await new Promise((resolve) => setTimeout(resolve, 3)); ids.push((await channel.tell("process " + process.argv[3] + " message " + n, { user: "test-pilot" })).id); }
+const busy = async () => { const events = await channel.events(); return events.filter((event) => event.kind === "thread" && event.action === "deleted").length < 6 || events.filter((event) => event.kind === "signal" && event.type === "activity").length > 1990; };
+for (let n = 0; n < 2000 && (n < 15 || await busy()); n++) { await new Promise((resolve) => setTimeout(resolve, 3)); ids.push((await channel.tell("process " + process.argv[3] + " message " + n, { user: "test-pilot" })).id); }
 console.log(JSON.stringify(ids));`;
 	const there = Array.from({ length: 3 }, (_, writer) => run(process.execPath, ["--input-type=module", "-e", child, channelUrl, local, String(writer)]).then(({ stdout }) => JSON.parse(stdout) as string[]));
-	// The rewriter, until every appender is done: the thread deletes, then raw rewrites (a state restore's), each dropping one
-	// filler line, so the whole log is rewritten again and again while the appends go on.
+	// The rewriter, until every appender is done: once every other process is appending, the thread deletes, then raw
+	// rewrites (a state restore's), each dropping one filler line, so the whole log is rewritten again and again while the
+	// appends go on.
 	let appending = true;
 	let dropped = 0;
 	const rewriter = (async () => {
 		const channel = createKatyChannel(local, { apps: () => [] });
+		const live = async () => {
+			const said = (await channel.events()).flatMap((event) => event.kind === "message" && event.from === "pilot" ? [event.text] : []);
+			return [0, 1, 2].every((writer) => said.some((text) => text.startsWith(`process ${writer} `)));
+		};
+		for (let tries = 0; !(await live()); tries++) {
+			assert.ok(tries < 3_000, "the other processes started appending");
+			await new Promise((resolve) => setTimeout(resolve, 5));
+		}
 		for (const id of closed) await channel.deleteThread(id, PILOT);
 		while (appending) {
 			await new Promise((resolve) => setTimeout(resolve, 2));
@@ -90,7 +102,12 @@ console.log(JSON.stringify(ids));`;
 	const ids = new Set(events.flatMap((event) => "id" in event ? [event.id] : []));
 	const missing = [...told, ...fromThere.flat()].filter((id) => !ids.has(id));
 	assert.deepEqual(missing, [], "every message appended is in the log");
-	assert.equal(told.length + fromThere.flat().length, 6 * 15 + 3 * 15);
+	assert.equal(told.length, 6 * 15);
+	assert.ok(fromThere.every((ids) => ids.length >= 15), "each other process appended at least 15 times");
+	const firstDelete = events.findIndex((event) => event.kind === "thread" && event.action === "deleted");
+	const theirs = new Set(fromThere.flat());
+	assert.ok(events.slice(0, firstDelete).some((event) => "id" in event && theirs.has(event.id)), "the other processes appended before the first delete");
+	assert.ok(events.slice(firstDelete).some((event) => "id" in event && theirs.has(event.id)), "and after it: the deletes ran while they appended");
 	const tags = new Set(events.flatMap((event) => event.kind === "tag" ? [event.thread] : []));
 	assert.deepEqual(tagged.filter((id) => !tags.has(id)), [], "every tag is in the log");
 	for (const id of closed) {
@@ -99,7 +116,7 @@ console.log(JSON.stringify(ids));`;
 	}
 	assert.equal(events.filter((event) => event.kind === "signal" && event.type === "activity").length, 2_000 - dropped, "the rest of the log is kept");
 	assert.equal(new Set(events.flatMap((event) => "id" in event ? [event.id] : [])).size, events.filter((event) => "id" in event).length, "nothing doubled");
-	// A fresh process's read and this one's cached read agree.
+	// This process's read, built up from appends over rewrites (a new channel shares the process's cache), is the log on disk.
 	assert.deepEqual(await createKatyChannel(local, { apps: () => [] }).events(), events);
 });
 
@@ -154,4 +171,130 @@ test("a delete prepared before the lock is made again when the log moved on mean
 	assert.ok(ids.includes("late"), "the append made while the delete was prepared is kept");
 	assert.ok(!ids.includes(OLD), "the thread is gone");
 	assert.deepEqual(readdirSync(join(local, KATY_DIR)).filter((name) => name.endsWith(".tmp")), [], "no temp file left behind");
+});
+
+/** A line of `size` bytes (with its newline): a pilot's message `id`, its text padded with `fill`. */
+function sized(id: string, size: number, fill = "x"): string {
+	const bare = line({ kind: "message", id, at: "2026-12-01T00:00:00.000Z", from: "pilot", text: "", user: "x" });
+	return line({ kind: "message", id, at: "2026-12-01T00:00:00.000Z", from: "pilot", text: fill.repeat(size - bare.length), user: "x" });
+}
+
+/** Writes `text` over the log in place (the same inode), its mtime set to the whole second `second` after. */
+function inPlace(log: string, text: string, second: number) {
+	writeFileSync(log, text);
+	utimesSync(log, second, second);
+}
+
+const ids = (events: readonly KatyEvent[]) => events.map((event) => "id" in event && event.id);
+
+test("a read sees the log edited in place: other bytes where the last read stopped, or the same length with its mtime put back", async (t) => {
+	const { local, log } = hero(t);
+	const channel = createKatyChannel(local, { apps: () => [] });
+	const second = Math.floor(Date.now() / 1000) - 100;
+	// Longer, with the same first bytes but others just before where the last read stopped (the inode kept).
+	inPlace(log, sized("a", 300) + sized("b", 300), second);
+	assert.deepEqual(ids(await channel.events()), ["a", "b"]);
+	inPlace(log, sized("a", 300) + sized("B", 300, "y") + sized("c", 300), second);
+	assert.deepEqual(ids(await channel.events()), ["a", "B", "c"], "the bytes before where it stopped differ: read whole again");
+
+	// The same length, edited in its middle (neither its first bytes nor its last), the mtime put back: the ctime moved.
+	inPlace(log, sized("a", 300) + sized("m", 300) + sized("z", 300), second);
+	assert.deepEqual(ids(await channel.events()), ["a", "m", "z"]);
+	inPlace(log, sized("a", 300) + sized("M", 300) + sized("z", 300), second);
+	assert.equal(statSync(log).mtimeMs, second * 1000, "the mtime is as the last read found it");
+	assert.deepEqual(ids(await channel.events()), ["a", "M", "z"], "the ctime moved: read whole again");
+});
+
+test("the read's known blind spot: a log edited in place in its middle that also grew is read as appended to (katy never edits it in place)", async (t) => {
+	const { local, log } = hero(t);
+	const channel = createKatyChannel(local, { apps: () => [] });
+	inPlace(log, sized("a", 300) + sized("m", 300) + sized("z", 300), Math.floor(Date.now() / 1000));
+	assert.deepEqual(ids(await channel.events()), ["a", "m", "z"]);
+	// Its first bytes and those before where the read stopped are as they were; it grew, so its times say nothing.
+	writeFileSync(log, sized("a", 300) + sized("M", 300) + sized("z", 300) + sized("d", 300));
+	assert.deepEqual(ids(await channel.events()), ["a", "m", "z", "d"], "the middle edit is not seen: only the appended line");
+	assert.deepEqual(ids(onDisk(log)), ["a", "M", "z", "d"]);
+});
+
+test("a delete is renamed in place only over the file it was made from: a same-length edit in place, its mtime put back, is kept", async (t) => {
+	const { local, log } = hero(t);
+	const second = Math.floor(Date.now() / 1000) - 100;
+	const closed = line({ kind: "message", id: OLD, at: "2026-12-01T00:00:00.000Z", from: "pilot", text: "old", user: "x" }) + line({ kind: "thread", id: randomUUID(), at: "2026-12-01T00:00:01.000Z", thread: OLD, action: "closed", by: "pilot", user: "x" });
+	inPlace(log, closed + sized("f", 300, "x"), second);
+	let edited = false;
+	const channel = createKatyChannel(local, {
+		apps: () => [],
+		// Under the lock, after the delete was made: an edit in place that keeps the inode, the length and the mtime.
+		gate: async () => {
+			if (edited) return;
+			edited = true;
+			inPlace(log, closed + sized("f", 300, "y"), second);
+		},
+	});
+	await channel.deleteThread(OLD, PILOT);
+	const after = onDisk(log);
+	assert.deepEqual(ids(after).filter((id) => id !== OLD && after.find((event) => "id" in event && event.id === id)?.kind === "message"), ["f"]);
+	assert.match((after.find((event) => "id" in event && event.id === "f") as { text: string }).text, /^y+$/, "the edit made while the delete waited is kept");
+	assert.ok(!ids(after).includes(OLD), "the thread is gone");
+	assert.deepEqual(readdirSync(join(local, KATY_DIR)).filter((name) => name.endsWith(".tmp")), [], "no temp file left behind");
+});
+
+/** A pid that was a process's and is gone now. */
+async function deadPid(): Promise<number> {
+	const child = spawn(process.execPath, ["-e", ""]);
+	await once(child, "exit");
+	return child.pid!;
+}
+
+test("a slow holder keeps its lock fresh: a waiter is never let in before it is done", async (t) => {
+	const { local, log } = hero(t);
+	const slow = createKatyChannel(local, { apps: () => [], lockStaleMs: 200 });
+	const waiter = createKatyChannel(local, { apps: () => [], lockStaleMs: 200 });
+	const holding = slow.transact(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 900));
+		return { append: [{ kind: "message", id: "slow", at: "2026-12-01T00:00:00.000Z", from: "pilot", text: "slow", user: "x" } as KatyEvent], result: undefined };
+	});
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const told = await waiter.tell("after", PILOT);
+	await holding;
+	assert.deepEqual(ids(onDisk(log)), ["slow", told.id], "the waiter's write came after the slow holder's, never inside it");
+	assert.ok(!existsSync(join(local, KATY_DIR, "log.lock")), "the lock is released");
+});
+
+test("a lock whose owner's process is gone is taken at once; one with no owner yet only by age", async (t) => {
+	const { local, log } = hero(t);
+	const lock = join(local, KATY_DIR, "log.lock");
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner"), `${await deadPid()} gone`);
+	const channel = createKatyChannel(local, { apps: () => [] });
+	const started = Date.now();
+	await channel.tell("past a dead owner", PILOT);
+	assert.ok(Date.now() - started < 2_000, "not left to go stale first");
+	assert.equal(onDisk(log).length, 1);
+	assert.deepEqual(readdirSync(join(local, KATY_DIR)).filter((name) => name.startsWith("log.lock")), [], "the dead one's lock is gone, and ours released");
+
+	// No owner yet (a lock being made, or an older katy's): waited on until it goes, or until it is stale by age.
+	mkdirSync(lock);
+	const aged = createKatyChannel(local, { apps: () => [], lockStaleMs: 300 });
+	const waited = Date.now();
+	await aged.tell("past an old lock", PILOT);
+	assert.ok(Date.now() - waited >= 250, "waited for it to go stale");
+	assert.equal(onDisk(log).length, 2);
+});
+
+test("a rewrite sweeps the temp files of a process that died before its rename, a minute on", async (t) => {
+	const { local } = hero(t);
+	const dir = join(local, KATY_DIR);
+	const dead = await deadPid();
+	const name = (pid: number) => `log.jsonl.${pid}.${randomUUID()}.tmp`;
+	const old = Date.now() / 1000 - 120;
+	const files = { deadOld: name(dead), deadNew: name(dead), liveOld: name(process.ppid), other: `claim.json.${dead}.${randomUUID()}.tmp` };
+	for (const file of Object.values(files)) writeFileSync(join(dir, file), "{}\n");
+	for (const file of [files.deadOld, files.liveOld, files.other]) utimesSync(join(dir, file), old, old);
+	await createKatyChannel(local, { apps: () => [] }).rewrite((text) => ({ text, aside: false, before: 0, after: 0 }));
+	const left = new Set(readdirSync(dir));
+	assert.ok(!left.has(files.deadOld), "a dead process's old temp file is swept");
+	assert.ok(left.has(files.deadNew), "a fresh one is kept");
+	assert.ok(left.has(files.liveOld), "a live process's is kept");
+	assert.ok(left.has(files.other), "only the log's temp files");
 });

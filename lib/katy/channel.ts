@@ -4,9 +4,9 @@ import { signoffDigest } from "./signatures.ts";
 import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { appendFile, mkdir, open, readFile, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
-import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
+import { DEFAULT_APP, processAlive, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
 import { isHeroMode } from "./hero-mode.ts";
 import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
@@ -1037,18 +1037,25 @@ const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** Which logs this async call already holds the lock of, so a keyed call can run the locked work inside it. */
 const holding = new AsyncLocalStorage<Set<string>>();
 
+/** The log file as one read found it: a rewrite before the rename checks nothing changed since. */
+type LogStat = { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number };
 /**
- * What this process last read of each log: its events, and where the read stopped (the file, its length there, and the
- * bytes just before), so the next read parses only what was appended since. A log rewritten (a new file, or other bytes
- * where the read stopped) is read whole again. Every caller shares the events, so they are frozen.
+ * What this process last read of each log: its events, and where the read stopped (the file, its length there, its first
+ * bytes and the bytes just before where it stopped), so the next read parses only what was appended since. A log
+ * rewritten (a new file; other bytes at its start or where the read stopped; or, at the same length, any write since,
+ * which moves its ctime even when its mtime is put back) is read whole again. Every caller shares the events, so they
+ * are frozen. The blind spot: a file edited in place in its middle that also grew. Katy never edits the log in place
+ * (every rewrite renames a new file over it), and a rewrite reads it whole (readLog's `fresh`).
  */
-type LogRead = { dev: number; ino: number; size: number; mtimeMs: number; tail: Buffer; events: readonly KatyEvent[] };
+type LogRead = LogStat & { head: Buffer; tail: Buffer; events: readonly KatyEvent[] };
 const logReads = new Map<string, LogRead>();
-/** How many bytes before where a read stopped the next read checks are still there. */
+/** How many bytes at the start of the log, and before where a read stopped, the next read checks are still there. */
 const TAIL_CHECK = 256;
 const NO_EVENTS: readonly KatyEvent[] = Object.freeze([]);
 /** Each read's fold, for katy's own checks and clocks, which never change it nor hand it out. */
 const folds = new WeakMap<readonly KatyEvent[], Folded>();
+/** The file each read's events came from, as it stood then. */
+const readStats = new WeakMap<readonly KatyEvent[], LogStat>();
 
 function foldOf(events: readonly KatyEvent[]): Folded {
 	let folded = folds.get(events);
@@ -1076,10 +1083,11 @@ async function readAt(handle: FileHandle, position: number, length: number): Pro
 }
 
 /**
- * The log's events, oldest first: what was read before, and what was appended since, parsed. A line cut short (a crash, or
- * a write still going on) is skipped; one at the end is read again next time, so a write that finishes is never missed.
+ * The log's events, oldest first: what was read before, and what was appended since, parsed (`fresh`: the whole log, read
+ * again). A line cut short (a crash, or a write still going on) is skipped; one at the end is read again next time, so a
+ * write that finishes is never missed.
  */
-async function readLog(path: string): Promise<readonly KatyEvent[]> {
+async function readLog(path: string, fresh = false): Promise<readonly KatyEvent[]> {
 	let handle: FileHandle;
 	try {
 		handle = await retryBusy(() => open(path, "r"));
@@ -1089,10 +1097,13 @@ async function readLog(path: string): Promise<readonly KatyEvent[]> {
 		return NO_EVENTS;
 	}
 	try {
-		const { dev, ino, size, mtimeMs } = await handle.stat();
-		const was = logReads.get(path);
-		// The same file, grown (or untouched) past where the last read stopped, with the bytes before that still in place.
-		const same = !!was && was.dev === dev && was.ino === ino && (was.size < size || (was.size === size && was.mtimeMs === mtimeMs)) && (await readAt(handle, was.size - was.tail.length, was.tail.length)).equals(was.tail);
+		const { dev, ino, size, mtimeMs, ctimeMs } = await handle.stat();
+		const was = fresh ? undefined : logReads.get(path);
+		// The same file, grown (or untouched) past where the last read stopped, with its start and the bytes before where
+		// the read stopped still in place.
+		const same = !!was && was.dev === dev && was.ino === ino && (was.size < size || (was.size === size && was.mtimeMs === mtimeMs && was.ctimeMs === ctimeMs)) &&
+			(await readAt(handle, 0, was.head.length)).equals(was.head) &&
+			(await readAt(handle, was.size - was.tail.length, was.tail.length)).equals(was.tail);
 		if (same && was.size === size) return was.events;
 		const from = same ? was.size : 0;
 		const chunk = await readAt(handle, from, size - from);
@@ -1114,12 +1125,42 @@ async function readLog(path: string): Promise<readonly KatyEvent[]> {
 		if (same && added.length === 0 && end === 0) return was.events;
 		const events = Object.freeze(same ? [...was.events, ...added] : added);
 		const upto = from + end;
+		const head = same ? was.head : Buffer.from(chunk.subarray(0, Math.min(TAIL_CHECK, end)));
 		const tail = end >= TAIL_CHECK ? Buffer.from(chunk.subarray(end - TAIL_CHECK, end)) : await readAt(handle, Math.max(0, upto - TAIL_CHECK), Math.min(TAIL_CHECK, upto));
-		logReads.set(path, { dev, ino, size: upto, mtimeMs, tail, events });
+		logReads.set(path, { dev, ino, size: upto, mtimeMs, ctimeMs, head, tail, events });
+		readStats.set(events, { dev, ino, size, mtimeMs, ctimeMs });
 		return events;
 	} finally {
 		await handle.close();
 	}
+}
+
+/** Whether the log at `path` is still the file `events` were read from, untouched since (or still missing). */
+async function logUnchanged(path: string, events: readonly KatyEvent[]): Promise<boolean> {
+	const was = readStats.get(events);
+	const now = await stat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	});
+	if (!was || !now) return !was && !now;
+	return now.dev === was.dev && now.ino === was.ino && now.size === was.size && now.mtimeMs === was.mtimeMs && now.ctimeMs === was.ctimeMs;
+}
+
+/** The temp files a rewrite of the log leaves behind when its process dies before the rename: `log.jsonl.<pid>.<uuid>.tmp`. */
+const LOG_TEMP = /^log\.jsonl\.(\d+)\.[0-9a-f-]{36}\.tmp$/;
+/** How old a dead process's temp file must be before it is swept. */
+const TEMP_STALE = 60_000;
+
+/** Removes the log's temp files whose process is gone, a minute or more after they were written. */
+async function sweepTemps(dir: string): Promise<void> {
+	const names = await readdir(dir).catch(() => [] as string[]);
+	await Promise.all(names.map(async (name) => {
+		const pid = Number(LOG_TEMP.exec(name)?.[1]);
+		if (!pid || pid === process.pid || processAlive(pid)) return;
+		const path = join(dir, name);
+		const info = await stat(path).catch(() => undefined);
+		if (info && Date.now() - info.mtimeMs >= TEMP_STALE) await unlink(path).catch(() => undefined);
+	}));
 }
 
 /** The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. */
@@ -1158,11 +1199,13 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
  * `holdWindow`: how long katy's plan for the pilot's ✓ waits for a hold (lib/katy/hold-window.ts), read when katy posts it;
  * by default from the pilot's own KATY.md in `localDir`.
  */
-export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void>; holdWindow?: () => Promise<HoldWindow>; busyRename?: BusyRenameOptions } = {}) {
+/** `lockStaleMs`: how long the log's lock may go untouched before a waiter takes it for a dead holder's (LOCK_STALE; tests). */
+export function createKatyChannel(localDir: string, options: { now?: () => number; mint?: () => string; host?: string; apps?: () => RunningApp[]; key?: unknown; gate?: () => Promise<void>; holdWindow?: () => Promise<HoldWindow>; busyRename?: BusyRenameOptions; lockStaleMs?: number } = {}) {
 	const dir = join(localDir, KATY_DIR);
 	const logPath = join(dir, "log.jsonl");
 	const claimPath = join(dir, "claim.json");
 	const lockPath = join(dir, "log.lock");
+	const lockStale = options.lockStaleMs ?? LOCK_STALE;
 	const imagesDir = join(dir, "images");
 	const now = options.now ?? Date.now;
 	const mint = options.mint ?? randomUUID;
@@ -1193,26 +1236,76 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		if (readsLog) await events().then(foldOf, () => undefined);
 		await mkdir(dir, { recursive: true });
 		const deadline = once ? 0 : Date.now() + 10_000;
+		const token = `${process.pid} ${randomUUID()}`;
 		for (let attempt = 0; ; attempt++) {
 			try {
 				await mkdir(lockPath);
-				break;
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-				const held = await stat(lockPath).then(({ mtimeMs }) => Date.now() - mtimeMs, () => 0);
-				if (held > LOCK_STALE) await rmdir(lockPath).catch(() => undefined);
+				const seen = await lockSeen();
+				if (seen?.stale) await takeAside(seen);
 				else if (Date.now() > deadline) throw new KatyError("Katy's log is locked by another process; try again.", 503, "busy");
 				else await new Promise((resolve) => setTimeout(resolve, Math.min(50, 5 + attempt * 5)));
+				continue;
 			}
+			// Ours once it names us; taken aside before that (a waiter's mistake, put back), try again.
+			const named = await writeFile(join(lockPath, "owner"), token, { flag: "wx" }).then(() => true, (error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT" || error.code === "EEXIST") return false;
+				return rmdir(lockPath).catch(() => undefined).then(() => { throw error; });
+			});
+			if (named) break;
 		}
+		// The holder keeps its lock fresh while it works, so a slow write is never taken for a dead one's.
+		const beat = setInterval(() => void touchLock(token), Math.max(10, lockStale / 4));
+		beat.unref();
 		try {
 			return await holding.run(new Set([...(held ?? []), lockPath]), async () => {
 				await options.gate?.();
 				return work();
 			});
 		} finally {
-			await rmdir(lockPath).catch(() => undefined);
+			clearInterval(beat);
+			// Only our own lock: one taken aside and made again is another's.
+			if (await ownerOf(lockPath) === token) await rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
 		}
+	}
+
+	async function ownerOf(path: string): Promise<string | undefined> {
+		return readFile(join(path, "owner"), "utf8").catch(() => undefined);
+	}
+
+	async function touchLock(token: string) {
+		if (await ownerOf(lockPath) !== token) return;
+		const at = new Date();
+		await utimes(lockPath, at, at).catch(() => undefined);
+	}
+
+	/**
+	 * The lock as a waiter finds it: stale when its owner's process is gone, or when it went untouched for `lockStale` (its
+	 * holder touches it while it works; one with no owner yet, being made or left by an older katy, is stale only by age).
+	 */
+	async function lockSeen(): Promise<{ ino: number; owner?: string; stale: boolean } | undefined> {
+		const info = await stat(lockPath).catch(() => undefined);
+		if (!info) return undefined;
+		const owner = await ownerOf(lockPath);
+		const pid = Number(owner?.split(" ")[0]);
+		const dead = Number.isInteger(pid) && pid > 0 && pid !== process.pid && !processAlive(pid);
+		return { ino: info.ino, ...(owner !== undefined ? { owner } : {}), stale: dead || Date.now() - info.mtimeMs > lockStale };
+	}
+
+	/**
+	 * Takes a stale lock out of the way: renamed aside (only one waiter's rename wins), then removed if it is the one found
+	 * stale. Another's, made after the stale one went, is put back: a waiter that looked late never robs a live holder.
+	 */
+	async function takeAside(seen: { ino: number; owner?: string }) {
+		const aside = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+		if (!await rename(lockPath, aside).then(() => true, () => false)) return;
+		const ino = await stat(aside).then((info) => info.ino, () => undefined);
+		if (ino === seen.ino && await ownerOf(aside) === seen.owner) {
+			await rm(aside, { recursive: true, force: true }).catch(() => undefined);
+			return;
+		}
+		if (!await rename(aside, lockPath).then(() => true, () => false)) await rm(aside, { recursive: true, force: true }).catch(() => undefined);
 	}
 
 	/** Runs an app's write once per key: a resend finds the first item and answers with it, `duplicate: true`. */
@@ -1831,6 +1924,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * the old text is kept first as `log.jsonl.broken-<time>`. Nothing is written when the text is the same.
 		 */
 		async rewrite(change: (text: string) => { text: string; aside: boolean; before: number; after: number }) {
+			await sweepTemps(dir);
 			return locked(async () => {
 				const was = await readFile(logPath, "utf8").catch(() => "");
 				const next = change(was);
@@ -1849,7 +1943,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					throw error;
 				}
 				return { changed: true, before: next.before, after: next.after, ...(aside ? { aside } : {}) };
-			});
+			}, { readsLog: false });
 		},
 		/** A stamp that changes whenever the log does, for watchers. */
 		async stamp(): Promise<string> {
@@ -2344,13 +2438,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				await writeFile(temp, [...kept, tombstone].map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
 				return { all, temp, images, result: { id: (tombstone as { id: string }).id, thread: name, action: "deleted", at: tombstone.at, removed: all.length - kept.length } };
 			};
-			// Ready before the lock; a refusal here is only checked again under it, where it counts.
-			const early = await events().then(prepare, () => undefined);
+			// Ready before the lock, from the whole log read afresh (never a cached read); a refusal here is only checked
+			// again under the lock, where it counts. A dead process's temp files are swept first.
+			await sweepTemps(dir);
+			const early = await readLog(logPath, true).then(prepare, () => undefined);
 			let usedEarly = false;
 			try {
 				const { result, images } = await locked(async () => {
-					const all = await events();
-					const ready = early?.all === all ? early : await prepare(all);
+					// Renamed in place only over the very file it was made from (inode, length, mtime and ctime checked just
+					// before): else made again from the log read afresh.
+					let ready = early;
+					for (let tries = 0; !ready || !(await logUnchanged(logPath, ready.all)); tries++) {
+						if (ready && ready !== early) await unlink(ready.temp).catch(() => undefined);
+						if (tries >= 3) throw new KatyError("Katy's log kept changing while a thread was deleted; try again.", 503, "busy");
+						ready = await prepare(await readLog(logPath, true));
+					}
 					usedEarly = ready === early;
 					try {
 						await renameBusy(ready.temp, logPath, options.busyRename);
@@ -2359,7 +2461,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 						throw error;
 					}
 					return ready;
-				});
+				}, { readsLog: false });
 				await Promise.all(images.map((image) => unlink(join(imagesDir, image)).catch(() => undefined)));
 				return { ...result, images: images.length };
 			} finally {
