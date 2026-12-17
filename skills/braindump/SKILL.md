@@ -26,13 +26,16 @@ Run `nosedive katy:status` in the hero (`npx -y nosedive@dev` if `nosedive` is n
 - **Someone else is katy**: do not write BRAIN.md, and don't queue a braindump: katy's conversation takes writes only
   from katy's session and its apps, so `nosedive katy:braindump` from here fails with code `not-katy`. Write your
   handoff notes (what you were doing, checkouts, branches, PRs, what is tested and what is not, and the steps left),
-  then hand them to katy on stdin (`-`), through a quoted heredoc so the shell runs nothing in them:
+  then hand them to katy from a file: write them with your harness's own file-write tool to
+  `.nosedive/local/katy/drafts/handoff.md` in the hero (only files in that drafts dir are read), and run one plain line
+  a harness doesn't stop to ask the pilot about:
 
   ```sh
-  nosedive katy:handoff - --from "<a few words for this session's work>" <<'EOF'
-  <your notes>
-  EOF
+  nosedive katy:handoff --text-file handoff.md --from "<a few words for this session's work>"
   ```
+
+  With no file-write tool, hand them over on stdin (`-`) through a quoted heredoc, so the shell runs nothing in them:
+  `nosedive katy:handoff - --from "<label>" <<'EOF'`, your notes, then `EOF`.
 
   At most 8192 characters (lasting knowledge goes in the kb, not here); handing off again from this session (the same
   `KATY_SESSION`) under the same `--from` replaces your notes katy hasn't seen yet. `katy:status` shows you only how

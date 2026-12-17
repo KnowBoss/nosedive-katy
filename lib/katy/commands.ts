@@ -847,7 +847,7 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "handoff", side: "session", usage: "handoff <text> --from <label>",
+		name: "handoff", side: "session", usage: "handoff <text> --from <label>", cliUsage: "handoff --text-file <path> --from <label>",
 		gist: "Another session in the hero hands katy its notes: queued for katy as a handoff, never as the pilot's word",
 		async run(params, env) {
 			// A handoff says nothing in a thread and asks nothing of the pilot: a thread, a reply, a title, an attention kind
@@ -980,14 +980,14 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "propose", side: "katy", usage: "propose <session> <text> [--thread <id>] [--reply-to <id>]",
+		name: "propose", side: "katy", usage: "propose <session> <text> [--thread <id>] [--reply-to <id>]", cliUsage: "propose <session> --text-file <path> [--thread <id>] [--reply-to <id>]",
 		gist: "Katy proposes work in a find-work thread, for the pilot to approve or decline (elsewhere: katy:ask)",
 		async run(params, env) {
 			return open(env).channel.propose(str(params, "session"), str(params, "text"), param(params, "thread"), param(params, "reply-to"));
 		},
 	},
 	{
-		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] [--follow-up:<n> <json>]... | close <thread> --pilot <user> [--device <id>] [--via <app>]",
+		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] [--follow-up:<n> <json>]... | close <thread> --pilot <user> [--device <id>] [--via <app>]", cliUsage: "close <session> <thread> --text-file <path> [--since <id>] [--follow-up:<n> <json>]...",
 		gist: "Closes a thread: katy when it is done (opening a thread for each item still needing the pilot), or the pilot's Close anyway, which katy hears",
 		async run(params, env) {
 			const { channel } = open(env);
