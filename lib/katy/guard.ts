@@ -21,6 +21,8 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
 export const GUARDED = new Set([
 	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "help-request", "thread-request", "unsettle", "find-work",
 	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
+	// `log --rotate` rewrites the log (lib/katy/rotate.ts); `log` and `log --thread` only read it.
+	"log",
 ]);
 
 /** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */
@@ -106,6 +108,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	// presence with no value reads it: open to all.
 	const none = (value: unknown) => value === undefined || value === null || value === "" || value === false;
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
+	// log with no --rotate reads it: open to all.
+	if (name === "log" && none(params.rotate)) return;
 	const claim = await channel.claim();
 	if (!claim) return;
 	const app = writer.rpc?.app;

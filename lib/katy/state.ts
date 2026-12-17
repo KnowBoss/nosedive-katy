@@ -8,6 +8,8 @@ import { gitBin, gitDeadline, gitMissing, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, liveBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
 import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
+import { unarchived } from "./rotate.ts";
+import { archivedLog } from "./log-archive.ts";
 
 export { BRAIN_MIGRATION };
 
@@ -380,6 +382,8 @@ export type SaveOptions = {
 	env?: NodeJS.ProcessEnv;
 	/** The claim to record, given the tip's (a read-modify-write a concurrent save can't lose): null drops it, undefined leaves it. */
 	claim?: (held: StateClaim | null) => StateClaim | null | undefined;
+	/** Tests: runs between the live log's read and the archive's, both under the log's lock. */
+	afterLogRead?: () => Promise<void>;
 };
 
 /**
@@ -396,18 +400,27 @@ export type SaveOptions = {
 export async function saveState(hero: Hero, channel: KatyChannel, config: StateConfig, reason = "save", options: SaveOptions = {}): Promise<SaveResult> {
 	const base = { pilot: config.pilot, ref: config.ref };
 	const logFile = join(channel.dir, "log.jsonl");
-	let localText = "";
-	try {
-		localText = await readFile(logFile, "utf8");
-	} catch (error) {
-		if (!missing(error)) unreadable(logFile, error);
-	}
+	// The live log and the archive (lib/katy/rotate.ts) read as one snapshot, under the log's lock and released before any
+	// git: a revive between two unlocked reads could take a thread out of the archive after the log was read, and this
+	// save would carry it in neither.
+	const { localText, archived } = await channel.snapshot(async () => {
+		let localText = "";
+		try {
+			localText = await readFile(logFile, "utf8");
+		} catch (error) {
+			if (!missing(error)) unreadable(logFile, error);
+		}
+		await options.afterLogRead?.();
+		return { localText, archived: archivedLog(channel.dir) };
+	});
 	const local = parseLog(localText);
 	if (local.broken) {
 		return { ...base, commit: null, changed: false, pushed: false, events: 0, error: `refused to save: ${logFile} has a line that isn't JSON; run katy:state restore, which keeps it aside and takes the state's` };
 	}
 	const secrets = secretsOf(hero);
-	const mine = scrubEvents(local.events, secrets);
+	// The archive too: a thread rotated out before any save reached the ref still goes on it, so another machine's
+	// restore has it. Merged by identity, so a thread on the ref already, or live again, adds nothing.
+	const mine = scrubEvents([...archived, ...local.events], secrets);
 	const sync = await syncOf(channel, config.ref);
 	const baseFiles = await baseFilesOf(hero.dir, sync.base);
 	const trees = worktreePaths(hero, options.env);
@@ -560,8 +573,12 @@ export async function restoreState(hero: Hero, channel: KatyChannel, config: Sta
 	}
 	const result = await channel.rewrite((text) => {
 		const local = parseLog(text);
-		if (local.broken) return { text: logText(theirs.events), aside: true, before: 0, after: theirs.events.length };
-		const merged = mergeLogs(local.events, theirs.events);
+		if (local.broken) {
+			const kept = unarchived(channel.dir, theirs.events);
+			return { text: logText(kept), aside: true, before: 0, after: kept.length };
+		}
+		// Threads the log's rotation archived here stay in the archive, unless the state has them taken up again (lib/katy/rotate.ts).
+		const merged = mergeLogs(local.events, unarchived(channel.dir, theirs.events));
 		return { text: logText(merged), aside: false, before: local.events.length, after: merged.length };
 	});
 	await done();
