@@ -123,6 +123,10 @@ links:
       rel: actions.feat
   - kb/01a266e1-e59d-7e46-b72c-772838c44260.md:
       rel: actions.feat
+  - kb/01a28208-c9ee-7e0f-92cb-df28bd60a09b.md:
+      rel: actions.feat
+  - kb/01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -134,26 +138,27 @@ links:
 - [Approval](01a25ba2-0d40-7e3b-9f34-4f4a451ecd89.md): An app records the outcome of an approval card, so katy can follow up a deny
 - [Ask](01a25325-ccd4-71e0-a36c-dc720f06722e.md): Katy asks the pilot a question with buttons, each option a minted id
 - [Assess](01a25c92-eaf5-75e4-bca5-f4161757e43a.md): Assesses the hero's implementation repos on the cadence its KATY.md section opts into, against a pre-katy baseline: pulls the numbers through gh or az with no model, then commits katy's report, counts and links only, to the section's target branch
-- [Brain](01a26691-4d9e-7404-9d93-68371b2f92a9.md): Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it
+- [Brain](01a26691-4d9e-7404-9d93-68371b2f92a9.md): Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it; or archives the live one unchanged, before katy's session compacts it
 - [Build](01a25ca0-4345-7651-9fa3-7afd5065ea23.md): Katy's build record: the thing the pilot asked katy to build, its feat, dives, PRs with Proof and check, decisions and friction log, kept so a compaction loses nothing, and the ready report
 - [Close](01a25ba1-e796-73aa-b881-38f06f38204f.md): Closes a thread: katy when it is done, or the pilot's Close anyway, which katy hears
 - [Close request](01a25ba1-f5f4-7dcc-af15-fc9efa0d6bdc.md): The pilot asks katy to close a thread if it is done; katy hears the request
 - [Connect](01a25325-c71f-7cbf-b88c-fe24045549fd.md): Makes an agent session katy, refusing while another holds it unless --take-over
 - [Delete](01a25ba1-f031-7f64-af89-0549b4bd1310.md): The pilot deletes a closed thread: a tombstone stays, none of its text or images
 - [Disconnect](01a25325-c88f-71db-9dd9-81b6c53e00d8.md): Ends katy's connection; helm keeps working without it
-- [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing or unknown, with the exact fix; it changes nothing
+- [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing, outdated or unknown, with the exact fix; it changes nothing
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
-- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work
-- [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, in a thread of its own
+- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work; with --match, the roots that match what the pilot wants to focus on
+- [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own; in Tidy only low-risk categories, and katy starts them itself (auto)
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Help request](01a26084-34cb-7eac-b50a-7137ec7f54ed.md): The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request
 - [Hire](01a25ba2-0791-7a57-95fc-c5d2a2e3a0e6.md): The pilot hires an agent for katy's roster, a first-last name
-- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop; install adds them to Claude Code's settings
+- [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij, katy-only denies a subagent katy's own approval-recommend, wait and inbox; install adds them to Claude Code's settings
 - [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Inbox](01a26576-c5a1-7576-be0b-c74d05b5dde7.md): Waits until the pilot says something, then shows it as a flat list (or one line each) and marks it heard
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
+- [Park](01a28208-c9ee-7e0f-92cb-df28bd60a09b.md): Parks a thread, an idea or spec kept for later: a Sweep leaves it out of its rows; the pilot's word or Katy's question there unparks it
 - [Pr](01a25bfc-365e-7cc1-9875-e0a9a74b817a.md): The current effort's PR through gh or az: shows it, ensures it exists and is described by its effort's root doc, lists open PRs, records one on an effort, or uploads an image for it
 - [Presence](01a25d06-a838-786b-b3c0-88d4116d5530.md): The pilot's presence, Ship, Tidy or Rest (stored as here, away or stop): reading it is open; the pilot sets it through an app
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
@@ -180,6 +185,7 @@ links:
 - [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
 - [Thread feat](01a266e1-e59d-7e46-b72c-772838c44260.md): Katy sets a thread's feat (a kb doc id), or clears it with none; idempotent
 - [Thread request](01a26098-aa58-75e8-9b20-86a05c90d1e1.md): The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, drop it, leave it to katy (carry-on) or hold that; katy hears the request
+- [Unpark](01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md): Unparks a parked thread: a Sweep reviews it again
 - [Unsettle](01a2608c-c56e-7dc4-8bdd-e17baf32e6ee.md): The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
