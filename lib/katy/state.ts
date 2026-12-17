@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { ID, IMAGE, inThread, KatyError, MAX_HINT, MAX_IMAGES, MAX_LABEL, MAX_OPTIONS, MAX_TEXT, SESSION, SLUG, presenceOf, type KatyChannel, type KatyEvent, type PilotPresence } from "./channel.ts";
-import { gitDeadline, gitSpawnScope } from "./gitx.ts";
+import { gitBin, gitDeadline, gitMissing, gitSpawnScope } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys, claimText, editTree, foldedIn, foldMarker, gather, legacyBrainKey, liveBrainKey, managed, mergeFiles, migrateBrainPaths, migrateBrains, missing, OLD_CONTEXT, parkedKeys, parseClaim, readFiles, restoreFiles, unreadable, worktreePaths, type EffortKey, type FilesRestored, type StateClaim } from "./live-state.ts";
 import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
@@ -47,7 +47,7 @@ type RawRun = { code: number; out: Buffer; stderr: string };
  */
 export function gitBytes(dir: string, args: string[], input?: string | Buffer): Promise<RawRun> {
 	return new Promise((done) => {
-		const child = spawn("git", ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+		const child = spawn(gitBin(), ["-C", dir, ...args], { windowsHide: true, ...gitSpawnScope(), stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
 		let failed = "";
@@ -66,6 +66,7 @@ export function gitBytes(dir: string, args: string[], input?: string | Buffer): 
 			finish(-1);
 		});
 		child.on("error", (error) => {
+			gitMissing(error);
 			failed = error.message;
 			finish(-1);
 		});

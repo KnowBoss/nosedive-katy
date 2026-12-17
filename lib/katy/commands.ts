@@ -21,7 +21,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterView, started, unplaced } from "./roster.ts";
+import { assign, assignments, assignmentsAsync, busyNames, ensureRoster, fire, hire, release, rosterViewAsync, started, unplaced } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -791,7 +791,7 @@ export const COMMANDS: Command[] = [
 			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
 			const switchIssues = readSwitchIssues(hero.dir);
 			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
-			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now());
+			const unplacedAgents = unplaced(hero, env.now?.() ?? Date.now(), await assignmentsAsync(hero));
 			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read
 			// only; a brain status can't read fails only `brains` (empty, with `brainsError`), never the status.
 			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
@@ -1119,7 +1119,7 @@ export const COMMANDS: Command[] = [
 		name: "agents", side: "both", usage: "agents",
 		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced, and one whose approval card has waited over 2 minutes blocked",
 		async run(_params, env) {
-			return rosterView(open(env).hero, env.now?.() ?? Date.now());
+			return rosterViewAsync(open(env).hero, env.now?.() ?? Date.now());
 		},
 	},
 	{
