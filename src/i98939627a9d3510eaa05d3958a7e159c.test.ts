@@ -166,6 +166,28 @@ test("hook agent-brief: a subagent whose launch the transcript doesn't show yet 
 	assert.deepEqual(started(h).map((r) => [r.agent, r.tool, r.agentId]), [["ada-voss", "q-1", "y1"], ["milo-hart", "q-2", "y3"], ["iris-quill", "q-3", null]]);
 });
 
+test("hook agent-brief: an unheld background call never takes a pending foreground call's hold of the same type", async () => {
+	const hero = makeHero();
+	writeFileSync(join(hero, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: hero });
+	const h = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" });
+	const transcript = join(hero, "s1.jsonl");
+	const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+	const use = (ids: string[]) => line({ type: "assistant", message: { role: "assistant", content: ids.map((id) => ({ type: "tool_use", id, name: "Agent", input: {} })) } });
+	const launched = (tool: string, agent: string) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: tool, content: [{ type: "text", text: "Async agent launched successfully." }] }] }, toolUseResult: { isAsync: true, status: "async_launched", agentId: agent, description: `task ${tool}` } });
+	const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: transcript });
+	// One message: a foreground call katy holds, and a background call of the same type that held nothing (let through
+	// unnamed under a soft limit, or agent-start not loaded). Only the background launch's result is in the transcript.
+	await runHook(agentStart, hero, withTranscript(pre("fg-1")));
+	writeFileSync(transcript, use(["fg-1", "bg-1"]) + launched("bg-1", "b1"));
+	// The background subagent starts first: its own call is known and held nothing, so fg-1's hold isn't its.
+	assert.doesNotMatch((await brief(hero, withTranscript(sub("SubagentStart", "b1")))).additionalContext, /^You are ada-voss/);
+	assert.equal(started(h).find((r) => r.tool === "fg-1")?.agentId, null, "the foreground hold stays unbound");
+	// The foreground subagent (no launch result yet) then takes its own hold.
+	assert.match((await brief(hero, withTranscript(sub("SubagentStart", "f1")))).additionalContext, /^You are ada-voss, a katy subagent \(task fg-1\)/);
+	assert.equal(started(h).find((r) => r.tool === "fg-1")?.agentId, "f1");
+});
+
 /** Claude Code's own record of a subagent, beside its transcript: `<session>/subagents/agent-<id>.meta.json`. */
 const writeMeta = (hero: string, agent: string, meta: Record<string, unknown>) => {
 	const dir = join(hero, "s1", "subagents");

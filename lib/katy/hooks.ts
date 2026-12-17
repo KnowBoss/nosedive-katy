@@ -744,7 +744,7 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * name; and katy's own subagent no hold names (agent-start wasn't loaded, or ran for another type) takes the name its
  * description opens with, else the first idle one, so the roster never shows a running subagent idle. Parallel starts
  * reach SubagentStart in any order, so call order is only the fallback, and never takes a hold whose call the
- * transcript shows launched another subagent. A worktree its
+ * transcript shows launched another subagent, nor, when its own Agent call is known, another call's hold. A worktree its
  * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
  * agent has.
  */
@@ -791,8 +791,9 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 			return { value: nested ? { ...value, nested: value.nested.filter((n) => n !== nested) } : value, result: null };
 		}
 		// The oldest pending call of this type, katy's hold or (depth unknown) a subagent's own call, takes this subagent.
-		// Never one whose Agent call the transcript shows launched another subagent.
-		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && othersCalls.has(r.tool)));
+		// Never one whose Agent call the transcript shows launched another subagent, and, when this subagent's own Agent call
+		// is known (it held nothing: no hold has it), never one held for another call (a foreground call not launched yet).
+		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && (othersCalls.has(r.tool) || (meta?.toolUseId && r.tool !== meta.toolUseId))));
 		const nested = meta?.spawnDepth === 1 ? undefined : value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
 		if (hold) return take(hold);
