@@ -1437,8 +1437,8 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => prCommand(params, env),
 	},
 	{
-		name: "push", side: "katy", usage: "push [--dry-run]",
-		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees",
+		name: "push", side: "katy", usage: "push [--dry-run] | push --close-iteration [--dry-run]",
+		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow",
 		run: (params, env) => pushCommand(params, env),
 	},
 	{

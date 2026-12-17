@@ -184,7 +184,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\` (in Tidy, a request with \`auto\`: start it yourself and
   note each start there, as "Auto-assign in Tidy" says); \`push\`: run \`katy:push\`, hand the one push command it answers
-  to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign, replying in
+  to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign (on an iteration, \`katy:push --close-iteration\` the same way, and once more after the pilot merges the PR, to cut the next iteration), replying in
   its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md (in an effort, it opens with what the switch read of the effort: a
@@ -402,7 +402,7 @@ heads-down and for how long. Reply to every message, even if only "on it".
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
   required sign-off line stays. That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's
   branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward, every commit kept as
-  it is, so each must match \`feat(<feat>): …\` or \`root(hero|<effort>): …\` (\`katy:push\` compacts to one per
+  it is, so each must match \`feat(<feat>): …\` or \`root(hero|<effort>): …\` (\`katy: …\` for KATY.md alone; \`katy:push\` compacts to one per
   feat). Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
   PR into the trunk.
 - **No ad-hoc scripts: write cape actions.** When you or a subagent catch yourself writing a helper script (a shell,

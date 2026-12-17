@@ -18,6 +18,13 @@ export const isRecordCommit = (subject: string) => /^(jump|land|pack|bail)\(/.te
 /** Bookkeeping subjects (crud, seed, dive drops and plans) kept out of a feat commit's summary, though their changes stay. */
 export const isBookkeeping = (subject: string) => /^seed:/.test(subject) || /^crud:/.test(subject) || /^feat\([^)]*\):\s*(crud\b|seed\b|drop its landed dive|plan dive\b)/.test(subject);
 
+/** The hero's KATY.md, at its top: a hero takes `katy: <summary>` for a commit that touches it alone. */
+export const KATY_FILE = "KATY.md";
+/** The group of the commits that touch KATY.md alone: compacted into one `katy: <summary>` commit, apart from every feat and root. */
+export const KATY_LABEL = "katy:";
+/** A commit that touches KATY.md and nothing else (a record's aside: records stay with their feat). */
+export const katyOnly = (c: Commit) => !isRecordCommit(c.subject) && c.files.length > 0 && c.files.every((f) => f === KATY_FILE);
+
 /** A root commit's subject, `root(hero|<effort>): …`: config with no one feat, such as a retire or a quality report. */
 const ROOT_SUBJECT = /^root\(([^)]+)\):/;
 /** A group label that is a root's own, `root(<scope>)`, never a feat's: a feat's name holds no parentheses. */
@@ -44,20 +51,21 @@ export type Grouped = { groups: Group[]; records: number; unclear: Commit[] };
  * One group per feat, in order of first appearance: each commit goes to the feat its subject labels; an unlabelled one
  * (`crud:`, `seed:`, a plain subject) to the one feat whose labelled commits touch its files, else it is unclear (listed,
  * and the push refused). Records (jump, land, pack, bail, pass turn) go to their feat too: their subjects are dropped, not
- * their changes, so the compacted tree stays the rebased one.
+ * their changes, so the compacted tree stays the rebased one. A commit that touches KATY.md alone goes to the `katy:`
+ * group, whatever its subject: a hero takes `katy: <summary>` for such a commit, kept apart from the feats and roots.
  */
 export function groupCommits(commits: Commit[]): Grouped {
 	const byFile = new Map<string, Set<string>>();
 	for (const c of commits) {
 		const f = featLabel(c.subject);
-		if (f) for (const p of c.files) byFile.set(p, (byFile.get(p) ?? new Set()).add(f));
+		if (f && !katyOnly(c)) for (const p of c.files) byFile.set(p, (byFile.get(p) ?? new Set()).add(f));
 	}
 	const groups = new Map<string, Group>();
 	const unclear: Commit[] = [];
 	let records = 0;
 	for (const c of commits) {
 		if (isRecordCommit(c.subject)) records++;
-		let f = featLabel(c.subject);
+		let f = katyOnly(c) ? KATY_LABEL : featLabel(c.subject);
 		if (!f) {
 			const owners = new Set<string>();
 			for (const p of c.files) for (const o of byFile.get(p) ?? []) owners.add(o);
@@ -78,21 +86,22 @@ export function groupCommits(commits: Commit[]): Grouped {
 const MSG_SUBJECTS = 40;
 /**
  * A feat commit's message: `feat(<name>): <summary>`, or `root(<scope>): <summary>` for a root group (a hero may take
- * only `feat()` and `root()` subjects, and a root is no feat), then its subjects briefly, then a trailer saying what it
- * compacts.
+ * only `feat()`, `root()` and, for KATY.md alone, `katy:` subjects, and a root is no feat), or `katy: <summary>` for the
+ * KATY.md-only group, then its subjects briefly, then a trailer saying what it compacts.
  */
 export function featMessage(g: Group, o: { branch: string; old: string }): string {
 	const texts: string[] = [];
 	for (const c of g.commits) {
 		if (isRecordCommit(c.subject) || isBookkeeping(c.subject)) continue;
-		const t = c.subject.replace(/^(?:feat|root|katy)\([^)]*\):\s*/, "").trim();
+		const t = c.subject.replace(/^(?:feat|root|katy)\([^)]*\):\s*/, "").replace(/^katy:\s*/, "").trim();
 		if (t && !texts.includes(t)) texts.push(t);
 	}
 	// Lead with what the feat did, not its mint or shaping.
 	const first = texts.find((t) => !/^(mint|shape|reshape|plan)\b/i.test(t)) ?? texts[0] ?? "kb bookkeeping";
 	let summary = first.length > 90 ? `${first.slice(0, 87)}...` : first;
 	if (texts.length > 1) summary += ` (and ${texts.length - 1} more)`;
-	const lines = [`${ROOT_LABEL.test(g.feat) ? g.feat : `feat(${g.feat})`}: ${summary}`, ""];
+	const head = g.feat === KATY_LABEL ? KATY_LABEL : `${ROOT_LABEL.test(g.feat) ? g.feat : `feat(${g.feat})`}:`;
+	const lines = [`${head} ${summary}`, ""];
 	for (const t of texts.slice(0, MSG_SUBJECTS)) lines.push(`- ${t.length > 120 ? `${t.slice(0, 117)}...` : t}`);
 	if (texts.length > MSG_SUBJECTS) lines.push(`- ...and ${texts.length - MSG_SUBJECTS} more`);
 	if (texts.length) lines.push("");
@@ -146,6 +155,29 @@ async function replay(main: string, base: string, commits: Commit[], env: Record
 	return { tip, tree };
 }
 
+/** Each commit's patch id (`git patch-id --stable`), by sha, for a `git log` range. */
+async function patchIds(main: string, range: string[]): Promise<Map<string, string>> {
+	const log = await git(main, ["log", "-p", "--no-merges", "--no-renames", "--format=commit %H", ...range]);
+	if (log.code !== 0 || !log.stdout.trim()) return new Map();
+	const ids = await git(main, ["patch-id", "--stable"], log.stdout);
+	return new Map(ids.stdout.split("\n").map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2).map(([id, sha]) => [sha!, id!]));
+}
+
+/**
+ * The commits of `base..tip` whose patch the trunk already holds under another hash, as a rebase finds them: an
+ * iteration that took the effort's branch after its compaction merged by rebase holds those commits. The trunk's side is
+ * every commit on `base` since the range forked from it (the common ancestor of the range's boundary). Empty when none.
+ */
+async function onTrunkAlready(main: string, base: string, tip: string): Promise<Set<string>> {
+	const boundary = ((await out1(main, ["rev-list", "--boundary", `${base}..${tip}`])) ?? "").split("\n").filter((l) => l.startsWith("-")).map((l) => l.slice(1).trim());
+	if (!boundary.length) return new Set();
+	const fork = boundary.length === 1 ? boundary[0]! : await out1(main, ["merge-base", "--octopus", ...boundary]);
+	if (!fork || (await out1(main, ["rev-parse", base])) === fork) return new Set();
+	const theirs = new Set((await patchIds(main, [`${fork}..${base}`])).values());
+	if (!theirs.size) return new Set();
+	return new Set([...(await patchIds(main, [`${base}..${tip}`]))].filter(([, id]) => theirs.has(id)).map(([sha]) => sha));
+}
+
 // ---- the plan
 
 export type Refusal = { step: "check" | "condense" | "compact"; why: string; items?: string[] };
@@ -182,6 +214,11 @@ export type PlanOpts = {
 	remote?: string;
 	/** Skips the fetch (tests that set the remote refs themselves). */
 	noFetch?: boolean;
+	/**
+	 * Plans the branch as if origin had this commit (the lease too): an iteration's close, on a dry run, plans the effort's
+	 * branch as it will be once fast-forwarded to the iteration.
+	 */
+	at?: string;
 };
 
 /** The worktrees of the hero (the main checkout included) whose branch records to `branch`, with any dive on deck there. */
@@ -261,7 +298,7 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 			return plan;
 		}
 	}
-	plan.old = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${branch}^{commit}`]);
+	plan.old = await out1(main, ["rev-parse", "-q", "--verify", `${o.at ?? `refs/remotes/origin/${branch}`}^{commit}`]);
 	plan.base = await out1(main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${trunk}^{commit}`]);
 	if (!plan.old || !plan.base) {
 		plan.refusals.push({ step: "check", why: `origin has no ${plan.old ? trunk : branch}` });
@@ -299,7 +336,12 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	if (dives.packed.length) plan.refusals.push({ step: "condense", why: `open dives recorded on ${branch}: their refs were cut from the history the push rewrites, so none could be jumped after it; land, bail or drop them first`, items: dives.packed });
 
 	// 3. Compact: replay onto the trunk (the rebase), then rebuild per feat; the two trees must match.
-	const commits = await commitsOf(main, `${plan.base}..${plan.old}`);
+	// A commit the trunk holds under another hash (the same patch: an earlier compaction merged by rebase) goes, as a
+	// rebase drops it: an iteration that took the effort's branch after such a merge holds those commits, saying nothing new.
+	const upstream = await onTrunkAlready(main, plan.base, plan.old);
+	const all = await commitsOf(main, `${plan.base}..${plan.old}`);
+	const commits = all.filter((c) => !upstream.has(c.sha));
+	if (upstream.size) plan.notes.push(`${upstream.size} commit${upstream.size === 1 ? "" : "s"} origin/${trunk} already holds under other hashes left out, as a rebase drops them`);
 	plan.commits = commits.length;
 	const grouped = groupCommits(commits);
 	plan.records = grouped.records;
@@ -400,7 +442,13 @@ async function byFiles(main: string, base: string, rebasedTip: string, groups: G
 		for (const c of g.commits) for (const p of c.files) if (entries.has(p)) count.set(p, (count.get(p) ?? new Map()).set(i, (count.get(p)?.get(i) ?? 0) + 1));
 	});
 	const owner = new Map<string, number>();
+	// KATY.md goes in the `katy:` commit whenever there is one, so that commit touches KATY.md alone, as a hero takes it.
+	const katy = groups.findIndex((g) => g.feat === KATY_LABEL);
 	for (const p of entries.keys()) {
+		if (katy >= 0 && p === KATY_FILE) {
+			owner.set(p, katy);
+			continue;
+		}
 		let best = groups.length - 1;
 		let n = -1;
 		for (const [i, c] of count.get(p) ?? []) if (c > n || (c === n && i > best)) [best, n] = [i, c];
@@ -462,7 +510,12 @@ export async function realign(main: string, branch: string, old: string, tip: st
 
 /** Where a prepared push is kept between `katy:push` (prepare) and `katy:push` (finish, once origin has it). */
 export const pendingFile = (main: string) => join(main, ".nosedive", "local", "katy", "push.json");
-export type Pending = { effort: string; branch: string; old: string; tip: string; at: string };
+/**
+ * A prepared push. An iteration's close (`katy:push --close-iteration`) adds `iteration` (the one it closes) and `source`
+ * (the iteration's tip the effort's branch was fast-forwarded to), and, once the PR is described, `phase: merge` and the
+ * PR's `pr` id: the next run waits for that PR to merge, then cuts the next iteration.
+ */
+export type Pending = { effort: string; branch: string; old: string; tip: string; at: string; iteration?: { n: number; branch: string }; source?: string; phase?: "push" | "merge"; pr?: string | null };
 export function readPending(main: string): Pending | null {
 	try {
 		return JSON.parse(readFileSync(pendingFile(main), "utf8")) as Pending;

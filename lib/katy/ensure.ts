@@ -40,6 +40,11 @@ export type EnsureOpts = {
 	effort?: string | null;
 	/** The effort root's path: its body (as on the pushed branch) and its scopes' PR counts are the description. */
 	root?: string | null;
+	/**
+	 * The iteration the PR lands (the one the checkout records to, or the one being closed); else the root's
+	 * `meta.iteration`. With one and a root to read, the title is `<effort title>: iteration <n>` (`iterationTitle`).
+	 */
+	iteration?: number | null;
 	/** Runs gh and az for the scope PRs' states (tests pass a fake); else the real CLIs. */
 	run?: Runner;
 	/** The host, gh or az (tests pass a fake runner to one). */
@@ -870,6 +875,40 @@ export function compose(o: {
 
 const norm = (s: string | undefined) => (s ?? "").replace(/\r\n/g, "\n").trim();
 
+/** An effort root's front matter and body, CRLF read as LF. */
+const splitDoc = (doc: string) => {
+	const t = doc.replace(/\r\n/g, "\n");
+	const m = t.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+	return { fm: m?.[1] ?? "", body: m ? t.slice(m[0].length) : t };
+};
+
+/** An effort's title: its root's first `# ` heading (outside a fence), else its name, else "Effort". */
+export function effortTitle(doc: string, name?: string | null): string {
+	let fence: string | null = null;
+	for (const line of splitDoc(doc).body.split("\n")) {
+		const f = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
+		if (f) {
+			if (!fence) fence = f[0]!;
+			else if (f[0] === fence) fence = null;
+			continue;
+		}
+		if (fence) continue;
+		const h = line.match(/^ {0,3}#[ \t]+(.+?)[ \t#]*$/)?.[1]?.trim();
+		if (h) return h;
+	}
+	return name?.trim() || "Effort";
+}
+
+/** The iteration an effort root records, `meta.iteration` (a positive integer), else null. */
+export function rootIteration(doc: string): number | null {
+	const v = splitDoc(doc).fm.match(/^ {2}iteration:\s*["']?(\d+)["']?\s*$/m)?.[1];
+	const n = v ? Number(v) : NaN;
+	return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/** An effort PR's title, mechanical: `<effort title>: iteration <n>`. */
+export const iterationTitle = (title: string, n: number) => `${title}: iteration ${n}`;
+
 /**
  * Another shared branch (`nosedive/pilot/*`, `nosedive/effort/*`) that holds most of this branch's commits the trunk
  * lacks: a teammate who branched from it. Its own PR already carries them, so a PR from this branch would duplicate it.
@@ -883,7 +922,8 @@ export async function mostlyOther(o: { main: string; remote: string; target: str
 		.split("\n")
 		.map((l) => l.split(/\s+/)[1] ?? "")
 		.map((r) => r.replace(/^refs\/heads\//, ""))
-		.filter((b) => b && b !== o.branch && !b.startsWith(`${o.branch}/`) && !o.branch.startsWith(`${b}/`));
+		// The branch's own iterations (`<branch>.<n>`) take it by merge: theirs reach the trunk through this PR, never one of their own.
+		.filter((b) => b && b !== o.branch && !b.startsWith(`${o.branch}/`) && !o.branch.startsWith(`${b}/`) && !/^[1-9]\d*$/.test(b.startsWith(`${o.branch}.`) ? b.slice(o.branch.length + 1) : ""));
 	let best: { branch: string; shared: number; total: number } | null = null;
 	for (const b of heads) {
 		if ((await git(o.main, ["fetch", "-q", o.remote, `+refs/heads/${b}:refs/remotes/origin/${b}`])).code !== 0) continue;
@@ -926,6 +966,9 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	// the description to the changes).
 	const rootDoc = o.root ? await git(o.main, ["show", `origin/${branch}:${o.root}`]) : null;
 	const effortBody = o.root && rootDoc?.code === 0 ? (await renderEffort({ main: o.main, rev: `origin/${branch}`, root: o.root, doc: rootDoc.stdout, link: docLink(p.origin, branch), run: o.run ?? runCmd })) || null : null;
+	// An effort in iterations: its PR's title is mechanical, the effort's title and the iteration it lands.
+	const iteration = rootDoc?.code === 0 ? (o.iteration ?? rootIteration(rootDoc.stdout)) : null;
+	const titled = iteration && rootDoc?.code === 0 ? iterationTitle(effortTitle(rootDoc.stdout, o.effort), iteration) : null;
 
 	const pr = await p.find(branch, target);
 	// Azure DevOps's PR list cuts a description at 400 characters: read the whole one, for its overview and to compare.
@@ -984,7 +1027,8 @@ export async function ensurePr(o: EnsureOpts): Promise<EnsureResult> {
 	const shown = (imgs: Record<string, string>) => (ado && given ? imaged(given, imgs) : given);
 	const describe = (imgs = images): Composed => {
 		const c = compose({ branch, target, effort: o.effort ?? null, subjects, shortstat, dirstat, gists, parents, overview: shown(imgs), pictures, docUrl: link, host: ado ? "ado" : "github", images: imgs });
-		return effortBody === null ? c : { title: c.title, body: effortBody, truncated: 0 };
+		const title = titled ?? c.title;
+		return effortBody === null ? { ...c, title } : { title, body: effortBody, truncated: 0 };
 	};
 	const length = effortBody === null ? null : checkLength(effortBody, host);
 	if (pr.status === "open" && effortBody === null) await draw(pr.id);

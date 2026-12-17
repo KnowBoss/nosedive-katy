@@ -337,6 +337,51 @@ test("katy's quality reports on an effort branch are root(hero), never unclear a
 	assert.match(featMessage(g.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^root\(hero\): quality report x \(and 1 more\)\n/);
 });
 
+test("a commit touching KATY.md alone, whatever its subject, groups as katy: and compacts as `katy: <summary>`; KATY.md with other files stays with its feat", () => {
+	const g = groupCommits([
+		c("feat(chat.x): threads", "chat.txt", "KATY.md"),
+		c("katy: say how to close an iteration", "KATY.md"),
+		c("root(alpha): KATY.md rule", "KATY.md"),
+		c("katy: not KATY.md alone", "chat.txt"),
+		c("land(abcdef.chat.x): landed", "KATY.md"),
+	]);
+	assert.deepEqual(g.groups.map((x) => [x.feat, x.commits.map((y) => y.subject)]), [
+		["chat.x", ["feat(chat.x): threads", "katy: not KATY.md alone", "land(abcdef.chat.x): landed"]],
+		["katy:", ["katy: say how to close an iteration", "root(alpha): KATY.md rule"]],
+	]);
+	assert.equal(g.unclear.length, 0);
+	assert.match(featMessage(g.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^katy: say how to close an iteration \(and 1 more\)\n\n- say how to close an iteration\n- KATY\.md rule\n/);
+});
+
+test("planPush: KATY.md-only changes compact into their own katy: commit touching KATY.md alone, by commits and by files", async () => {
+	const h = await hero();
+	try {
+		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.commit("katy: a rule", { "KATY.md": "rule\n" });
+		h.commit("root(alpha): the state", { "state.md": "state\n" });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.deepEqual(sh(h.o.main, "log", "--format=%s", `origin/main..${plan.tip}`).split("\n"), ["root(alpha): the state", "katy: a rule", "feat(chat.x): threads", "feat(alpha): mint the alpha effort"]);
+		assert.equal(sh(h.o.main, "show", "--format=", "--name-only", `${plan.tip}~1`), "KATY.md");
+
+		// A feat's commit changed KATY.md too and the feats interleave: by files, KATY.md still goes in the katy: commit.
+		h.commit("feat(chat.x): more", { "chat.txt": "threads\nmore\n", "KATY.md": "rule\nmore\n" });
+		h.commit("katy: another rule", { "KATY.md": "rule\nmore\nanother\n" });
+		h.commit("feat(chat.x): and more", { "chat.txt": "threads\nmore\nand more\n", "KATY.md": "rule\nmore\nanother\nand more\n" });
+		h.push();
+		const by = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(by.refusals, []);
+		assert.equal(by.how, "by-files");
+		const katy = by.feats.find((f) => f.feat === "katy:")!;
+		assert.equal(sh(h.o.main, "show", "--format=", "--name-only", katy.sha!), "KATY.md");
+		assert.match(katy.message, /^katy: a rule \(and 1 more\)\n/);
+		assert.equal(sh(h.o.main, "show", `${by.tip}:KATY.md`), "rule\nmore\nanother\nand more");
+	} finally {
+		h.t.done();
+	}
+});
+
 test("root(<scope>) commits group by their own scope and compact as root(<scope>), never folded into a feat of the same name", () => {
 	assert.equal(featLabel("root(alpha): retire the alpha effort into bravo"), "root(alpha)");
 	const only = groupCommits([{ sha: "a", subject: "root(alpha): retire the alpha effort into bravo", files: ["efforts/alpha/x.md", ".nosedive/config.yaml"] }]);
