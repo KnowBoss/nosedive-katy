@@ -129,6 +129,8 @@ links:
       rel: actions.feat
   - kb/01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md:
       rel: actions.feat
+  - kb/01a2861c-2f43-703d-bb32-29466aabfc6d.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -191,6 +193,7 @@ links:
 - [Unpark](01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md): Unparks a parked thread: a Sweep reviews it again
 - [Unsettle](01a2608c-c56e-7dc4-8bdd-e17baf32e6ee.md): The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
+- [Watch PR](01a2861c-2f43-703d-bb32-29466aabfc6d.md): Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
 - [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not
 

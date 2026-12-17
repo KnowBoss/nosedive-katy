@@ -96,6 +96,18 @@ test("core's parser sends say and ask with --text-file to their file usage, ask'
 	for (const name of ["say", "ask"]) assert.doesNotMatch(COMMANDS.find((each) => each.name === name)!.usage, /--text-file/, `${name}'s rpc usage`);
 });
 
+test("core's parser binds watch-pr's args as the command reads them", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "watch-pr")!.usage.split(" | ");
+	const at = (argv: string[]) => {
+		const { index, args } = match(usages, argv);
+		return { usage: usages[index], args: Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)) };
+	};
+	assert.deepEqual(at(["watch-pr", "https://github.com/acme/widgets/pull/42", "--katy-thread", "t1", "--thread", "r5", "--asked", "octocat", "--days", "2"]), { usage: usages[0], args: { url: "https://github.com/acme/widgets/pull/42", katyThread: "t1", thread: "r5", asked: "octocat", days: "2" } });
+	assert.deepEqual(at(["watch-pr", "--list"]), { usage: "watch-pr --list", args: { list: true } });
+	assert.deepEqual(at(["watch-pr", "--drop", "0123abcd"]), { usage: "watch-pr --drop <watch>", args: { drop: "0123abcd" } });
+});
+
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
 		for (const usage of [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])]) {
