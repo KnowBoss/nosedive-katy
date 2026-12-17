@@ -157,7 +157,7 @@ export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, swit
 	const dryRun = flag(p, "dry-run");
 	const made = text(p, "new");
 	if (made) {
-		const c = await createEffort(o, made, { branch: text(p, "branch"), pilot: text(p, "pilot"), from: text(p, "from") }).catch(fail);
+		const c = await createEffort(o, made, { branch: text(p, "branch"), lead: text(p, "lead"), pilot: text(p, "pilot"), from: text(p, "from") }).catch(fail);
 		return { created: c };
 	}
 	const dash = text(p, "assign");

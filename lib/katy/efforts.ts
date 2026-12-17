@@ -6,7 +6,11 @@ import { KatyError } from "./channel.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { catFileBatch } from "./catfile.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
+import { type Category, type EffortRoot, frontOf, readEffortRoot, type Stage, unq } from "./effort-root.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
+
+// The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
+export { type Category, EFFORT_KIND, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, type Stage, STAGES, stageOf, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of the effort kind (`katy:effort`; the bridge cape's `bridge:effort` reads the same), wherever it
@@ -58,8 +62,6 @@ export async function canMove(dir: string): Promise<string | null> {
 
 // ---- the kind
 
-export type Category = { key: string; label: string; hint: string };
-
 /** Find work's categories with no effort in context (a branch no effort records to). */
 export const FIND_WORK: readonly Category[] = [
 	{ key: "finish", label: "Finish what's open", hint: "Packed dives, PR follow-ups, unchecked Done-when items" },
@@ -70,15 +72,8 @@ export const FIND_WORK: readonly Category[] = [
 	{ key: "pick", label: "Your pick", hint: "Katy chooses the most useful thing" },
 ];
 
-/**
- * An effort's stage (design (shape), implement (build), verify (test), evaluate (monitor); design is the default): a
- * progression, forward one stage at a time on the dash's word. Design is read-only: its dives get no work branch, and
- * the design-read-only check backs that up.
- */
-export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
-export type Stage = (typeof STAGES)[number];
-/** A stage from meta.stage's text: `design` when absent or unknown (the kind's default). */
-export const stageOf = (v: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(v ?? "") ? (v as Stage) : "design");
+// An effort's stage (effort-root.ts's STAGES) is a progression; design is read-only: its dives get no work branch, and
+// the design-read-only check backs that up.
 
 const fw = (key: string) => FIND_WORK.find((c) => c.key === key)!;
 /** Find work's categories per stage, for an effort with no `find-work` list of its own. */
@@ -103,30 +98,11 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 };
 
-/** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
-export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
-
 /**
- * An effort: `lead` is its meta.lead, the one accountable for it (else the deprecated meta.pilot; any pilot may
- * contribute to any effort); `branch` is its meta.hero-branch (else the deprecated meta.branch); `heroPr` its PR's number
- * and `heroPrUrl` its URL, from meta.hero-pr (a bare number, deprecated, gives no URL); `deprecated` names the meta keys
- * written in a deprecated form (`pilot`, `branch`, `hero-pr`).
+ * An effort: its root as effort-root.ts reads it (`lead` is its meta.lead, the one accountable for it, else the
+ * deprecated meta.pilot; any pilot may contribute to any effort), and `path`, where the root lives.
  */
-export type Effort = { name: string; id: string; path: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[] };
-
-/**
- * An effort's meta.hero-pr: a PR's URL (GitHub's `/pull/<n>`, Azure DevOps's `/pullrequest/<n>`), its number read from
- * it; or, deprecated, the bare number alone (`bare`). Nothing for anything else.
- */
-export function heroPrOf(raw: string): { heroPr: number | null; heroPrUrl: string | null; bare: boolean } {
-	const v = raw.trim();
-	// The kind's schema pattern, the same case-sensitive one: ^https://\S+/(pull|pullrequest)/[0-9]+/?$
-	const url = v.match(/^https:\/\/\S+\/(?:pull|pullrequest)\/(\d+)\/?$/);
-	const digits = url ? url[1]! : /^\d+$/.test(v) ? v : "";
-	const n = Number(digits);
-	const heroPr = digits && Number.isSafeInteger(n) && n > 0 ? n : null;
-	return { heroPr, heroPrUrl: url && heroPr ? v : null, bare: !url && heroPr !== null };
-}
+export type Effort = EffortRoot & { path: string };
 
 /**
  * Where new docs go while an effort is current: core's `--at` naming the effort's root by its quid (`at`), first on
@@ -153,53 +129,10 @@ export function effortName(name: string): string | null {
 	return null;
 }
 
-const unq = (v: string) => v.replace(/^["']|["']$/g, "");
-export const frontOf = (text: string | null | undefined) => (text ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
-
-/**
- * Where katy warns of an effort root that names its lead by the deprecated `meta.pilot` alone: stderr, once per doc (by
- * its id, else its path) per process, however often it is read. `warn` is swappable for tests.
- */
-export const legacyLead = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
-
-/** Warns, once per doc (`doc`: its id, else its path), that the effort root at `path` has `meta.pilot` and no `meta.lead`. */
-export function warnLegacyLead(doc: string, path = doc): void {
-	if (legacyLead.warned.has(doc)) return;
-	legacyLead.warned.add(doc);
-	// The id and path come from a committed doc: control characters are dropped before they reach a terminal.
-	const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
-	legacyLead.warn(`katy: effort root ${plain(path)}${doc !== path ? ` (${plain(doc)})` : ""} names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)`);
-}
-
-/**
- * The lines of a front matter's `meta:` block, its direct keys two spaces in (`  key: value`): only these are meta, so an
- * indented line elsewhere (a block-scalar gist, a link's rel) is never read or written as one.
- */
-export function metaLines(fm: string): string {
-	return fm.match(/^meta:[ \t]*\n((?:[ \t]+.*(?:\n|$))*)/m)?.[1] ?? "";
-}
-
-/** An effort doc's front matter as an Effort (a line parser: katy has no YAML library); null when it isn't one. */
+/** An effort doc's front matter as an Effort (effort-root.ts's one parser, with its path); null when it isn't one. */
 export function parseEffort(text: string, path: string): Effort | null {
-	const fm = frontOf(text);
-	if (!fm || !EFFORT_KIND.test(fm)) return null;
-	const top = (k: string) => unq(fm.match(new RegExp(`^${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const block = metaLines(fm);
-	const meta = (k: string) => unq(block.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const name = top("name");
-	// meta.hero-branch; meta.branch is its deprecated name, read while a root still has it.
-	const branch = meta("hero-branch") || meta("branch");
-	// meta.lead; meta.pilot is its deprecated name, read while a root still has it (lead wins when both are set).
-	const lead = meta("lead") || meta("pilot");
-	if (!name || !branch || !lead) return null;
-	const pr = heroPrOf(meta("hero-pr"));
-	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
-	if (!meta("lead")) warnLegacyLead(top("id") || path, path);
-	const findWork: Category[] = [];
-	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
-	const goals: string[] = [];
-	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals };
+	const root = readEffortRoot(text, path);
+	return root ? { ...root, path } : null;
 }
 
 /**
@@ -865,13 +798,17 @@ export type Created = { effort: string; branch: string; local: string; base: str
  * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it). Never
  * switches to it, never touches the trunk.
  */
-export async function createEffort(o: EffortOpts, name: string, opts: { branch?: string | null; pilot?: string | null; from?: string | null } = {}): Promise<Created> {
+export async function createEffort(o: EffortOpts, name: string, opts: { branch?: string | null; lead?: string | null; pilot?: string | null; from?: string | null } = {}): Promise<Created> {
 	const bad = effortName(name);
 	if (bad) throw new Error(bad);
+	// `--lead` names the effort's lead; `--pilot` is its older alias, still taken. Both naming different leads is refused.
+	const named = opts.lead?.trim() || "";
+	const alias = opts.pilot?.trim() || "";
+	if (named && alias && named !== alias) throw new KatyError(`--lead ${named} and --pilot ${alias} name different leads: --pilot is --lead's older alias, so give one`, 400, "invalid");
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
-	// `--pilot` names the effort's lead (the usage keeps its flag); the pilot asking by default.
-	const lead = opts.pilot?.trim() || o.pilot;
+	// The pilot asking leads it by default.
+	const lead = named || alias || o.pilot;
 	const remoteBranch = opts.branch?.trim() || `nosedive/effort/${name}`;
 	if (remoteBranch === trunk) throw new Error(`${trunk} is the trunk: an effort's branch is one its PR comes from`);
 	if ((await git(o.main, ["check-ref-format", "--branch", remoteBranch])).code !== 0) throw new Error(`"${remoteBranch}" isn't a branch name`);

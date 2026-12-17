@@ -1,11 +1,12 @@
-import { effortOn, helperMarked, heroPrOf, type Iteration, metaLines, readMarker } from "./efforts.ts";
+import { type Category, readEffortRoot, type Stage } from "./effort-root.ts";
+import { effortOn, helperMarked, type Iteration, readMarker } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
 // work on, by broad category; the pilot approves the chosen thing in all cases before it starts): the pilot picks a
 // category for an idle agent, katy proposes one task in that thread, and nothing starts before the pilot approves it.
 
-export type Category = { key: string; label: string; hint: string };
+export { type Category, type Stage, STAGES, stageOf } from "./effort-root.ts";
 
 /** The default six: with no effort in context. */
 export const FIND_WORK: readonly Category[] = [
@@ -16,14 +17,6 @@ export const FIND_WORK: readonly Category[] = [
 	{ key: "tests", label: "Tests and gates", hint: "Missing gates, thin coverage" },
 	{ key: "pick", label: "Your pick", hint: "KATY chooses the most useful thing" },
 ];
-
-/**
- * An effort's stage: design (shape), implement (build), verify (test), evaluate (monitor); design is the default.
- */
-export const STAGES = ["design", "implement", "verify", "evaluate"] as const;
-export type Stage = (typeof STAGES)[number];
-/** A stage from meta.stage's text: `design` when absent or unknown. */
-export const stageOf = (value: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(value ?? "") ? (value as Stage) : "design");
 
 const fw = (key: string) => FIND_WORK.find((c) => c.key === key)!;
 /** Find work's categories per stage, for an effort with no `find-work` list of its own. */
@@ -48,28 +41,18 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 };
 
-/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, lead, branch, stage and own list. */
+/** What find work needs of an effort root (kind `katy:effort`, `effort` or `bridge:effort`): its name, lead, branch, stage and own list. */
 export type Effort = { name: string; id?: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; stage: Stage; findWork: Category[] };
 
-const unq = (value: string) => value.replace(/^["']|["']$/g, "");
-
-/** An effort doc's front matter (a line parser, as the bridge's); null when it isn't one. */
-export function parseEffort(text: string): Effort | null {
-	const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
-	if (!fm || !/^kind: (?:[a-z-]+:)?effort$/m.test(fm)) return null;
-	const top = (key: string) => unq(fm.match(new RegExp(`^${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const block = metaLines(fm);
-	const meta = (key: string) => unq(block.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const name = top("name");
-	// meta.hero-branch, else its deprecated name meta.branch; meta.hero-pr a PR's URL, else (deprecated) its bare number.
-	// meta.lead, else its deprecated name meta.pilot (efforts.ts warns of it, once per doc).
-	const branch = meta("hero-branch") || meta("branch");
-	if (!name || !branch) return null;
-	const pr = heroPrOf(meta("hero-pr"));
-	const findWork: Category[] = [];
-	for (const m of fm.matchAll(/^ {4}- key: (.+)\r?\n {6}label: (.+)\r?\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
-	const id = top("id");
-	return { name, ...(id ? { id } : {}), lead: meta("lead") || meta("pilot"), branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, stage: stageOf(meta("stage")), findWork };
+/**
+ * An effort doc's front matter, read by effort-root.ts's one parser (`path`: where the root lives, for its warning of a
+ * deprecated meta.pilot); null when it isn't one.
+ */
+export function parseEffort(text: string, path = ""): Effort | null {
+	const root = readEffortRoot(text, path);
+	if (!root) return null;
+	const { name, id, lead, branch, heroPr, heroPrUrl, stage, findWork } = root;
+	return { name, ...(id ? { id } : {}), lead, branch, heroPr, heroPrUrl, stage, findWork };
 }
 
 /** The trunk: origin/HEAD's branch, else main. */
@@ -84,7 +67,7 @@ export function effortsAt(dir: string, rev: string): Effort[] {
 	const out: Effort[] = [];
 	for (const m of config.out.matchAll(/^ {2}- (efforts\/\S+\.md)\s*$/gm)) {
 		const doc = git(dir, "show", `${rev}:${m[1]}`);
-		const effort = doc.ok ? parseEffort(doc.out) : null;
+		const effort = doc.ok ? parseEffort(doc.out, m[1]!) : null;
 		if (effort) out.push(effort);
 	}
 	return out;
