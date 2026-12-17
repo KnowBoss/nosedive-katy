@@ -83,7 +83,7 @@ export function readEffortRoot(text: string, path: string): EffortRoot | null {
 	if (!name || !branch || !lead) return null;
 	const pr = heroPrOf(meta("hero-pr"));
 	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
-	if (!meta("lead")) warnLegacyLead(top("id") || path, path);
+	if (!meta("lead")) warnLegacyLead(top("id") || path, path || top("id"));
 	const findWork: Category[] = [];
 	for (const m of block.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];

@@ -32,6 +32,8 @@ test("readEffortRoot: meta.lead, else the deprecated meta.pilot (warned once per
 		assert.deepEqual([both.lead, both.deprecated], ["sam", []]);
 		assert.equal(warned.length, 1, "a root with meta.lead is never warned of");
 		assert.equal(readEffortRoot(doc("01a25000-0000-7000-8000-0000000002a4", ""), "d.md"), null);
+		readEffortRoot(doc("01a25000-0000-7000-8000-0000000002a5", "  pilot: alex\n"), "");
+		assert.equal(warned.at(-1), "katy: effort root 01a25000-0000-7000-8000-0000000002a5 names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)", "with no path, the id alone");
 	}));
 
 test("readEffortRoot reads meta from the meta: block only: a lead, branch, stage or find-work list outside it is not meta", () =>
