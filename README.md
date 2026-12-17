@@ -221,6 +221,13 @@ Every command prints one line of JSON: `{"ok":true,...}`, or `{"ok":false,"error
 `unapproved-model` (a command whose work reaches a KnowBoss repo while the session's working model isn't approved; no yes lifts it: [Approved models for KnowBoss repos](#approved-models-for-knowboss-repos));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
+Every text katy writes to its log as someone's words (a message, question, title, hint or finding said with `say`,
+`ask`, `propose`, `close --finding` and its follow-ups, the app's `tell`, a signal's free text, and the chat hooks'
+prompts and replies) has each credential in it replaced by `<redacted>` first, by one scrubber
+(`lib/katy/secrets.ts`): API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style
+pairs, PEM private keys, connection-string keys, signed URLs' signatures and a URL's `user:password@`. The rest of the
+text is kept; ids, git shas and ordinary URLs are untouched.
+
 ## Modes
 
 - **Chat** (default): katy talks with the pilot in the agent session, with the harness's own prompts and question tools.
