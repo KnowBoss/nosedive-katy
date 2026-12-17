@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -16,7 +15,7 @@ const deadPid = async () => {
 import { findHero } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { logSwitchIssue, planSwitch, prepareSwitch } from "./switchover.ts";
-import { startApp } from "./test-hero.ts";
+import { startApp, tempDir } from "./test-hero.ts";
 import { commit, HERO_ID, sh, team } from "./test-team.ts";
 
 // The second moot of katy#39: a failure after the checkout moved, a switch whose rpc dies, notes the guard dropped, a
@@ -32,7 +31,7 @@ const failed = (params: Record<string, unknown>, env: { cwd: string; env?: NodeJ
 	);
 /** A remote whose upload-pack sleeps `seconds` first (this temp repo's config only): a stalled fetch. */
 function slowFetch(main: string, seconds: number) {
-	const script = join(mkdtempSync(join(tmpdir(), "katy-slow-")), "upload-pack.sh");
+	const script = join(tempDir("katy-slow-"), "upload-pack.sh");
 	writeFileSync(script, `#!/bin/sh\nsleep ${seconds}\nexec git-upload-pack "$@"\n`);
 	chmodSync(script, 0o755);
 	sh(main, "config", "remote.origin.uploadpack", script);
@@ -381,7 +380,7 @@ test("a target branch checked out in another worktree is refused before anything
 	const t = team(2);
 	try {
 		const { a } = await behind(t, "z.txt");
-		const wt = join(mkdtempSync(join(tmpdir(), "katy-wt-")), "wt");
+		const wt = join(tempDir("katy-wt-"), "wt");
 		sh(a.main, "worktree", "add", "-q", wt, "alpha");
 		const before = sh(a.main, "rev-parse", "alpha");
 		const r = await failed({ to: "alpha", pilot: "test-pilot" }, { cwd: a.main });

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { HOOK_LAUNCHER, hookCommand } from "./hooks.ts";
-import { makeHero, rosterHero } from "./test-hero.ts";
+import { makeHero, rosterHero, tempDir } from "./test-hero.ts";
 
 // The launcher every katy hook command starts with, run as a harness runs a hook: through a shell, from a cwd of the
 // harness's choosing, with the hook's JSON on stdin, and with or without CLAUDE_PROJECT_DIR.
@@ -20,7 +19,7 @@ const bare = (): NodeJS.ProcessEnv => {
 
 /** A command the launcher runs in place of nosedive: prints where it ran, NOSEDIVE_HERO and its stdin as JSON. */
 function probe(code = "process.stdout.write(JSON.stringify({cwd:process.cwd(),hero:process.env.NOSEDIVE_HERO,stdin:require('fs').readFileSync(0,'utf8')}))"): string {
-	const dir = mkdtempSync(join(tmpdir(), "katy-probe-"));
+	const dir = tempDir("katy-probe-");
 	writeFileSync(join(dir, "probe.cjs"), code);
 	return `${process.execPath} ${join(dir, "probe.cjs")}`;
 }
@@ -46,7 +45,7 @@ test("hookCommand refuses a nosedive command with a word a shell would read", ()
 
 test("on Windows the launcher runs one command line through the shell: no DEP0190 warning (shell with args) on its stderr", () => {
 	const hero = realpathSync(makeHero());
-	const dir = mkdtempSync(join(tmpdir(), "katy-win32-"));
+	const dir = tempDir("katy-win32-");
 	// Node says it's Windows; it has no cmd.exe here, so the spawn fails, and the launcher still exits 0 with nothing said.
 	writeFileSync(join(dir, "win32.cjs"), "Object.defineProperty(process,'platform',{value:'win32'})");
 	const out = spawnSync(process.execPath, ["--require", join(dir, "win32.cjs"), "-e", HOOK_LAUNCHER, "npx", "-y", "nosedive@dev", "katy:hook", "stop"], { input: JSON.stringify({ cwd: hero }), cwd: "/", env: bare(), encoding: "utf8" });

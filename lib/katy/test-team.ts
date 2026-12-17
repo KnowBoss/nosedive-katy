@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EffortOpts } from "./efforts.ts";
 import type { Runner } from "./pr.ts";
+import { tempDir } from "./test-hero.ts";
 
 // The team commands' tests share this: a throwaway team of machines around a temp bare remote (never origin), and fake
 // gh and az. No test reaches GitHub or Azure DevOps, and no PR is ever made.
@@ -28,7 +28,7 @@ export const sh = (dir: string, ...args: string[]) => {
  * the bare remote with `insteadOf`, as a mirror is), else the bare remote's path.
  */
 export function team(machines = 1, origin?: string) {
-	const root = mkdtempSync(join(tmpdir(), "katy-team-"));
+	const root = tempDir("katy-team-");
 	const remote = join(root, "remote.git");
 	spawnSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
 	const seed = join(root, "seed");

@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, type KatyChannel, type KatyItem } from "./channel.ts";
+import { tempDir } from "./test-hero.ts";
 
 /**
  * Wrap up opens a thread for each outstanding item that needs the pilot (katy#84): the pilot's Wrap up on a thread, katy's
@@ -13,7 +11,7 @@ import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, type KatyChannel, type Kat
 const PILOT = { user: "test-pilot", via: "test-app" };
 
 async function setup() {
-	const local = mkdtempSync(join(tmpdir(), "katy-wrapup-"));
+	const local = tempDir("katy-wrapup-");
 	const app = { name: "test-app", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };
 	const channel: KatyChannel = createKatyChannel(local, { apps: () => [app] });
 	await channel.connect("s1", "claude-code", false, "hook");

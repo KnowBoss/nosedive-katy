@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { BLOCKED_AFTER_MS, expireApproval, requestApproval } from "./approvals.ts";
@@ -12,7 +11,7 @@ import { findHero } from "./hero.ts";
 import { agentBriefText, elsewhereBriefText, TIDY_BRIEF, unnamedBriefText } from "./hooks.ts";
 import { brainFile } from "./live-state.ts";
 import { COMMAND_RULES, PLAYBOOK } from "./playbook.ts";
-import { makeHero, rosterHero } from "./test-hero.ts";
+import { makeHero, rosterHero, tempDir } from "./test-hero.ts";
 import { WIND_DOWN_END, WIND_DOWN_START, WIND_DOWN_TITLE, writeBraindump } from "./winddown.ts";
 
 // Presence as Ship / Tidy / Rest (katy-rpc 1.26.57): named for what katy's team does, the stored values unchanged.
@@ -263,7 +262,7 @@ test("a Tidy fill binds to its subagent at agent-brief, holds the slot until tha
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, cwd);
 	const pre = (tool: string, description: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description, prompt: "Do it.", subagent_type: "general-purpose" } });
 	// Claude Code's session transcript, and each subagent's transcript and meta file (naming its Agent call) under it.
-	const tx = mkdtempSync(join(tmpdir(), "katy-fill-"));
+	const tx = tempDir("katy-fill-");
 	const session = join(tx, "s1.jsonl");
 	writeFileSync(session, "");
 	const subagent = (agent: string, tool: string) => {
@@ -307,6 +306,5 @@ test("a Tidy fill binds to its subagent at agent-brief, holds the slot until tha
 	assert.equal(await fillers(), undefined);
 	assert.equal((await hook("agent-start", pre("t4", "tidy the kb"))).why, "tidy-blocked");
 	assert.deepEqual(fills().map((f) => [f.card, f.blocked]), [[second.id, "ada-voss"]]);
-	rmSync(tx, { recursive: true, force: true });
 	h.done();
 });

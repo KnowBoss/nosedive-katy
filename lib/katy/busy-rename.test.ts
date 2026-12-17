@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BUSY_RENAME_MS, renameBusy, renameBusySync } from "./busy-rename.ts";
 import { createKatyChannel, TOUCH_RENAME_MS } from "./channel.ts";
 import { LOCK_STALE_MS, STARTED_RENAME_MS } from "./roster.ts";
+import { tempDir } from "./test-hero.ts";
 
 function fail(code: string) {
 	return Object.assign(new Error(`${code}: operation not permitted, rename 'a.tmp' -> 'a'`), { code });
@@ -77,7 +77,7 @@ test("renameBusySync retries the same way for the synchronous writers", () => {
 });
 
 test("a claim that stays busy never fails katy's wait: the heartbeat skips a beat, the pilot's message still comes", async () => {
-	const local = mkdtempSync(join(tmpdir(), "katy-busy-"));
+	const local = tempDir("katy-busy-");
 	const app = { name: "brij", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };
 	let held = false;
 	const busyRename = { windowMs: 30, platform: "win32" as const, rename: async (from: string, to: string) => { if (held && to.endsWith("claim.json")) throw fail("EPERM"); await rename(from, to); } };
@@ -125,7 +125,7 @@ test("a write under the roster lock gives up well before that lock counts as sta
 });
 
 test("the heartbeat holds the log's lock for a busy claim only briefly, while a real claim write waits the full window", async () => {
-	const local = mkdtempSync(join(tmpdir(), "katy-busy-"));
+	const local = tempDir("katy-busy-");
 	const app = { name: "brij", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };
 	const time = fakeTime();
 	let held = false;
@@ -156,7 +156,7 @@ test("the heartbeat holds the log's lock for a busy claim only briefly, while a 
 test("the heartbeat skips a beat only for a busy claim: any other write failure still fails the command", async () => {
 	const app = { name: "brij", pid: process.pid, port: 47123, since: null, url: "http://127.0.0.1:47123/" };
 	for (const [code, skipped] of [["EBUSY", true], ["EACCES", false], ["ENOSPC", false]] as const) {
-		const local = mkdtempSync(join(tmpdir(), "katy-busy-"));
+		const local = tempDir("katy-busy-");
 		const time = fakeTime();
 		let held = false;
 		const busyRename = { platform: "linux" as const, now: time.now, sleep: time.sleep, rename: async (from: string, to: string) => { if (held && to.endsWith("claim.json")) throw fail(code); await rename(from, to); } };
