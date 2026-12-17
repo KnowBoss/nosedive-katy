@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createKatyChannel, KATY_DIR, type KatyChannel } from "./channel.ts";
+import { createKatyChannel, KATY_DIR, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { redactCredentials } from "./secrets.ts";
+import { scrubEvents } from "./state.ts";
 import { tempDir } from "./test-hero.ts";
 
 /**
@@ -40,6 +41,11 @@ const CLASSES: Array<{ name: string; text: string; secret: string; after: string
 	{ name: "OAuth token in a query", text: "https://api.example.com/cb?state=ok&access_token=fakeAccessTok1", secret: "fakeAccessTok1", after: "https://api.example.com/cb?state=ok&access_token=<redacted>" },
 	{ name: "URL with credentials", text: "clone https://someone:fakeUrlPass1@git.example.com/repo.git", secret: "fakeUrlPass1", after: "clone https://<redacted>@git.example.com/repo.git" },
 	{ name: "database URL with credentials", text: "postgres://app:fakePgPass2@db.example.com:5432/main", secret: "fakePgPass2", after: "postgres://<redacted>@db.example.com:5432/main" },
+	{ name: "URL with a long password", text: `https://u:${"L".repeat(400)}@host.example.com/x`, secret: "L".repeat(400), after: "https://<redacted>@host.example.com/x" },
+	{ name: "quoted connection key", text: "AccountKey=\"ZmFrZVF1b3RlZEtleQ==\";", secret: "ZmFrZVF1b3RlZEtleQ==", after: "AccountKey=\"<redacted>\";" },
+	{ name: "env-style password", text: "DB_PASSWORD=fakeEnvPass1", secret: "fakeEnvPass1", after: "DB_PASSWORD=<redacted>" },
+	{ name: "env-style token", text: "export GITHUB_TOKEN=fakeEnvToken22", secret: "fakeEnvToken22", after: "export GITHUB_TOKEN=<redacted>" },
+	{ name: "env-style cloud secret", text: `AWS_SECRET_ACCESS_KEY=${"w".repeat(40)}`, secret: "w".repeat(40), after: "AWS_SECRET_ACCESS_KEY=<redacted>" },
 ];
 
 for (const each of CLASSES) {
@@ -62,6 +68,7 @@ test("ids, git shas, ordinary URLs and plain words survive the scrubber unchange
 		"mail someone@example.com about the password policy and a token of thanks",
 		"the signature on the design doc, and a key decision",
 		"Bearer of bad news, and sk-short",
+		"FEATURE_TOKENS_ENABLED=true and the PASSWORD_POLICY doc",
 	];
 	for (const text of keep) assert.equal(redactCredentials(text), text, text);
 });
@@ -78,6 +85,10 @@ test("the new shapes stay linear: long runs that almost match redact in under a 
 		`?sig=${"s".repeat(size)}`,
 		"AccountKey=".repeat(size / 11),
 		`AccountKey= ${" ".repeat(size)}`,
+		`x://${"u".repeat(size / 2)}:${"p".repeat(size / 2)}`,
+		"x://u:p:".repeat(size / 8),
+		"_token".repeat(size / 6),
+		`_password${"=".repeat(size)}`,
 	];
 	for (const text of adversarial) {
 		const start = Date.now();
@@ -128,4 +139,31 @@ test("a message with no credential is written as it was", async () => {
 	await channel.wait("s1", 0);
 	await channel.say("s1", plain, { thread: told.thread! });
 	assert.ok(log().includes(plain));
+});
+
+test("a button label or a handoff label that looks like a credential is refused, and nothing is written", async () => {
+	const { channel, log } = await setup();
+	const told = await channel.tell("hi", PILOT);
+	await channel.wait("s1", 0);
+	const before = log();
+	const token = `ghp_${"B".repeat(36)}`;
+	await assert.rejects(channel.ask("s1", "Which one?", ["plain", token], { thread: told.thread! }), (error: Error & { code?: string }) => error.code === "invalid");
+	await assert.rejects(channel.closeByKaty("s1", told.thread!, { finding: "done", followUps: [{ text: "pick", options: [token, "other"] }] }), (error: Error & { code?: string }) => error.code === "invalid");
+	await assert.rejects(channel.handoff("notes", `from ${token}`), (error: Error & { code?: string }) => error.code === "invalid");
+	assert.equal(log(), before, "nothing was written");
+	assert.ok(!log().includes(token));
+});
+
+test("a handoff's notes are scrubbed by the channel itself, whatever the caller", async () => {
+	const { channel, log } = await setup();
+	await channel.handoff(`resume with ${CLASSES[10]!.text}`, "release work");
+	assert.ok(!log().includes(CLASSES[10]!.secret));
+	assert.ok(log().includes("resume with password=<redacted> then"));
+});
+
+test("the state save scrubs credentials from events logged before the gates did, value by value", () => {
+	const old = [{ kind: "message", id: "m1", at: "2026-01-01T00:00:00.000Z", from: "katy", text: `old ${CLASSES[0]!.text}`, session: "s1" }] as unknown as KatyEvent[];
+	const [scrubbed] = scrubEvents(old) as unknown as Array<{ id: string; text: string }>;
+	assert.equal(scrubbed!.text, "old use <redacted> now");
+	assert.equal(scrubbed!.id, "m1", "ids are kept");
 });

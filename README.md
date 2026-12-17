@@ -225,8 +225,10 @@ Every text katy writes to its log as someone's words (a message, question, title
 `ask`, `propose`, `close --finding` and its follow-ups, the app's `tell`, a signal's free text, and the chat hooks'
 prompts and replies) has each credential in it replaced by `<redacted>` first, by one scrubber
 (`lib/katy/secrets.ts`): API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style
-pairs, PEM private keys, connection-string keys, signed URLs' signatures and a URL's `user:password@`. The rest of the
-text is kept; ids, git shas and ordinary URLs are untouched.
+pairs (env-style names such as `DB_PASSWORD=` too), PEM private keys, connection-string keys, signed URLs' signatures
+and a URL's `user:password@`. The rest of the text is kept; ids, git shas and ordinary URLs are untouched. A label that
+names something (an option's button, a handoff's `--from`) and looks like a credential is refused (`invalid`), never
+redacted. The state save runs the same scrubber on every event again before the push.
 
 ## Modes
 

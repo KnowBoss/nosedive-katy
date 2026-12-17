@@ -803,6 +803,8 @@ function checkOptions(labels: readonly unknown[], rawHints: readonly unknown[], 
 	if (clean.length < 1 || clean.length > MAX_OPTIONS) throw new KatyError(`A question takes 1 to ${MAX_OPTIONS} options.`, 400, "invalid");
 	if (clean.some((label) => !label || label.length > MAX_LABEL)) throw new KatyError(`Each option is a short label of at most ${MAX_LABEL} characters.`, 400, "invalid");
 	if (new Set(clean).size !== clean.length) throw new KatyError("Each option needs a label of its own.", 400, "invalid");
+	// A label names its button (hints and --recommended point at it): one that looks like a credential is refused, never redacted.
+	if (clean.some((label) => redactCredentials(label) !== label)) throw new KatyError("An option's label would be redacted: it looks like a credential. Label the choice in a few plain words instead.", 400, "invalid");
 	const hints = new Map<string, string>();
 	for (const raw of rawHints) {
 		const entry = String(raw);
@@ -1756,10 +1758,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			// An open question stays a Decide, whatever its count of buttons: its own, unless katy gave clearer ones.
 			const options = ask.options ?? (question ? {
 				labels: question.options.map((option) => option.label),
-				hints: new Map(question.options.flatMap((option) => option.hint ? [[option.label, option.hint] as [string, string]] : [])),
+				// Words copied from an item logged earlier (perhaps before the gates scrubbed it) are scrubbed again.
+				hints: new Map(question.options.flatMap((option) => option.hint ? [[option.label, redactCredentials(option.hint)] as [string, string]] : [])),
 				...(question.recommended ? { recommended: question.options.find((option) => option.id === question.recommended)?.label } : {}),
 			} : undefined);
-			const text = ask.text ?? (source && "text" in source && typeof source.text === "string" ? source.text : undefined);
+			const text = ask.text ?? (source && "text" in source && typeof source.text === "string" ? redactCredentials(source.text) : undefined);
 			if (!text) throw new KatyError(`Follow-up ${at + 1} needs its text.`, 400, "invalid");
 			const named = titleOf(ask.title, text) ?? { title: text.slice(0, DERIVED_TITLE_MAX), titleDerived: true as const };
 			return { from: ask.from, text, options, named, key: sameTitle(named.titleDerived ? text : named.title) };
@@ -2648,12 +2651,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * MAX_HANDOFF characters, the label at MAX_HANDOFF_LABEL on one line.
 		 */
 		async handoff(text: unknown, label: unknown, writer?: string) {
-			const body = typeof text === "string" ? text.trim() : "";
-			if (!body) throw new KatyError("Give the handoff's notes.", 400, "invalid");
-			if (body.length > MAX_HANDOFF) throw new KatyError(`A handoff is at most ${MAX_HANDOFF} characters (this one is ${body.length}): keep the open items and where things stand, and put lasting knowledge in the kb.`, 413, "too-long");
+			const raw = typeof text === "string" ? text.trim() : "";
+			if (!raw) throw new KatyError("Give the handoff's notes.", 400, "invalid");
+			if (raw.length > MAX_HANDOFF) throw new KatyError(`A handoff is at most ${MAX_HANDOFF} characters (this one is ${raw.length}): keep the open items and where things stand, and put lasting knowledge in the kb.`, 413, "too-long");
+			// The command scrubs it too (with the hero's own secrets); the channel's gate holds for any caller.
+			const body = redactCredentials(raw);
 			const name = typeof label === "string" ? label.trim() : "";
 			if (!name) throw new KatyError("Give the handoff a label (--from <label>): what this session was doing, in a few words.", 400, "invalid");
 			if (name.length > MAX_HANDOFF_LABEL || HIDDEN.test(name)) throw new KatyError(`A handoff's label is one line of at most ${MAX_HANDOFF_LABEL} characters, with no control, bidi or zero-width characters.`, 400, "invalid");
+			if (redactCredentials(name) !== name) throw new KatyError("A handoff's label would be redacted: it looks like a credential. Name the work in a few plain words instead.", 400, "invalid");
 			return locked(async () => {
 				// One unheard handoff per session and label (the same session's newer one replaces it; another session's never
 				// does), and at most MAX_HANDOFFS unheard in all. The refusal names no other session's labels.

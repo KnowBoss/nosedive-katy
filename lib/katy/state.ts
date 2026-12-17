@@ -10,6 +10,7 @@ import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys,
 import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
 import { unarchived } from "./rotate.ts";
 import { archivedLog } from "./log-archive.ts";
+import { redactCredentials } from "./secrets.ts";
 
 export { BRAIN_MIGRATION };
 
@@ -186,10 +187,14 @@ export function redact(text: string, secrets: readonly string[] = []): string {
 	return out;
 }
 
-/** Events redacted value by value (a `token` key's string blanked), never as serialized text, so each stays valid JSON. */
+/**
+ * Events redacted value by value (a `token` key's string blanked), never as serialized text, so each stays valid JSON.
+ * Credential shapes too (secrets.ts), as a second line behind the channel's gates: a text logged before they scrubbed it,
+ * or by a path that skips them, still never reaches the state ref.
+ */
 export function scrubEvents(events: readonly KatyEvent[], secrets: readonly string[] = []): KatyEvent[] {
 	const walk = (value: unknown, key?: string): unknown => {
-		if (typeof value === "string") return key === "token" && value ? "<redacted>" : redact(value, secrets);
+		if (typeof value === "string") return key === "token" && value ? "<redacted>" : redact(redactCredentials(value), secrets);
 		if (Array.isArray(value)) return value.map((each) => walk(each));
 		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, walk(each, name)]));
 		return value;
