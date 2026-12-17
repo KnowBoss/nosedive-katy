@@ -176,6 +176,34 @@ test("divesAt: landed and packed dives whose docs the tree still holds; a droppe
 	}
 });
 
+test("divesAt and planPush: dives in an effort root's folder (efforts/<name>/) count as kb/'s do, legacy and work alike", async () => {
+	const h = await hero();
+	try {
+		const id = (n: string) => `01a25730-0000-7000-8000-0000000000${n}`;
+		const work = (outcome?: string) => `---\nkind: dive\n${outcome ? `meta:\n  outcome: ${outcome}\n` : ""}---\n`;
+		h.commit("feat(chat.x): dives", {
+			// work's dives: kind: dive, by meta.outcome.
+			[`kb/${id("0a")}.md`]: work("landed"),
+			[`efforts/alpha/${id("0b")}.md`]: work("landed"),
+			[`efforts/alpha/${id("0c")}.md`]: work(),
+			// legacy's dives: by the landed.dive / packed.dive links a feat holds, the feat in either place.
+			[`efforts/alpha/${id("f1")}.md`]: `---\nkind: goal\nlinks:\n  - efforts/alpha/${id("1a")}.md:\n      rel: landed.dive\n  - kb/${id("1b")}.md:\n      rel: packed.dive\n---\n`,
+			[`kb/${id("f2")}.md`]: `---\nkind: goal\nlinks:\n  - efforts/alpha/${id("1c")}.md:\n      rel: packed.dive\n---\n`,
+			[`efforts/alpha/${id("1a")}.md`]: "a",
+			[`kb/${id("1b")}.md`]: "b",
+			[`efforts/alpha/${id("1c")}.md`]: "c",
+		});
+		assert.deepEqual(await divesAt(h.o.main, "HEAD"), { landed: [id("0a"), id("0b"), id("1a")], packed: [id("0c"), id("1b"), id("1c")] });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		const condense = plan.refusals.filter((r) => r.step === "condense");
+		assert.deepEqual(condense.map((r) => r.items), [[id("0a"), id("0b"), id("1a")], [id("0c"), id("1b"), id("1c")]]);
+		assert.deepEqual(plan.packed, [id("0c"), id("1b"), id("1c")]);
+	} finally {
+		h.t.done();
+	}
+});
+
 test("katy:push: --dry-run plans and changes nothing; a run answers the push; once pushed, a rerun describes the PR and realigns", async () => {
 	const h = await hero();
 	try {

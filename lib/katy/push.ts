@@ -255,18 +255,26 @@ export async function worktreesOn(main: string, branch: string): Promise<{ path:
 	return out;
 }
 
+/** Where a doc can live: the primary root's `kb/`, or an effort root's folder `efforts/<name>/` (docs minted while it's current). */
+const DOC_DIR = String.raw`(?:kb|efforts\/[^/\s]+)`;
+/** A doc's path (anywhere in the tree), capturing its id. */
+const DOC_PATH = new RegExp(String.raw`(?:^|\/)${DOC_DIR}\/([0-9a-f-]{36})\.md$`);
+/** A link's key line (`  - <doc path>.md:`), capturing the id it points at. */
+const DOC_LINK_KEY = new RegExp(String.raw`(?:^|[\s/])${DOC_DIR}\/([0-9a-f-]{36})\.md:\s*$`);
+
 /**
- * Dives whose docs are still in the tree at `rev` (`kb/<id>.md` anywhere), landed or not: legacy's, by the `landed.dive`
- * and `packed.dive` links their feats hold; work's (`kind: dive`), by `meta.outcome` (landed; absent: still open).
+ * Dives whose docs are still in the tree at `rev` (`kb/<id>.md` or `efforts/<name>/<id>.md`, anywhere), landed or not:
+ * legacy's, by the `landed.dive` and `packed.dive` links their feats hold; work's (`kind: dive`), by `meta.outcome`
+ * (landed; absent: still open).
  */
 export async function divesAt(main: string, rev: string): Promise<{ landed: string[]; packed: string[] }> {
-	const files = new Set((await must(main, ["ls-tree", "-r", "--name-only", rev])).split("\n").filter((p) => /(^|\/)kb\/[0-9a-f-]{36}\.md$/.test(p)).map((p) => p.replace(/^.*\//, "").replace(/\.md$/, "")));
+	const files = new Set((await must(main, ["ls-tree", "-r", "--name-only", rev])).split("\n").flatMap((p) => p.match(DOC_PATH)?.[1] ?? []));
 	const grep = await git(main, ["grep", "-h", "-B1", "-E", "^\\s+rel:\\s*(landed|packed)\\.dive\\s*$", rev, "--", "*.md"]);
 	const landed = new Set<string>();
 	const packed = new Set<string>();
 	let last: string | null = null;
 	for (const line of grep.stdout.split("\n")) {
-		const key = line.match(/kb\/([0-9a-f-]{36})\.md:\s*$/);
+		const key = line.match(DOC_LINK_KEY);
 		if (key) {
 			last = key[1]!;
 			continue;
@@ -279,7 +287,7 @@ export async function divesAt(main: string, rev: string): Promise<{ landed: stri
 	const kinds = await git(main, ["grep", "-l", "-E", "^kind: (work:)?dive$", rev, "--", "*.md"]);
 	for (const hit of kinds.stdout.split("\n").filter(Boolean)) {
 		const path = hit.slice(rev.length + 1);
-		const id = path.match(/(?:^|\/)kb\/([0-9a-f-]{36})\.md$/)?.[1];
+		const id = path.match(DOC_PATH)?.[1];
 		if (!id || landed.has(id) || packed.has(id)) continue;
 		const text = (await git(main, ["show", `${rev}:${path}`])).stdout;
 		const fm = text.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
@@ -338,7 +346,11 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	// An open (packed or held) dive whose doc the branch changed: its ref was cut from the branch's history, which the
 	// compaction rewrites, so jumping it after the push would replay commits that live on under other hashes and conflict
 	// (as three packed dives once were). Refused, listed: land, bail or drop them first.
-	const blobs = async (rev: string) => new Map((await must(main, ["ls-tree", "-r", rev])).split("\n").map((l) => l.match(/^\S+ blob (\S+)\t(?:.*\/)?kb\/([0-9a-f-]{36})\.md$/)).filter((m): m is RegExpMatchArray => !!m).map((m) => [m[2]!, m[1]!]));
+	const blobs = async (rev: string) => new Map((await must(main, ["ls-tree", "-r", rev])).split("\n").flatMap((l) => {
+		const [, blob, path] = l.match(/^\S+ blob (\S+)\t(.*)$/) ?? [];
+		const id = path?.match(DOC_PATH)?.[1];
+		return blob && id ? [[id, blob] as const] : [];
+	}));
 	const [onBranch, onBase] = [await blobs(plan.old), await blobs(plan.base)];
 	dives.packed = dives.packed.filter((d) => !onTrunk.packed.includes(d) || onBranch.get(d) !== onBase.get(d));
 	plan.packed = dives.packed;
