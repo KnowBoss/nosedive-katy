@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gitSubcommand, measure, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { atOnceAll, gitSubcommand, measure, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 /** Whether process `pid` still runs (a zombie, ended but not yet reaped, counts as gone). */
@@ -63,6 +63,24 @@ test("KATY_PERF_CONCURRENT: 1 to 8 calls at once, 1 when unset", () => {
 	assert.equal(perfConcurrent({ KATY_PERF_CONCURRENT: "" }), 1);
 	assert.equal(perfConcurrent({ KATY_PERF_CONCURRENT: "3" }), 3);
 	for (const bad of ["0", "9", "2.5", "x"]) assert.throws(() => perfConcurrent({ KATY_PERF_CONCURRENT: bad }), /1 to 8/, bad);
+});
+
+test("atOnceAll: a sample of calls at once ends only once every call has settled, then throws the first failure", async () => {
+	let running = 0;
+	let done = 0;
+	const call = (i: number) => async () => {
+		running++;
+		await new Promise((resolve) => setTimeout(resolve, i === 0 ? 5 : 60));
+		running--;
+		done++;
+		if (i === 0) throw new Error("first fails fast");
+		return i;
+	};
+	let i = 0;
+	await assert.rejects(atOnceAll(3, () => call(i++)()), /first fails fast/);
+	assert.deepEqual([running, done], [0, 3], "the slow calls ended inside the sample");
+	assert.deepEqual(await atOnceAll(2, async () => "ok"), ["ok", "ok"]);
+	assert.equal(await atOnceAll(1, async () => "one"), "one");
 });
 
 test("gitSubcommand skips git's global options; programOf names the program", () => {

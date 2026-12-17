@@ -6,9 +6,9 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { catFileBatch } from "./catfile.ts";
 import { GIT_READ_TIMEOUT_MS, gitDeadline, withGitTimeout } from "./gitx.ts";
-import { configMap, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY, sharedReads } from "./hero.ts";
+import { configMap, configUnread, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY, sharedReads } from "./hero.ts";
 import { trackSpawns } from "./perf.ts";
-import { assign, assignments, assignmentsAsync, externalFile, rosterView, rosterViewAsync, worktreeAgent } from "./roster.ts";
+import { assign, assignments, assignmentsAsync, externalFile, rosterView, rosterViewAsync, unplacedAsync, withStarted, worktreeAgent } from "./roster.ts";
 import { serveRpc } from "./rpc.ts";
 import { parseWorktrees, readWorktrees, worktrees } from "./status.ts";
 import { makeHero, rosterHero, tempDir } from "./test-hero.ts";
@@ -115,7 +115,9 @@ test("gitAsync: git's answer as git() gives it, trimmed, with the raw output too
 	const dir = makeHero();
 	const head = await gitAsync(dir, "symbolic-ref", "--short", "-q", "HEAD");
 	assert.deepEqual([head.ok, head.out, head.raw], [true, "main", "main\n"]);
-	assert.deepEqual(await gitAsync(dir, "config", "--get", "no.such"), { ok: false, out: "", raw: "" }, "a plain failure, not a timeout");
+	assert.deepEqual(await gitAsync(dir, "config", "--get", "no.such"), { ok: false, out: "", raw: "", exit: 1 }, "a plain failure with its exit code, not a timeout");
+	assert.equal(configUnread(await gitAsync(dir, "config", "--get", "no.such")), false, "exit 1: no key, which is known");
+	assert.equal(configUnread(await gitAsync(join(dir, "not-a-repo"), "config", "--get", "no.such")), true, "any other failure: unknown");
 	// Many at once: GIT_CONCURRENCY run, the rest wait their turn, and all answer.
 	const calls = Array.from({ length: GIT_CONCURRENCY * 3 }, () => gitAsync(dir, "rev-parse", "--is-inside-work-tree"));
 	assert.deepEqual(gitSlots(), { running: GIT_CONCURRENCY, waiting: GIT_CONCURRENCY * 2 });
@@ -379,10 +381,14 @@ test("overlapping status and agents reads share one run: the same git calls as o
 	}
 });
 
-test("a timed-out read is unknown: status's dirt is null, not clean, and agents lists the work trees it couldn't read", POSIX_ONLY, async () => {
+test("a timed-out read is unknown: status's dirt is null, not clean, agents lists the work trees it couldn't read, and no name is flagged unplaced", POSIX_ONLY, async () => {
 	const { dir, a, b } = rosterHero();
 	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	writeFileSync(join(hero.local, "config.yaml"), "katy:\n  subagents: [ada-stone, milo-hart]\n");
 	assign(hero, "ada-stone", a);
+	// milo-hart is held by the agent hooks for 10 minutes with no worktree: unplaced, when the reads can say so.
+	const now = Date.now();
+	withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent: "milo-hart", session: "s1", tool: "t-milo", agentId: "m1", description: "milo-hart's task", type: "general-purpose", since: new Date(now - 10 * 60_000).toISOString() }] }, result: null }));
 	assert.deepEqual((await worktrees(hero)).map((w) => w.dirty), [false, false], "clean when read");
 	// `git status` and per-worktree config reads hang; everything else runs.
 	const shim = gitShim(`case " $* " in *" status "*|*" --worktree "*) exec sleep 10;; esac\nexec ${JSON.stringify(realGit())} "$@"`);
@@ -394,10 +400,30 @@ test("a timed-out read is unknown: status's dirt is null, not clean, and agents 
 		assert.deepEqual(view.unread?.sort(), [a, b].sort(), "who works there is unknown, not idle");
 		const list = await withGitTimeout(500, () => assignmentsAsync(hero));
 		assert.ok(list.filter((w) => !w.external).every((w) => w.unread), JSON.stringify(list));
+		const roster = await withGitTimeout(500, () => rosterViewAsync(hero, now));
+		assert.equal(roster.roster.find((r) => r.name === "milo-hart")?.unplaced, false, "it may be placed where katy couldn't read");
+		assert.deepEqual(await withGitTimeout(500, () => unplacedAsync(hero, now)), { list: [], unknown: true });
 	} finally {
 		shim.restore();
 	}
 	// Read again with git answering: known, and no unread.
 	assert.equal((await rosterViewAsync(hero)).unread, undefined);
 	assert.equal((await rosterViewAsync(hero)).roster.find((r) => r.name === "ada-stone")?.busy, true);
+	assert.equal((await rosterViewAsync(hero, now)).roster.find((r) => r.name === "milo-hart")?.unplaced, true);
+	assert.deepEqual((await unplacedAsync(hero, now)).list.map((u) => u.name), ["milo-hart"]);
+});
+
+test("a worktree list that fails, not only one that times out, leaves agents unread rather than idle", POSIX_ONLY, async () => {
+	const { dir, a } = rosterHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	assign(hero, "ada-stone", a);
+	const shim = gitShim(`case " $* " in *" worktree list "*) echo broken >&2; exit 128;; esac\nexec ${JSON.stringify(realGit())} "$@"`);
+	try {
+		const view = await rosterViewAsync(hero);
+		assert.deepEqual(view.unread, [dir], "the main checkout's list couldn't be read");
+		assert.equal(view.roster.find((r) => r.name === "ada-stone")?.busy, false, "nothing read, nothing placed");
+		assert.deepEqual(await unplacedAsync(hero), { list: [], unknown: true });
+	} finally {
+		shim.restore();
+	}
 });

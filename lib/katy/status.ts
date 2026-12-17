@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { configGet, configMap, docks, gitAsync, type Hero, sharedRead } from "./hero.ts";
+import { configGet, configMap, configUnread, docks, gitAsync, type Hero, sharedRead } from "./hero.ts";
 import type { KatyChannel, KatyItem } from "./channel.ts";
 import { dueChores } from "./assess.ts";
 import { listBuilds } from "./build.ts";
 
 /**
  * One checkout of the hero other than its main one: where a piece of work happens. `dirty` is null when its `git
- * status` failed or timed out (unknown, not clean); `unread` when its config read timed out, so its null feat, dive and
+ * status` failed or timed out (unknown, not clean); `unread` when its config read failed or timed out, so its null feat, dive and
  * agent are unknown, not unset.
  */
 export type Worktree = { path: string; branch: string | null; head: string | null; feat: string | null; dive: string | null; agent: string | null; dirty: boolean | null; context: string | null; unread?: true };
@@ -35,11 +35,11 @@ function contextOf(path: string): string | null {
 
 /**
  * A checkout's `nosedive.*` config, every scope, in one git call (see configMap); empty when git can't read it (none
- * set exits 1), `unread` when git timed out.
+ * set exits 1), `unread` when git failed otherwise or timed out (configUnread).
  */
 async function nosediveConfig(dir: string): Promise<{ config: Map<string, string>; unread: boolean }> {
 	const r = await gitAsync(dir, "config", "-z", "--get-regexp", "^nosedive\\.");
-	return { config: r.ok ? configMap(r.raw) : new Map(), unread: Boolean(r.timedOut) };
+	return { config: r.ok ? configMap(r.raw) : new Map(), unread: configUnread(r) };
 }
 
 /** `git status --porcelain`'s answer as dirt: null when git failed or timed out (unknown, never clean). */

@@ -177,6 +177,18 @@ export function perfConcurrent(env: NodeJS.ProcessEnv): number {
 	return n;
 }
 
+/**
+ * `n` calls of `fn` at once, as one sample: every call settles before it ends, a failed one too, so none spills into
+ * the next sample's time or spawns; then the first failure, if any, is thrown.
+ */
+export async function atOnceAll(n: number, fn: () => Promise<unknown>): Promise<unknown> {
+	if (n <= 1) return fn();
+	const settled = await Promise.allSettled(Array.from({ length: n }, () => fn()));
+	const failed = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
+	if (failed) throw failed.reason;
+	return settled.map((s) => (s as PromiseFulfilledResult<unknown>).value);
+}
+
 /** How long one command's worker may take, cold and warm runs together, before it is killed (KATY_PERF_TIMEOUT_MS overrides). */
 const workerTimeout = (env: NodeJS.ProcessEnv) => Number(env.KATY_PERF_TIMEOUT_MS) > 0 ? Number(env.KATY_PERF_TIMEOUT_MS) : 300_000;
 
@@ -306,7 +318,7 @@ async function perfWorker(): Promise<void> {
 	const one = () => runCommand(command, {}, { cwd: process.cwd(), writer: { rpc: {} } });
 	// Overlapping calls, as an rpc answering requests at once runs them.
 	const n = Math.max(1, Number(atOnce) || 1);
-	const run = () => (n === 1 ? one() : Promise.all(Array.from({ length: n }, one)));
+	const run = () => atOnceAll(n, one);
 	const cold = await measure(run, tracker);
 	const warm: Sample[] = [];
 	for (let i = 0; i < Number(warmArg); i++) warm.push(await measure(run, tracker));
