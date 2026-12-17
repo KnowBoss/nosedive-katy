@@ -7,7 +7,7 @@ import { runCommand } from "./commands.ts";
 import { azProvider, ghProvider, type Runner } from "./pr.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
 import { fakeHost, type FakePr } from "./test-team.ts";
-import { ownerOfFile, statusCounts, type AuditRow } from "./worktrees.ts";
+import { ignoredWork, ownerOfFile, statusCounts, statusPaths, type AuditRow } from "./worktrees.ts";
 
 // katy:worktrees --audit (issue 219): every repo here is a temp one, every PR a fake answer. Nothing reaches a host.
 
@@ -128,7 +128,26 @@ function world() {
 	sh(cache, "fetch", "-q", "origin");
 	sh(cache, "worktree", "add", "-q", "--detach", at("tester-widgets"), "origin/main");
 
-	for (const dir of [merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache]) hosted(dir);
+	// Clones on a merged PR's branch, each SAFE but for one thing. Ignored files: a `.env` and notes an excludes file hides
+	// (a global ignore, set on the repo so the test doesn't depend on the machine's), beside node_modules, which is skipped.
+	const ignored = clone("w-ignored", "-b", "done");
+	writeFileSync(join(root, "excludes"), "scratch*\n.env\nnode_modules/\n");
+	sh(ignored, "config", "core.excludesFile", join(root, "excludes"));
+	writeFileSync(join(ignored, "scratch-notes.txt"), "notes");
+	writeFileSync(join(ignored, ".env"), "TOKEN=x");
+	mkdirSync(join(ignored, "node_modules", "pkg"), { recursive: true });
+	writeFileSync(join(ignored, "node_modules", "pkg", "index.js"), "");
+	const stash = clone("w-stash", "-b", "done");
+	writeFileSync(join(stash, "f.txt"), "stashed\n");
+	sh(stash, "stash", "-q");
+	const broken = clone("w-broken", "-b", "done");
+	writeFileSync(join(broken, ".git", "refs", "heads", "broken"), `${"de".repeat(20)}\n`);
+	const sub = clone("w-sub", "-b", "done");
+	mkdirSync(join(sub, ".git", "modules", "lib"), { recursive: true });
+	const bisect = clone("w-bisect", "-b", "done");
+	sh(bisect, "bisect", "start");
+
+	for (const dir of [merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache, ignored, stash, broken, sub, bisect]) hosted(dir);
 
 	// Not a work tree, and loose files: two that belong to an entry, one that doesn't.
 	mkdirSync(at("empty-dir"));
@@ -144,7 +163,7 @@ function world() {
 		"acme/widgets:side": [{ number: 24, state: "OPEN" }],
 		"acme/widgets:done2": [{ number: 25, state: "MERGED" }],
 	}, { "acme/widgets:mystery": "To get started with GitHub CLI, please run:  gh auth login" });
-	const repos = [h.dir, merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache];
+	const repos = [h.dir, merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache, ignored, stash, sub, bisect];
 	return { root, user, wt, at, h, gh, repos, cache, backer, host };
 }
 
@@ -168,7 +187,8 @@ test("worktrees --audit: one row per entry, the first matching rule's verdict, a
 	const w = world();
 	const before = snapshot(w.repos);
 	const env = { ...process.env, NOSEDIVE_USER_DIR: w.user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
-	const audit = await runCommand("worktrees", { audit: true }, { cwd: w.h.dir, env, run: w.gh.run });
+	// Two hours on, so nothing made here is recently active (its own test below).
+	const audit = await runCommand("worktrees", { audit: true }, { cwd: w.h.dir, env, run: w.gh.run, now: () => Date.now() + 2 * 3_600_000 });
 	assert.equal(snapshot(w.repos), before, "no ref, HEAD, config or status changed");
 	assert.ok(w.gh.calls.length && w.gh.calls.every((c) => c[1] === "pr" && c[2] === "list"), "only PR lists were asked for");
 	const rows = audit.rows as AuditRow[];
@@ -225,6 +245,17 @@ test("worktrees --audit: one row per entry, the first matching rule's verdict, a
 	assert.deepEqual([tester.kind, realpathSync(tester.owner!), tester.verdict], ["cache", realpathSync(w.cache), "SAFE"]);
 	assert.match(tester.remove!, /^git -C \S+0123456789abcdef\.git worktree remove \S+tester-widgets$/);
 
+	// What a removal would lose beyond commits: ignored work, stashes, submodules; a bisect; a read that failed.
+	const ign = row(rows, "w-ignored");
+	assert.deepEqual([ign.dirty, ign.ignored.sort(), ign.verdict, ign.reason], [null, [".env", "scratch-notes.txt"], "CHECK", "ignored files: .env, scratch-notes.txt"]);
+	assert.deepEqual([row(rows, "w-stash").stashes, row(rows, "w-stash").verdict, row(rows, "w-stash").reason], [1, "CHECK", "1 stash in it"]);
+	assert.deepEqual([row(rows, "w-sub").verdict, row(rows, "w-sub").reason], ["CHECK", "has submodules; check their commits"]);
+	assert.deepEqual([row(rows, "w-bisect").inProgress, row(rows, "w-bisect").verdict], ["bisect", "CHECK"]);
+	const broken = row(rows, "w-broken");
+	assert.equal(broken.verdict, "CHECK");
+	assert.match(broken.reason, /^couldn't read: its unpushed commits/);
+	assert.equal(row(rows, "w-merged").verdict, "SAFE", "a clone with none of these stays SAFE");
+
 	// Not a work tree, and loose files.
 	assert.deepEqual([row(rows, "empty-dir").kind, row(rows, "empty-dir").verdict], ["other", "CHECK"]);
 	assert.deepEqual([row(rows, "w-open.pr.md").belongsTo, row(rows, "w-open.pr.md").verdict], ["w-open", "KEEP"]);
@@ -242,6 +273,28 @@ test("worktrees --audit: one row per entry, the first matching rule's verdict, a
 	assert.match(md, /only as fresh as each repo's last fetch/);
 	for (const r of rows) assert.ok(md.includes(`| ${r.entry} |`), `the table has ${r.entry}`);
 	assert.match(md, /\| w-rebase \| widgets@detached \w+ \| standalone clone \| rebase in progress; 1 conflicted/);
+});
+
+test("worktrees --audit: an entry touched within the last hour is CHECK, recently active (an agent may not have registered)", async () => {
+	const h = rosterHero();
+	const root = tempDir("katy-worktrees-");
+	const user = join(root, "user");
+	mkdirSync(join(user, "worktrees"), { recursive: true });
+	const bare = join(root, "r.git");
+	sh(root, "init", "-q", "--bare", "-b", "main", bare);
+	const seed = join(root, "seed");
+	sh(root, "init", "-q", "-b", "main", seed);
+	commit(seed, "m1", { "f.txt": "1" });
+	sh(seed, "push", "-q", bare, "main");
+	sh(root, "clone", "-q", bare, join(user, "worktrees", "fresh"));
+	writeFileSync(join(user, "worktrees", "fresh.pr.md"), "body");
+	const env = { ...process.env, NOSEDIVE_USER_DIR: user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
+	const at = async (now: number) => (await runCommand("worktrees", { audit: true }, { cwd: h.dir, env, now: () => now })).rows as AuditRow[];
+	const fresh = row(await at(Date.now()), "fresh");
+	assert.equal(fresh.verdict, "CHECK");
+	assert.match(fresh.reason, /^recently active \(/);
+	const later = await at(Date.now() + 2 * 3_600_000);
+	assert.deepEqual([row(later, "fresh").verdict, row(later, "fresh").reason, row(later, "fresh.pr.md").verdict], ["SAFE", "on the trunk, nothing unpushed", "SAFE"]);
 });
 
 test("worktrees needs --audit", async () => {
@@ -264,6 +317,9 @@ test("byBranch finds a branch's PR in any state and into any target: an open one
 test("statusCounts reads porcelain -z: staged, modified, untracked and conflicts; a rename's old path skipped", () => {
 	assert.deepEqual(statusCounts(["M  a", " M b", "MM c", "?? d", "UU e", "AA f", "R  new", "old", ""].join("\0")), { staged: 3, modified: 2, untracked: 1, conflicts: 2 });
 	assert.deepEqual(statusCounts(""), { staged: 0, modified: 0, untracked: 0, conflicts: 0 });
+	assert.deepEqual(statusCounts("!! .env\0"), { staged: 0, modified: 0, untracked: 0, conflicts: 0 }, "an ignored path is no change");
+	assert.deepEqual(statusPaths(["M  a", "R  new", "old", "!! .env", "!! node_modules/", ""].join("\0")), { changed: ["a", "new"], ignored: [".env", "node_modules/"] });
+	assert.deepEqual(ignoredWork([".env", "node_modules/", "web/dist/", "build", "notes/scratch.md", "coverage/x"]), [".env", "notes/scratch.md"]);
 });
 
 test("a loose file belongs to the longest entry name it starts with", () => {

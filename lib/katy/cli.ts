@@ -22,7 +22,7 @@ export type TextInto = "text" | "question" | "finding";
 
 /**
  * `table`: the command's answer has a `markdown` view for a person at a shell (katy:worktrees --audit), printed in place
- * of the JSON unless `--json` is given. A failure prints its JSON either way.
+ * of the JSON unless `--json` is given, which prints the JSON without `markdown`. A failure prints its JSON either way.
  */
 export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInto, opts: { table?: boolean } = {}): Promise<void> {
 	try {
@@ -30,7 +30,12 @@ export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInt
 		const params = textInto ? await textFromFile(args, ctx, textInto, name) : (args as Record<string, unknown>);
 		// Who runs it: katy's session (KATY_SESSION) or an app's process (KATY_TOKEN); conversation writes from neither are refused while katy is claimed.
 		const result = await runCommand(name, params, { cwd: ctx.cwd, writer: writerFromEnv(process.env) });
-		ctx.out(opts.table && args.json !== true && typeof result.markdown === "string" ? result.markdown : JSON.stringify(result));
+		if (opts.table && args.json !== true && typeof result.markdown === "string") ctx.out(result.markdown);
+		else if (opts.table) {
+			// --json: the rows, without the table they make.
+			const { markdown: _markdown, ...rest } = result;
+			ctx.out(JSON.stringify(rest));
+		} else ctx.out(JSON.stringify(result));
 	} catch (error) {
 		const failed = failure(error);
 		ctx.out(JSON.stringify(failed));

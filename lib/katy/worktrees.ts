@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { remotesOf } from "./approved-models.ts";
-import { git as gitRun, parseWorktreeList, trunkOf } from "./gitx.ts";
+import { git as gitRun, parseWorktreeList, trunkOf, why } from "./gitx.ts";
 import { nosediveHome, type Hero } from "./hero.ts";
 import { shellQuote } from "./hooks.ts";
 import { parseOrigin, providerFor, type BranchPr, type PrProvider, type Runner } from "./pr.ts";
@@ -28,9 +28,19 @@ export type AuditRow = {
 	repo: string | null; branch: string | null; head: string | null; trunk: string | null;
 	upstream: string | null; ahead: number | null; behind: number | null; upstreamGone: boolean;
 	dirty: { staged: number; modified: number; untracked: number; conflicts: number } | null;
-	inProgress: "rebase" | "merge" | "cherry-pick" | "revert" | null;
+	inProgress: "rebase" | "merge" | "cherry-pick" | "revert" | "bisect" | "sequencer" | null;
 	/** The branch a rebase in progress rebases (HEAD is detached meanwhile). */
 	rebasing: string | null;
+	/** Ignored paths that may hold work (`.env`, notes a global ignore hides); known build dirs left out. */
+	ignored: string[];
+	/** A standalone clone's stashes. */
+	stashes: number;
+	/** A clone with submodules (`.git/modules`), whose own commits this audit doesn't read. */
+	submodules: boolean;
+	/** The git reads that failed: a row with any can't be called clean. */
+	unreadable: string[];
+	/** Its last activity (ISO): HEAD's commit, HEAD, index and reflog changes, and changed, untracked or ignored files. */
+	activeAt: string | null;
 	unpushed: UnpushedCommit[];
 	pr: AuditPr;
 	agent: string | null;
@@ -48,7 +58,14 @@ export const AUDIT_CAVEAT = "Unpushed counts are only as fresh as each repo's la
 /** nosedive's own bookkeeping commits: local records that are never pushed. */
 export const BOOKKEEPING = /^(pass|seed|jump|land|pack|bail|crud)(\([^)]*\))?:/;
 
-const RO = { GIT_OPTIONAL_LOCKS: "0" };
+/** Touched within this long, an entry may still be someone's: CHECK, "recently active" (an agent not registered yet). */
+export const RECENT_MS = 60 * 60_000;
+
+/** Ignored directories that hold only what a build or install makes again. */
+export const BUILD_DIRS = new Set(["node_modules", "dist", "build", ".next", "coverage", ".turbo", "target"]);
+
+// No optional locks (a status never refreshes an index), and no lazy fetch from a partial clone's promisor remote.
+const RO = { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" };
 const g = (dir: string, args: string[]) => gitRun(dir, args, undefined, RO);
 const o1 = async (dir: string, args: string[]) => {
 	const r = await g(dir, args);
@@ -94,6 +111,7 @@ export function statusCounts(porcelain: string): { staged: number; modified: num
 		const y = entry[1]!;
 		// A rename or copy is followed by its old path: skip it.
 		if (x === "R" || x === "C") i++;
+		if (x === "!") continue;
 		if (x === "?") out.untracked++;
 		else if (x === "U" || y === "U" || (x === "A" && y === "A") || (x === "D" && y === "D")) out.conflicts++;
 		else {
@@ -102,6 +120,24 @@ export function statusCounts(porcelain: string): { staged: number; modified: num
 		}
 	}
 	return out;
+}
+
+/** The paths `git status -z` names: each entry's own (a rename's old path skipped), ignored ones (`!!`) apart. */
+export function statusPaths(porcelain: string): { changed: string[]; ignored: string[] } {
+	const out = { changed: [] as string[], ignored: [] as string[] };
+	const parts = porcelain.split("\0");
+	for (let i = 0; i < parts.length; i++) {
+		const entry = parts[i]!;
+		if (entry.length < 4) continue;
+		if (entry[0] === "R" || entry[0] === "C") i++;
+		(entry.startsWith("!!") ? out.ignored : out.changed).push(entry.slice(3));
+	}
+	return out;
+}
+
+/** Ignored paths that may hold work: any with no known build dir among its parts. */
+export function ignoredWork(paths: readonly string[]): string[] {
+	return paths.filter((p) => !p.split("/").some((part) => BUILD_DIRS.has(part)));
 }
 
 /** What a repo's origin is called in a row: the hosted repo's name, else the URL's last part. */
@@ -117,13 +153,20 @@ type Draft = Omit<AuditRow, "verdict" | "reason" | "remove">;
 
 /** One directory, read from git: what kind of checkout it is, its branch, changes and unpushed commits. */
 async function inspect(entry: string, path: string, heroCommon: string, heroDir: string): Promise<Inspected> {
-	const base: Inspected = { entry, path, kind: "other", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, unpushed: [], rebasing: null, urls: [] };
+	const base: Inspected = { entry, path, kind: "other", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: null, unpushed: [], urls: [] };
 	if (!existsSync(path)) return { ...base, kind: "hero", owner: heroDir, gone: true, repo: "hero" };
 	const top = await o1(path, ["rev-parse", "--show-toplevel"]);
-	if (!top || real(top) !== real(path)) return base;
+	if (!top || real(top) !== real(path)) return { ...base, activeAt: newestUnder(path) };
 	const gitDir = await o1(path, ["rev-parse", "--absolute-git-dir"]);
 	const common = await o1(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	if (!gitDir || !common) return base;
+	if (!gitDir || !common) return { ...base, activeAt: newestUnder(path), unreadable: ["its git dir"] };
+	const unreadable: string[] = [];
+	/** A read that must succeed: its failure is noted, so the row is CHECK, never clean. */
+	const must = async (what: string, args: string[]) => {
+		const r = await g(path, args);
+		if (r.code !== 0) unreadable.push(`${what} (${why(r)})`);
+		return r.code === 0 ? r.stdout : null;
+	};
 	let kind: EntryKind;
 	let owner: string | null = null;
 	if (real(common) === heroCommon) {
@@ -147,7 +190,7 @@ async function inspect(entry: string, path: string, heroCommon: string, heroDir:
 	let behind: number | null = null;
 	let upstreamGone = false;
 	if (branch) {
-		const line = (await o1(path, ["for-each-ref", "--format=%(upstream:short)%00%(upstream:track)", `refs/heads/${branch}`])) ?? "";
+		const line = ((await must("its upstream", ["for-each-ref", "--format=%(upstream:short)%00%(upstream:track)", `refs/heads/${branch}`])) ?? "").trim();
 		const [up, track] = line.split("\0") as [string, string | undefined];
 		upstream = up || null;
 		upstreamGone = /\[gone\]/.test(track ?? "");
@@ -156,20 +199,62 @@ async function inspect(entry: string, path: string, heroCommon: string, heroDir:
 			behind = Number(/behind (\d+)/.exec(track ?? "")?.[1] ?? 0);
 		}
 	}
-	const st = await g(path, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
-	const counts = statusCounts(st.code === 0 ? st.stdout : "");
+	// Ignored files too: a `.env`, or notes a global ignore hides, are work a removal would lose.
+	const status = (await must("its status", ["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignored=matching"])) ?? "";
+	const counts = statusCounts(status);
 	const dirty = counts.staged + counts.modified + counts.untracked + counts.conflicts > 0 ? counts : null;
+	const paths = statusPaths(status);
+	const ignored = ignoredWork(paths.ignored);
 	const has = (name: string) => existsSync(join(gitDir, name));
-	const inProgress = has("rebase-merge") || has("rebase-apply") ? "rebase" : has("MERGE_HEAD") ? "merge" : has("CHERRY_PICK_HEAD") ? "cherry-pick" : has("REVERT_HEAD") ? "revert" : null;
+	const inProgress = has("rebase-merge") || has("rebase-apply") ? "rebase" : has("MERGE_HEAD") ? "merge" : has("CHERRY_PICK_HEAD") ? "cherry-pick" : has("REVERT_HEAD") ? "revert" : has("BISECT_LOG") ? "bisect" : has("sequencer") ? "sequencer" : null;
+	// A stash lives in the clone's own refs (a worktree's is its owner's): a standalone clone's would go with it.
+	const stashes = kind === "clone" ? ((await must("its stashes", ["stash", "list", "--format=%H"])) ?? "").split("\n").filter(Boolean).length : 0;
+	const submodules = kind === "clone" && existsSync(join(common, "modules"));
+	const headTime = head ? Number((await must("its HEAD's time", ["log", "-1", "--format=%ct", "HEAD"]))?.trim()) * 1000 : NaN;
+	const activeAt = latest([headTime, ...["HEAD", "index", join("logs", "HEAD")].map((f) => mtimeOf(join(gitDir, f))), ...[...paths.changed, ...ignored].slice(0, ACTIVITY_FILES).map((p) => mtimeOf(join(path, p)))]);
 	// A rebase detaches HEAD: the branch it rebases is in its head-name.
 	let rebasing: string | null = null;
 	for (const dir of inProgress === "rebase" ? ["rebase-merge", "rebase-apply"] : []) {
 		const file = join(gitDir, dir, "head-name");
 		if (!rebasing && existsSync(file)) rebasing = readFileSync(file, "utf8").trim().replace(/^refs\/heads\//, "") || null;
 	}
-	const unpushed = head ? await unpushedOf(path, kind, branch, upstream && !upstreamGone ? upstream : null, trunk) : [];
+	const unpushed = head ? await unpushedOf(path, kind, branch, upstream && !upstreamGone ? upstream : null, trunk, must) : [];
 	const urls = remotesOf(null, path);
-	return { ...base, kind, owner, repo: kind === "hero" ? "hero" : repoName(urls[0] ?? null), branch, head, trunk, upstream, ahead, behind, upstreamGone, dirty, inProgress, rebasing, unpushed, urls };
+	return { ...base, kind, owner, repo: kind === "hero" ? "hero" : repoName(urls[0] ?? null), branch, head, trunk, upstream, ahead, behind, upstreamGone, dirty, inProgress, rebasing, ignored, stashes, submodules, unreadable, activeAt, unpushed, urls };
+}
+
+/** At most this many changed files' mtimes are read for an entry's activity. */
+const ACTIVITY_FILES = 200;
+
+/** A path's mtime (ms), NaN when it can't be read. */
+function mtimeOf(path: string): number {
+	try {
+		return statSync(path).mtimeMs;
+	} catch {
+		return NaN;
+	}
+}
+
+/** The latest of some times (ms), as ISO; null with none. */
+function latest(times: number[]): string | null {
+	const ok = times.filter((t) => Number.isFinite(t) && t > 0);
+	return ok.length ? new Date(Math.max(...ok)).toISOString() : null;
+}
+
+/** The newest mtime under a directory that is no work tree (or of a loose file), a few levels down, at most 500 paths. */
+function newestUnder(path: string): string | null {
+	const times: number[] = [];
+	const walk = (p: string, depth: number) => {
+		if (times.length >= 500) return;
+		times.push(mtimeOf(p));
+		let names: string[] = [];
+		try {
+			if (depth > 0 && statSync(p).isDirectory()) names = readdirSync(p);
+		} catch { /* unreadable: its own time stands */ }
+		for (const name of names) walk(join(p, name), depth - 1);
+	};
+	walk(path, 3);
+	return latest(times);
 }
 
 /**
@@ -178,9 +263,9 @@ async function inspect(entry: string, path: string, heroCommon: string, heroDir:
  * patch-equivalent commit is on its branch's upstream or the trunk (`--cherry-mark`, as `git cherry`), and `localOnly`
  * when it is nosedive's bookkeeping, which is never pushed.
  */
-async function unpushedOf(path: string, kind: EntryKind, branch: string | null, upstream: string | null, trunk: string): Promise<UnpushedCommit[]> {
+async function unpushedOf(path: string, kind: EntryKind, branch: string | null, upstream: string | null, trunk: string, must: (what: string, args: string[]) => Promise<string | null>): Promise<UnpushedCommit[]> {
 	const revs = kind === "clone" ? ["HEAD", "--branches"] : ["HEAD"];
-	const log = await o1(path, ["log", "--format=%H%x00%s", ...revs, "--not", "--remotes"]);
+	const log = (await must("its unpushed commits", ["log", "--format=%H%x00%s", ...revs, "--not", "--remotes"]))?.trim();
 	if (!log) return [];
 	const commits = log.split("\n").filter(Boolean).map((line) => {
 		const [sha, subject] = line.split("\0") as [string, string];
@@ -189,11 +274,11 @@ async function unpushedOf(path: string, kind: EntryKind, branch: string | null, 
 	// The tips that carry them: HEAD, and in a clone each branch with commits of its own.
 	const tips: { tip: string; upstream: string | null }[] = [{ tip: "HEAD", upstream }];
 	if (kind === "clone") {
-		const refs = (await o1(path, ["for-each-ref", "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track)", "refs/heads/"])) ?? "";
+		const refs = (await must("its branches", ["for-each-ref", "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track)", "refs/heads/"])) ?? "";
 		for (const line of refs.split("\n").filter(Boolean)) {
 			const [name, up, track] = line.split("\0") as [string, string, string];
 			if (name === branch) continue;
-			const n = Number(await o1(path, ["rev-list", "--count", `refs/heads/${name}`, "--not", "--remotes"]));
+			const n = Number((await must(`branch ${name}`, ["rev-list", "--count", `refs/heads/${name}`, "--not", "--remotes"]))?.trim());
 			if (n > 0) tips.push({ tip: `refs/heads/${name}`, upstream: up && !/\[gone\]/.test(track ?? "") ? up : null });
 		}
 	}
@@ -201,7 +286,7 @@ async function unpushedOf(path: string, kind: EntryKind, branch: string | null, 
 	const equivalent = new Set<string>();
 	for (const { tip, upstream: up } of tips) {
 		for (const against of new Set([up, trunkRef].filter((each): each is string => Boolean(each)))) {
-			const marks = await o1(path, ["rev-list", "--cherry-mark", "--right-only", "--no-merges", `${against}...${tip}`]);
+			const marks = await must(`its commits against ${against}`, ["rev-list", "--cherry-mark", "--right-only", "--no-merges", `${against}...${tip}`]);
 			for (const line of (marks ?? "").split("\n")) if (line.startsWith("=")) equivalent.add(line.slice(1).trim());
 		}
 	}
@@ -237,21 +322,27 @@ async function prOf(row: Inspected, provider: () => { provider: PrProvider } | {
 }
 
 /** The first rule that matches, KEEP, then CHECK, then SAFE; anything else is CHECK. */
-function verdictOf(row: Draft, unsafeBacked: string[]): { verdict: Verdict; reason: string } {
+function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: Verdict; reason: string } {
 	const pr = row.pr.id ? `PR ${row.pr.id}` : "its PR";
 	if (row.agent) return { verdict: "KEEP", reason: `${row.agent} works in it` };
 	if (row.pr.state === "open") return { verdict: "KEEP", reason: `${pr} is open` };
 	if (unsafeBacked.length) return { verdict: "KEEP", reason: `its git dir backs ${plural(unsafeBacked.length, "worktree")} not safe to remove: ${unsafeBacked.map((p) => basename(p)).join(", ")}` };
 	if (row.kind === "other") return { verdict: "CHECK", reason: "not a git work tree" };
 	if (row.gone) return { verdict: "SAFE", reason: "its directory is gone: prune its worktree record" };
+	if (row.unreadable.length) return { verdict: "CHECK", reason: `couldn't read: ${row.unreadable.join("; ")}` };
 	if (row.inProgress) return { verdict: "CHECK", reason: `a ${row.inProgress} is in progress${row.rebasing ? ` (${row.rebasing})` : ""}: finish or abort it first` };
 	const real = row.unpushed.filter((c) => !c.upstream);
 	if (real.length) {
 		const local = real.filter((c) => c.localOnly).length;
 		return { verdict: "CHECK", reason: `${plural(real.length, "unpushed commit")} with no upstream equivalent${local ? ` (${local} local-only nosedive bookkeeping, never push it)` : ""}` };
 	}
+	if (row.stashes) return { verdict: "CHECK", reason: `${plural(row.stashes, "stash", "stashes")} in it` };
 	if (row.dirty) return { verdict: "CHECK", reason: "uncommitted changes and no agent" };
+	if (row.ignored.length) return { verdict: "CHECK", reason: `ignored files: ${row.ignored.slice(0, 5).join(", ")}${row.ignored.length > 5 ? `, and ${row.ignored.length - 5} more` : ""}` };
+	if (row.submodules) return { verdict: "CHECK", reason: "has submodules; check their commits" };
 	if (row.pr.state === "unknown") return { verdict: "CHECK", reason: `PR state unknown: ${row.pr.hint ?? "the CLI can't say"}` };
+	const active = row.activeAt ? now - Date.parse(row.activeAt) : Infinity;
+	if (active < RECENT_MS) return { verdict: "CHECK", reason: `recently active (${row.activeAt}): an agent may still work in it` };
 	const already = row.unpushed.length ? `; its ${plural(row.unpushed.length, "local commit")} already upstream` : "";
 	if (row.pr.state === "merged") return { verdict: "SAFE", reason: `${pr} merged${already}` };
 	if (row.pr.state === "closed") return { verdict: "SAFE", reason: `${pr} closed unmerged (abandoned)${already}` };
@@ -296,8 +387,9 @@ export function ownerOfFile(file: string, dirs: readonly string[]): string | nul
  * The audit: every directory and loose file under `~/.nosedive/worktrees`, every hero worktree under
  * `.nosedive/local/feats/`, and every other hero worktree `git worktree list` names, one row each, with its verdict.
  */
-export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv; run?: Runner } = {}): Promise<Audit> {
+export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv; run?: Runner; now?: number } = {}): Promise<Audit> {
 	const env = opts.env ?? process.env;
+	const now = opts.now ?? Date.now();
 	const home = join(nosediveHome(env), "worktrees");
 	const loose = listDir(home);
 	const feats = join(hero.local, "feats");
@@ -336,7 +428,7 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	const finish = (r: (typeof inspected)[number], unsafe: string[]) => {
 		const { urls: _urls, ...rest } = r;
 		const draft: Draft = { ...rest, backs: backsOf.get(r.path) ?? [], belongsTo: null };
-		const v = verdictOf(draft, unsafe);
+		const v = verdictOf(draft, unsafe, now);
 		const after = v.verdict === "SAFE" && draft.backs.length ? `; remove after its worktrees: ${draft.backs.map((p) => basename(p)).join(", ")}` : "";
 		rows.set(r.path, { ...draft, verdict: v.verdict, reason: v.reason + after, remove: v.verdict === "SAFE" ? removal(draft) : null });
 	};
@@ -354,11 +446,12 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 		const path = join(home, file);
 		const ownerName = ownerOfFile(file, [...byEntry.keys()]);
 		const owner = ownerName ? byEntry.get(ownerName)! : null;
-		const base: Draft = { entry: file, path, kind: "file", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, unpushed: [], pr: { state: "n/a" }, agent: null, backs: [], belongsTo: ownerName };
+		const base: Draft = { entry: file, path, kind: "file", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: newestUnder(path), unpushed: [], pr: { state: "n/a" }, agent: null, backs: [], belongsTo: ownerName };
 		const v: { verdict: Verdict; reason: string } = !owner
 			? { verdict: "CHECK", reason: "a loose file no entry here claims" }
 			: owner.verdict === "KEEP" ? { verdict: "KEEP", reason: `belongs to ${ownerName}, which is kept` }
 			: owner.verdict === "CHECK" ? { verdict: "CHECK", reason: `belongs to ${ownerName}, which needs a check` }
+			: base.activeAt && now - Date.parse(base.activeAt) < RECENT_MS ? { verdict: "CHECK", reason: `recently active (${base.activeAt})` }
 			: { verdict: "SAFE", reason: `belongs to ${ownerName}, which is safe to remove` };
 		return { ...base, ...v, remove: v.verdict === "SAFE" ? removal(base) : null };
 	});
@@ -391,7 +484,8 @@ export function dirtyOf(r: AuditRow): string {
 	if (r.kind === "file" || r.kind === "other" || r.gone) return "";
 	const d = r.dirty;
 	const parts = d ? [d.conflicts ? `${d.conflicts} conflicted` : "", d.staged ? `${d.staged} staged` : "", d.modified ? `${d.modified} modified` : "", d.untracked ? `${d.untracked} untracked` : ""].filter(Boolean) : [];
-	return [r.inProgress ? `${r.inProgress} in progress` : "", parts.length ? parts.join(", ") : r.inProgress ? "" : "clean"].filter(Boolean).join("; ");
+	const more = [r.ignored.length ? `${r.ignored.length} ignored` : "", r.stashes ? `${r.stashes} stashed` : "", r.submodules ? "submodules" : ""].filter(Boolean);
+	return [r.inProgress ? `${r.inProgress} in progress` : "", parts.length ? parts.join(", ") : r.inProgress ? "" : "clean", ...more].filter(Boolean).join("; ");
 }
 
 /** One row's unpushed commits: a count, then each, marked when already upstream or local-only. */
