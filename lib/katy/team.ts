@@ -121,7 +121,7 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		...(asked !== null ? {
 			matches: found.filter((m) => !retired.has(m.name)).map((m) => {
 				const e = l.efforts.find((x) => x.name === m.name)!;
-				return { ...m, gist: e.gist, branch: e.branch, pilot: e.pilot, mine: e.mine, current: e.current };
+				return { ...m, gist: e.gist, branch: e.branch, lead: e.lead, pilot: e.lead, mine: e.mine, current: e.current };
 			}),
 			retired: [...retired].map(([name, why]) => ({ name, why })),
 		} : {}),
@@ -428,13 +428,13 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 }
 
 /**
- * A helper on another pilot's effort leaves what rewrites its branch, its PR or its root to that effort's pilot
+ * A helper on an effort another pilot leads leaves what rewrites its branch, its PR or its root to that effort's lead
  * (`katy:push`, `katy:pr --ensure`, `katy:pr --attach`): refused `helper` (403), naming them. Their dry runs still plan.
- * Nothing here changes who an effort's pilot is: only a handover (`effort --assign`) does.
+ * Nothing here changes who leads an effort: only a handover (`effort --assign`) does.
  */
-export function refuseHelper(effort: Pick<Effort, "name" | "pilot">, pilot: string, what: string): void {
-	if (!effort.pilot || effort.pilot === pilot) return;
-	throw new KatyError(`You're helping on ${effort.name}; its pilot ${effort.pilot} does this (${what}). Push your own work to its branch plainly and ask ${effort.pilot} to run it.`, 403, "helper");
+export function refuseHelper(effort: Pick<Effort, "name" | "lead">, pilot: string, what: string): void {
+	if (!effort.lead || effort.lead === pilot) return;
+	throw new KatyError(`You're helping on ${effort.name}; its lead ${effort.lead} does this (${what}). Push your own work to its branch plainly and ask ${effort.lead} to run it.`, 403, "helper");
 }
 
 // ---- push
@@ -620,12 +620,12 @@ export async function currentEffortName(heroDir: string, pilot = ""): Promise<st
 	if (marker && marker.branch && marker.branch === head) {
 		if (marker.effort === null) return null;
 		// The marker's effort counts only while it exists (by id too, when the marker has one) and HEAD still records to it;
-		// another pilot's only by this pilot's own helper marker (as modeOf reads it: helperMarked). Else the mode decides.
+		// one another pilot leads only by this pilot's own helper marker (as modeOf reads it: helperMarked). Else the mode decides.
 		try {
 			const efforts = await readEfforts({ main: heroDir, pilot });
 			const e = efforts.find((x) => x.name === marker.effort && (!marker.id || !x.id || x.id === marker.id));
 			const target = branchOfRef((await recordTargets(heroDir)).get(head));
-			const theirs = !!e && e.pilot !== pilot && !(marker.helper && marker.pilot === pilot);
+			const theirs = !!e && e.lead !== pilot && !(marker.helper && marker.pilot === pilot);
 			if (e && effortOn([e], [target, head]) && !theirs) return e.name;
 		} catch {}
 	}

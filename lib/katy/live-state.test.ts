@@ -513,7 +513,7 @@ test("a save moves a name-keyed brain on the state ref to the effort's id, one a
 	// Machine a has the effort's doc.
 	const path = `efforts/alpha/${ALPHA}.md`;
 	mkdirSync(join(a, "efforts", "alpha"), { recursive: true });
-	writeFileSync(join(a, path), effortDoc({ id: ALPHA, name: "alpha", pilot: "test-pilot", branch: "nosedive/effort/alpha", gist: "Alpha" }));
+	writeFileSync(join(a, path), effortDoc({ id: ALPHA, name: "alpha", lead: "test-pilot", branch: "nosedive/effort/alpha", gist: "Alpha" }));
 	writeFileSync(join(a, ".nosedive", "config.yaml"), addRootsLine(readFileSync(join(a, ".nosedive", "config.yaml"), "utf8"), path));
 	sh(a, "add", "-A");
 	sh(a, "commit", "-qm", "alpha");
@@ -529,7 +529,7 @@ test("a save keeps a leftover name path on the state ref while its effort's id b
 	const BETA = "01a26000-0000-7000-8000-00000000000b";
 	const path = `efforts/beta/${BETA}.md`;
 	mkdirSync(join(a, "efforts", "beta"), { recursive: true });
-	writeFileSync(join(a, path), effortDoc({ id: BETA, name: "beta", pilot: "test-pilot", branch: "nosedive/effort/beta", gist: "Beta" }));
+	writeFileSync(join(a, path), effortDoc({ id: BETA, name: "beta", lead: "test-pilot", branch: "nosedive/effort/beta", gist: "Beta" }));
 	writeFileSync(join(a, ".nosedive", "config.yaml"), addRootsLine(readFileSync(join(a, ".nosedive", "config.yaml"), "utf8"), path));
 	sh(a, "add", "-A");
 	sh(a, "commit", "-qm", "beta");

@@ -48,8 +48,8 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 	],
 };
 
-/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, pilot, branch, stage and own list. */
-export type Effort = { name: string; id?: string; pilot: string; branch: string; heroPr: number | null; heroPrUrl: string | null; stage: Stage; findWork: Category[] };
+/** What find work needs of an effort root (kind `effort` or `bridge:effort`): its name, lead, branch, stage and own list. */
+export type Effort = { name: string; id?: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; stage: Stage; findWork: Category[] };
 
 const unq = (value: string) => value.replace(/^["']|["']$/g, "");
 
@@ -61,13 +61,14 @@ export function parseEffort(text: string): Effort | null {
 	const meta = (key: string) => unq(fm.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const name = top("name");
 	// meta.hero-branch, else its deprecated name meta.branch; meta.hero-pr a PR's URL, else (deprecated) its bare number.
+	// meta.lead, else its deprecated name meta.pilot (efforts.ts warns of it, once per doc).
 	const branch = meta("hero-branch") || meta("branch");
 	if (!name || !branch) return null;
 	const pr = heroPrOf(meta("hero-pr"));
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\r?\n {6}label: (.+)\r?\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const id = top("id");
-	return { name, ...(id ? { id } : {}), pilot: meta("pilot"), branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, stage: stageOf(meta("stage")), findWork };
+	return { name, ...(id ? { id } : {}), lead: meta("lead") || meta("pilot"), branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, stage: stageOf(meta("stage")), findWork };
 }
 
 /** The trunk: origin/HEAD's branch, else main. */
@@ -110,11 +111,11 @@ export function modeOf(hero: Pick<Hero, "dir">, efforts: Effort[] = readEfforts(
 	const upstream = (ref(`${branch}@{push}`) || ref(`${branch}@{upstream}`)).replace(/^refs\/remotes\/[^/]+\/|^refs\/heads\//, "");
 	const trunk = trunkOf(hero.dir);
 	const onTrunk = branch === trunk || upstream === trunk;
-	// On the trunk, only `pilot`'s own effort that records to it is current, or another pilot's their helper marker names
-	// on this branch (helperMarked; it wins over their own), as efforts.ts's modeOf has it: any other pilot's would hand
+	// On the trunk, only an effort `pilot` leads that records to it is current, or one another pilot leads that their helper marker names
+	// on this branch (helperMarked; it wins over their own), as efforts.ts's modeOf has it: any other lead's would hand
 	// out their effort's categories to everyone on the trunk.
 	const helped = onTrunk ? helperMarked(readMarker(hero.dir), efforts, branch, pilot) : null;
-	const here = (e: Effort) => !onTrunk || e.pilot === pilot || e === helped;
+	const here = (e: Effort) => !onTrunk || e.lead === pilot || e === helped;
 	const named = helped ? effortOn([helped], [upstream, branch]) : null;
 	const on = named ?? effortOn(efforts, [upstream, branch], here);
 	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };

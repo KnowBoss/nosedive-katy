@@ -391,7 +391,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
 - **An effort root names its PR by URL and its branch as \`hero-branch\`.** \`meta.hero-pr\` is the PR's full URL and
   \`meta.hero-branch\` the branch it comes from; \`katy:pr --ensure\` and \`--attach\` write both. \`meta.branch\` and a bare
   \`hero-pr\` number are deprecated forms, still read: when \`katy:doctor\` warns of one, run \`katy:pr --attach\` on that
-  effort (or \`--ensure\`), which rewrites both; never write the old forms in a new root.
+  effort (or \`--ensure\`), which rewrites both; never write the old forms in a new root. Its owner is \`meta.lead\`, the one
+  accountable for it (any pilot may help on it); \`meta.pilot\` is the deprecated name, still read and warned of: a
+  handover (\`katy:effort --assign\`) renames it, or rename it by hand in the hero's own PR.
 - **Public tool PRs carry nothing from the pilot's hero.** A public tool repo is a KnowBoss nosedive-* repo that is
   public on GitHub (katy's own cape among them; a private one is not covered): it serves every user of the tools. In its
   PR bodies, commit messages, code comments, docs, tests, fixtures and proof screenshots, never name the hero's
@@ -510,9 +512,9 @@ in both modes, **your own session never runs a command that can prompt**:
   focusing on it (\`katy:ask\` with "Focus on <name>" recommended, "Start a new effort" the other option, naming its
   branch and gist) and switch only on their yes (\`KATY_SESSION=<session> katy:effort <name>\`). A \`weak\` match (its exact
   words alone are one word of its gist, or none: a typo never makes a match strong) is a mention in your proposal, never the recommendation. A match with \`fuzzy\`
-  (\`["martixc→matrix"]\`) took the pilot's word as a typo: say "did you mean matrix?" as you name it. Another pilot's that fits: name it and its
-  pilot, and ask whether to start a new one anyway or coordinate with them, helping on theirs (\`katy:effort <name>\`
-  switches to it as a helper: it stays theirs, and only a handover, \`--assign\`, changes its pilot).
+  (\`["martixc→matrix"]\`) took the pilot's word as a typo: say "did you mean matrix?" as you name it. One another pilot leads that fits: name it and its
+  lead, and ask whether to start a new one anyway or coordinate with them, helping on theirs (\`katy:effort <name>\`
+  switches to it as a helper: it stays theirs, and only a handover, \`--assign\`, changes its lead).
   Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its

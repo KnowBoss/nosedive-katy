@@ -137,12 +137,12 @@ test("another pilot's effort: the switch goes through as its helper (helper: tru
 		assert.equal(sh(o.main, "branch", "--show-current"), "shaping");
 		assert.equal(readMarker(o.main)?.effort, "shaping");
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), sh(o.main, "rev-parse", "origin/nosedive/effort/shaping"), "no commit on the effort's branch");
-		assert.match(sh(o.main, "show", `HEAD:${sh(o.main, "ls-files", "efforts/shaping")}`), /^ {2}pilot: pilot-b$/m, "its pilot is unchanged");
+		assert.match(sh(o.main, "show", `HEAD:${sh(o.main, "ls-files", "efforts/shaping")}`), /^ {2}lead: pilot-b$/m, "its lead is unchanged");
 		// The Switching thread is tagged with the effort, and the ready message says whose it stays.
 		const { items: all, threads } = await items(o.main);
 		assert.equal(threads.find((x) => x.id === done.thread)!.effort, "shaping");
 		const ready = all.filter((i) => i.thread === done.thread && i.kind === "message").map((i) => i.text!).at(-1)!;
-		assert.match(ready, /^Ready: you're on \*\*shaping\*\*.*You're helping on shaping: it stays pilot-b's \(only a handover, `katy:effort --assign`, changes its pilot\)\./);
+		assert.match(ready, /^Ready: you're on \*\*shaping\*\*.*You're helping on shaping: it stays pilot-b's, its lead \(only a handover, `katy:effort --assign`, changes its lead\)\./);
 		// The pilot's own effort is no helper's.
 		await createEffort(o, "alpha");
 		const own = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, env);

@@ -406,7 +406,7 @@ test("a helper on another pilot's effort: katy:push, pr --ensure and pr --attach
 		const refused = (name: string, params: Record<string, unknown>) => runCommand(name, params, env).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
 		for (const [name, params, what] of [["push", {}, "katy:push compacts and force-pushes its branch"], ["pr", { ensure: true }, "katy:pr --ensure writes its PR's title and description"], ["pr", { attach: "7" }, "katy:pr --attach writes its root's hero-pr"]] as const) {
 			const got = await refused(name, params);
-			assert.ok(got.startsWith(`helper: You're helping on shaping; its pilot pilot-b does this (${what}`), `${name} ${JSON.stringify(params)}: ${got}`);
+			assert.ok(got.startsWith(`helper: You're helping on shaping; its lead pilot-b does this (${what}`), `${name} ${JSON.stringify(params)}: ${got}`);
 			assert.match(got, /ask pilot-b to run it\.$/);
 		}
 		// A dry run only plans: it gets past the helper gate.

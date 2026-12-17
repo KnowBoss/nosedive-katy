@@ -441,20 +441,24 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 }
 
 /**
- * Each effort root katy reads that keeps a deprecated meta form: `branch` (now `hero-branch`) or a bare `hero-pr`
- * number (now the PR's URL). Read still, so a warning, never failing.
+ * Each effort root katy reads that keeps a deprecated meta form: `pilot` (now `lead`), `branch` (now `hero-branch`)
+ * or a bare `hero-pr` number (now the PR's URL). Read still, so a warning, never failing.
  */
 async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
 	try {
 		const pilot = await pilotOf(hero, env).catch(() => "");
 		return (await readEfforts({ main: hero.dir, pilot }))
 			.filter((e) => e.deprecated.length)
-			.map((e) => ({
-				id: `effort-meta:${e.name}`,
-				what: `${e.name}'s root`,
-				detail: [e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : "", e.deprecated.includes("hero-pr") ? "meta.hero-pr holds a bare number, deprecated: it is the PR's URL now" : ""].filter(Boolean).join("; "),
-				fix: `katy:pr --attach <number> --effort ${e.name} (or katy:pr --ensure on it) rewrites both; or edit ${e.path}`,
-			}));
+			.map((e) => {
+				const pr = e.deprecated.includes("branch") || e.deprecated.includes("hero-pr");
+				const fix = [e.deprecated.includes("pilot") ? `rename meta.pilot to meta.lead in ${e.path} (a handover, katy:effort --assign, renames it too)` : "", pr ? `katy:pr --attach <number> --effort ${e.name} (or katy:pr --ensure on it) rewrites branch and hero-pr; or edit ${e.path}` : ""];
+				return {
+					id: `effort-meta:${e.name}`,
+					what: `${e.name}'s root`,
+					detail: [e.deprecated.includes("pilot") ? "meta.pilot is deprecated: it is meta.lead now" : "", e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : "", e.deprecated.includes("hero-pr") ? "meta.hero-pr holds a bare number, deprecated: it is the PR's URL now" : ""].filter(Boolean).join("; "),
+					fix: fix.filter(Boolean).join("; "),
+				};
+			});
 	} catch {
 		return [];
 	}

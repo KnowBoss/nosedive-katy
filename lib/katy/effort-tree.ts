@@ -133,7 +133,7 @@ export async function readEffortTree(main: string, effort: Effort, opts: { next?
 		if (feats.has(id)) continue;
 		const d = docs.get(id);
 		if (d && NOT_FEAT.test(d.kind)) continue;
-		feats.set(id, { id, name: d?.name || id, kind: d?.kind || "feat", path: d?.path ?? null, parent, owner: d?.meta.owner || d?.meta.pilot || null });
+		feats.set(id, { id, name: d?.name || id, kind: d?.kind || "feat", path: d?.path ?? null, parent, owner: d?.meta.owner || d?.meta.lead || d?.meta.pilot || null });
 		for (const c of [...(children.get(id) ?? []), ...(d?.links ?? []).filter((l) => l.rel === "child.feat").map((l) => l.id)]) queue.push({ id: c, parent: id });
 	}
 

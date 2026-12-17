@@ -107,11 +107,12 @@ export const STAGE_FIND_WORK: Readonly<Record<Stage, readonly Category[]>> = {
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
 
 /**
- * An effort: `branch` is its meta.hero-branch (else the deprecated meta.branch); `heroPr` its PR's number and
- * `heroPrUrl` its URL, from meta.hero-pr (a bare number, deprecated, gives no URL); `deprecated` names the meta keys
- * written in a deprecated form (`branch`, `hero-pr`).
+ * An effort: `lead` is its meta.lead, the one accountable for it (else the deprecated meta.pilot; any pilot may
+ * contribute to any effort); `branch` is its meta.hero-branch (else the deprecated meta.branch); `heroPr` its PR's number
+ * and `heroPrUrl` its URL, from meta.hero-pr (a bare number, deprecated, gives no URL); `deprecated` names the meta keys
+ * written in a deprecated form (`pilot`, `branch`, `hero-pr`).
  */
-export type Effort = { name: string; id: string; path: string; kind: string; gist: string; pilot: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[] };
+export type Effort = { name: string; id: string; path: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[] };
 
 /**
  * An effort's meta.hero-pr: a PR's URL (GitHub's `/pull/<n>`, Azure DevOps's `/pullrequest/<n>`), its number read from
@@ -155,6 +156,19 @@ export function effortName(name: string): string | null {
 const unq = (v: string) => v.replace(/^["']|["']$/g, "");
 export const frontOf = (text: string | null | undefined) => (text ?? "").replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
 
+/**
+ * Where katy warns of an effort root that names its lead by the deprecated `meta.pilot` alone: stderr, once per doc (by
+ * its id, else its path) per process, however often it is read. `warn` is swappable for tests.
+ */
+export const legacyLead = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
+
+/** Warns, once per doc, that an effort root has `meta.pilot` and no `meta.lead`. */
+export function warnLegacyLead(doc: string): void {
+	if (legacyLead.warned.has(doc)) return;
+	legacyLead.warned.add(doc);
+	legacyLead.warn(`katy: effort root ${doc} names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)`);
+}
+
 /** An effort doc's front matter as an Effort (a line parser: katy has no YAML library); null when it isn't one. */
 export function parseEffort(text: string, path: string): Effort | null {
 	const fm = frontOf(text);
@@ -164,15 +178,17 @@ export function parseEffort(text: string, path: string): Effort | null {
 	const name = top("name");
 	// meta.hero-branch; meta.branch is its deprecated name, read while a root still has it.
 	const branch = meta("hero-branch") || meta("branch");
-	const pilot = meta("pilot");
-	if (!name || !branch || !pilot) return null;
+	// meta.lead; meta.pilot is its deprecated name, read while a root still has it (lead wins when both are set).
+	const lead = meta("lead") || meta("pilot");
+	if (!name || !branch || !lead) return null;
 	const pr = heroPrOf(meta("hero-pr"));
-	const deprecated = [...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
+	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
+	if (!meta("lead")) warnLegacyLead(top("id") || path);
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), pilot, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), path, kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals };
 }
 
 /**
@@ -602,12 +618,12 @@ export async function modeOf(o: EffortOpts, efforts?: Effort[]): Promise<Mode> {
 	const list = efforts ?? (await readEfforts(o));
 	const trunk = await trunkOf(o.main);
 	const onTrunk = branch === trunk || target === trunk;
-	// On the trunk, only the pilot's own effort that records to it (one worked on the trunk) is current: another pilot's
-	// would put everyone on the trunk in their effort, a switch to hero mode included. A helper who switched to another
-	// pilot's (their helper marker names it, on this branch, and it still exists: helperMarked) is in that one, and it
-	// wins over their own.
+	// On the trunk, only an effort the pilot leads that records to it (one worked on the trunk) is current: another lead's
+	// would put everyone on the trunk in their effort, a switch to hero mode included. A helper who switched to an effort
+	// another pilot leads (their helper marker names it, on this branch, and it still exists: helperMarked) is in that
+	// one, and it wins over their own.
 	const helped = onTrunk ? helperMarked(readMarker(o.main), list, branch, o.pilot) : null;
-	const here = (x: Effort) => !onTrunk || x.pilot === o.pilot || x === helped;
+	const here = (x: Effort) => !onTrunk || x.lead === o.pilot || x === helped;
 	const named = helped ? effortOn([helped], [target, branch]) : null;
 	const on = named ?? effortOn(list, [target, branch], here);
 	if (on) return { mode: "effort", effort: on.effort, branch, iteration: on.iteration };
@@ -635,9 +651,10 @@ export function findWorkFor(mode: Mode): FindWork {
  * A picker row. `iteration`: the iteration its local branch records to (the current effort's is the checkout's), else
  * null. `established`: the trunk lists the effort's root (its id; its path when it has none), so it is on the
  * trunk; false while the root rides only its effort branch (minted, not merged yet), and again once a retire took it off
- * the trunk. Read from origin's trunk as last fetched (no network), the local trunk when origin has none.
+ * the trunk. Read from origin's trunk as last fetched (no network), the local trunk when origin has none. `mine`: the
+ * pilot leads it. `pilot`: the same as `lead`, kept so apps reading the rpc's older field go on working.
  */
-export type Row = Effort & { current: boolean; local: string | null; iteration: Iteration | null; split: boolean; worktrees: number; mine: boolean; established: boolean };
+export type Row = Effort & { pilot: string; current: boolean; local: string | null; iteration: Iteration | null; split: boolean; worktrees: number; mine: boolean; established: boolean };
 
 /** The trunk's effort roots, as `established` reads them: origin's trunk as last fetched, else the local trunk, else none. */
 export async function trunkRoots(main: string, trunk: string): Promise<{ ids: Set<string>; paths: Set<string> }> {
@@ -669,7 +686,7 @@ export async function listEfforts(o: EffortOpts): Promise<{ mode: Mode; efforts:
 			if (effortOn(efforts, [branchOfRef(targets.get(b))])?.effort === e) n++;
 		}
 		const local = await localOf(o.main, e, efforts, known);
-		rows.push({ ...e, current: mode.mode === "effort" && mode.effort.name === e.name, local: local?.branch ?? null, iteration: local?.iteration ?? null, split: local ? !!(await isSplit(o.main, local.branch)) : false, worktrees: n, mine: e.pilot === o.pilot, established: isEstablished(e, onTrunk) });
+		rows.push({ ...e, pilot: e.lead, current: mode.mode === "effort" && mode.effort.name === e.name, local: local?.branch ?? null, iteration: local?.iteration ?? null, split: local ? !!(await isSplit(o.main, local.branch)) : false, worktrees: n, mine: e.lead === o.pilot, established: isEstablished(e, onTrunk) });
 	}
 	return { mode, efforts: rows, trunk };
 }
@@ -681,7 +698,7 @@ export const iterationText = (i: Iteration) => `iteration ${i.n} (${i.branch})`;
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }, retired: ReadonlySet<string> = new Set()): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `pilot ${e.pilot}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", ...(e.iteration ? [iterationText(e.iteration)] : []), `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
+		const bits = [`stage ${e.stage}`, `lead ${e.lead}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", ...(e.iteration ? [iterationText(e.iteration)] : []), `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
@@ -748,9 +765,9 @@ export function dropRootsLine(config: string, line: string): string {
 	return `${kept.join("\n")}\n`;
 }
 
-/** The effort root's text, of katy's kind. */
-export function effortDoc(e: { id: string; name: string; pilot: string; branch: string; gist: string }): string {
-	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  pilot: ${e.pilot}\n  hero-branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
+/** The effort root's text, of katy's kind: its owner as `meta.lead`, never the deprecated `meta.pilot`. */
+export function effortDoc(e: { id: string; name: string; lead: string; branch: string; gist: string }): string {
+	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  lead: ${e.lead}\n  hero-branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
 }
 
 /** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */
@@ -782,6 +799,16 @@ export function setMeta(text: string, key: string, value: string | null): string
 }
 
 /**
+ * An effort doc with its lead set to `lead` as `meta.lead`: a deprecated `meta.pilot` is renamed where it stands (or
+ * dropped when the doc has `meta.lead` too), so a handover leaves no `pilot` behind.
+ */
+export function withLead(text: string, lead: string): string {
+	const fm = frontOf(text);
+	const renamed = !/^ {2}lead:/m.test(fm) && /^ {2}pilot:/m.test(fm) ? text.replace(/^ {2}pilot:/m, "  lead:") : text;
+	return setMeta(setMeta(renamed, "lead", lead), "pilot", null);
+}
+
+/**
  * A commit on `base` that writes and deletes files and edits `.nosedive/config.yaml`, built with plumbing in a temporary
  * index: no checkout, index or ref of the hero touched.
  */
@@ -804,7 +831,8 @@ export async function bookkeepingCommit(main: string, base: string, o: { files?:
 	}
 }
 
-export type Created = { effort: string; branch: string; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; pilot: string };
+/** A made effort. `lead`: who leads it (its root's `meta.lead`); `pilot`, the same, kept for apps reading the older field. */
+export type Created = { effort: string; branch: string; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; lead: string; pilot: string };
 
 /**
  * Makes an effort: its root (`efforts/<name>/<id>.md`, of kind `katy:effort`) and its sorted `roots:` line in one
@@ -818,7 +846,8 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	if (bad) throw new Error(bad);
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
-	const pilot = opts.pilot?.trim() || o.pilot;
+	// `--pilot` names the effort's lead (the usage keeps its flag); the pilot asking by default.
+	const lead = opts.pilot?.trim() || o.pilot;
 	const remoteBranch = opts.branch?.trim() || `nosedive/effort/${name}`;
 	if (remoteBranch === trunk) throw new Error(`${trunk} is the trunk: an effort's branch is one its PR comes from`);
 	if ((await git(o.main, ["check-ref-format", "--branch", remoteBranch])).code !== 0) throw new Error(`"${remoteBranch}" isn't a branch name`);
@@ -839,7 +868,7 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`]);
 	const id = uuid7();
 	const path = `efforts/${name}/${id}.md`;
-	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, pilot, branch: remoteBranch, gist: `The ${name} effort: say what it is for` })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
+	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, lead, branch: remoteBranch, gist: `The ${name} effort: say what it is for` })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
 	const head = await headBranch(o.main);
 	const split = head && head !== trunk ? await isSplit(o.main, head) : null;
 	let pushed = false;
@@ -851,7 +880,7 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	}
 	await must(o.main, ["branch", "--no-track", name, commit]);
 	await setRecordTarget(o.main, name, remoteBranch, split);
-	return { effort: name, branch: remoteBranch, local: name, base, split: !!split, pushed, commit, path, pilot };
+	return { effort: name, branch: remoteBranch, local: name, base, split: !!split, pushed, commit, path, lead, pilot: lead };
 }
 
 // ---- switching
@@ -887,19 +916,20 @@ export const writeMarker = (main: string, effort: string | null, branch: string 
 /**
  * The effort a helper's marker keeps current for `pilot` on `branch` (the trunk), else null. Only a marker written by a
  * helper switch (`helper`), by this very pilot, on this branch, naming an effort that still exists (by name, and by id
- * when both have one) and is still another pilot's: a marker from an own switch (an effort handed over since), from
- * another pilot on a shared checkout, or naming a retired effort never overrides the pilot's own trunk effort. The
- * caller still checks that it records here (effortOn). modeOf and find-work's modeOf read it alike.
+ * when both have one) and still led by another pilot: a marker from an own switch (an effort handed over since), from
+ * another pilot on a shared checkout, or naming a retired effort never overrides the trunk effort the pilot leads. The
+ * caller still checks that it records here (effortOn). modeOf and find-work's modeOf read it alike. The marker's
+ * `pilot` is who switched, never an effort's lead.
  */
-export function helperMarked<E extends { name: string; id?: string; pilot: string }>(marker: Marker | null, list: readonly E[], branch: string | null, pilot: string): E | null {
+export function helperMarked<E extends { name: string; id?: string; lead: string }>(marker: Marker | null, list: readonly E[], branch: string | null, pilot: string): E | null {
 	if (!marker?.effort || !marker.helper || !pilot || marker.pilot !== pilot || !branch || marker.branch !== branch) return null;
 	const e = list.find((x) => x.name === marker.effort && (!marker.id || !x.id || x.id === marker.id));
-	return e && e.pilot !== pilot ? e : null;
+	return e && e.lead !== pilot ? e : null;
 }
 
 /**
- * `helper` is true when the switch went to another pilot's effort: this pilot helps on it, and its `meta.pilot` stays
- * as it was (only a handover, `effort --assign`, changes it).
+ * `helper` is true when the switch went to an effort another pilot leads: this pilot helps on it, and its `meta.lead`
+ * stays as it was (only a handover, `effort --assign`, changes it).
  */
 export type Switched = { from: string | null; to: string | null; branch: string; switched: boolean; helper: boolean; left?: { branch: string; ahead: number; behind: number }[]; forwarded?: number; diverged?: { ahead: number; behind: number }; behind?: { count: number; why: string } };
 
@@ -1051,8 +1081,8 @@ export function assertNotSwitching(main: string, held = false) {
  * Switches the main checkout to an effort's branch, or with `hero` (or its old name `main`) to the trunk (hero mode): refuses, naming why, when
  * the checkout can't move (uncommitted changes, a merge or rebase in progress, a dive on deck), when the effort is
  * unknown, or when the local branch named like the effort records elsewhere and holds commits its
- * record target lacks (repointing it would strand them). Another pilot's effort is switched to as its helper (`helper`),
- * its pilot unchanged; one worked on the trunk stays current for the helper by the marker. Makes the local branch when only origin has it,
+ * record target lacks (repointing it would strand them). An effort another pilot leads is switched to as its helper (`helper`),
+ * its lead unchanged; one worked on the trunk stays current for the helper by the marker. Makes the local branch when only origin has it,
  * `git switch`es, and records the marker (the rpc's `effort` event).
  */
 export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: boolean; forward?: boolean; held?: boolean; fetched?: boolean } = {}): Promise<Switched> {
@@ -1066,10 +1096,10 @@ export async function switchEffort(o: EffortOpts, name: string, opts: { mark?: b
 		const bad = effortName(name);
 		if (bad) throw new Error(bad);
 		if (!effort) throw new Error(`no effort named ${name} (katy:efforts lists them; katy:effort --new ${name} makes it)`);
-		// Another pilot's effort (one worked on the trunk too): this pilot helps on it; its pilot stays theirs (only a
+		// An effort another pilot leads (one worked on the trunk too): this pilot helps on it; its lead stays theirs (only a
 		// handover changes it). The marker keeps a trunk one current for them (modeOf).
 	}
-	const helper = !!effort && effort.pilot !== o.pilot;
+	const helper = !!effort && effort.lead !== o.pilot;
 	// Who switched, and as what: the marker keeps a helper's trunk effort current for them alone (helperMarked).
 	const who: MarkerWho = { ...(effort?.id ? { id: effort.id } : {}), ...(o.pilot ? { pilot: o.pilot } : {}), helper };
 	const mode = await modeOf(o, efforts);
@@ -1219,7 +1249,7 @@ async function forward(main: string, branch: string, blocked: string | null = nu
 
 // ---- handover and retiring
 
-/** A dash's `meta.efforts` map: effort name to pilot. */
+/** A dash's `meta.efforts` map: effort name to its lead. */
 export function dashEfforts(text: string): Map<string, string> {
 	const fm = frontOf(text);
 	const block = fm.match(/^ {2}efforts:\s*\n((?: {4}\S[^\n]*\n?)*)/m)?.[1] ?? "";
@@ -1249,26 +1279,27 @@ export function findDoc(main: string, quid: string): { path: string; text: strin
 export type Assigned = { effort: string; branch: string; from: string; to: string; commit: string | null; command: string | null; skipped?: string };
 
 /**
- * Applies a dash's `meta.efforts` (effort name to pilot): for each effort whose pilot differs, one bookkeeping commit on
- * its branch's tip on origin changing only `meta.pilot`, and the plain push (never forced) that publishes it, for katy
- * to run. Pushes nothing itself; `dryRun` builds no commit.
+ * Applies a dash's `meta.efforts` (effort name to its lead): for each effort whose lead differs, one bookkeeping commit
+ * on its branch's tip on origin changing only its lead, written `meta.lead` (a deprecated `meta.pilot` renamed where it
+ * stands), and the plain push (never forced) that publishes it, for katy to run. Pushes nothing itself; `dryRun` builds
+ * no commit.
  */
 export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false): Promise<{ dash: string; assigned: Assigned[] }> {
 	const doc = findDoc(o.main, dash);
 	if (!doc) throw new Error(`no doc ${dash} in ${o.main}`);
 	const map = dashEfforts(doc.text);
-	if (!map.size) throw new Error(`${doc.path} has no meta.efforts (effort: pilot) to assign`);
+	if (!map.size) throw new Error(`${doc.path} has no meta.efforts (effort: lead) to assign`);
 	const remote = o.remote ?? "origin";
 	const efforts = await readEfforts(o);
 	const assigned: Assigned[] = [];
-	for (const [name, pilot] of map) {
+	for (const [name, lead] of map) {
 		const e = efforts.find((x) => x.name === name);
 		if (!e) {
-			assigned.push({ effort: name, branch: "", from: "", to: pilot, commit: null, command: null, skipped: "no effort of that name" });
+			assigned.push({ effort: name, branch: "", from: "", to: lead, commit: null, command: null, skipped: "no effort of that name" });
 			continue;
 		}
-		if (e.pilot === pilot) continue;
-		const row: Assigned = { effort: name, branch: e.branch, from: e.pilot, to: pilot, commit: null, command: null };
+		if (e.lead === lead) continue;
+		const row: Assigned = { effort: name, branch: e.branch, from: e.lead, to: lead, commit: null, command: null };
 		if (!dryRun) {
 			const f = await git(o.main, ["fetch", "-q", remote, `+refs/heads/${e.branch}:refs/remotes/origin/${e.branch}`]);
 			const tip = f.code === 0 ? await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${e.branch}^{commit}`]) : null;
@@ -1277,7 +1308,7 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 				assigned.push({ ...row, skipped: `${e.branch} on ${remote} has no ${e.path}` });
 				continue;
 			}
-			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${setMeta(text, "pilot", pilot).replace(/\n*$/, "")}\n`]]), message: `feat(${name}): hand the ${name} effort to ${pilot}\n` });
+			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${withLead(text, lead).replace(/\n*$/, "")}\n`]]), message: `feat(${name}): hand the ${name} effort to ${lead}\n` });
 			row.command = `git -C ${o.main} push ${remote} ${row.commit}:refs/heads/${e.branch}`;
 		}
 		assigned.push(row);
