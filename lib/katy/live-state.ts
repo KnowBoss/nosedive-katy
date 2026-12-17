@@ -757,8 +757,15 @@ export function waitingOnPilot(text: string): string | null {
 
 const brainLabel = (ref: BrainRef) => (ref.key === HERO_BRAIN_KEY ? "the hero" : `effort ${ref.name}`);
 
-/** A waiting list without the "Carried from …" lines an earlier switch put on top, so a carried list names one brain, not a stack. */
-const withoutCarriedLines = (waiting: string) => waiting.replace(/^(?:Carried from .*'s brain: still open there until settled\.(?:\n+|$))+/, "").trim();
+/** The line a carried waiting list opens with, naming the brain it was carried from. */
+const carriedLine = (ref: BrainRef) => `Carried from ${brainLabel(ref)}'s brain: still open there until settled.`;
+
+/**
+ * A waiting list without the `carriedLine`s an earlier switch put on top, so a carried list names one brain, not a stack. Only
+ * the labels `brainLabel` writes match (the hero's, an effort's); any other line, and the rest's indentation, is kept as written.
+ * The three-switch test in live-state.test.ts fails if this and `carriedLine` drift apart.
+ */
+const withoutCarriedLines = (waiting: string) => waiting.replace(/^(?:Carried from (?:the hero|effort [^\n]+)'s brain: still open there until settled\.(?:\n+|$))+/, "");
 
 /**
  * A fresh brain for `to`: katy's tree block on top when katy read its tree (`treeBlock`: the overview), then a dated line naming
@@ -773,7 +780,7 @@ export function freshBrain(toRef: string | BrainRef, replaced: { ref: BrainRef; 
 		parts.push(`Replaced ${brainLabel(replaced.ref)}'s brain, parked at \`${brainPath(replaced.ref.key)}\` (\`.nosedive/local/${brainPath(replaced.ref.key)}\` here; \`katy:brain ${replaced.ref.key}\` reads it).`);
 		const carried = waitingOnPilot(replaced.text);
 		const waiting = carried ? withoutCarriedLines(carried) : null;
-		if (waiting) parts.push(`## Waiting on the pilot\n\nCarried from ${brainLabel(replaced.ref)}'s brain: still open there until settled.\n\n${waiting}`);
+		if (waiting) parts.push(`## Waiting on the pilot\n\n${carriedLine(replaced.ref)}\n\n${waiting}`);
 	}
 	const started = `${parts.join("\n\n")}\n`;
 	return tree ? `${treeBlock(tree).block}\n${started}` : started;
