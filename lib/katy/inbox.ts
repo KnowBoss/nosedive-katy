@@ -34,6 +34,8 @@ function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | und
 	if (kind === "handoff") return "session";
 	// A reply a PR watch found (katy-rpc 1.27.0): its author's, on the PR, never the pilot's.
 	if (kind === "pr-reply") return "pr";
+	// A PR watch's own news (ended, failing): katy's poller's.
+	if (kind === "pr-watch") return "katy";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -87,6 +89,11 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 		case "pr-reply":
 			// A reply on a watched PR comment thread: who wrote it, whether they are the one asked, then their words quoted, as data.
 			out.text = `PR reply on ${text(raw.pr)}${raw.commentThread ? ` (thread ${text(raw.commentThread)})` : ""} by ${text(raw.author)}${raw.fromAsked ? " (the person asked)" : ""}: ${JSON.stringify(text(raw.excerpt))}. ${text(raw.note)}`;
+			break;
+		case "pr-watch":
+			out.text = raw.event === "failing"
+				? `PR watch on ${text(raw.pr)} is failing: ${text(raw.hint)}`
+				: `PR watch on ${text(raw.pr)} ended (${text(raw.reason)}): no more replies come from it`;
 			break;
 		case "approval-request":
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation: its id, who asks and what, as data.
