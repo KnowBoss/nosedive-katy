@@ -404,7 +404,7 @@ export const WRAP_UP_RULES = [
 ].join(" ");
 
 /** Away by the End of day's wrap-up, on the same working day: an app's automatic return leaves it as it is. */
-async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; events(): Promise<KatyEvent[]> }, env: Env): Promise<boolean> {
+async function keepWrapUp(channel: { pilotPresence(): Promise<PilotPresence>; events(): Promise<readonly KatyEvent[]> }, env: Env): Promise<boolean> {
 	const p = await channel.pilotPresence();
 	if (p.presence !== "away" || p.by !== BY_WRAP_UP) return false;
 	const events = await channel.events();

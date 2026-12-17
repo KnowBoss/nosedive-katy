@@ -457,7 +457,11 @@ delivered and never acked (a `--no-ack` wait) is handed over again, `redelivered
 a plain wait returned is not: if katy's session dies after it, `katy:thread` still holds it, `heard` with no reply from
 katy (`answered`). `withdraw` works until a
 message is heard. `thread` shows every thread's state (open, resolved, deleted, checking, new) and every item's status.
-Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it.
+Writes to the log take a lock (`.nosedive/local/katy/log.lock`); deleting a thread rewrites the log without it. The lock
+is held briefly: a write reads and folds the log before it takes the lock, and under it reads only what was appended
+meanwhile (a process keeps what it read, so a read parses only the new lines); a plain append reads nothing. A thread
+delete writes the new log first and puts it in place under the lock only if nothing was appended since, else makes it
+again there, so a rewrite never loses an append.
 
 ## Subagents: the roster
 

@@ -4,7 +4,7 @@ import { signoffDigest } from "./signatures.ts";
 import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { appendFile, mkdir, readFile, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_APP, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
@@ -1037,6 +1037,91 @@ const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 /** Which logs this async call already holds the lock of, so a keyed call can run the locked work inside it. */
 const holding = new AsyncLocalStorage<Set<string>>();
 
+/**
+ * What this process last read of each log: its events, and where the read stopped (the file, its length there, and the
+ * bytes just before), so the next read parses only what was appended since. A log rewritten (a new file, or other bytes
+ * where the read stopped) is read whole again. Every caller shares the events, so they are frozen.
+ */
+type LogRead = { dev: number; ino: number; size: number; mtimeMs: number; tail: Buffer; events: readonly KatyEvent[] };
+const logReads = new Map<string, LogRead>();
+/** How many bytes before where a read stopped the next read checks are still there. */
+const TAIL_CHECK = 256;
+const NO_EVENTS: readonly KatyEvent[] = Object.freeze([]);
+/** Each read's fold, for katy's own checks and clocks, which never change it nor hand it out. */
+const folds = new WeakMap<readonly KatyEvent[], Folded>();
+
+function foldOf(events: readonly KatyEvent[]): Folded {
+	let folded = folds.get(events);
+	if (!folded) folds.set(events, folded = fold(events));
+	return folded;
+}
+
+function deepFreeze<T>(value: T): T {
+	if (value && typeof value === "object" && !Object.isFrozen(value)) {
+		Object.freeze(value);
+		for (const each of Object.values(value)) deepFreeze(each);
+	}
+	return value;
+}
+
+async function readAt(handle: FileHandle, position: number, length: number): Promise<Buffer> {
+	const buffer = Buffer.alloc(length);
+	let done = 0;
+	while (done < length) {
+		const { bytesRead } = await handle.read(buffer, done, length - done, position + done);
+		if (bytesRead === 0) break;
+		done += bytesRead;
+	}
+	return done < length ? buffer.subarray(0, done) : buffer;
+}
+
+/**
+ * The log's events, oldest first: what was read before, and what was appended since, parsed. A line cut short (a crash, or
+ * a write still going on) is skipped; one at the end is read again next time, so a write that finishes is never missed.
+ */
+async function readLog(path: string): Promise<readonly KatyEvent[]> {
+	let handle: FileHandle;
+	try {
+		handle = await retryBusy(() => open(path, "r"));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		logReads.delete(path);
+		return NO_EVENTS;
+	}
+	try {
+		const { dev, ino, size, mtimeMs } = await handle.stat();
+		const was = logReads.get(path);
+		// The same file, grown (or untouched) past where the last read stopped, with the bytes before that still in place.
+		const same = !!was && was.dev === dev && was.ino === ino && (was.size < size || (was.size === size && was.mtimeMs === mtimeMs)) && (await readAt(handle, was.size - was.tail.length, was.tail.length)).equals(was.tail);
+		if (same && was.size === size) return was.events;
+		const from = same ? was.size : 0;
+		const chunk = await readAt(handle, from, size - from);
+		let end = chunk.lastIndexOf(0x0a) + 1;
+		const added: KatyEvent[] = [];
+		for (const line of chunk.toString("utf8", 0, end).split("\n")) {
+			if (!line) continue;
+			try {
+				added.push(deepFreeze(JSON.parse(line) as KatyEvent));
+			} catch { /* a line cut short by a crash is skipped */ }
+		}
+		// A last line with no newline yet counts once it parses whole; until then it is read again.
+		if (end < chunk.length) {
+			try {
+				added.push(deepFreeze(JSON.parse(chunk.toString("utf8", end)) as KatyEvent));
+				end = chunk.length;
+			} catch { /* read again next time */ }
+		}
+		if (same && added.length === 0 && end === 0) return was.events;
+		const events = Object.freeze(same ? [...was.events, ...added] : added);
+		const upto = from + end;
+		const tail = end >= TAIL_CHECK ? Buffer.from(chunk.subarray(end - TAIL_CHECK, end)) : await readAt(handle, Math.max(0, upto - TAIL_CHECK), Math.min(TAIL_CHECK, upto));
+		logReads.set(path, { dev, ino, size: upto, mtimeMs, tail, events });
+		return events;
+	} finally {
+		await handle.close();
+	}
+}
+
 /** The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. */
 export function inThread(events: readonly KatyEvent[], thread: string): (event: KatyEvent) => boolean {
 	// Where katy filed an item last (`assign`), which wins over the thread it was written in.
@@ -1098,9 +1183,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	/** Runs `work` holding the log's lock (a directory, made atomically), so a rewrite never loses an append. */
 	/** `once`: a reader's try, refused `busy` at once when another holds the lock, never waiting for it. */
-	async function locked<T>(work: () => Promise<T>, once = false): Promise<T> {
+	/**
+	 * The lock is held as briefly as can be: the log is read and folded before it is taken (work that never
+	 * reads the log, `readsLog: false`, skips that), so the work under it reads and folds only what was appended meanwhile, if anything.
+	 */
+	async function locked<T>(work: () => Promise<T>, { once = false, readsLog = true }: { once?: boolean; readsLog?: boolean } = {}): Promise<T> {
 		const held = holding.getStore();
 		if (held?.has(lockPath)) return work();
+		if (readsLog) await events().then(foldOf, () => undefined);
 		await mkdir(dir, { recursive: true });
 		const deadline = once ? 0 : Date.now() + 10_000;
 		for (let attempt = 0; ; attempt++) {
@@ -1147,26 +1237,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		await appendFile(logPath, list.map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
 	}
 
+	/** One append under the lock, with no read of the log: an O_APPEND write. */
 	async function append(...list: KatyEvent[]) {
-		await locked(() => appendNow(...list));
+		await locked(() => appendNow(...list), { readsLog: false });
 	}
 
-	async function events(): Promise<KatyEvent[]> {
-		let text: string;
-		try {
-			text = await retryBusy(() => readFile(logPath, "utf8"));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-			throw error;
-		}
-		const out: KatyEvent[] = [];
-		for (const line of text.split("\n")) {
-			if (!line) continue;
-			try {
-				out.push(JSON.parse(line) as KatyEvent);
-			} catch { /* a line cut short by a crash is skipped */ }
-		}
-		return out;
+	/** The log's events, oldest first, shared and frozen (readLog): read only what was appended since the last read. */
+	function events(): Promise<readonly KatyEvent[]> {
+		return readLog(logPath);
 	}
 
 	async function claim(): Promise<KatyClaim | null> {
@@ -1216,7 +1294,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			await saveClaim({ ...current, seenAt: iso(), ...(listeningUntil ? { listeningUntil } : {}) }, touchRename).catch((error: NodeJS.ErrnoException) => {
 				if (!error?.code || !busyCodes(touchRename.platform).has(error.code)) throw error;
 			});
-		});
+		}, { readsLog: false });
 	}
 
 	async function presence(): Promise<KatyPresence> {
@@ -1333,10 +1411,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 * thread's history, so katy posts its recap there (the playbook).
 	 */
 	async function wakeSnoozed() {
-		const ripe = [...fold(await events()).threads.values()].filter((thread) => thread.state === "open" && thread.snoozed && Date.parse(thread.snoozed) <= now());
+		const ripe = [...foldOf(await events()).threads.values()].filter((thread) => thread.state === "open" && thread.snoozed && Date.parse(thread.snoozed) <= now());
 		if (ripe.length === 0) return;
 		await locked(async () => {
-			const { threads } = fold(await events());
+			const { threads } = foldOf(await events());
 			for (const { id } of ripe) {
 				const thread = threads.get(id);
 				if (!thread?.snoozed || thread.state !== "open" || Date.parse(thread.snoozed) > now()) continue;
@@ -1356,7 +1434,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 * So the pilot's hold and the go are ordered in one log: a hold appended first wins, one after is `too-late`.
 	 */
 	async function goRipeNow(): Promise<void> {
-		const folded = fold(await events());
+		const folded = foldOf(await events());
 		const writes: KatyEvent[] = [];
 		for (const thread of ripePlans(folded)) {
 			const carried = thread.carried!;
@@ -1372,7 +1450,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	/** Gives each ripe plan its go; takes the log's lock only when one is due. Every read of the log runs it. */
 	async function goRipe(): Promise<void> {
-		if (ripePlans(fold(await events())).length === 0) return;
+		if (ripePlans(foldOf(await events())).length === 0) return;
 		await locked(goRipeNow);
 	}
 
@@ -1385,7 +1463,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const folded = fold(await events());
 		if (ripePlans(folded).length === 0) return folded;
 		try {
-			await locked(goRipeNow, true);
+			await locked(goRipeNow, { once: true });
 		} catch (error) {
 			if ((error as KatyError).code !== "busy") throw error;
 			return folded;
@@ -1404,12 +1482,12 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const current = await holder(session);
 			const link = current.link ?? current.connectedAt;
 			await goRipeNow();
-			const before = fold(await events());
+			const before = foldOf(await events());
 			const ids = due(before, link);
 			if (ids.length === 0) return [];
 			const again = new Set(ids.filter((id) => before.delivery.get(id)?.delivered));
 			await appendNow({ kind: "read", at: iso(), ids, link }, ...(ack ? [{ kind: "ack" as const, at: iso(), ids, session, via: "wait" as const, link }] : []));
-			return inbound(fold(await events()), ids, again);
+			return inbound(foldOf(await events()), ids, again);
 		});
 	}
 
@@ -1418,14 +1496,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		await locked(async () => {
 			const { listeningUntil: _was, ...rest } = await holder(session);
 			await saveClaim({ ...rest, seenAt: iso(), mode: "chat" });
-		});
+		}, { readsLog: false });
 		const at = iso();
 		await append({ kind: "mode", at, session, mode: "chat", from: "hook", reason: "no-app" });
 		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
 	}
 
 	async function threadOf(id: string): Promise<{ folded: Folded; thread: KatyThread }> {
-		const folded = fold(await events());
+		const folded = foldOf(await events());
 		const thread = folded.threads.get(id);
 		if (!thread) throw new KatyError("There is no such thread.", 404, "missing");
 		return { folded, thread };
@@ -1553,14 +1631,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the find-work thread it answers (--thread <id> or --reply-to <id>).", 400, "invalid");
 			// Only a find-work thread has Approve and Decline that work (proposal()): a proposal elsewhere would show buttons that fail.
-			if (opts.proposal && !findWorkStart(fold(await events()), thread!)) {
+			if (opts.proposal && !findWorkStart(foldOf(await events()), thread!)) {
 				throw new KatyError(`Thread ${thread} isn't a find-work thread, so a proposal there can't be approved or declined: for the pilot's approve or decline elsewhere, use katy:ask with the options (Approve, Decline).`, 409, "not-find-work");
 			}
 			let plan: KatyPlan | undefined;
 			if (opts.plan) {
 				// A window that ran out meanwhile has had its go: a plan after it is too late to post.
 				await goRipeNow();
-				const carried = thread ? fold(await events()).threads.get(thread)?.carried : undefined;
+				const carried = thread ? foldOf(await events()).threads.get(thread)?.carried : undefined;
 				if (!carried || carried.id !== replyTo || (carried.state !== "planning" && carried.state !== "holding")) {
 					const why = !carried || carried.id !== replyTo ? "it isn't the thread's pending ✓ (carry-on)" : carried.state === "held" ? "the pilot held it: do none of it, and say so in the thread" : "its window ran out and katy already has the go";
 					throw new KatyError(`No plan to post for ${replyTo}: ${why}.`, 409, "invalid");
@@ -1583,7 +1661,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		let thread = cleanThread(rawThread).thread;
 		if (!given(rawReplyTo)) return thread ? { thread } : {};
 		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
-		const pilots = fold(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
+		const pilots = foldOf(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
 		const asked = pilots.find((item) => "id" in item && item.id === replyTo);
 		if (!asked || !("id" in asked)) {
 			// A garbled id (its head right, its tail another id's) is the usual cause: name the pilot's items whose id starts the same.
@@ -1610,7 +1688,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		await locked(async () => {
 			const { thread: _was, ...current } = await holder(session);
 			await saveClaim({ ...current, ...(thread ? { thread } : {}) });
-		});
+		}, { readsLog: false });
 	}
 
 	/**
@@ -1696,7 +1774,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or hero).`, 400, "invalid");
 			if (o.session) await holder(o.session);
 			return locked(async () => {
-				const folded = fold(await events());
+				const folded = foldOf(await events());
 				const found = folded.threads.get(name);
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				const tagged = folded.tagged.has(name);
@@ -1708,7 +1786,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 		/** A thread's tag when something tagged it (its effort; null: the hero), else null: an untagged thread, or none. */
 		async tagOf(thread: string): Promise<{ effort: string | null } | null> {
-			const folded = fold(await events());
+			const folded = foldOf(await events());
 			const found = folded.threads.get(thread);
 			return found && folded.tagged.has(thread) ? { effort: found.effort } : null;
 		},
@@ -1720,7 +1798,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const name = cleanId(thread, "A thread");
 			await holder(session);
 			return locked(async () => {
-				const found = fold(await events()).threads.get(name);
+				const found = foldOf(await events()).threads.get(name);
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
 				const was = found.feat?.id ?? null;
@@ -1983,7 +2061,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const all = await events();
 				const first = all.find((event) => (event as { key?: string }).key === key);
 				if (first && "id" in first) return { id: first.id, thread: (first as { thread?: string }).thread ?? first.id, duplicate: true as const };
-				const thread = liveThread(fold(all), current.thread) ?? UNSORTED_THREAD;
+				const thread = liveThread(foldOf(all), current.thread) ?? UNSORTED_THREAD;
 				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "pilot", text: cleanText(text, "a message"), thread, user, via: "chat", key };
 				await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session });
 				return { id: event.id, thread, duplicate: false as const };
@@ -2000,7 +2078,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const all = await events();
 				const first = all.find((event) => (event as { key?: string }).key === key);
 				if (first && "id" in first) return { id: first.id, thread: (first as { thread?: string }).thread ?? first.id, duplicate: true as const };
-				const folded = fold(all);
+				const folded = foldOf(all);
 				const asked = replyTo ? folded.items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === replyTo) : undefined;
 				const thread = (asked && "thread" in asked && asked.thread) || liveThread(folded, current.thread) || UNSORTED_THREAD;
 				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: cleanText(text, "a reply"), thread, session, via: current.harness, key, ...(asked && "id" in asked ? { replyTo: asked.id } : {}) };
@@ -2021,7 +2099,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (title && given(where.thread)) throw new KatyError("Give --thread to file it in a thread, or --new --title to start one: not both.", 400, "invalid");
 			const result = await locked(async () => {
 				await holder(session);
-				const folded = fold(await events());
+				const folded = foldOf(await events());
 				const item = folded.items.find((each) => each.kind === "message" && each.from === "pilot" && each.id === id);
 				if (!item || item.kind !== "message") throw new KatyError(`There is no pilot message ${id}.`, 404, "missing");
 				const thread = title ? id : cleanId(where.thread, "A thread");
@@ -2076,7 +2154,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const wanted = ids.map(String).filter(Boolean);
 			if (wanted.length === 0) throw new KatyError("Name the items katy heard.", 400, "invalid");
 			return locked(async () => {
-				const folded = fold(await events());
+				const folded = foldOf(await events());
 				const known = wanted.filter((id) => folded.delivery.has(id));
 				if (known.length) await appendNow({ kind: "ack", at: iso(), ids: known, session });
 				return { heard: known, unknown: wanted.filter((id) => !folded.delivery.has(id)) };
@@ -2206,7 +2284,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			// A closed thread takes Where's this at? and Help only (answered in it, it stays closed); reopen it to act on it.
 			if (found.state === "resolved" && what !== "status") throw new KatyError("This thread is closed: reopen it to go ahead, snooze or drop it.", 409, "closed");
 			if (what !== "snooze" && found.asked === what) {
-				const folded = fold(await events());
+				const folded = foldOf(await events());
 				const pending = [...folded.items].reverse().find((item) => item.kind === "request" && item.thread === name && item.data.action === what);
 				if (pending && "id" in pending) return { id: pending.id, at: pending.at, thread: name, kind: what, already: true };
 			}
@@ -2221,7 +2299,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (what === "proceed") {
 				const who = cleanPilot(pilot);
 				return locked(async () => {
-					const { items } = fold(await events());
+					const { items } = foldOf(await events());
 					const open = [...items].reverse().find((item) => item.kind === "question" && (item.thread ?? item.id) === name && !item.answer && !item.expired);
 					const chosen = open?.kind === "question" && open.recommended ? open.options.find(({ id }) => id === open.recommended) : undefined;
 					if (open?.kind !== "question" || !chosen) throw new KatyError("There is no open question of katy's with a recommendation in this thread to go with.", 409, "nothing-to-proceed");
@@ -2243,35 +2321,51 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * Deletes a closed thread: the log is rewritten without anything in it, a tombstone (`thread`, action deleted, and
-		 * how many events it held) takes its place, katy hears it, and its images are deleted.
+		 * how many events it held) takes its place, katy hears it, and its images are deleted. The new log is written before
+		 * the lock is taken, and put in place under it only if nothing was appended meanwhile; else it is made again there,
+		 * so a rewrite never loses an append.
 		 */
 		async deleteThread(thread: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
 			const name = cleanId(thread, "A thread");
-			const images: string[] = [];
-			const result = await locked(async () => {
-				const all = await events();
-				const { items, threads } = fold(all);
+			/** The log `all` without the thread, as a temp file to rename over it, checked as the pilot asked. */
+			const prepare = async (all: readonly KatyEvent[]) => {
+				const { items, threads } = foldOf(all);
 				const found = threads.get(name);
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
 				if (found.state === "deleted") throw new KatyError("This thread was deleted already.", 409, "invalid");
 				if (found.state !== "resolved") throw new KatyError("Only a closed thread can be deleted: close it first.", 409, "invalid");
 				const belongs = inThread(all, name);
-				for (const item of items) if (item.kind === "message" && item.from === "pilot" && (item.id === name || item.thread === name)) images.push(...(item.images ?? []));
+				const images = items.flatMap((item) => item.kind === "message" && item.from === "pilot" && (item.id === name || item.thread === name) ? item.images ?? [] : []);
 				const kept = all.filter((event) => !belongs(event));
 				const tombstone = stamp({ kind: "thread", id: mint(), at: iso(), thread: name, action: "deleted", by: "pilot", count: all.length - kept.length, ...who });
 				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
+				await mkdir(dir, { recursive: true });
 				await writeFile(temp, [...kept, tombstone].map((event) => JSON.stringify(event) + "\n").join(""), { mode: 0o600 });
-				try {
-					await renameBusy(temp, logPath, options.busyRename);
-				} catch (error) {
-					await unlink(temp).catch(() => undefined);
-					throw error;
-				}
-				return { id: (tombstone as { id: string }).id, thread: name, action: "deleted", at: tombstone.at, removed: all.length - kept.length };
-			});
-			await Promise.all(images.map((image) => unlink(join(imagesDir, image)).catch(() => undefined)));
-			return { ...result, images: images.length };
+				return { all, temp, images, result: { id: (tombstone as { id: string }).id, thread: name, action: "deleted", at: tombstone.at, removed: all.length - kept.length } };
+			};
+			// Ready before the lock; a refusal here is only checked again under it, where it counts.
+			const early = await events().then(prepare, () => undefined);
+			let usedEarly = false;
+			try {
+				const { result, images } = await locked(async () => {
+					const all = await events();
+					const ready = early?.all === all ? early : await prepare(all);
+					usedEarly = ready === early;
+					try {
+						await renameBusy(ready.temp, logPath, options.busyRename);
+					} catch (error) {
+						await unlink(ready.temp).catch(() => undefined);
+						throw error;
+					}
+					return ready;
+				});
+				await Promise.all(images.map((image) => unlink(join(imagesDir, image)).catch(() => undefined)));
+				return { ...result, images: images.length };
+			} finally {
+				// The early file, when the log moved on and another was made under the lock (or the delete was refused).
+				if (early && !usedEarly) await unlink(early.temp).catch(() => undefined);
+			}
 		},
 
 		/** The pilot's message, queued for katy's next hook-mode wait, even with no katy connected. */
@@ -2290,7 +2384,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const current = who.via === "chat" ? await claim() : null;
 			if (current && (current.mode ?? "chat") === "chat") {
 				return locked(async () => {
-					const thread = cleanThread(opts.thread).thread ?? liveThread(fold(await events()), current.thread) ?? UNSORTED_THREAD;
+					const thread = cleanThread(opts.thread).thread ?? liveThread(foldOf(await events()), current.thread) ?? UNSORTED_THREAD;
 					const event: KatyEvent = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, thread, ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) };
 					await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session: current.session });
 					return { id: event.id, at: event.at, thread };
@@ -2317,7 +2411,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return locked(async () => {
 				// One unheard handoff per session and label (the same session's newer one replaces it; another session's never
 				// does), and at most MAX_HANDOFFS unheard in all. The refusal names no other session's labels.
-				const folded = fold(await events());
+				const folded = foldOf(await events());
 				const pending = pendingHandoffs(folded);
 				// The writer's session as every recorded session is checked (SESSION); anything else counts as no session.
 				const stated = writer?.trim() ?? "";
@@ -2335,7 +2429,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * over: a chat-mode katy, which never waits, sees them on `status` and `onboard`, and acks each (`katy:ack`).
 		 */
 		async handoffs(): Promise<Extract<KatyInbound, { kind: "handoff" }>[]> {
-			return pendingHandoffs(fold(await events()));
+			return pendingHandoffs(foldOf(await events()));
 		},
 
 		/**
@@ -2345,7 +2439,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async withdraw(id: unknown) {
 			if (typeof id !== "string") throw new KatyError("Name the message to withdraw.", 400, "invalid");
 			return locked(async () => {
-				const before = fold(await events()).items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === id);
+				const before = foldOf(await events()).items.find((item) => item.kind === "message" && item.from === "pilot" && item.id === id);
 				if (before?.kind !== "message" || before.from !== "pilot") throw new KatyError("There is no such message.", 404, "missing");
 				if (before.status === "withdrawn" || before.status === "retracted") return { withdrawn: true, retracted: before.status === "retracted" };
 				if (before.status !== "queued" && before.status !== "delivered") throw new KatyError("Katy has already heard this message.", 409, "read");
@@ -2358,7 +2452,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async answer(question: unknown, option: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
 			return locked(async () => {
-				const asked = fold(await events()).items.find((item) => item.kind === "question" && item.id === question);
+				const asked = foldOf(await events()).items.find((item) => item.kind === "question" && item.id === question);
 				if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
 				const chosen = asked.options.find(({ id }) => id === option);
@@ -2381,7 +2475,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const said = cleanId(from, "The pilot's message (--from)");
 			return locked(async () => {
 				const all = await events();
-				const { items } = fold(all);
+				const { items } = foldOf(all);
 				const at = items.findIndex((item) => item.kind === "question" && item.id === name);
 				const asked = items[at];
 				if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
@@ -2409,7 +2503,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/** The pilot undoes an answer katy settled from their message: the question is open again, and katy hears it. */
 		async unsettle(question: unknown, pilot: Pilot) {
 			const name = cleanId(question, "The question");
-			const { items } = fold(await events());
+			const { items } = foldOf(await events());
 			const asked = items.find((item) => item.kind === "question" && item.id === name);
 			if (asked?.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 			const answer = [...items].reverse().find((item) => item.kind === "answer" && item.question === name && !item.undone);
@@ -2485,7 +2579,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session: SCRIPTED, thread: name };
 				await appendNow(event);
 				return { id: event.id, at: event.at, thread: name };
-			});
+			}, { readsLog: false });
 		},
 
 		/**
@@ -2497,7 +2591,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (hired && !AGENT.test(hired)) throw new KatyError(`An agent is a first-last name, not ${JSON.stringify(name)}.`, 400, "invalid");
 			if (apply) hired = apply(hired);
 			if (!hired) {
-				const taken = new Set(fold(await events()).items.flatMap((item) => item.kind === "roster" && item.data.hired ? [item.data.hired] : []));
+				const taken = new Set(foldOf(await events()).items.flatMap((item) => item.kind === "roster" && item.data.hired ? [item.data.hired] : []));
 				for (let tries = 0; tries < 50 && (!hired || taken.has(hired)); tries++) {
 					hired = `${FIRST[Math.floor(Math.random() * FIRST.length)]}-${LAST[Math.floor(Math.random() * LAST.length)]}`;
 				}
@@ -2577,7 +2671,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * Runs `work` on the log's events under its lock, appending what it returns: for katy's own clocks (the idle
 		 * takeover), which write as katy with no session of their own to prove. Answers what `work` answers.
 		 */
-		async transact<T>(work: (events: KatyEvent[], tools: { mint: () => string; iso: () => string; now: () => number }) => Promise<{ append: KatyEvent[]; result: T }>): Promise<T> {
+		async transact<T>(work: (events: readonly KatyEvent[], tools: { mint: () => string; iso: () => string; now: () => number }) => Promise<{ append: KatyEvent[]; result: T }>): Promise<T> {
 			return locked(async () => {
 				const { append: list, result } = await work(await events(), { mint, iso, now });
 				if (list.length) await appendNow(...list);
@@ -2613,7 +2707,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					}
 					await wakeSnoozed();
 					await goRipe();
-					if (due(fold(await events()), link).length > 0) {
+					if (due(foldOf(await events()), link).length > 0) {
 						const got = await take(session, Math.min(deadline, now() + LISTEN_RENEW * 2), ack);
 						if (got.length > 0) return got;
 					}
@@ -2635,7 +2729,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/** The pilot's word on `option`, if they chose it through an app: what katy asked, what the option meant, who and when. */
 		async word(option: unknown) {
-			const { items } = fold(await events());
+			const { items } = foldOf(await events());
 			const answer = items.find((item) => item.kind === "answer" && item.option === option && !item.undone);
 			if (answer?.kind !== "answer") return undefined;
 			const question = items.find((item) => item.kind === "question" && item.id === answer.question);
