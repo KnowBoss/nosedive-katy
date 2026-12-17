@@ -11,6 +11,7 @@ import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
 import { isHeroMode } from "./hero-mode.ts";
 import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
 import { archivedThread, forgetArchived, readSegment } from "./log-archive.ts";
+import { redactCredentials } from "./secrets.ts";
 
 /** Windows refuses to read a file another process has open for a moment: retry those briefly (renames use `renameBusy`). */
 export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25): Promise<T> {
@@ -768,12 +769,16 @@ function given(value: unknown): boolean {
 	return value !== undefined && value !== null && value !== "";
 }
 
+/** Someone's words as the log keeps them: trimmed, within MAX_TEXT, each credential in them redacted (secrets.ts). */
 function cleanText(value: unknown, what: string): string {
 	const text = typeof value === "string" ? value.trim() : "";
 	if (!text) throw new KatyError(`Give ${what}.`, 400, "invalid");
 	if (text.length > MAX_TEXT) throw new KatyError(`This ${what} is too long (at most ${MAX_TEXT} characters).`, 413, "invalid");
-	return text;
+	return redactCredentials(text);
 }
+
+/** A thread's title as the log keeps it: short, each credential in it redacted. */
+const cleanTitle = (value: unknown): string => cleanShort(typeof value === "string" ? redactCredentials(value) : value, "a title", 120);
 
 function cleanId(value: unknown, what: string): string {
 	if (typeof value !== "string" || !ID.test(value)) throw new KatyError(`${what} is named by its id.`, 400, "invalid");
@@ -805,7 +810,7 @@ function checkOptions(labels: readonly unknown[], rawHints: readonly unknown[], 
 		const label = at > 0 ? entry.slice(0, at).trim() : "";
 		const hint = at > 0 ? entry.slice(at + 1).trim() : "";
 		if (!clean.includes(label) || !hint) throw new KatyError(`A hint is <label>=<hint>, for one of the options: ${JSON.stringify(entry)} is not.`, 400, "invalid");
-		hints.set(label, hint.slice(0, MAX_HINT));
+		hints.set(label, redactCredentials(hint).slice(0, MAX_HINT));
 	}
 	const recommended = given(rawRecommended) ? String(rawRecommended).trim() : undefined;
 	if (recommended !== undefined && !clean.includes(recommended)) throw new KatyError(`--recommended names one of the options, not ${JSON.stringify(recommended)}.`, 400, "invalid");
@@ -830,7 +835,7 @@ function cleanFollowUp(raw: unknown, at: number): FollowUpAsk {
 	const from = given(each.from) ? cleanId(each.from, `Follow-up ${at + 1}'s item (from)`) : undefined;
 	const text = given(each.text) ? cleanText(each.text, `follow-up ${at + 1}'s text`) : undefined;
 	if (!text && !from) throw new KatyError(`Follow-up ${at + 1} needs its text, or the item it is about (from).`, 400, "invalid");
-	const title = given(each.title) ? cleanShort(each.title, "a title", 120) : undefined;
+	const title = given(each.title) ? cleanTitle(each.title) : undefined;
 	let options: FollowUpAsk["options"];
 	if (given(each.options)) {
 		if (!Array.isArray(each.options) || each.options.length < 2) throw new KatyError(`Follow-up ${at + 1}'s options are clear choices: 2 to ${MAX_OPTIONS} labels. Leave them off for a conversation.`, 400, "invalid");
@@ -1044,7 +1049,7 @@ export function openDecidesOf(events: readonly KatyEvent[]): { id: string; text:
 
 function extras(values: Record<string, unknown>, max = 300): Record<string, string> {
 	const out: Record<string, string> = {};
-	for (const [key, value] of Object.entries(values)) if (typeof value === "string" && value.trim()) out[key] = value.trim().slice(0, max);
+	for (const [key, value] of Object.entries(values)) if (typeof value === "string" && value.trim()) out[key] = redactCredentials(value.trim()).slice(0, max);
 	return out;
 }
 
@@ -1843,7 +1848,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		await touch(session);
 		const body = cleanText(text, "a message");
 		const attention = cleanAttention(opts.attention);
-		const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
+		const title = given(opts.title) ? cleanTitle(opts.title) : undefined;
 		if (opts.plan && (!given(opts.replyTo) || title)) throw new KatyError("A plan answers the pilot's ✓: give --reply-to <the carry-on's id> (no --title).", 400, "invalid");
 		const window = opts.plan ? await holdWindow() : undefined;
 		return locked(async () => {
@@ -2323,7 +2328,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 */
 		async assign(session: string, message: unknown, where: { thread?: unknown; title?: unknown }) {
 			const id = cleanId(message, "The message to file");
-			const title = given(where.title) ? cleanShort(where.title, "a title", 120) : undefined;
+			const title = given(where.title) ? cleanTitle(where.title) : undefined;
 			if (!title && !given(where.thread)) throw new KatyError("Name the thread (--thread <id>), or start one (--new --title <title>).", 400, "invalid");
 			if (title && given(where.thread)) throw new KatyError("Give --thread to file it in a thread, or --new --title to start one: not both.", 400, "invalid");
 			const result = await locked(async () => {
@@ -2364,7 +2369,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async ask(session: string, text: unknown, labels: readonly unknown[], opts: { thread?: unknown; replyTo?: unknown; title?: unknown; hints?: readonly unknown[]; recommended?: unknown; attention?: unknown } = {}) {
 			await touch(session);
 			const question = cleanText(text, "a question");
-			const title = given(opts.title) ? cleanShort(opts.title, "a title", 120) : undefined;
+			const title = given(opts.title) ? cleanTitle(opts.title) : undefined;
 			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
 			const { labels: clean, hints, recommended } = checkOptions(labels, opts.hints ?? [], opts.recommended);
@@ -2616,7 +2621,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (given(opts.command)) {
 				const name = String(opts.command).trim().replace(/^\/?katy:/, "");
 				if (!SLUG.test(name)) throw new KatyError(`A command is named like /katy:<name>, not ${JSON.stringify(opts.command)}.`, 400, "invalid");
-				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? opts.instruction.trim().slice(0, MAX_TEXT) : undefined;
+				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? redactCredentials(opts.instruction.trim()).slice(0, MAX_TEXT) : undefined;
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
 			const body = cleanText(text, "a message");
@@ -2804,7 +2809,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * "Switching to <to>"); `state` says where the switchover is (`preparing`).
 		 */
 		effortSwitch: (to: unknown, pilot: Pilot, extra: { from?: unknown; branch?: unknown; state?: unknown } = {}, title?: string) =>
-			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot, title ? { title: cleanShort(title, "a title", 120) } : {}),
+			signal("effort", { to: cleanShort(to, "the effort to switch to (or main)", 120), ...extras(extra, 200) }, pilot, title ? { title: cleanTitle(title) } : {}),
 
 		/** How a switchover ended (`state` ready or failed, and what it found), for katy's session, in its thread. */
 		effortOutcome: (thread: unknown, data: Record<string, unknown>) => signal("effort", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),

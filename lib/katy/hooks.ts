@@ -10,6 +10,7 @@ import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
 import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
+import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
 import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
@@ -155,65 +156,7 @@ export function chatHookInput(text: string): ChatHookInput {
 	}
 }
 
-const JWT_CHAR = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45;
-const WORD_CHAR = (c: number) => c !== 45 && JWT_CHAR(c);
-
-/**
- * Where `text` holds a JWT, as `[start, end)` ranges: exactly where `/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g`
- * would match, in linear time. As a regex it backtracks quadratically on a run like `-eyJ-eyJ-eyJ…`: each `eyJ` rescans
- * the whole run. Here each run of JWT characters is measured once or twice: every `eyJ` in a run ends its first part at
- * the run's end, so a first part that fails once fails for them all.
- */
-export function jwtSpans(text: string): Array<[number, number]> {
-	const spans: Array<[number, number]> = [];
-	const runEnd = (i: number) => {
-		let end = i;
-		while (end < text.length && JWT_CHAR(text.charCodeAt(end))) end++;
-		return end;
-	};
-	let run = -1;
-	let tried = -1;
-	for (let i = text.indexOf("eyJ"); i >= 0; i = text.indexOf("eyJ", i + 1)) {
-		if (i > 0 && WORD_CHAR(text.charCodeAt(i - 1))) continue;
-		if (i >= run) run = runEnd(i);
-		const first = run;
-		if (first - (i + 3) < 5 || text[first] !== "." || first === tried) continue;
-		tried = first;
-		const second = runEnd(first + 1);
-		if (second - (first + 1) < 5 || text[second] !== ".") continue;
-		const third = runEnd(second + 1);
-		if (third - (second + 1) < 5) continue;
-		spans.push([i, third]);
-		i = third - 1;
-	}
-	return spans;
-}
-
-/** `text` with each JWT replaced by `<redacted>`, where {@link jwtSpans} finds them. */
-function redactJwts(text: string): string {
-	let out = "";
-	let at = 0;
-	for (const [start, end] of jwtSpans(text)) {
-		out += `${text.slice(at, start)}<redacted>`;
-		at = end;
-	}
-	return at ? out + text.slice(at) : text;
-}
-
-/**
- * Credential shapes a pasted prompt or an echoed reply may carry, each value replaced by `<redacted>` before anything is
- * written: API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style pairs and PEM
- * private-key blocks.
- */
-export function redactCredentials(text: string): string {
-	const keys = text
-		.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "<redacted private key>")
-		.replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36})\b/g, "<redacted>");
-	return redactJwts(keys)
-		.replace(/(\bauthorization\s*[:=]\s*)(?:(bearer|basic|token|bot)\s+)?[^\s"'`,;]+/gi, (_all, lead: string, scheme?: string) => `${lead}${scheme ? `${scheme} ` : ""}<redacted>`)
-		.replace(/(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>")
-		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
-}
+export { jwtSpans, redactCredentials } from "./secrets.ts";
 
 /** A chat text made safe to log: credential shapes, link tokens and the hero's known secrets redacted. */
 export function chatText(text: string, secrets: readonly string[]): string {
