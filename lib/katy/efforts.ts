@@ -776,7 +776,9 @@ export async function bookkeepingCommit(main: string, base: string, o: { files?:
 		await must(main, ["read-tree", base], undefined, env);
 		const all = new Map(o.files);
 		if (o.config) all.set(".nosedive/config.yaml", o.config(`${(await out1(main, ["show", `${base}:.nosedive/config.yaml`])) ?? ""}\n`));
-		for (const path of o.remove ?? []) await must(main, ["rm", "-q", "-r", "--cached", "--ignore-unmatch", "--", path], undefined, env);
+		// -f: the temporary index is `base`'s, never the checkout's, so it may differ from HEAD and the working tree (a
+		// retire run from an iteration whose root moved on): only the temporary index changes.
+		for (const path of o.remove ?? []) await must(main, ["rm", "-q", "-r", "-f", "--cached", "--ignore-unmatch", "--", path], undefined, env);
 		for (const [path, text] of all) {
 			const blob = await must(main, ["hash-object", "-w", "--stdin"], text);
 			await must(main, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], undefined, env);

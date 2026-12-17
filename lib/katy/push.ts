@@ -542,7 +542,7 @@ export const pendingFile = (main: string) => join(main, ".nosedive", "local", "k
  * (the iteration's tip the effort's branch was fast-forwarded to), and, once the PR is described, `phase: merge` and the
  * PR's `pr` id: the next run waits for that PR to merge, then cuts the next iteration.
  */
-export type Pending = { effort: string; branch: string; old: string; tip: string; at: string; iteration?: { n: number; branch: string }; source?: string; phase?: "push" | "merge"; pr?: string | null };
+export type Pending = { effort: string; branch: string; old: string; tip: string; at: string; iteration?: { n: number; branch: string }; source?: string; phase?: "push" | "merge"; pr?: string | null; done?: boolean };
 export function readPending(main: string): Pending | null {
 	try {
 		return JSON.parse(readFileSync(pendingFile(main), "utf8")) as Pending;

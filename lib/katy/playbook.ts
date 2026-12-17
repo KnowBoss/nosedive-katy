@@ -190,7 +190,13 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   its thread and start nothing before \`find-work-approve\` (in Tidy, a request with \`auto\`: start it yourself and
   note each start there, as "Auto-assign in Tidy" says); \`push\`: run \`katy:push\`, hand the one push command it answers
   to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign (on an iteration, \`katy:push --close-iteration\` the same way, and once more after the pilot merges the PR, to cut the next iteration), replying in
-  its thread with each step or refusal), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
+  its thread with each step or refusal), \`close-iteration\` (the pilot's Close iteration, with \`effort\` and \`next\`:
+  first check the checkout is on that effort's iteration (\`branch\`), else say so in its thread and stop; then run
+  \`katy:push --close-iteration\` as for \`push\`, with \`--done\` when \`next\` is \`done\` (push.json keeps it, so a later run
+  cuts nothing even without it), each step and refusal in its thread, the lease force-push and the merge still the
+  pilot's own word (a card, never this request). Once the PR merged, run it once more: \`next: iteration\` cuts the next
+  iteration; \`next: done\` cuts none and ends the close, and the pilot's Done is their word to retire: \`katy:effort
+  --retire <effort>\` as "Retire an effort" says; its deletes still need their own word), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:
   ack it and wait. \`ready\`: re-read BRAIN.md (in an effort, it opens with what the switch read of the effort: a
   summary of its root, feats, dives and questions, and on a kept brain a "Since you were last here" under it), start a

@@ -20,7 +20,7 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
  */
 export const GUARDED = new Set([
 	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "help-request", "thread-request", "unsettle", "find-work",
-	"proposal-approve", "proposal-decline", "push-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
+	"proposal-approve", "proposal-decline", "push-request", "close-iteration-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
 	// `log --rotate` rewrites the log (lib/katy/rotate.ts); `log` and `log --thread` only read it.
 	"log",
 	// `watch-pr` adds or drops a watch whose replies land in a thread (lib/katy/pr-watch.ts); `watch-pr --list` only reads.

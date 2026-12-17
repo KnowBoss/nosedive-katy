@@ -2800,6 +2800,17 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/**
+		 * The pilot asks katy to close the effort's iteration (katy:push --close-iteration): a thread of its own. `next` says
+		 * what follows the merge: `iteration` (cut the next one) or `done` (no next iteration: the effort is retired).
+		 */
+		closeIterationRequest: (pilot: Pilot, next: unknown, extra: { effort?: unknown; branch?: unknown } = {}) => {
+			if (next !== "iteration" && next !== "done") throw new KatyError(`Say what follows the close: iteration (cut the next one) or done (retire the effort), not ${JSON.stringify(next)}.`, 400, "invalid");
+			const data: Record<string, string> = { action: "close-iteration", next, ...extras(extra, 200) };
+			const what = data.effort ? `${data.effort}'s iteration` : "the iteration";
+			return signal("request", data, pilot, { title: next === "done" ? `Close ${what}: the effort is done` : `Close ${what}: start the next` });
+		},
+
+		/**
 		 * The pilot asks katy to switch effort (or to the hero: `hero`, or an older app's `main`). With a `title` it starts its own thread (the switchover's,
 		 * "Switching to <to>"); `state` says where the switchover is (`preparing`).
 		 */
@@ -3003,6 +3014,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		findWorkIdle: (...args: Parameters<typeof api.findWorkIdle>) => keyed(() => api.findWorkIdle(...args)),
 		proposal: (...args: Parameters<typeof api.proposal>) => keyed(() => api.proposal(...args)),
 		pushRequest: (...args: Parameters<typeof api.pushRequest>) => keyed(() => api.pushRequest(...args)),
+		closeIterationRequest: (...args: Parameters<typeof api.closeIterationRequest>) => keyed(() => api.closeIterationRequest(...args)),
 		effortSwitch: (...args: Parameters<typeof api.effortSwitch>) => keyed(() => api.effortSwitch(...args)),
 		hire: (...args: Parameters<typeof api.hire>) => keyed(() => api.hire(...args)),
 		fire: (...args: Parameters<typeof api.fire>) => keyed(() => api.fire(...args)),

@@ -151,6 +151,63 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 	}
 });
 
+test("the effort is done: --close-iteration --done is kept in push.json, and once its PR merged the close cuts no next iteration", async () => {
+	const h = await onIteration();
+	try {
+		const { o, env } = h;
+		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+		const first = await runCommand("push", { "close-iteration": true, done: true }, env);
+		assert.equal(first.done, true);
+		assert.equal(readPending(o.main)?.done, true, "kept with the close");
+		runPrinted(String(first.command));
+		// A resumed session runs it without --done: push.json still says done.
+		const described = await runCommand("push", { "close-iteration": true }, env);
+		assert.deepEqual([described.step, described.done], ["described", true]);
+		assert.match(String(described.then), /cuts nothing: the effort is done/);
+		const rebaser = join(h.t.root, "rebaser");
+		sh(h.t.root, "clone", "-q", h.t.remote, rebaser);
+		sh(rebaser, "switch", "-q", "-c", "merging", `origin/${EFFORT}`);
+		sh(rebaser, "push", "-q", "origin", "HEAD:refs/heads/main");
+		h.host.prs[0]!.state = "merged";
+		const last = await runCommand("push", { "close-iteration": true }, env);
+		assert.deepEqual([last.step, last.done], ["done", true]);
+		assert.match(String(last.then), /katy:effort --retire alpha/);
+		assert.equal(h.remoteTip(ITER2), "", "no next iteration cut");
+		assert.ok(!existsSync(pendingFile(o.main)), "the close is over");
+		assert.equal((await runCommand("push", { done: true, "dry-run": true }, env).catch((e: { code: string }) => e)).code, "invalid", "--done goes with --close-iteration");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("a close left waiting in push.json: the retire's first run keeps it, and once the retire commit is pushed the retire drops it", async () => {
+	const h = await onIteration();
+	try {
+		const { o, env } = h;
+		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+		runPrinted(String((await runCommand("push", { "close-iteration": true }, env)).command));
+		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+		const rebaser = join(h.t.root, "rebaser");
+		sh(h.t.root, "clone", "-q", h.t.remote, rebaser);
+		sh(rebaser, "switch", "-q", "-c", "merging", `origin/${EFFORT}`);
+		sh(rebaser, "push", "-q", "origin", "HEAD:refs/heads/main");
+		h.host.prs[0]!.state = "merged";
+		await runCommand("effort", { retire: "alpha", "dry-run": true }, env);
+		const built = (await runCommand("effort", { retire: "alpha" }, env)).retired as { closeDropped?: string; commands: string[] };
+		assert.equal(built.closeDropped, undefined, "the retire commit isn't pushed yet: the pilot may still decline it");
+		assert.equal(readPending(o.main)?.phase, "merge");
+		runPrinted(built.commands[0]!);
+		const retired = (await runCommand("effort", { retire: "alpha" }, env)).retired as { closeDropped?: string };
+		assert.equal(retired.closeDropped, ITER1);
+		assert.ok(!existsSync(pendingFile(o.main)));
+		assert.equal(h.remoteTip(ITER2), "", "no next iteration cut");
+	} finally {
+		h.t.done();
+	}
+});
+
 test("katy:push --close-iteration refuses off an iteration, and on a conflict merging main in, pushing nothing; plain katy:push on an iteration names it", async () => {
 	const h = await onIteration();
 	try {
