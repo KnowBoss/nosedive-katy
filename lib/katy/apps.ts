@@ -12,7 +12,7 @@ export type RunningApp = { name: string; pid: number; port: number | null; since
 export const DEFAULT_APP = "brij";
 export const START_HINT = "Start brij with `nosedive brij:serve` (it keeps running until the pilot stops it), then connect in hook mode again; until then katy talks in the agent session (chat mode).";
 
-function alive(pid: number): boolean {
+export function processAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;
@@ -40,7 +40,7 @@ export function runningApps(localDir: string): RunningApp[] {
 			continue;
 		}
 		const pid = typeof serve.pid === "number" && Number.isInteger(serve.pid) && serve.pid > 0 ? serve.pid : 0;
-		if (!pid || !alive(pid)) continue;
+		if (!pid || !processAlive(pid)) continue;
 		const port = typeof serve.port === "number" ? serve.port : null;
 		out.push({ name, pid, port, since: typeof serve.since === "string" ? serve.since : null, url: port ? `http://127.0.0.1:${port}/` : null });
 	}
