@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { makeHero, tempDir } from "./test-hero.ts";
@@ -32,4 +32,6 @@ let dir = ""; test("make", () => { dir = tempDir("katy-temp-"); }); test("late w
 	const dir = /DIR=(\S+)/.exec(run.stdout)?.[1];
 	assert.ok(dir, run.stdout);
 	assert.equal(existsSync(dir), false);
+	assert.equal(existsSync(dirname(dir)), false, "the process's private temp dir is gone too");
+	assert.match(basename(dirname(dir)), /^katy-test-/);
 });

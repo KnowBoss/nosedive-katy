@@ -14,27 +14,33 @@ process.env.KATY_DOCTOR_RUN ??= "off";
 process.env.KATY_NEXT_RUN ??= "off";
 
 /**
- * Every temp dir this process's tests made. Each is removed after the test that made it, and all of them again when the
- * process exits: a late async write (a save still running when its test ended) can re-create a dir after its test.
+ * Every temp dir this process's tests make is inside one private dir of its own (`katy-test-XXXXXX` in the OS temp dir,
+ * made on first use). Each is removed after the test that made it, and the private dir when the process exits: that
+ * also takes a dir a late async write (a save still running when its test ended) re-created after its test.
  */
+let root: string | undefined;
 const made: string[] = [];
-let removed = 0;
-const remove = (dirs: string[]) => {
-	for (const dir of dirs) {
-		try {
-			rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-		} catch { /* a write raced it (ENOTEMPTY, EBUSY): the exit sweep tries again */ }
+const remove = (dir: string) => {
+	try {
+		rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+		return true;
+	} catch {
+		return false;
 	}
 };
+// A dir a write is still racing (ENOTEMPTY, EBUSY) is left to the exit sweep.
 afterEach(() => {
-	remove(made.slice(removed));
-	removed = made.length;
+	for (const dir of made.splice(0)) remove(dir);
 });
-process.on("exit", () => remove(made));
+// Says what it couldn't remove, and never throws: a throw here would skip the rest of the exit.
+process.on("exit", () => {
+	if (root && !remove(root)) process.stderr.write(`test-hero: couldn't remove the tests' temp dir ${root}\n`);
+});
 
-/** A temp dir (`<prefix>XXXXXX` in the OS temp dir) removed after the test that made it, and again at exit. */
+/** A temp dir (`<prefix>XXXXXX` in this process's private temp dir) removed after the test that made it, and at exit. */
 export function tempDir(prefix: string): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
+	root ??= mkdtempSync(join(tmpdir(), "katy-test-"));
+	const dir = mkdtempSync(join(root, prefix));
 	made.push(dir);
 	return dir;
 }
