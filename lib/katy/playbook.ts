@@ -157,9 +157,11 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   refused as missing, with the pilot's item whose id starts the same when there is one.
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
-- A long text (several lines, quotes, a list) goes in a file, not in a quoted argument a harness stops to ask the pilot
-  about: write it, then \`katy:say <session> --text-file <path> --reply-to <id>\` (\`-\` reads stdin); \`katy:ask
-  <session> --text-file <path> <options>...\` reads its question the same way, its options still arguments.
+- A long text (several lines, quotes, a list) goes in a file, not in a quoted argument or a heredoc a harness stops to
+  ask the pilot about: write it with your harness's own file-write tool to \`.nosedive/local/katy/drafts/say.md\` in the
+  hero (overwrite that one file each time), then \`katy:say <session> --text-file say.md --reply-to <id>\`; \`katy:ask
+  <session> --text-file say.md <options>...\` reads its question the same way, its options still arguments. Only files
+  in that drafts dir are read.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Label each
   option with what will happen, in the imperative ("Apply as proposed", "Hold off"), never "I'll …". Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A

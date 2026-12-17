@@ -1,7 +1,9 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { constants } from "node:fs";
+import { type FileHandle, open, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Args, Ctx } from "nosedive-core";
-import { KatyError } from "./channel.ts";
+import { KatyError, MAX_TEXT } from "./channel.ts";
+import { findHero, type Hero } from "./hero.ts";
 import { failure, runCommand } from "./commands.ts";
 import { serveRpc } from "./rpc.ts";
 import { writerFromEnv } from "./guard.ts";
@@ -15,7 +17,7 @@ import { perfReport, perfTable } from "./perf.ts";
 /** A failure already printed as JSON: nosedive only turns it into exit code 1. */
 export class KatyFailed extends Error {}
 
-export async function cli(name: string, args: Args, ctx: Ctx, textInto?: string): Promise<void> {
+export async function cli(name: string, args: Args, ctx: Ctx, textInto?: "text" | "question"): Promise<void> {
 	try {
 		// `--text-file <path>` (say's text, ask's question): read here, so the command sees only the text, never the path.
 		const params = textInto ? await textFromFile(args, ctx, textInto) : (args as Record<string, unknown>);
@@ -29,26 +31,60 @@ export async function cli(name: string, args: Args, ctx: Ctx, textInto?: string)
 	}
 }
 
+/** Where `--text-file` reads from: the hero's own katy drafts, local and gitignored, never a shared temp dir. */
+export function draftsDir(hero: Hero): string {
+	return join(hero.local, "katy", "drafts");
+}
+
+/** A draft's most bytes: MAX_TEXT characters at up to 4 bytes each, refused before it is read into memory. */
+const MAX_DRAFT_BYTES = MAX_TEXT * 4;
+
 /**
  * `--text-file <path>`, or `-` for stdin: the text a long `katy:say` or `katy:ask` would otherwise pass as one quoted
- * argument, which a harness can't parse and so asks the pilot to approve. Returns the args with the file's text under
- * `into` and no `textFile`, so neither the path nor the flag reaches the command or the thread. Trailing line breaks
- * are dropped; the file is only read, never deleted. An unreadable or blank file is refused (`invalid`).
+ * argument, which a harness can't parse and so asks the pilot to approve. Returns the args with the text under `into`
+ * and no `textFile`, so neither the path nor the flag reaches the command or the thread. Trailing line breaks are
+ * dropped; the file is only read, never deleted. All refusals are `invalid`, with nothing said:
+ * - the file must be in the hero's drafts dir (`.nosedive/local/katy/drafts/`; a relative path is taken from there),
+ *   symlinks resolved, so an auto-approved say can't read and post a file the harness's own read rules guard;
+ * - it must be a regular file, opened without following a symlink, of at most MAX_DRAFT_BYTES, checked before reading;
+ * - it must be readable and not blank.
  */
-export async function textFromFile(args: Args, ctx: Ctx, into: string): Promise<Record<string, unknown>> {
-	const { textFile = (args as Record<string, unknown>)["text-file"], "text-file": _, ...rest } = args as Record<string, unknown>;
+export async function textFromFile(args: Args, ctx: Ctx, into: "text" | "question"): Promise<Record<string, unknown>> {
+	const { textFile, ...rest } = args as Record<string, unknown>;
 	if (typeof textFile !== "string" || !textFile) throw new KatyError("Give --text-file <path>, or - to read stdin.", 400, "invalid");
-	let text: string;
-	try {
-		// A relative path is the shell's, from the process's own directory: ctx.cwd is the hero under NOSEDIVE_HERO.
-		text = textFile === "-" ? await ctx.stdin() : await readFile(resolve(textFile), "utf8");
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		throw new KatyError(`Can't read --text-file ${textFile}${code ? ` (${code})` : ""}.`, 400, "invalid");
-	}
-	text = text.replace(/[\r\n]+$/, "");
+	const text = (textFile === "-" ? await ctx.stdin() : await readDraft(textFile, ctx)).replace(/[\r\n]+$/, "");
 	if (!text.trim()) throw new KatyError(`--text-file ${textFile === "-" ? "- (stdin)" : textFile} is empty: nothing to ${into === "question" ? "ask" : "say"}.`, 400, "invalid");
 	return { ...rest, [into]: text };
+}
+
+async function readDraft(textFile: string, ctx: Ctx): Promise<string> {
+	const drafts = draftsDir(findHero(ctx.cwd));
+	const refuse = (why: string) => new KatyError(`Can't read --text-file ${textFile}: ${why}. Write the text to a file in ${drafts} (one name, reused, such as say.md) and pass its name.`, 400, "invalid");
+	let real: string;
+	let root: string;
+	try {
+		real = await realpath(resolve(drafts, textFile));
+		root = await realpath(drafts);
+	} catch (error) {
+		throw refuse((error as NodeJS.ErrnoException).code ?? "not found");
+	}
+	const inside = relative(root, real);
+	if (!inside || inside.startsWith("..") || isAbsolute(inside)) throw refuse("it is outside katy's drafts dir");
+	let handle: FileHandle;
+	try {
+		// No-follow and non-blocking: a symlink swapped in after the check fails, and a FIFO can't hang the open.
+		handle = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+	} catch (error) {
+		throw refuse((error as NodeJS.ErrnoException).code ?? "unreadable");
+	}
+	try {
+		const stat = await handle.stat();
+		if (!stat.isFile()) throw refuse("not a regular file");
+		if (stat.size > MAX_DRAFT_BYTES) throw refuse(`over ${MAX_DRAFT_BYTES} bytes`);
+		return await handle.readFile("utf8");
+	} finally {
+		await handle.close();
+	}
 }
 
 /**
