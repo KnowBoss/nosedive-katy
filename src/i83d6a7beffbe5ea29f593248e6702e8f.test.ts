@@ -16,6 +16,11 @@ test("thread-title <session> <thread> <title>", async () => {
 	const thread = said.thread as string;
 	assert.equal((await setup.thread(thread) as Record<string, unknown>).titleDerived, true);
 	const before = (await setup.thread(thread) as Record<string, unknown>).updatedAt;
+	// Keeping the derived title's text is a change once: it confirms it, no longer derived; again, it is no change.
+	const derived = (await setup.thread(thread) as Record<string, unknown>).title as string;
+	const kept = (await runImpl(impl, hero, { session: "s1", thread, title: derived })).json;
+	assert.deepEqual([kept.changed, (await setup.thread(thread) as Record<string, unknown>).titleDerived], [true, undefined]);
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread, title: derived })).json.changed, false);
 
 	const { json } = await runImpl(impl, hero, { session: "s1", thread, title: "  Flaky login\n test  " });
 	assert.deepEqual([json.ok, json.thread, json.title, json.changed], [true, thread, "Flaky login test", true], "one line, trimmed");

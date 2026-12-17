@@ -279,7 +279,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:close <thread> --pilot <user>` | app | The pilot's Close anyway; katy hears it |
 | `katy:reopen <thread> --pilot <user>` | app | Reopens a closed thread; katy hears it |
 | `katy:park <thread> --pilot <user>`, `katy:unpark <thread> --pilot <user>` | app | The pilot parks an open thread (an idea or spec kept for later) or unparks it; idempotent, not handed to katy. Threads carry `parked: true`, `parkedAt` and `parkedBy` (`pilot` or `katy`) only while parked (katy-rpc 1.26.74) |
-| `katy:thread-title <thread> <title> --pilot <user>` | app | The pilot renames any thread, katy's or their own, open or closed; idempotent, not handed to katy (it reads the new title with the thread). A `title` event in the thread's history; `thread` lists it as the thread's `title`, `titleDerived` gone (katy-rpc 1.27.6) |
+| `katy:thread-title <thread> <title> --pilot <user>` | app | The pilot renames any thread, katy's or their own, open or closed; idempotent (keeping a derived title's text counts once), guarded (`not-katy` unless katy's session or a running app), not handed to katy (it reads the new title with the thread). A `title` event in the thread's history; `thread` lists it as the thread's `title`, `titleDerived` gone (katy-rpc 1.27.6) |
 | `katy:delete <thread> --pilot <user>` | app | Deletes a closed thread: a tombstone, none of its text or images |
 | `katy:seen <thread> --pilot <user>` | app | Clears a thread's New mark |
 | `katy:close-request <thread> --pilot <user>` | app | Asks katy to close a thread if it is done (checking until katy answers) |
