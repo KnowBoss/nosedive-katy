@@ -805,6 +805,8 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	const named = opts.lead?.trim() || "";
 	const alias = opts.pilot?.trim() || "";
 	if (named && alias && named !== alias) throw new KatyError(`--lead ${named} and --pilot ${alias} name different leads: --pilot is --lead's older alias, so give one`, 400, "invalid");
+	// The lead is written as one meta line: a line break or other control character would not read back as written.
+	if (/[\u0000-\u001f\u007f]/.test(named || alias)) throw new KatyError("--lead (or --pilot) holds a line break or another control character: give the lead's name on one line", 400, "invalid");
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(o.main);
 	// The pilot asking leads it by default.
