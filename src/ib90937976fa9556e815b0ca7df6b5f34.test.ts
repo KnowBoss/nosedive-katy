@@ -24,6 +24,14 @@ test("propose refuses a thread that isn't a find-work thread, pointing to katy:a
 	assert.deepEqual([refused.code, /katy:ask/.test(refused.error)], ["not-find-work", true]);
 });
 
+test("propose --thread naming no thread is missing, and its hint names the find-work thread, never leaving --thread off", async () => {
+	const { hero } = await hookedHero();
+	const refused = await runImpl(impl, hero, { session: "s1", text: "Fix the flaky test", thread: "01a26000-0000-7000-8000-000000000ac1" });
+	assert.deepEqual([refused.failed, refused.json.code], [true, "missing"]);
+	assert.match(refused.json.error, /find-work thread's id/);
+	assert.doesNotMatch(refused.json.error, /leave --thread off/, "a proposal can't start a thread");
+});
+
 test("propose --reply-to names the pilot's message it answers: its thread, replyTo on the item (katy-ask-anchoring)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero, ...setup } = await hookedHero();
