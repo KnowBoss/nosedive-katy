@@ -56,6 +56,9 @@ export function withGitDetached<T>(fn: () => Promise<T>): Promise<T> {
 	return limits.run({ ...limits.getStore(), detached: true }, fn);
 }
 
+/** The current scope's git deadline in ms, if `withGitTimeout` set one. */
+export const gitScopeTimeout = (): number | undefined => limits.getStore()?.timeoutMs;
+
 /** The spawn options the current scope asks for (a process group of its own inside a switch). */
 export function gitSpawnScope(): { detached?: boolean } {
 	return limits.getStore()?.detached && process.platform !== "win32" ? { detached: true } : {};
@@ -66,7 +69,7 @@ export function gitSpawnScope(): { detached?: boolean } {
  * transport's helpers may hold the pipes open long after). Returns the disarm.
  */
 export function gitDeadline(child: ChildProcess, finish: (why: string) => void): () => void {
-	const ms = limits.getStore()?.timeoutMs;
+	const ms = gitScopeTimeout();
 	if (!ms) return () => undefined;
 	const timer = setTimeout(() => {
 		child.kill("SIGKILL");
