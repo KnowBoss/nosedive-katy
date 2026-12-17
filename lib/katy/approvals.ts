@@ -232,16 +232,36 @@ function bashSubcommands(command: string): string[] {
 	return out;
 }
 
+/** Whether `text` matches a glob whose only wildcard is `*` (any text), in linear time: no regex, so no backtracking. */
+function globMatch(parts: string[], text: string): boolean {
+	if (parts.length === 1) return text === parts[0];
+	const first = parts[0]!;
+	const last = parts[parts.length - 1]!;
+	if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last)) return false;
+	const end = text.length - last.length;
+	let at = first.length;
+	// The middle parts in order, each at its leftmost place: taking the leftmost never loses a match.
+	for (const part of parts.slice(1, -1)) {
+		const found = text.indexOf(part, at);
+		if (found < 0 || found + part.length > end) return false;
+		at = found + part.length;
+	}
+	return true;
+}
+
 /**
- * Claude Code's Bash rule pattern as a regex over one whole subcommand: `*` any text (spaces too), everything else as
+ * Claude Code's Bash rule pattern as a matcher over one whole subcommand: `*` any text (spaces too), everything else as
  * written; a trailing `:*` reads as ` *`, and a trailing ` *` that is the pattern's only `*` also matches the bare command.
+ * This approximates Claude Code's own matcher, to label a card; it never decides what prompts.
  */
-function bashPattern(spec: string): RegExp {
+function bashPattern(spec: string): (sub: string) => boolean {
 	const pattern = spec.replace(/\s+/g, " ").trim().replace(/:\*$/, " *");
-	const escape = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-	const bare = pattern.endsWith(" *") && pattern.indexOf("*") === pattern.length - 1;
-	const body = bare ? `${escape(pattern.slice(0, -2))}(?: .*)?` : pattern.split("*").map(escape).join(".*");
-	return new RegExp(`^${body}$`, "s");
+	if (pattern.endsWith(" *") && pattern.indexOf("*") === pattern.length - 1) {
+		const bare = pattern.slice(0, -2);
+		return (sub) => sub === bare || sub.startsWith(`${bare} `);
+	}
+	const parts = pattern.split("*");
+	return (sub) => globMatch(parts, sub);
 }
 
 /**
@@ -259,8 +279,8 @@ export function askRuleFor(tool: string, input: Record<string, unknown>, rules: 
 		const spec = m[2];
 		if (name !== tool && !(name.startsWith("mcp__") && !name.slice(5).includes("__") && tool.startsWith(`${name}__`))) continue;
 		if (spec === undefined || spec.trim() === "" || spec.trim() === "*" || tool !== "Bash") return rule;
-		const re = bashPattern(spec);
-		if (bashSubcommands(typeof input.command === "string" ? input.command : "").some((sub) => re.test(sub))) return rule;
+		const matches = bashPattern(spec);
+		if (bashSubcommands(typeof input.command === "string" ? input.command : "").some(matches)) return rule;
 	}
 	return null;
 }

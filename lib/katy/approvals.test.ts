@@ -116,6 +116,19 @@ test("askRuleFor: a Bash rule matches each whole subcommand from its first word,
 	assert.equal(ask("Bash(npm run build)", "npm run build --watch"), false, "no `*`: the exact command");
 	assert.equal(ask("Bash(kill *'*)", "kill '1'"), true, "a quote in the rule is literal");
 	assert.equal(ask("Bash(kill *'*)", "kill 123"), false);
+	assert.equal(ask("Bash(a*a)", "a"), false, "the start and end parts never overlap");
+	assert.equal(ask("Bash(a*b*b)", "abb"), true);
+});
+
+test("askRuleFor: a many-star rule on a long command is linear time, no backtracking", () => {
+	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
+	const long = `kill ${"a".repeat(5000)}`;
+	const start = performance.now();
+	assert.equal(ask("Bash(kill *a*a*a*b)", long), false);
+	assert.equal(ask("Bash(kill *a*a*a*a)", long), true);
+	assert.equal(ask("Bash(kill *a*a*a*b)", `${long}b`), true);
+	const ms = performance.now() - start;
+	assert.ok(ms < 100, `took ${ms.toFixed(1)} ms`);
 });
 
 const fields = (extra: Partial<CardFields> = {}): CardFields => ({ event: "PermissionRequest", tool: "Bash", command: "ls", summary: "run `ls`", label: "Bash", hint: "", grade: "low", askRule: null, asker: "KATY", askerShort: "KATY", askerKind: "katy", agent: null, cwd: "/w", session: "s1", agentId: null, agentType: null, feat: null, dive: null, ...extra });
