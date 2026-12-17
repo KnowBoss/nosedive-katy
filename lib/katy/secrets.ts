@@ -52,12 +52,15 @@ function redactJwts(text: string): string {
 	return at ? out + text.slice(at) : text;
 }
 
-/** A URL's `user:password@`: the scheme and both parts bounded, so a long run without an `@` is never rescanned. */
-const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/?#@:"'`<>]{1,256}:[^\s/?#@"'`<>]{1,256}@/gi;
+/**
+ * A URL's `user:password@`, any length. Linear: a match starts only at a scheme (at most 31 characters) and `://`, the
+ * user part stops at the first `:` and the password at the first `/`, so each run after a `://` is scanned once.
+ */
+const URL_CREDENTIALS = /\b([a-z][a-z0-9+.-]{0,30}:\/\/)[^\s/?#@:"'`<>]+:[^\s/?#@"'`<>]+@/gi;
 /** A signed URL's signature or credential parameter (Azure SAS, AWS and GCS presigned, OAuth tokens in a query). */
 const SIGNED_PARAM = /([?&](?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|access_token|refresh_token|id_token|client_secret)=)[^&\s#"'`<>]+/gi;
 /** A connection string's key (Azure storage, Service Bus, Event Hubs, IoT Hub). `Password=` is a credential pair below. */
-const CONNECTION_KEY = /(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature|SharedSecret)\s*=\s*)[^;\s"'`]+/gi;
+const CONNECTION_KEY = /(\b(?:AccountKey|SharedAccessKey|SharedAccessSignature|SharedSecret)\s*=\s*["']?)[^;\s"'`]+/gi;
 
 /**
  * Credential shapes a text may carry, each value replaced by `<redacted>` before anything is written: API keys and tokens
@@ -74,5 +77,6 @@ export function redactCredentials(text: string): string {
 		.replace(URL_CREDENTIALS, "$1<redacted>@")
 		.replace(SIGNED_PARAM, "$1<redacted>")
 		.replace(CONNECTION_KEY, "$1<redacted>")
-		.replace(/(\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
+		// The name may end an env-style one (`DB_PASSWORD=`, `GITHUB_TOKEN=`, `AWS_SECRET_ACCESS_KEY=`): `_` before it, not `\b`.
+		.replace(/((?<![A-Za-z0-9])(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|token|auth[_-]?token)\b["']?\s*[:=]\s*["']?)[^\s"'`,;&]+/gi, "$1<redacted>");
 }
