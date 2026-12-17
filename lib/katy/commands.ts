@@ -1159,7 +1159,7 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			if (!flag(params, "audit")) throw new KatyError("Give --audit.", 400, "invalid");
 			// Read-only: no fetch, push, delete or config write (lib/katy/worktrees.ts); deleting is the pilot's to approve.
-			return auditWorktrees(open(env).hero, { env: env.env ?? process.env, ...(env.run ? { run: env.run } : {}) });
+			return auditWorktrees(open(env).hero, { env: env.env ?? process.env, ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now() } : {}) });
 		},
 	},
 	{

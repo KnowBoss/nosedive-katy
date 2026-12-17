@@ -38,6 +38,7 @@ test("worktrees --audit [--json]", async () => {
 		assert.match(table, /\| notes\.md \| for notes \| loose file \|/);
 		const json = JSON.parse(await run({ audit: true, json: true }));
 		assert.equal(json.ok, true);
+		assert.equal(json.markdown, undefined, "--json gives the rows, not the table");
 		assert.deepEqual(json.rows.map((r: { entry: string; verdict: string }) => [r.entry, r.verdict]), [["notes", "CHECK"], ["feats/a", "CHECK"], ["feats/b", "CHECK"], ["notes.md", "CHECK"]]);
 		assert.deepEqual(json.totals, { entries: 4, dirs: 3, files: 1, safe: 0, keep: 0, check: 4 });
 		// Without --audit it refuses, as JSON.
