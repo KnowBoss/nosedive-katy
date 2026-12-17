@@ -162,11 +162,21 @@ export const frontOf = (text: string | null | undefined) => (text ?? "").replace
  */
 export const legacyLead = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
 
-/** Warns, once per doc, that an effort root has `meta.pilot` and no `meta.lead`. */
-export function warnLegacyLead(doc: string): void {
+/** Warns, once per doc (`doc`: its id, else its path), that the effort root at `path` has `meta.pilot` and no `meta.lead`. */
+export function warnLegacyLead(doc: string, path = doc): void {
 	if (legacyLead.warned.has(doc)) return;
 	legacyLead.warned.add(doc);
-	legacyLead.warn(`katy: effort root ${doc} names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)`);
+	// The id and path come from a committed doc: control characters are dropped before they reach a terminal.
+	const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+	legacyLead.warn(`katy: effort root ${plain(path)}${doc !== path ? ` (${plain(doc)})` : ""} names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)`);
+}
+
+/**
+ * The lines of a front matter's `meta:` block, its direct keys two spaces in (`  key: value`): only these are meta, so an
+ * indented line elsewhere (a block-scalar gist, a link's rel) is never read or written as one.
+ */
+export function metaLines(fm: string): string {
+	return fm.match(/^meta:[ \t]*\n((?:[ \t]+.*(?:\n|$))*)/m)?.[1] ?? "";
 }
 
 /** An effort doc's front matter as an Effort (a line parser: katy has no YAML library); null when it isn't one. */
@@ -174,7 +184,8 @@ export function parseEffort(text: string, path: string): Effort | null {
 	const fm = frontOf(text);
 	if (!fm || !EFFORT_KIND.test(fm)) return null;
 	const top = (k: string) => unq(fm.match(new RegExp(`^${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const meta = (k: string) => unq(fm.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const block = metaLines(fm);
+	const meta = (k: string) => unq(block.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const name = top("name");
 	// meta.hero-branch; meta.branch is its deprecated name, read while a root still has it.
 	const branch = meta("hero-branch") || meta("branch");
@@ -183,7 +194,7 @@ export function parseEffort(text: string, path: string): Effort | null {
 	if (!name || !branch || !lead) return null;
 	const pr = heroPrOf(meta("hero-pr"));
 	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
-	if (!meta("lead")) warnLegacyLead(top("id") || path);
+	if (!meta("lead")) warnLegacyLead(top("id") || path, path);
 	const findWork: Category[] = [];
 	for (const m of fm.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
@@ -770,14 +781,26 @@ export function effortDoc(e: { id: string; name: string; lead: string; branch: s
 	return `---\nkind: katy:effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\nmeta:\n  lead: ${e.lead}\n  hero-branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
 }
 
-/** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */
-export function setMeta(text: string, key: string, value: string | null): string {
+/** The front matter's lines and the rest of a doc, for a meta edit. */
+function splitFront(text: string): { fm: string[]; rest: string } {
 	const t = text.replace(/\r\n/g, "\n");
 	const end = t.indexOf("\n---", 4);
 	if (!t.startsWith("---\n") || end < 0) throw new Error("not a doc with front matter");
-	const fm = t.slice(4, end).split("\n");
-	const rest = t.slice(end);
-	const at = fm.findIndex((l) => l.startsWith(`  ${key}:`));
+	return { fm: t.slice(4, end).split("\n"), rest: t.slice(end) };
+}
+
+/** The index of meta key `key`'s line (`  key:`, a direct child of `meta:`), or -1: never a line outside the meta block. */
+function metaIndex(fm: string[], key: string): number {
+	const m = fm.findIndex((l) => /^meta:[ \t]*$/.test(l));
+	if (m < 0) return -1;
+	for (let i = m + 1; i < fm.length && /^[ \t]/.test(fm[i]!); i++) if (fm[i]!.startsWith(`  ${key}:`)) return i;
+	return -1;
+}
+
+/** An effort doc with one meta key set (added after `meta:`'s last scalar key when absent), or removed with `null`. */
+export function setMeta(text: string, key: string, value: string | null): string {
+	const { fm, rest } = splitFront(text);
+	const at = metaIndex(fm, key);
 	if (value === null) {
 		if (at >= 0) fm.splice(at, 1);
 	} else if (at >= 0) fm[at] = `  ${key}: ${value}`;
@@ -803,9 +826,10 @@ export function setMeta(text: string, key: string, value: string | null): string
  * dropped when the doc has `meta.lead` too), so a handover leaves no `pilot` behind.
  */
 export function withLead(text: string, lead: string): string {
-	const fm = frontOf(text);
-	const renamed = !/^ {2}lead:/m.test(fm) && /^ {2}pilot:/m.test(fm) ? text.replace(/^ {2}pilot:/m, "  lead:") : text;
-	return setMeta(setMeta(renamed, "lead", lead), "pilot", null);
+	const { fm, rest } = splitFront(text);
+	const pilot = metaIndex(fm, "pilot");
+	if (pilot >= 0 && metaIndex(fm, "lead") < 0) fm[pilot] = `  lead: ${lead}`;
+	return setMeta(setMeta(`---\n${fm.join("\n")}${rest}`, "lead", lead), "pilot", null);
 }
 
 /**

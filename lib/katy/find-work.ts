@@ -1,4 +1,4 @@
-import { effortOn, helperMarked, heroPrOf, type Iteration, readMarker } from "./efforts.ts";
+import { effortOn, helperMarked, heroPrOf, type Iteration, metaLines, readMarker } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -58,7 +58,8 @@ export function parseEffort(text: string): Effort | null {
 	const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1];
 	if (!fm || !/^kind: (?:[a-z-]+:)?effort$/m.test(fm)) return null;
 	const top = (key: string) => unq(fm.match(new RegExp(`^${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
-	const meta = (key: string) => unq(fm.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
+	const block = metaLines(fm);
+	const meta = (key: string) => unq(block.match(new RegExp(`^  ${key}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const name = top("name");
 	// meta.hero-branch, else its deprecated name meta.branch; meta.hero-pr a PR's URL, else (deprecated) its bare number.
 	// meta.lead, else its deprecated name meta.pilot (efforts.ts warns of it, once per doc).
