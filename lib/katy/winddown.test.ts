@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -17,6 +17,9 @@ import { breakTick, BY_WRAP_UP } from "./breaktime.ts";
 import { PRESENCE_RULES, WRAP_UP_RULES } from "./commands.ts";
 import { TREE_BEGIN, TREE_END } from "./effort-tree.ts";
 import { makeHero } from "./test-hero.ts";
+
+/** The brain archives in katy's archive folder (it holds the log's rotation index and segments too). */
+const brainArchives = (hero: Parameters<typeof archiveDir>[0]) => existsSync(archiveDir(hero)) ? readdirSync(archiveDir(hero)).filter((name) => /-BRAIN-/.test(name)) : [];
 
 // Stop winds down (katy-rpc 1.26.37): a Winding down thread, the subagents' safe-point reports, a braindump in the
 // brain, and Safe to switch once nothing runs; leaving Stop closes the thread.
@@ -96,7 +99,8 @@ test("Stop opens the Winding down thread with the running subagents and writes t
 	assert.deepEqual(now.windDown.reported, ["ada-voss", "milo-hart"]);
 	assert.equal(now.windDown.archive, null, "a short brain isn't compacted");
 	assert.ok(!/Compact the brain/.test(safe[0]!.text!));
-	assert.equal(existsSync(archiveDir(w.hero)), false);
+	// No brain archive (the folder is shared with the log's rotation, whose index records that Rest ran it).
+	assert.deepEqual(brainArchives(w.hero), []);
 	// Refreshed braindump: nothing runs now.
 	assert.match(readFileSync(brainFile(w.hero), "utf8"), /refreshed it when it was safe to switch[\s\S]*- Nothing: no subagent runs[\s\S]*- PR https:\/\/github\.com\/example\/demo\/pull\/7: /);
 	assert.equal(readFileSync(brainFile(w.hero), "utf8").split(WIND_DOWN_START).length, 2, "one section, replaced, never appended twice");
@@ -477,6 +481,10 @@ test("the compaction's words: add the chat's notes, katy:brain --archive, rewrit
 	assert.match(text, /adds a line pointing to the archive step 2 printed, "\(local to devbox\)"\.$/);
 	const safe = safeText({ harness: "claude-code", connectedAt: null, app: "brij", now: Date.now(), brain: "b", archive: { archive: "a.md", lines: 300, host: "devbox" } });
 	assert.match(safe, /^Safe to switch: [^\n]*\n\nCompact the brain: past 200 lines of its own \(300 in all\)/);
+	// One notice: the brain's archive and the log's rotation side by side, each its own paragraph.
+	const both = safeText({ harness: "claude-code", connectedAt: null, app: "brij", now: Date.now(), brain: "b", archive: { archive: "a.md", lines: 300, host: "devbox" }, rotated: 4 });
+	assert.match(both, /^Safe to switch: [^\n]*\n\nCompact the brain: [\s\S]*\n\nKaty's log rotated: 4 closed threads [^\n]*katy:log --thread <id>[^\n]*\n\nRecommended: /);
+	assert.ok(!/Katy's log rotated/.test(safe), "no rotation, no rotation note");
 	for (const rules of [PRESENCE_RULES.stop, WRAP_UP_RULES]) {
 		assert.ok(rules.includes(`past ${BRAIN_COMPACT_LINES} lines, not counting katy's tree block and braindump`), rules);
 		assert.match(rules, /\(1\) add what only your chat knows to BRAIN\.md; \(2\) run katy:brain --archive, [^;]*; \(3\) at once, adding nothing in between, rewrite BRAIN\.md/);

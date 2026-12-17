@@ -7,6 +7,9 @@ import { git, type Hero } from "./hero.ts";
 import { isHeroMode } from "./hero-mode.ts";
 import { brainFile, currentBrainEffort, HERO_BRAIN_KEY, missing } from "./live-state.ts";
 import { assignments, started, type Assignment } from "./roster.ts";
+import { readLogIndex } from "./log-archive.ts";
+import { ROTATE_DAYS, rotateAtRest } from "./rotate.ts";
+import { BY_WRAP_UP } from "./takeover.ts";
 
 /**
  * Stop winds down (katy-rpc 1.26.37): Stop stays the kill switch (lib/katy/commands.ts, `publishes`), and katy also
@@ -203,15 +206,17 @@ export function newChatSteps(harness: string | null, app: string | null): string
  * The Safe to switch message: nothing runs, where the braindump is, and the recommendation: a new chat (the harness's
  * steps), or compacting this chat when it connected within RECENT_CHAT_MS.
  */
-export function safeText(o: { harness: string | null; connectedAt: string | null; app: string | null; now: number; brain: string; archive?: Compaction | null }): string {
+export function safeText(o: { harness: string | null; connectedAt: string | null; app: string | null; now: number; brain: string; archive?: Compaction | null; rotated?: number }): string {
 	const age = o.connectedAt ? o.now - Date.parse(o.connectedAt) : NaN;
 	const recent = Number.isFinite(age) && age >= 0 && age < RECENT_CHAT_MS;
 	const compact = (o.harness ?? "").toLowerCase().startsWith("claude") ? "compact it (/compact)" : "compact it";
 	const steps = newChatSteps(o.harness, o.app);
+	// One notice of what this Rest tidied: the brain's archive (and how to compact it), and the log's rotation.
+	const notices = [...(o.archive ? [compactSteps(o.archive, o.brain)] : []), ...(o.rotated ? [rotatedText(o.rotated)] : [])];
 	const lines = [
 		`Safe to switch: no subagent is running, and the braindump is in the brain (${o.brain}).`,
 		"",
-		...(o.archive ? [compactSteps(o.archive, o.brain), ""] : []),
+		...notices.flatMap((notice) => [notice, ""]),
 		recent
 			? `Recommended: this chat is still small and recent (katy connected ${ago(age)} ago), so ${compact} and carry on in it. Or start a new chat: ${steps}`
 			: `Recommended: start a new chat. ${steps} Or, to keep this one, ${compact}.`,
@@ -221,6 +226,38 @@ export function safeText(o: { harness: string | null; connectedAt: string | null
 		`${L.stop} holds until you choose ${L.here} or ${L.away}, which resumes the work and closes this thread.`,
 	];
 	return lines.join("\n");
+}
+
+/**
+ * What Safe to switch says when this Rest rotated katy's log (lib/katy/rotate.ts), and the End of day thread when Wrap up
+ * for me did: how many threads moved, and how to find one.
+ */
+export function rotatedText(threads: number): string {
+	const many = threads === 1 ? "1 closed thread" : `${threads} closed threads`;
+	return `Katy's log rotated: ${many} quiet for over ${ROTATE_DAYS} days moved to the archive, so ${threads === 1 ? "it is" : "they are"} off the thread list. Read one by its id with katy:log --thread <id>; writing to it brings it back.`;
+}
+
+/** How many threads the log's rotation moved since `since` (this Rest's stop), from the archive's index; 0 for none. */
+function rotatedSince(channel: KatyChannel, since: string): number {
+	const index = readLogIndex(channel.dir);
+	return index.rotatedAt && index.rotatedAt >= since ? index.rotated ?? 0 : 0;
+}
+
+/**
+ * Wrap up for me's rotation told: when the log rotated while the pilot is away by wrap-up, the same notice Rest's Safe to
+ * switch gives (`rotatedText`), in the End of day thread its Wrapping up message is in. Rest's is told in Safe to switch.
+ * Answers the notice's id, or undefined when it isn't Wrap up's.
+ */
+async function wrapUpRotated(channel: KatyChannel, log: readonly KatyEvent[], threads: number): Promise<string | undefined> {
+	const presence = presenceOf(log);
+	if (presence.presence !== "away" || presence.by !== BY_WRAP_UP) return undefined;
+	const wrapping = log.findLast((event) => event.kind === "message" && event.from === "katy" && event.breaktime?.step === "wrap-up");
+	if (!wrapping || wrapping.kind !== "message") return undefined;
+	const thread = wrapping.thread ?? wrapping.id;
+	return channel.transact(async (_events, { mint, iso }) => {
+		const notice: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: rotatedText(threads), thread, session: SCRIPTED, attention: "fyi" };
+		return { append: [notice], result: notice.id };
+	});
 }
 
 
@@ -346,7 +383,11 @@ function owed(events: readonly KatyEvent[], running: number) {
  */
 export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: () => number; running?: () => Running[] } = {}): Promise<WindDownStep> {
 	const runningNow = o.running ?? (() => runningAgents(hero));
-	const before = owed(await channel.events(), runningNow().length);
+	const log = await channel.events();
+	// Rest and Wrap up for me rotate katy's log (lib/katy/rotate.ts), at most twice a day; best effort, never in the way.
+	const rotation = await rotateAtRest(channel, log, o.now?.()).catch(() => null);
+	if (rotation?.threads) await wrapUpRotated(channel, log, rotation.threads).catch(() => undefined);
+	const before = owed(log, runningNow().length);
 	if (!before.stale.length && !before.open && !before.safe) return { windDown: windDownOf(await channel.events()) };
 	const claim = await channel.claim().catch(() => null);
 	// git before the lock; the lock reads only the log (and the roster's own file).
@@ -390,7 +431,7 @@ export async function windDownStep(hero: Hero, channel: KatyChannel, o: { now?: 
 			const compaction = compactBrain(hero, o.now?.() ?? now());
 			if (compaction && !("error" in compaction)) archive = compaction.archive;
 			const app = typeof s.stop.via === "string" && s.stop.via ? s.stop.via : null;
-			const message = say(safeText({ harness: claim?.harness ?? null, connectedAt: claim?.connectedAt ?? null, app, now: now(), brain: brainShown(hero), archive: compaction }), thread, { stop: s.stop.id, step: "safe", ...(archive ? { archive } : {}) });
+			const message = say(safeText({ harness: claim?.harness ?? null, connectedAt: claim?.connectedAt ?? null, app, now: now(), brain: brainShown(hero), archive: compaction, rotated: rotatedSince(channel, s.stop.at) }), thread, { stop: s.stop.id, step: "safe", ...(archive ? { archive } : {}) });
 			append.push(message);
 			safe = message.id;
 		}

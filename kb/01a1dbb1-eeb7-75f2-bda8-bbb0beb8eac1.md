@@ -123,6 +123,8 @@ links:
       rel: actions.feat
   - kb/01a266e1-e59d-7e46-b72c-772838c44260.md:
       rel: actions.feat
+  - kb/01a281b2-ef82-7fb7-b6c4-94db10d62f33.md:
+      rel: actions.feat
   - kb/01a28208-c9ee-7e0f-92cb-df28bd60a09b.md:
       rel: actions.feat
   - kb/01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md:
@@ -156,6 +158,7 @@ links:
 - [Hook](01a25c05-6dbf-7777-986a-db86da4c5a1e.md): Katy's harness hooks: pre-compact saves katy's state, session-start re-onboards katy's session, user-prompt and stop log a chat-mode turn, agent-start, agent-brief and agent-stop keep the roster as katy's subagents start and stop, permission routes a prompt the harness is about to raise to a card in brij, katy-only denies a subagent katy's own approval-recommend, wait and inbox; install adds them to Claude Code's settings
 - [Import](01a25bd8-9aaa-77ea-a7e8-37e0da034536.md): An app imports its old conversation into katy's, once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths
 - [Inbox](01a26576-c5a1-7576-be0b-c74d05b5dde7.md): Waits until the pilot says something, then shows it as a flat list (or one line each) and marks it heard
+- [Log](01a281b2-ef82-7fb7-b6c4-94db10d62f33.md): Katy's conversation log: its size and archive, a rotation that moves closed threads quiet for days into a dated archive beside it, or one thread's history by id, live or archived
 - [Mode](01a25b9b-5ee7-774d-8841-19fa8193cf34.md): Switches katy between chat mode (in the agent session) and hook mode (through an app such as brij) without reconnecting
 - [Onboard](01a25325-c5bc-72b7-aab4-c8749f1a2866.md): Teaches a fresh agent session how to be katy: the playbook, the hero, its rules, katy's commands and what waits
 - [Park](01a28208-c9ee-7e0f-92cb-df28bd60a09b.md): Parks a thread, an idea or spec kept for later: a Sweep leaves it out of its rows; the pilot's word or Katy's question there unparks it

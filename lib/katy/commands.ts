@@ -36,6 +36,7 @@ import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover
 import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./breaktime.ts";
 import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
+import { logStats, rotateLog, threadHistory } from "./rotate.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -1289,6 +1290,21 @@ export const COMMANDS: Command[] = [
 				return result;
 			}
 			throw new KatyError(`katy:state takes save, restore or compact, not ${JSON.stringify(step)}.`, 400, "invalid");
+		},
+	},
+	{
+		name: "log", side: "both", usage: "log | log --rotate [--days <n>] | log --thread <thread>",
+		gist: "Katy's conversation log: its size and archive, a rotation that moves closed threads quiet for days into a dated archive beside it, or one thread's history by id, live or archived",
+		async run(params, env) {
+			const { channel } = open(env);
+			// Rotation (lib/katy/rotate.ts): Rest and Wrap up for me run it too, from the wind-down step.
+			if (flag(params, "rotate")) {
+				const days = str(params, "days", false);
+				return { rotated: await rotateLog(channel, { ...(env.now ? { now: env.now() } : {}), ...(days ? { days: Number(days) } : {}) }) };
+			}
+			const thread = str(params, "thread", false);
+			if (thread) return threadHistory(channel, thread);
+			return logStats(channel);
 		},
 	},
 	{

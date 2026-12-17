@@ -10,6 +10,7 @@ import { DEFAULT_APP, processAlive, runningApps, START_HINT, type RunningApp } f
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
 import { isHeroMode } from "./hero-mode.ts";
 import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
+import { archivedThread, forgetArchived, readSegment } from "./log-archive.ts";
 
 /** Windows refuses to read a file another process has open for a moment: retry those briefly (renames use `renameBusy`). */
 export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25): Promise<T> {
@@ -350,7 +351,7 @@ const HEARD_ACTIONS = new Set<ThreadAction>(["closed", "reopened", "deleted", "c
 const isRequest = (item: KatyItem | undefined): boolean => item?.kind === "request" || (item?.kind === "thread" && item.action === "close-request");
 
 /** The thread an item belongs to: a message or question that starts one is its own. */
-function itemThread(item: KatyItem): string | undefined {
+export function itemThread(item: KatyItem): string | undefined {
 	if (item.kind === "message" || item.kind === "question") return item.thread ?? item.id;
 	return "thread" in item ? item.thread : undefined;
 }
@@ -366,7 +367,7 @@ function changeOf(item: KatyItem): string {
 	return `a ${item.kind}${"data" in item && item.data.action ? ` (${item.data.action})` : ""}${id}`;
 }
 
-type Folded = {
+export type Folded = {
 	items: KatyItem[];
 	threads: Map<string, KatyThread>;
 	/** Each item for katy: where it is, on which link it was last delivered, and whether it ever was. */
@@ -388,7 +389,7 @@ function findWorkStart(folded: Folded, thread: string) {
 	return start?.kind === "request" ? start : undefined;
 }
 
-function fold(events: readonly KatyEvent[]): Folded {
+export function fold(events: readonly KatyEvent[]): Folded {
 	const items: KatyItem[] = [];
 	const byId = new Map<string, KatyItem>();
 	const questions = new Map<string, Extract<KatyItem, { kind: "question" }>>();
@@ -1137,15 +1138,25 @@ async function readLog(path: string, fresh = false): Promise<readonly KatyEvent[
 	}
 }
 
-/** Whether the log at `path` is still the file `events` were read from, untouched since (or still missing). */
-async function logUnchanged(path: string, events: readonly KatyEvent[]): Promise<boolean> {
-	const was = readStats.get(events);
+/** The log file at `path` as it stands now, or undefined when there is none. */
+async function logStat(path: string): Promise<LogStat | undefined> {
 	const now = await stat(path).catch((error: NodeJS.ErrnoException) => {
 		if (error.code === "ENOENT") return undefined;
 		throw error;
 	});
+	return now && { dev: now.dev, ino: now.ino, size: now.size, mtimeMs: now.mtimeMs, ctimeMs: now.ctimeMs };
+}
+
+/** Whether the log at `path` is still the file `was` describes, untouched since (or still missing). */
+async function statUnchanged(path: string, was: LogStat | undefined): Promise<boolean> {
+	const now = await logStat(path);
 	if (!was || !now) return !was && !now;
 	return now.dev === was.dev && now.ino === was.ino && now.size === was.size && now.mtimeMs === was.mtimeMs && now.ctimeMs === was.ctimeMs;
+}
+
+/** Whether the log at `path` is still the file `events` were read from, untouched since (or still missing). */
+async function logUnchanged(path: string, events: readonly KatyEvent[]): Promise<boolean> {
+	return statUnchanged(path, readStats.get(events));
 }
 
 /** The temp files a rewrite of the log leaves behind when its process dies before the rename: `log.jsonl.<pid>.<uuid>.tmp`. */
@@ -1165,28 +1176,60 @@ async function sweepTemps(dir: string): Promise<void> {
 	}));
 }
 
-/** The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. */
+/**
+ * The events of one thread: everything a delete removes and a deleted thread's tombstone stands for. The same ownership
+ * as `threadOwners`, but a signal of any type counts as its thread's: a delete takes the thread's approval cards too.
+ */
 export function inThread(events: readonly KatyEvent[], thread: string): (event: KatyEvent) => boolean {
+	const { owner } = threadOwners(events, { allSignals: true });
+	return (event) => owner(event) === thread;
+}
+
+/** Signals that belong to no thread, whatever they say: they never move out of the live log with one. */
+const UNOWNED_SIGNALS = new Set<SignalType>(["activity", "handoff", "approval", "approval-request", "presence"]);
+
+/**
+ * Every event's thread in one pass: katy's one definition of which thread an event is in (`inThread` reads one thread's
+ * by it; lib/katy/rotate.ts moves whole threads by it). `owner` gives an event's thread, `byId` an item's by its id (a
+ * message's, question's, signal's, thread action's, answer's or retract's), which is how a `read` or `ack` is placed. An
+ * item is in the thread katy last filed it in (`assign`), else the one it names, else its own (it started one); a thread
+ * action, tag, feat, assign or park is in the thread it names. Connects, reads, acks, imports and sign-offs have none;
+ * nor do the signals in UNOWNED_SIGNALS, unless `allSignals`.
+ */
+export function threadOwners(events: readonly KatyEvent[], o: { allSignals?: boolean } = {}): { owner: (event: KatyEvent) => string | undefined; byId: Map<string, string> } {
 	// Where katy filed an item last (`assign`), which wins over the thread it was written in.
 	const moved = new Map<string, string>();
 	for (const event of events) if (event.kind === "assign") for (const id of event.ids) moved.set(id, event.thread);
-	const where = (event: { id: string; thread?: string }) => moved.get(event.id) ?? event.thread;
-	const ids = new Set<string>([thread]);
+	const byId = new Map<string, string>();
 	for (const event of events) {
-		if ((event.kind === "message" || event.kind === "question" || event.kind === "signal" || event.kind === "thread") && where(event) === thread) ids.add(event.id);
-	}
-	return (event) => {
-		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") {
-			// A message that started this thread but was filed elsewhere is no longer in it.
-			if (moved.has(event.id) && moved.get(event.id) !== thread) return false;
-			return ids.has(event.id) || where(event) === thread;
+		if (event.kind === "message" || event.kind === "question" || (event.kind === "signal" && (o.allSignals || !UNOWNED_SIGNALS.has(event.type)))) byId.set(event.id, moved.get(event.id) ?? event.thread ?? event.id);
+		else if (event.kind === "thread") byId.set(event.id, event.thread);
+		else if (event.kind === "answer") {
+			const thread = byId.get(event.question);
+			if (thread) byId.set(event.id, thread);
+		} else if (event.kind === "withdraw" && event.retract) {
+			const thread = byId.get(event.id);
+			if (thread) byId.set(event.retract, thread);
 		}
-		if (event.kind === "answer") return ids.has(event.question) || ids.has(event.id);
-		if (event.kind === "assign") return event.thread === thread;
-		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "park") return event.thread === thread;
-		if (event.kind === "withdraw") return ids.has(event.id);
-		return false;
+	}
+	const owner = (event: KatyEvent): string | undefined => {
+		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return byId.get(event.id);
+		if (event.kind === "answer") return byId.get(event.question);
+		if (event.kind === "withdraw") return byId.get(event.id);
+		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "assign" || event.kind === "park") return event.thread;
+		return undefined;
 	};
+	return { owner, byId };
+}
+
+/** A `read` or `ack` naming items of `threads`: `all` when every item it names is in one of them (it moves with them). */
+export function readOf(event: KatyEvent, byId: ReadonlyMap<string, string>, threads: { has(thread: string): boolean }, all = true): boolean {
+	if (event.kind !== "read" && event.kind !== "ack") return false;
+	const ours = (id: string) => {
+		const thread = byId.get(id);
+		return thread !== undefined && threads.has(thread);
+	};
+	return all ? event.ids.length > 0 && event.ids.every(ours) : event.ids.some(ours);
 }
 
 /**
@@ -1321,6 +1364,25 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 			return work();
 		});
+	}
+
+	/**
+	 * Replaces the whole log with `text`, under the lock: a temp file renamed over it, and only over the very file `from`
+	 * describes (the log as its text was read afresh: inode, length, mtime and ctime checked just before the rename), so a
+	 * rewrite never loses an append; `busy` when it changed. `rewrite` and `revive` go through it; a delete prepares its
+	 * file before the lock, and checks the same way.
+	 */
+	async function replaceLog(text: string, from: LogStat | undefined) {
+		const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
+		await mkdir(dir, { recursive: true });
+		await writeFile(temp, text, { mode: 0o600 });
+		try {
+			if (!(await statUnchanged(logPath, from))) throw new KatyError("Katy's log changed while it was rewritten; try again.", 503, "busy");
+			await renameBusy(temp, logPath, options.busyRename);
+		} catch (error) {
+			await unlink(temp).catch(() => undefined);
+			throw error;
+		}
 	}
 
 	async function appendNow(...list: KatyEvent[]) {
@@ -1597,9 +1659,48 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		return { kind: "mode", at, mode: "chat", from: "hook", reason: "no-app", hint: `The app stopped, so katy is back in chat mode: tell the pilot so in the session and talk there. ${START_HINT}` };
 	}
 
+	/**
+	 * Brings a thread the log's rotation archived (lib/katy/rotate.ts) back into the live log before anything acts on it
+	 * by id: its events, and the reads and acks that name its items, placed by time, under the log's lock; the archive's
+	 * index forgets it. Answers whether it wrote; nothing when the thread isn't archived (one small file read) or is live.
+	 */
+	async function revive(thread: string | undefined): Promise<boolean> {
+		if (!thread || !archivedThread(dir, thread)) return false;
+		return locked(async () => {
+			const entry = archivedThread(dir, thread);
+			if (!entry) return false;
+			// The whole log read afresh, never the cache: the rewrite goes only over this very file.
+			const live = await readLog(logPath, true);
+			const { owner } = threadOwners(live);
+			let wrote = false;
+			if (!live.some((event) => owner(event) === thread)) {
+				const archived = readSegment(dir, entry.segment);
+				const { owner: was, byId } = threadOwners(archived);
+				const only = new Set([thread]);
+				const back = archived.filter((event) => was(event) === thread || readOf(event, byId, only, false));
+				if (back.length) {
+					const merged = [...live];
+					const have = new Set(live.map((event) => JSON.stringify(event)));
+					for (const event of back) {
+						if (have.has(JSON.stringify(event))) continue;
+						let at = merged.length;
+						while (at > 0 && String((merged[at - 1] as { at?: string }).at ?? "") > String((event as { at?: string }).at ?? "")) at--;
+						merged.splice(at, 0, event);
+					}
+					await replaceLog(merged.map((event) => JSON.stringify(event) + "\n").join(""), readStats.get(live));
+					wrote = true;
+				}
+			}
+			forgetArchived(dir, [thread]);
+			return wrote;
+		});
+	}
+
 	async function threadOf(id: string): Promise<{ folded: Folded; thread: KatyThread }> {
 		const folded = foldOf(await events());
 		const thread = folded.threads.get(id);
+		// Not in the live log: an archived thread comes back first (lib/katy/rotate.ts).
+		if (!thread && await revive(id)) return threadOf(id);
 		if (!thread) throw new KatyError("There is no such thread.", 404, "missing");
 		return { folded, thread };
 	}
@@ -1693,6 +1794,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const who = pilot ? cleanPilot(pilot) : {};
 		const id = mint();
 		const thread = where.title !== undefined && !where.thread ? id : where.thread;
+		await revive(where.thread);
 		const event: KatyEvent = { kind: "signal", id, at: iso(), type, data, ...(thread ? { thread } : {}), ...(where.title ? { title: where.title } : {}), ...who };
 		await append(event);
 		return { id, at: event.at, ...(thread ? { thread } : {}) };
@@ -1754,6 +1856,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 */
 	async function anchor(rawThread: unknown, rawReplyTo: unknown, command: string): Promise<{ thread?: string; replyTo?: string }> {
 		let thread = cleanThread(rawThread).thread;
+		await revive(thread);
 		if (!given(rawReplyTo)) return thread ? { thread } : {};
 		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
 		const pilots = foldOf(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
@@ -1826,6 +1929,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 	const api = {
 		dir,
+		/** The channel's clock, as its events are stamped (a test's own): how old a thread is, for the log's rotation. */
+		clock: now,
 		imagesDir,
 		claim,
 		presence,
@@ -1868,6 +1973,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const name = cleanId(thread, "A thread");
 			if (effort !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(effort)) throw new KatyError(`${JSON.stringify(effort)} isn't an effort name (or hero).`, 400, "invalid");
 			if (o.session) await holder(o.session);
+			await revive(name);
 			return locked(async () => {
 				const folded = foldOf(await events());
 				const found = folded.threads.get(name);
@@ -1892,6 +1998,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async setFeat(thread: unknown, feat: { id: string; name: string } | null, session: string) {
 			const name = cleanId(thread, "A thread");
 			await holder(session);
+			await revive(name);
 			return locked(async () => {
 				const found = foldOf(await events()).threads.get(name);
 				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
@@ -1928,6 +2035,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async rewrite(change: (text: string) => { text: string; aside: boolean; before: number; after: number }) {
 			await sweepTemps(dir);
 			return locked(async () => {
+				// The file as it stands before its text is read (never the cache): the rename goes only over this very file.
+				const from = await logStat(logPath);
 				const was = await readFile(logPath, "utf8").catch(() => "");
 				const next = change(was);
 				let aside: string | undefined;
@@ -1936,16 +2045,17 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					await writeFile(aside, was, { mode: 0o600 });
 				}
 				if (next.text === was) return { changed: false, before: next.before, after: next.after, ...(aside ? { aside } : {}) };
-				const temp = `${logPath}.${process.pid}.${randomUUID()}.tmp`;
-				await writeFile(temp, next.text, { mode: 0o600 });
-				try {
-					await renameBusy(temp, logPath, options.busyRename);
-				} catch (error) {
-					await unlink(temp).catch(() => undefined);
-					throw error;
-				}
+				await replaceLog(next.text, from);
 				return { changed: true, before: next.before, after: next.after, ...(aside ? { aside } : {}) };
 			}, { readsLog: false });
+		},
+		/**
+		 * Runs `read` under the log's lock, writing nothing: one snapshot of the log and what only the lock's holders change
+		 * with it (the archive's index and segments, which `revive` and the rotation write under it), for katy's state save.
+		 * Keep `read` to local file reads: the lock is held while it runs.
+		 */
+		async snapshot<T>(read: () => Promise<T>): Promise<T> {
+			return locked(read, { readsLog: false });
 		},
 		/** A stamp that changes whenever the log does, for watchers. */
 		async stamp(): Promise<string> {
@@ -2195,6 +2305,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (title && given(where.thread)) throw new KatyError("Give --thread to file it in a thread, or --new --title to start one: not both.", 400, "invalid");
 			const result = await locked(async () => {
 				await holder(session);
+				// Only katy's own session brings an archived thread back (lib/katy/rotate.ts), and under the same lock.
+				if (!title) await revive(cleanId(where.thread, "A thread"));
 				const folded = foldOf(await events());
 				const item = folded.items.find((each) => each.kind === "message" && each.from === "pilot" && each.id === id);
 				if (!item || item.kind !== "message") throw new KatyError(`There is no pilot message ${id}.`, 404, "missing");
@@ -2423,6 +2535,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 */
 		async deleteThread(thread: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
+			await revive(cleanId(thread, "A thread"));
 			const name = cleanId(thread, "A thread");
 			/** The log `all` without the thread, as a temp file to rename over it, checked as the pilot asked. */
 			const prepare = async (all: readonly KatyEvent[]) => {
@@ -2484,6 +2597,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
 			const body = cleanText(text, "a message");
+			await revive(cleanThread(opts.thread).thread);
 			// The no-hooks fallback of a chat-mode katy (`--via chat`): filed and heard as the harness hooks file theirs.
 			const current = who.via === "chat" ? await claim() : null;
 			if (current && (current.mode ?? "chat") === "chat") {
