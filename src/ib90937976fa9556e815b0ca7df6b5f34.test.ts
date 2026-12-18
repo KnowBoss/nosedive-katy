@@ -32,6 +32,18 @@ test("propose --thread naming no thread is missing, and its hint names the find-
 	assert.doesNotMatch(refused.json.error, /leave --thread off/, "a proposal can't start a thread");
 });
 
+test("propose into a deleted find-work thread is refused as deleted, its hint never starting a new thread (#263)", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero } = await hookedHero();
+	const asked = await findWork(hero);
+	await runCommand("close", { thread: asked, pilot: "test-pilot", via: "brij" }, { cwd: hero });
+	await runCommand("delete", { thread: asked, pilot: "test-pilot", via: "brij" }, { cwd: hero });
+	const refused = await runImpl(impl, hero, { session: "s1", text: "Fix the flaky test", thread: asked });
+	assert.deepEqual([refused.failed, refused.json.code], [true, "deleted"]);
+	assert.match(refused.json.error, /live find-work thread/);
+	assert.doesNotMatch(refused.json.error, /start a new thread/, "a proposal can't start a thread");
+});
+
 test("propose --reply-to names the pilot's message it answers: its thread, replyTo on the item (katy-ask-anchoring)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero, ...setup } = await hookedHero();

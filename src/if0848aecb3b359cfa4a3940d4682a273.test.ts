@@ -35,6 +35,26 @@ test("say --thread naming no thread is refused as missing, as --reply-to is, and
 	assert.deepEqual([known.json.ok, known.json.thread], [true, started.json.thread], "a thread that exists still takes it");
 });
 
+test("say into a deleted thread is refused as deleted, by --thread or --reply-to, and writes nothing; a closed thread still takes it (#263)", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
+	const pilot = { pilot: "test-pilot", via: "brij" };
+	const told = await setup.tell("tidy this up");
+	const kept = await setup.tell("and this");
+	await runCommand("close", { thread: told, ...pilot }, { cwd: hero });
+	await runCommand("close", { thread: kept, ...pilot }, { cwd: hero });
+	await runCommand("delete", { thread: told, ...pilot }, { cwd: hero });
+	const before = (await runCommand("thread", {}, { cwd: hero })).items as unknown[];
+	for (const where of [{ thread: told }, { "reply-to": told }, { thread: told, "reply-to": told }]) {
+		const refused = await runImpl(say, hero, { session: "s1", text: "Done.", ...where });
+		assert.deepEqual([refused.failed, refused.json.code], [true, "deleted"], JSON.stringify(where));
+		assert.match(refused.json.error, new RegExp(`Thread ${told} was deleted.*start a new thread`));
+	}
+	assert.equal(((await runCommand("thread", {}, { cwd: hero })).items as unknown[]).length, before.length, "nothing written");
+	const closed = await runImpl(say, hero, { session: "s1", text: "One more thing.", thread: kept });
+	assert.deepEqual([closed.json.ok, closed.json.thread], [true, kept], "a closed thread that isn't deleted still takes it");
+});
+
 test("say that starts a thread without --title names it from its first sentence; --title, --thread and --reply-to get none derived (katy-thread-titles)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
