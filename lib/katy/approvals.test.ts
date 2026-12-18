@@ -219,6 +219,13 @@ test("cards: wait, expire, decide once, a signed decision only", async () => {
 	const expired = await waitApproval(dir, held(slow), { now, sleep, pollMs: 1000 });
 	assert.deepEqual([expired?.state, expired?.by], ["expired", "timeout"]);
 	assert.throws(() => decideApproval(dir, slow.id, "allow", "p", app, t), { code: "expired" });
+	// A hook's card (the default) that ran out: a late click points at the Decide, never the terminal; a command's card,
+	// before and after it is marked expired, still at the terminal.
+	assert.throws(() => decideApproval(dir, slow.id, "allow", "p", app, t), (e: Error) => /wasn't applied: .*Decide in brij/.test(e.message) && !/terminal/.test(e.message));
+	const due = requestApproval(dir, fields({ grade: null, appKey: app.publicKey }), { waitMs: 10_000, now: t });
+	assert.throws(() => decideApproval(dir, due.id, "allow", "p", app, t + 20_000), (e: Error & { code?: string }) => e.code === "expired" && /Decide in brij/.test(e.message));
+	const cmd = requestApproval(dir, fields({ grade: null, appKey: app.publicKey, via: "command" }), { waitMs: 10_000, now: t });
+	assert.throws(() => decideApproval(dir, cmd.id, "allow", "p", app, t + 20_000), (e: Error) => /the harness asks in the terminal/.test(e.message));
 	// A decision that lands first wins over the expiry; the same outcome again answers it.
 	const raced = requestApproval(dir, fields({ grade: null, appKey: app.publicKey }), { waitMs: 10_000, now: t });
 	decideApproval(dir, raced.id, "deny", "p", app, t);

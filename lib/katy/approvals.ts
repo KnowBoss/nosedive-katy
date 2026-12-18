@@ -591,8 +591,12 @@ export function decideApproval(katyDir: string, id: string, outcome: string, by:
 		const card = readCard(katyDir, id);
 		if (!card) throw new KatyError(`There is no approval card ${id}.`, 404, "missing");
 		if (card.state === outcome && card.decision) return card;
-		if (card.state !== "pending") throw new KatyError(card.state === "expired" ? `Approval ${id} ended (${card.by ?? "expired"}) at ${card.decidedAt}: answer it in the terminal.` : `Approval ${id} was already decided ${card.state}.`, 409, card.state === "expired" ? "expired" : "already");
-		if (Date.parse(card.expiresAt) <= now) throw new KatyError(`Approval ${id} expired at ${card.expiresAt}: the harness asks in the terminal.`, 409, "expired");
+		// katy-rpc 1.28.19: a hook's card that ran out of time never goes back to the terminal: its hook denies, and the ask
+		// waits as an Allow/Deny Decide (lib/katy/approval-retry.ts). A command's card, or one the harness ended, still does.
+		const ranOut = `Your choice wasn't applied: approval ${id} ran out of time at ${card.expiresAt}, so its agent was told to stop and Katy kept the ask as an Allow or Deny Decide in brij: answer it there.`;
+		const kept = card.via === "hook";
+		if (card.state !== "pending") throw new KatyError(card.state === "expired" ? (kept && card.by === "timeout" ? ranOut : `Approval ${id} ended (${card.by ?? "expired"}) at ${card.decidedAt}: answer it in the terminal.`) : `Approval ${id} was already decided ${card.state}.`, 409, card.state === "expired" ? "expired" : "already");
+		if (Date.parse(card.expiresAt) <= now) throw new KatyError(kept ? ranOut : `Approval ${id} expired at ${card.expiresAt}: the harness asks in the terminal.`, 409, "expired");
 		if (typeof card.tool !== "string" || typeof card.cwd !== "string" || typeof card.command !== "string" || callDigest(card.tool, card.cwd, card.command) !== card.digest) {
 			throw new KatyError(`Approval ${id} doesn't show the call it was made for (changed after katy made it): nothing was signed; answer it in the terminal.`, 409, "changed");
 		}
