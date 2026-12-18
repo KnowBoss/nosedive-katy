@@ -4,7 +4,7 @@ import { cli } from "../lib/katy/cli.ts";
 /**
  * Lists katy's PR watches
  *
- * Runs katy's watch-pr command with --list (lib/katy/pr-watch.ts, `listWatches`): read only, open to all. Prints {"ok":true,"watches":[{"id","pr","host","number","thread","threadUrl","katyThread","katyThreadTitle","asked","createdAt","expiresAt","lastCheckedAt","nextCheckAt","replies","lastError"?}],"interval","maxInterval"}.
+ * Runs katy's watch-pr command with --list (lib/katy/pr-watch.ts, `listWatches`): read only, open to all. Prints {"ok":true,"watches":[{"id","pr","host","number","thread","threadUrl","katyThread","katyThreadTitle","asked","createdAt","expiresAt","lastCheckedAt","nextCheckAt","replies","lastError"?}],"mine","mineSkipped","interval","maxInterval"}.
  *
  * @param args What `watch-pr --list` matched: list.
  * @param ctx Where it runs, and how it prints.

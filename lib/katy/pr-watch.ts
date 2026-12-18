@@ -37,6 +37,8 @@ export const EXCERPT = 280;
 export const MAX_REPLIES = 10;
 /** How often the poller looks for the pilot's open PRs, with `--mine on`: every 5 minutes at most. */
 export const DISCOVER_EVERY_MS = 5 * 60_000;
+/** The most `mine` watches kept at once (apart from the MAX_WATCHES katy asked for): each is polled while its PR is open. */
+export const MAX_MINE_WATCHES = 100;
 /** The most points one pr-review item lists, and how long each may be. */
 const MAX_POINTS = 20;
 const POINT_MAX = 140;
@@ -118,8 +120,11 @@ export function readWatches(dir: string): PrWatch[] {
 	return readStore(dir).watches;
 }
 
-/** Whether `--mine` is on, and when the poller last looked for the pilot's open PRs. */
-export type MineSetting = { on: boolean; discoveredAt: string | null };
+/**
+ * Whether `--mine` is on, when the poller last looked for the pilot's open PRs, and what that look passed over (a host
+ * never read, a repo gh or az couldn't list, the cap reached), so a failed look never passes for "no open PRs".
+ */
+export type MineSetting = { on: boolean; discoveredAt: string | null; skipped?: string[] };
 const MINE_OFF: MineSetting = { on: false, discoveredAt: null };
 
 /** The store whole: the watches, and the `--mine` setting (off when it has none). Refused `broken` as readWatches says. */
@@ -138,7 +143,8 @@ function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting } {
 	if (!raw || typeof raw !== "object" || !Array.isArray(raw.watches)) throw new KatyError(`katy's PR watches (${store(dir)}) aren't a list of watches: mend or remove the file; katy changes nothing until then.`, 500, "broken");
 	const watches = (raw.watches as PrWatch[]).filter((w) => w && typeof w.id === "string" && typeof w.pr === "string" && w.ref && (typeof w.katyThread === "string" || w.katyThread === null)).map(upgrade);
 	const m = raw.mine as Partial<MineSetting> | undefined;
-	const mine = m && typeof m === "object" && m.on === true ? { on: true, discoveredAt: typeof m.discoveredAt === "string" ? m.discoveredAt : null } : MINE_OFF;
+	const skipped = Array.isArray(m?.skipped) ? m.skipped.filter((s): s is string => typeof s === "string").slice(0, 20) : [];
+	const mine = m && typeof m === "object" && m.on === true ? { on: true, discoveredAt: typeof m.discoveredAt === "string" ? m.discoveredAt : null, ...(skipped.length ? { skipped } : {}) } : MINE_OFF;
 	return { watches, mine };
 }
 
@@ -589,7 +595,7 @@ export async function dropWatch(channel: KatyChannel, id: string) {
 export async function listWatches(channel: KatyChannel) {
 	const titles = await openThreads(channel);
 	const { watches, mine } = readStore(channel.dir);
-	return { watches: watches.map((w) => watchView(w, titles)), mine: mine.on, interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000 };
+	return { watches: watches.map((w) => watchView(w, titles)), mine: mine.on, mineSkipped: mine.skipped ?? [], interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000 };
 }
 
 /**
@@ -669,9 +675,9 @@ export async function wornRepos(hero: Pick<Hero, "dir">, env: NodeJS.ProcessEnv 
  * The open PRs to keep a `mine` watch on: those the pilot's account opened in each repo the hero wears (`gh pr list
  * --author @me --state open`; on Azure DevOps `az repos pr list --creator <az's account> --status active`) and those
  * katy's subagents registered (`katy:agent --pr`), each through parsePrUrl, so an untrusted host or a malformed URL is
- * never read. A repo the host can't list is passed over this time.
+ * never read. A repo the host can't list is passed over this time, and named in `skipped` with gh's or az's hint.
  */
-async function minePrs(hero: Hero, run: Runner, env: NodeJS.ProcessEnv): Promise<Map<string, { pr: string; ref: PrRef }>> {
+async function minePrs(hero: Hero, run: Runner, env: NodeJS.ProcessEnv): Promise<{ found: Map<string, { pr: string; ref: PrRef }>; skipped: string[] }> {
 	const found = new Map<string, { pr: string; ref: PrRef }>();
 	const take = (url: unknown) => {
 		if (typeof url !== "string") return;
@@ -680,50 +686,71 @@ async function minePrs(hero: Hero, run: Runner, env: NodeJS.ProcessEnv): Promise
 			found.set(pr, { pr, ref });
 		} catch { /* not a PR katy reads */ }
 	};
-	const { repos } = await wornRepos(hero, env);
-	for (const repo of repos) {
+	const worn = await wornRepos(hero, env);
+	const skipped = worn.skipped.map((host) => `${host}: not a host KATY_GH_HOSTS names, never read`);
+	for (const repo of worn.repos) {
 		if (repo.host === "github") {
 			const slug = `${repo.hostname === "github.com" ? "" : `${repo.hostname}/`}${repo.owner}/${repo.repo}`;
 			const r = await call(run, "gh", ["pr", "list", "--repo", slug, "--author", "@me", "--state", "open", "--json", "url", "--limit", "100"]);
 			const list = r.code === 0 ? json<unknown>(r.stdout.trim() || "[]") : undefined;
 			if (Array.isArray(list)) for (const p of list) take((p as { url?: unknown })?.url);
+			else skipped.push(`${slug}: ${r.code === 0 ? "gh printed something that isn't JSON" : cliHint("gh", r)}`);
 			continue;
 		}
+		const name = `${repo.org}/${repo.project}/${repo.repo}`;
 		const me = await adoViewer(run);
-		if ("hint" in me) continue;
+		if ("hint" in me) {
+			skipped.push(`${name}: ${me.hint}`);
+			continue;
+		}
 		const org = `https://dev.azure.com/${encodeURIComponent(repo.org)}`;
 		const r = await call(run, "az", ["repos", "pr", "list", "--organization", org, "--project", repo.project, "--repository", repo.repo, "--creator", me.login, "--status", "active", "--top", "100", "--query", "[].pullRequestId", "-o", "json"]);
 		const ids = r.code === 0 ? json<unknown>(r.stdout.trim() || "[]") : undefined;
-		if (Array.isArray(ids)) for (const id of ids) if (Number.isSafeInteger(id) && (id as number) > 0) take(`${org}/${encodeURIComponent(repo.project)}/_git/${encodeURIComponent(repo.repo)}/pullrequest/${id}`);
+		if (!Array.isArray(ids)) {
+			skipped.push(`${name}: ${r.code === 0 ? "az printed something that isn't JSON" : cliHint("az", r)}`);
+			continue;
+		}
+		for (const id of ids) if (Number.isSafeInteger(id) && (id as number) > 0) take(`${org}/${encodeURIComponent(repo.project)}/_git/${encodeURIComponent(repo.repo)}/pullrequest/${id}`);
 	}
 	for (const a of assignments(hero)) take(a.pr);
-	return found;
+	return { found, skipped: skipped.map((s) => s.replace(/\s+/g, " ").slice(0, 200)) };
 }
 
 /**
  * Looks for the pilot's open PRs (minePrs) and adds a `mine` watch on each that has none, seeded as addWatch seeds one:
  * the PR is read once now, and what is there already counts as seen. A PR that can't be read, or isn't open, is passed
- * over. Answers how many it added.
+ * over; past MAX_MINE_WATCHES none is added. What the look passed over is kept as the setting's `skipped`, for --list.
+ * Answers how many it added.
  */
 async function discover(hero: Hero, channel: KatyChannel, run: Runner, env: NodeJS.ProcessEnv, clock: () => number): Promise<number> {
-	const prs = await minePrs(hero, run, env);
-	const watched = new Set(readWatches(channel.dir).filter((w) => w.mode === "mine").map((w) => w.pr));
+	const { found, skipped } = await minePrs(hero, run, env);
+	const watched = readWatches(channel.dir).filter((w) => w.mode === "mine");
+	const have = new Set(watched.map((w) => w.pr));
 	const fresh: PrWatch[] = [];
-	for (const p of prs.values()) {
-		if (watched.has(p.pr)) continue;
+	for (const p of found.values()) {
+		if (have.has(p.pr)) continue;
+		if (watched.length + fresh.length >= MAX_MINE_WATCHES) {
+			skipped.push(`at most ${MAX_MINE_WATCHES} mine watches: ${p.pr} and any after it wait for one to end`);
+			break;
+		}
 		const parsed = { ...p, thread: null };
 		const read = await readPr(parsed, run);
-		if (!read.ok || read.state !== "open") continue;
+		if (!read.ok) {
+			skipped.push(`${p.pr}: ${read.hint.replace(/\s+/g, " ").slice(0, 200)}`);
+			continue;
+		}
+		if (read.state !== "open") continue;
 		fresh.push(seeded(parsed, read.comments, { mode: "mine", katyThread: null, asked: null, opener: null, now: clock(), days: 0 }));
 	}
-	if (!fresh.length) return 0;
 	return withWatchLock(channel.dir, () => {
 		const { watches, mine } = readStore(channel.dir);
-		// Turned off meanwhile, or another poller added one first: nothing twice.
+		// Turned off meanwhile: nothing added, nothing kept.
 		if (!mine.on) return 0;
-		const have = new Set(watches.filter((w) => w.mode === "mine").map((w) => w.pr));
-		const added = fresh.filter((w) => !have.has(w.pr));
-		if (added.length) writeWatches(channel.dir, [...watches, ...added], mine);
+		// Another poller added one first: nothing twice.
+		const there = new Set(watches.filter((w) => w.mode === "mine").map((w) => w.pr));
+		const added = fresh.filter((w) => !there.has(w.pr));
+		const { skipped: _last, ...setting } = mine;
+		writeWatches(channel.dir, [...watches, ...added], { ...setting, ...(skipped.length ? { skipped: skipped.slice(0, 20) } : {}) });
 		return added.length;
 	});
 }
@@ -739,7 +766,7 @@ async function claimDiscovery(dir: string, now: number, force: boolean): Promise
 	return withWatchLock(dir, () => {
 		const { watches, mine } = readStore(dir);
 		if (!due(mine)) return false;
-		writeWatches(dir, watches, { on: true, discoveredAt: new Date(now).toISOString() });
+		writeWatches(dir, watches, { ...mine, discoveredAt: new Date(now).toISOString() });
 		return true;
 	});
 }
@@ -804,7 +831,8 @@ export function feedbackOf(comments: readonly Comment[]): Feedback[] {
 		}
 		const first = pointsOf(c.body)[0];
 		if (!first) continue;
-		const point = c.path ? clip(`${c.path}${c.line ? `:${c.line}` : ""}: ${first}`, POINT_MAX) : first;
+		// A file's name is the PR author's: on one line, so it can never split into a point of its own.
+		const point = c.path ? clip(`${c.path.replace(/[\s\u0000-\u001f\u007f]+/g, " ")}${c.line ? `:${c.line}` : ""}: ${first}`, POINT_MAX) : first;
 		out.push({ key, author, word: "comment", points: [point], changesRequested: false });
 	}
 	return out;
@@ -812,7 +840,7 @@ export function feedbackOf(comments: readonly Comment[]): Feedback[] {
 
 /** The points as a Decide lists them, one line each (`- <author> (<kind>): <point>`), at most MAX_POINTS, redacted. */
 export function reviewLines(feedback: readonly Feedback[], secrets: readonly string[] = []): string[] {
-	const all = feedback.flatMap((f) => f.points.map((p) => chatText(`- ${f.author} (${f.word}): ${p}`, secrets)));
+	const all = feedback.flatMap((f) => f.points.map((p) => chatText(`- ${f.author} (${f.word}): ${p}`, secrets).replace(/\s+/g, " ")));
 	return all.length > MAX_POINTS ? [...all.slice(0, MAX_POINTS), `- …and ${all.length - MAX_POINTS} more: read them on the PR`] : all;
 }
 
@@ -820,21 +848,21 @@ export function reviewLines(feedback: readonly Feedback[], secrets: readonly str
 export const prRefName = (ref: PrRef) => (ref.host === "github" ? `${ref.owner}/${ref.repo}#${ref.number}` : `${ref.project}/${ref.repo}!${ref.number}`);
 
 /**
- * The katy thread a PR's reviews go to: its newest thread (one whose title names `ref`, the number whole, or whose words
- * name the PR's URL), unless that one has an open Decide; null for a new one.
+ * The katy thread a PR's reviews go to: its newest thread bound to the PR's own URL (a PR watch's item there names it,
+ * or katy's or the pilot's words there do, the number whole), unless that one has an open Decide; null for a new one.
+ * A title is never enough: a title may name another PR, and a short ref leaves out the host.
  */
-async function threadFor(channel: KatyChannel, ref: string, url: string): Promise<string | null> {
+async function threadFor(channel: KatyChannel, url: string): Promise<string | null> {
 	const events = await channel.events();
-	// The number whole: o/app#7 never finds o/app#70's thread.
-	const whole = (text: string) => new RegExp(`${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
-	const named = whole(ref);
-	const linked = whole(url);
-	const mentioned = new Set(events.flatMap((e) => {
-		const x = e as { text?: unknown; thread?: unknown; id?: unknown };
-		return typeof x.text === "string" && linked.test(x.text) ? [String(x.thread ?? x.id)] : [];
+	// The number whole: .../pull/7 never finds .../pull/70's thread.
+	const linked = new RegExp(`${url.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
+	const bound = new Set(events.flatMap((e) => {
+		const x = e as { kind?: unknown; text?: unknown; thread?: unknown; id?: unknown; data?: { pr?: unknown } };
+		const watched = x.kind === "signal" && x.data?.pr === url;
+		return watched || (typeof x.text === "string" && linked.test(x.text)) ? [String(x.thread ?? x.id)] : [];
 	}));
 	const newest = (await channel.threads())
-		.filter((t) => t.state !== "deleted" && t.id !== UNSORTED_THREAD && (named.test(t.title ?? "") || mentioned.has(t.id)))
+		.filter((t) => t.state !== "deleted" && t.id !== UNSORTED_THREAD && bound.has(t.id))
 		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
 	if (!newest) return null;
 	return openDecidesOf(events).some((d) => d.thread === newest.id) ? null : newest.id;
@@ -848,7 +876,7 @@ async function threadFor(channel: KatyChannel, ref: string, url: string): Promis
 async function placeFor(channel: KatyChannel, w: PrWatch, title: string): Promise<{ thread: string } | { title: string }> {
 	if (w.mode === "reply" && w.katyThread) return { thread: w.katyThread };
 	const ref = prRefName(w.ref);
-	const found = await threadFor(channel, ref, w.pr);
+	const found = await threadFor(channel, w.pr);
 	return found ? { thread: found } : { title: clip(`${w.mode === "mine" ? "Review on" : "PR watch:"} ${ref}${title ? `: ${title}` : ""}`, 120) };
 }
 
@@ -946,7 +974,8 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 				if (seeding) seen = seenPast({ ...seen, reviews: "" }, out.read.comments.filter((c) => c.stream === "reviews"));
 				const found = feedbackOf(fresh);
 				const done = found.length ? await delivered() : new Set<string>();
-				const feedback = found.filter((f) => !done.has(`${w.id} ${f.key}`));
+				// A PR that closed or merged meanwhile: no Decide on finished work; the watch just ends.
+				const feedback = out.read.state === "open" ? found.filter((f) => !done.has(`${w.id} ${f.key}`)) : [];
 				let katyThread = w.katyThread;
 				if (feedback.length) {
 					const ref = prRefName(w.ref);
@@ -956,7 +985,7 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 					const said = await channel.prReview(await placeFor(channel, w, title), {
 						watch: w.id, comments: keys.join(" "), pr: w.pr, ref, title, head: out.read.head ?? "",
 						reviewers: [...new Set(feedback.map((f) => chatText(f.author, secrets)))].join("\n"), points: reviewLines(feedback, secrets).join("\n"),
-						changesRequested: changesRequested ? "true" : "false", ...(changesRequested ? { recommended: "Fix the blocking ones" } : {}),
+						changesRequested: changesRequested ? "true" : "false", ...(changesRequested ? { recommended: PR_REVIEW_OPTIONS[1]!.label } : {}),
 					});
 					for (const key of keys) done.add(`${w.id} ${key}`);
 					katyThread = said.thread ?? katyThread;

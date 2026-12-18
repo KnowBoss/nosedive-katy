@@ -190,15 +190,40 @@ test("closed PRs: one a subagent registered is passed over, and a mine watch end
 	// Reopened, the registered one gets its watch too (whoever opened it).
 	theirs.state = "open";
 	assert.equal((await s.check()).discovered, 1);
-	// Merged: its last feedback comes, then the watch ends.
+	// A first round of feedback gives the PR its thread.
+	pr.reviews.push({ id: 19, user: "reviewer", state: "COMMENTED", body: "Please add docs.", at: "2026-12-01T10:04:00Z" });
+	assert.equal((await s.check()).reviews, 1);
+	await s.wait();
+	// Merged with feedback after it: no Decide on finished work; the watch ends, and katy hears so in the PR's thread.
 	pr.reviews.push({ id: 20, user: "reviewer", state: "COMMENTED", body: "Merging; follow up on the docs.", at: "2026-12-01T10:05:00Z" });
 	pr.state = "closed";
 	pr.merged = true;
 	const round = await s.check();
-	assert.equal(round.reviews, 1);
+	assert.equal(round.reviews, 0);
 	assert.deepEqual(round.ended.map((e) => [e.pr, e.reason]), [["https://github.com/o/app/pull/7", "merged"]]);
 	assert.deepEqual(readWatches(s.channel.dir).map((w) => w.pr), ["https://github.com/other/tool/pull/3"]);
-	assert.equal((await s.wait()).filter((one) => one.kind === "pr-watch" && one.reason === "merged").length, 1, "katy hears it ended, in the PR's thread");
+	const after = await s.wait();
+	assert.deepEqual(after.filter((one) => one.kind === "pr-review"), []);
+	assert.equal(after.filter((one) => one.kind === "pr-watch" && one.reason === "merged").length, 1, "katy hears it ended, in the PR's thread");
+});
+
+test("a look that fails says so on --list; a file name can't split a point; a title naming the PR is no binding", async () => {
+	const s = await setup({ repos: ["https://github.com/o/app", "https://github.com/o/broken"] });
+	const run = s.host.run;
+	// gh fails to list o/broken: the look names it, with gh's hint.
+	s.host.run = (async (cmd: string, args: string[]) => (cmd === "gh" && args[1] === "list" && args.includes("o/broken") ? { code: 1, stdout: "", stderr: "HTTP 502: bad gateway" } : run(cmd, args))) as Runner;
+	const pr = s.host.add({ number: 7 });
+	await checkWatches(s.found, s.channel, { run: s.host.run, now: s.now, force: true });
+	const listed = await runCommand("watch-pr", { list: true }, { cwd: s.hero });
+	assert.equal((listed.mineSkipped as string[]).length, 1);
+	assert.match((listed.mineSkipped as string[])[0]!, /^o\/broken: /);
+	// A thread whose title names o/app#7 but which no watch or word ties to its URL is not the PR's thread.
+	const said = await runCommand("say", { session: "s1", text: "Unrelated notes.", title: "Review on o/app#7: something else" }, s.env);
+	pr.comments.push({ id: 400, user: "reviewer", body: "Rename this.", path: "src/a\nb.ts", line: 3, at: "2026-12-01T10:06:00Z" });
+	await s.check();
+	const [item] = await s.reviews();
+	assert.notEqual(item!.thread, String(said.thread ?? said.id));
+	assert.deepEqual(item!.points, ["- reviewer (comment): src/a b.ts:3: Rename this."]);
 });
 
 test("worn repos: github.com, a trusted Enterprise host and Azure DevOps; an untrusted host is skipped and never read", async () => {
