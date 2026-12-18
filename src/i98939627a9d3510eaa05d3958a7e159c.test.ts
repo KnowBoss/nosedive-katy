@@ -742,12 +742,13 @@ test("hook agent-brief: parallel starts out of call order with nothing to tell t
 	assert.match(second.additionalContext, /Katy started other subagents with you at once \(milo-hart\), and this hook can't yet tell which is which: if your brief names you as one of them \("You are <name>"\), that name and its task are yours, so run katy:agent under it, not ada-voss/);
 	const first = await p.start("a1");
 	assert.match(first.additionalContext, /^You are milo-hart, a katy subagent \(task t2\)/);
-	assert.doesNotMatch(first.additionalContext, /Katy started other subagents/, "the last hold left: nothing else it could be");
+	assert.match(first.additionalContext, /Katy started other subagents with you at once \(ada-voss\)/, "the last hold left, but a2 took the other by a guess: it could be that one");
 	assert.deepEqual(p.bound(), [["ada-voss", "t1", "a2"], ["milo-hart", "t2", "a1"]]);
 	// Claude Code writes the meta files: the roster sets each subagent on its own call's hold, name and task.
 	p.own("a1", "t1");
 	p.own("a2", "t2");
 	assert.deepEqual(p.bound(), [["ada-voss", "t1", "a1"], ["milo-hart", "t2", "a2"]]);
+	assert.ok(started(p.h).every((r) => !r.guess), "set right by their meta files: guesses no more");
 	assert.match((await p.start("a1")).additionalContext, /^You are ada-voss, a katy subagent \(task t1\)/, "started again: its own name");
 	// Out of order: a2 finishes first, and its stop releases milo-hart, not ada-voss.
 	await p.finish("a2");
@@ -827,6 +828,8 @@ test("reconciled: guessed bindings move to their own call's hold; a confirmed on
 	assert.deepEqual(pairs(reconciled([hold("ada-voss", "t1", "a2", true), hold("milo-hart", "t2", "a1", true)], metas({ a1: "t1" }))), [["ada-voss", "a1", false], ["milo-hart", "a2", true]]);
 	// A three-way chain, and a hold left waiting.
 	assert.deepEqual(pairs(reconciled([hold("ada-voss", "t1", "a3", true), hold("milo-hart", "t2", null), hold("iris-quill", "t3", "a1", true)], metas({ a3: "t3", a1: "t1" }))), [["ada-voss", "a1", false], ["milo-hart", null, false], ["iris-quill", "a3", false]]);
+	// A guess its meta file confirms is one no more, and another guess claiming its hold doesn't move it.
+	assert.deepEqual(pairs(reconciled([hold("ada-voss", "t1", "a1", true), hold("milo-hart", "t2", "a2", true)], metas({ a1: "t1", a2: "t1" }))), [["ada-voss", "a1", false], ["milo-hart", "a2", true]]);
 	// A confirmed occupant stays; a meta file naming no hold changes nothing.
 	const fine = [hold("ada-voss", "t1", "a1"), hold("milo-hart", "t2", "a2", true)];
 	assert.equal(reconciled(fine, metas({ a2: "t1" })), fine);

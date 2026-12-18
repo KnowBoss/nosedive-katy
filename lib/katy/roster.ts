@@ -970,23 +970,34 @@ export function restedFirst(names: readonly string[], past: readonly Pick<PastRe
  * subagent's meta file nor its launch result, so parallel starts were bound in call order) whose subagent's meta file,
  * once written, names another Agent call (`toolUseId`) moves that subagent to its own call's hold, with that hold's name
  * and task, unless a subagent known to be that call's holds it already. A guessed subagent it pushes off takes the hold
- * left behind, still a guess; else that hold waits again for its own subagent. The list unchanged (the same array)
- * when nothing moves.
+ * left behind, still a guess; else that hold waits again for its own subagent. A guess its meta file confirms is a
+ * guess no more (its flag dropped), so it is never moved or read again. The list unchanged (the same array) when
+ * nothing changes.
+ *
+ * This leans on Claude Code's meta file (`agent-<id>.meta.json`, undocumented): its `toolUseId`, written just after
+ * SubagentStart's hooks. Should it change or go, guesses simply stay as bound (call order, as before #179); should
+ * SubagentStart ever carry the Agent call's `tool_use_id`, agent-brief would match on it and nothing would be a guess.
  */
 export function reconciled(list: StartedRecord[], metaOf: (r: StartedRecord) => SubagentMeta | null = (r) => subagentMeta(r.transcript)): StartedRecord[] {
 	const at = new Map(list.flatMap((r, i) => (r.tool ? [[r.tool, i] as const] : [])));
 	const moves = new Map<number, number>();
 	const taken = new Set<number>();
+	// Each guess's own Agent call, as its meta file says (null: not written yet).
+	const owns = list.map((r) => (r.guess && r.agentId && r.transcript ? metaOf(r)?.toolUseId ?? null : null));
+	const confirmed = new Set(list.flatMap((r, i) => (owns[i] && owns[i] === r.tool ? [i] : [])));
 	list.forEach((r, i) => {
-		if (!r.guess || !r.agentId || !r.transcript) return;
-		const own = metaOf(r)?.toolUseId;
+		const own = owns[i];
 		const j = own && own !== r.tool ? at.get(own) : undefined;
-		if (j === undefined || taken.has(j) || (list[j]!.agentId && !list[j]!.guess)) return;
+		if (j === undefined || taken.has(j) || confirmed.has(j) || (list[j]!.agentId && !list[j]!.guess)) return;
 		moves.set(i, j);
 		taken.add(j);
 	});
-	if (!moves.size) return list;
-	const out = list.map((r) => ({ ...r }));
+	if (!moves.size && !confirmed.size) return list;
+	const out = list.map((r, i): StartedRecord => {
+		if (!confirmed.has(i)) return { ...r };
+		const { guess: _, ...rest } = r;
+		return rest;
+	});
 	const bind = (to: number, from: StartedRecord | null, guess: boolean) => {
 		const { guess: _, ...rest } = out[to]!;
 		out[to] = from ? { ...rest, agentId: from.agentId, transcript: from.transcript ?? null, ...(guess ? { guess: true as const } : {}) } : { ...rest, agentId: null, transcript: null };
