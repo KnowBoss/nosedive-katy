@@ -10,7 +10,7 @@ import { type Category, EFFORT_SCOPE, type EffortRoot, frontOf, readEffortRoot, 
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, EFFORT_KIND, EFFORT_SCOPE, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, EFFORT_SCOPE, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge

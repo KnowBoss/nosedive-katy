@@ -15,9 +15,6 @@ export type Stage = (typeof STAGES)[number];
 /** A stage from meta.stage's text: `design` when absent or unknown (the kind's default). */
 export const stageOf = (v: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(v ?? "") ? (v as Stage) : "design");
 
-/** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
-export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
-
 /**
  * Katy's effort kind (.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md) as a canonical scope pins it: `version`,
  * the katy commit that last changed its schema, and `schema`, that schema's digest (a test keeps the digest the kind
@@ -26,15 +23,19 @@ export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
  */
 export const EFFORT: KatyKind = { name: "effort", pin: { version: "43f3d82673395e183237dc36dbd04dacc806cafb", schema: "af9d30edd980" }, literal: ["katy:effort", "bridge:effort"] };
 
-/** How an effort root's front matter is of katy's effort kind: canonical (maybe stale), literal, bare, or none. */
+/**
+ * How an effort root's front matter is of katy's effort kind: canonical (maybe stale), literal, foreign, bare, or none.
+ * The one test of what is an effort root: any form but `none` is read as one. A `foreign` root (a bare `kind: effort`
+ * another cape owns canonically) is read as before, but never warned of or named to re-kind: it isn't katy's to take.
+ */
 export const effortForm = (fm: string | null | undefined): KindForm => kindForm(fm, EFFORT);
 
 /** The front matter lines that make a bare `kind: effort` katy's, pinned to the effort kind's current schema. */
 export const EFFORT_SCOPE = canonicalScope(EFFORT.pin);
 
-/** What katy says of an effort root of the bare `kind: effort` with no canonical katy scope, and how to fix it. */
+/** What katy says of an effort root of the bare `kind: effort` with no canonical scope, and how to fix it. */
 export function bareEffortMessage(path: string, id?: string): string {
-	return `katy: effort root ${plain(path)} is of a bare kind effort with no katy scope: make it katy's (${rekindFix(id || path, "effort")})`;
+	return `katy: effort root ${plain(path)} is of a bare kind effort with no owner's scope: make it katy's (${rekindFix(id || path, "effort")})`;
 }
 
 /** What katy says of an effort root pinning a schema other than the effort kind's current one, and how to re-pin it. */
@@ -43,9 +44,9 @@ export function staleEffortMessage(path: string, pinned: string, id?: string): s
 }
 
 /**
- * Where katy warns of an effort root of a bare `kind: effort` with no katy scope, or pinning a stale schema: stderr,
- * once per doc (by its id, else its path) per process, however often it is read. The literal `katy:effort` is never
- * warned of here (katy:doctor names it). `warn` is swappable for tests.
+ * Where katy warns of an effort root of a bare `kind: effort` with no canonical scope, or pinning a stale schema:
+ * stderr, once per doc (by its id, else its path) per process, however often it is read. The literal `katy:effort` is
+ * never warned of here (katy:doctor names it), nor a foreign root. `warn` is swappable for tests.
  */
 export const effortKindWarn = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
 
@@ -61,11 +62,12 @@ export function warnEffortKind(fm: string, path: string, form: KindForm = effort
 }
 
 /**
- * Whether an effort root needs re-kinding to the canonical form, and why: `bare` (no katy scope), `stale` (an old
- * schema pinned), or `literal` (the legacy `katy:effort`, or the bridge cape's `bridge:effort`); null when it is current.
+ * Whether an effort root needs re-kinding to the canonical form, and why: `bare` (no owner's scope), `stale` (an old
+ * schema pinned), or `literal` (the legacy `katy:effort`, or the bridge cape's `bridge:effort`); null when it is current
+ * or foreign (another cape's, never katy's to re-kind).
  */
 export function rekindReason(form: EffortRoot["form"]): { why: "bare" | "stale" | "literal"; detail: string } | null {
-	if (form.form === "bare") return { why: "bare", detail: "a bare kind: effort with no katy scope" };
+	if (form.form === "bare") return { why: "bare", detail: "a bare kind: effort with no owner's scope" };
 	if (form.form === "literal") return { why: "literal", detail: `the literal kind: ${form.kind}, the legacy form, still read` };
 	if (form.form === "canonical" && form.stale) return { why: "stale", detail: `katy's effort kind pinning schema ${form.stale}, not the current ${EFFORT.pin.schema}` };
 	return null;
@@ -108,8 +110,6 @@ export const legacyLead = { warned: new Set<string>(), warn: (line: string) => v
 export function warnLegacyLead(doc: string, path = doc): void {
 	if (legacyLead.warned.has(doc)) return;
 	legacyLead.warned.add(doc);
-	// The id and path come from a committed doc: control characters are dropped before they reach a terminal.
-	const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
 	legacyLead.warn(`katy: effort root ${plain(path)}${doc !== path ? ` (${plain(doc)})` : ""} names its lead as meta.pilot, which is deprecated: rename it meta.lead (a later katy drops the fallback)`);
 }
 

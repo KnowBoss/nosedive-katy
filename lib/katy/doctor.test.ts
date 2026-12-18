@@ -382,7 +382,7 @@ test("doctor names each effort root that needs re-kinding to the canonical form 
 		};
 		const forms: [string, string, RegExp][] = [
 			["the literal form", minted.replace("kind: effort\n", "kind: katy:effort\n").replace(/scopes:\n(?: {2,}.*\n)*/, ""), /is of the literal kind: katy:effort, the legacy form, still read: re-kind it/],
-			["a bare kind", minted.replace(/scopes:\n(?: {2,}.*\n)*/, ""), /is of a bare kind: effort with no katy scope: re-kind it/],
+			["a bare kind", minted.replace(/scopes:\n(?: {2,}.*\n)*/, ""), /is of a bare kind: effort with no owner's scope: re-kind it/],
 			["a stale pin", minted.replace(/schema: [0-9a-f]{12}/, "schema: 000000000000"), /is of katy's effort kind pinning schema 000000000000, not the current af9d30edd980: re-kind it/],
 		];
 		for (const [what, text, detail] of forms) {

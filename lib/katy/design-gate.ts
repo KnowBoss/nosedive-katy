@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { diverToken, EFFORT_KIND, effortOn, frontOf, rootsOf, stageOf, type Stage } from "./efforts.ts";
+import { diverToken, effortForm, effortOn, frontOf, rootsOf, stageOf, type Stage } from "./efforts.ts";
 import { DIVE_BRANCH } from "./gitx.ts";
 
 // design-read-only (ported from an earlier bridge cape's land gate: no code in design, so any dive created in design
@@ -30,7 +30,7 @@ export function rootsAt(dir: string, rev: string): Root[] {
 	const out: Root[] = [];
 	for (const path of rootsOf(git(dir, ["show", `${rev}:.nosedive/config.yaml`]) ?? "")) {
 		const fm = frontOf(git(dir, ["show", `${rev}:${path}`]));
-		if (!EFFORT_KIND.test(fm)) continue;
+		if (effortForm(fm).form === "none") continue;
 		out.push({ name: top(fm, "name"), branch: meta(fm, "hero-branch") || meta(fm, "branch"), stage: stageOf(meta(fm, "stage")), path });
 	}
 	return out;
