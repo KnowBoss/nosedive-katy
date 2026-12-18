@@ -305,7 +305,8 @@ test("a watch stored before modes is a reply watch; a mine watch whose thread wa
 	pr.reviews.push({ id: 2, user: "reviewer", state: "COMMENTED", body: "First round.", at: "2026-12-01T10:05:00Z" });
 	await s.check();
 	const [first] = await s.reviews();
-	await runCommand("close", { thread: first!.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
+	// Closed with no katy:close (which would move the watch) and deleted before the poller's next round.
+	await s.channel.closeByPilot(first!.thread, { user: "test-pilot", via: "brij" });
 	await runCommand("delete", { thread: first!.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
 	await s.check();
 	const mine = readWatches(s.channel.dir).find((w) => w.mode === "mine")!;

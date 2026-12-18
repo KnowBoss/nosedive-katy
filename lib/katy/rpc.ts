@@ -36,7 +36,7 @@ export const PILOT_DOC_RECHECK_MS = 60_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.28.17";
+export const RPC_VERSION = "1.28.18";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 /**
