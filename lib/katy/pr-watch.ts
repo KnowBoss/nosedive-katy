@@ -165,19 +165,18 @@ const decode = (text: string) => {
 export const trustedHosts = (env: NodeJS.ProcessEnv = process.env): string[] => (env.KATY_GH_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 
 /**
- * A PR's URL, and the comment thread it or `--thread` names, as a watch takes them; refused `invalid` for anything else.
- * GitHub: `https://<host>/<owner>/<repo>/pull/<n>`, any tab after it, and a fragment `#discussion_r<id>` (a review
- * comment's thread) or `#issuecomment-<id>` (the conversation after that comment). Azure DevOps:
- * `https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<n>` or `https://<org>.visualstudio.com/...`, with
- * `discussionId=<id>` in its query. `--thread` names the thread instead: `discussion_r<id>`, `r<id>` or a bare id (a
- * review comment) or `issuecomment-<id>` on GitHub, a thread id on Azure DevOps.
+ * A PR's own URL, as katy reads one (a watch, `katy:pr --ready-check`); refused `invalid` for anything else, and
+ * `untrusted-host` for a GitHub host that is neither github.com nor one `KATY_GH_HOSTS` names. GitHub:
+ * `https://<host>/<owner>/<repo>/pull/<n>`, with any tab, query or fragment after it. Azure DevOps:
+ * `https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<n>` or `https://<org>.visualstudio.com/...`.
+ * `pr` is the canonical URL (no fragment, no query), `url` the URL as given, for what else it carries.
  */
-export function parseWatchUrl(input: string, threadParam = "", env: NodeJS.ProcessEnv = process.env): { pr: string; ref: PrRef; thread: CommentThread | null } {
+export function parsePrUrl(input: string, env: NodeJS.ProcessEnv = process.env): { pr: string; ref: PrRef; url: URL } {
 	let url: URL;
 	try {
 		url = new URL(input.trim());
 	} catch {
-		throw new KatyError(`A PR watch takes a PR's URL (GitHub or Azure DevOps), not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+		throw new KatyError(`A PR is named by its URL (GitHub or Azure DevOps), not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
 	}
 	if (url.protocol !== "https:") throw new KatyError("A PR's URL is https.", 400, "invalid");
 	const parts = url.pathname.split("/").filter(Boolean).map(decode);
@@ -186,18 +185,14 @@ export function parseWatchUrl(input: string, threadParam = "", env: NodeJS.Proce
 	if (parts.some((part) => /[/\\\u0000-\u001f\u007f?#]/.test(part) || part === "." || part === ".." || part.startsWith("-"))) {
 		throw new KatyError(`A PR's URL names its owner, project and repo plainly, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
 	}
-	const given = threadParam.trim();
 	const host = url.hostname.toLowerCase();
 	const ado = host === "dev.azure.com" ? { org: parts[0], rest: parts.slice(1) } : host.endsWith(".visualstudio.com") ? { org: host.slice(0, -".visualstudio.com".length), rest: parts[0]?.toLowerCase() === "defaultcollection" ? parts.slice(1) : parts } : null;
 	if (ado) {
 		const [project, git, repo, kind, n] = ado.rest;
 		const number = positive(n);
 		if (!ado.org || !project || git !== "_git" || !repo || kind?.toLowerCase() !== "pullrequest" || !number) throw new KatyError(`An Azure DevOps PR's URL is https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id>, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
-		const ref: PrRef = { host: "ado", org: ado.org, project, repo, number };
-		const raw = given || url.searchParams.get("discussionId") || "";
-		if (raw && !positive(raw)) throw new KatyError(`An Azure DevOps comment thread is named by its number, not ${JSON.stringify(raw.slice(0, 80))}.`, 400, "invalid");
-		const pr = `https://dev.azure.com/${encodeURIComponent(ref.org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${number}`;
-		return { pr, ref, thread: raw ? { kind: "ado", id: String(positive(raw)) } : null };
+		const pr = `https://dev.azure.com/${encodeURIComponent(ado.org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${number}`;
+		return { pr, ref: { host: "ado", org: ado.org, project, repo, number }, url };
 	}
 	const [owner, repo, kind, n] = parts;
 	const number = positive(n);
@@ -205,7 +200,24 @@ export function parseWatchUrl(input: string, threadParam = "", env: NodeJS.Proce
 	// gh sends a GitHub Enterprise token (GH_ENTERPRISE_TOKEN) to whatever --hostname it is given: only github.com and the
 	// Enterprise hosts the pilot trusts (KATY_GH_HOSTS, comma-separated) are read.
 	if (host !== "github.com" && !trustedHosts(env).includes(host)) throw new KatyError(`katy reads PRs only on github.com, Azure DevOps and the GitHub Enterprise hosts KATY_GH_HOSTS names, not ${host}.`, 400, "untrusted-host");
-	const ref: PrRef = { host: "github", hostname: host, owner, repo, number };
+	return { pr: `https://${host}/${owner}/${repo}/pull/${number}`, ref: { host: "github", hostname: host, owner, repo, number }, url };
+}
+
+/**
+ * A PR's URL (`parsePrUrl`), and the comment thread it or `--thread` names, as a watch takes them. On GitHub the URL's
+ * fragment names it, `#discussion_r<id>` (a review comment's thread) or `#issuecomment-<id>` (the conversation after
+ * that comment); on Azure DevOps `discussionId=<id>` in its query. `--thread` names the thread instead:
+ * `discussion_r<id>`, `r<id>` or a bare id (a review comment) or `issuecomment-<id>` on GitHub, a thread id on Azure
+ * DevOps.
+ */
+export function parseWatchUrl(input: string, threadParam = "", env: NodeJS.ProcessEnv = process.env): { pr: string; ref: PrRef; thread: CommentThread | null } {
+	const { pr, ref, url } = parsePrUrl(input, env);
+	const given = threadParam.trim();
+	if (ref.host === "ado") {
+		const raw = given || url.searchParams.get("discussionId") || "";
+		if (raw && !positive(raw)) throw new KatyError(`An Azure DevOps comment thread is named by its number, not ${JSON.stringify(raw.slice(0, 80))}.`, 400, "invalid");
+		return { pr, ref, thread: raw ? { kind: "ado", id: String(positive(raw)) } : null };
+	}
 	const raw = given || url.hash.replace(/^#/, "");
 	let thread: CommentThread | null = null;
 	if (raw) {
@@ -216,7 +228,7 @@ export function parseWatchUrl(input: string, threadParam = "", env: NodeJS.Proce
 		// Any other fragment (a review's, a file's) names no comment thread: the whole PR is watched, unless --thread said one.
 		else if (given) throw new KatyError(`A GitHub comment thread is discussion_r<id> (a review comment's) or issuecomment-<id>, not ${JSON.stringify(given.slice(0, 80))}.`, 400, "invalid");
 	}
-	return { pr: `https://${host}/${owner}/${repo}/pull/${number}`, ref, thread };
+	return { pr, ref, thread };
 }
 
 /** Where a watch's thread opens: the PR's page at its comment. */

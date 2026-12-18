@@ -95,7 +95,43 @@ test("it only reads: every gh call is a view or a GET api", async () => {
 });
 
 test("a ref that isn't a PR is invalid", async () => {
-	await assert.rejects(check({}, ["nonsense"]), /isn't a PR/);
+	await assert.rejects(check({}, ["nonsense"]), /isn't a PR: write its URL/);
+});
+
+test("a GitHub PR's URL is a ref, as katy:agent --pr records it and the wind-down prints it, any tab or fragment after it", async () => {
+	const { prs, calls } = await check({ "114": {}, "7": { draft: true } }, ["https://github.com/o/r/pull/114", "https://github.com/o/r/pull/7/files#discussion_r1"]);
+	assert.deepEqual(prs.map((p) => [p.repo, p.number, p.ready]), [["o/r", 114, true], ["o/r", 7, false]]);
+	assert.ok(calls.filter((c) => c[1] === "pr").every((c) => c[4] === "--repo" && c[5] === "o/r"), JSON.stringify(calls));
+});
+
+test("a GitHub Enterprise PR's URL is read on its host only when KATY_GH_HOSTS trusts it; any other host is untrusted-host", async () => {
+	const calls: string[][] = [];
+	const url = "https://ghe.example.com/o/r/pull/3";
+	const r = (await prCommand({ readyCheck: true, ref: [url] }, { cwd: "/nonexistent", run: gh({ "3": {} }, calls), env: { KATY_GH_HOSTS: "GHE.example.com" } })) as { prs: Record<string, any>[] };
+	assert.equal(r.prs[0]!.ready, true);
+	assert.ok(calls.some((c) => c[1] === "pr" && c.includes("ghe.example.com/o/r")), JSON.stringify(calls));
+	const none: string[][] = [];
+	await assert.rejects(prCommand({ readyCheck: true, ref: [url] }, { cwd: "/nonexistent", run: gh({ "3": {} }, none), env: {} }), (e: any) => e.code === "untrusted-host");
+	assert.deepEqual(none, []);
+	await assert.rejects(check({}, ["http://github.com/o/r/pull/1"]), (e: any) => e.code === "invalid");
+	await assert.rejects(check({}, ["https://github.com/o/r/issues/1"]), (e: any) => e.code === "invalid");
+});
+
+test("an Azure DevOps PR's URL is a ref, on dev.azure.com or <org>.visualstudio.com, read through az", async () => {
+	const pr = { pullRequestId: 5, status: "active", isDraft: false, title: "t", description: PROOF, sourceRefName: "refs/heads/b", targetRefName: "refs/heads/main", lastMergeSourceCommit: { commitId: HEAD }, mergeStatus: "succeeded" };
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		if (cmd !== "az") return { code: "ENOENT", stdout: "", stderr: "" };
+		const out = args[1] === "pr" && args[2] === "show" ? pr : args[1] === "pr" ? [] : args[0] === "devops" ? 0 : null;
+		return { code: 0, stdout: JSON.stringify(out), stderr: "" };
+	};
+	const refs = ["https://dev.azure.com/acme/Proj/_git/widgets/pullrequest/5", "https://acme.visualstudio.com/DefaultCollection/Proj/_git/widgets/pullrequest/5?discussionId=2"];
+	const r = (await prCommand({ readyCheck: true, ref: refs }, { cwd: "/nonexistent", run })) as { prs: Record<string, any>[] };
+	assert.deepEqual(r.prs.map((p) => [p.repo, p.number]), [["acme/Proj/widgets", 5], ["acme/Proj/widgets", 5]]);
+	const shows = calls.filter((c) => c[2] === "pr" && c[3] === "show");
+	assert.equal(shows.length, 2);
+	assert.ok(shows.every((c) => c.includes("https://dev.azure.com/acme") && c[c.indexOf("--id") + 1] === "5"), JSON.stringify(shows));
 });
 
 test("the Proof: a hex prefix of the head; an old head is stale; n/a needs a reason; a heading ends its section", () => {
