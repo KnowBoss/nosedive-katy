@@ -58,6 +58,8 @@ test("the worker is forked with none of its parent's eval, print, REPL, check or
 	assert.deepEqual(workerExecArgv(["--input-type", "module", "--eval", "code", "--max-old-space-size=512"]), ["--max-old-space-size=512"]);
 	assert.deepEqual(workerExecArgv(["--eval=code", "-p", "1", "-pe", "2", "--print=3", "-i", "-c", "--conditions=dev"]), ["--conditions=dev"]);
 	assert.deepEqual(workerExecArgv(["--test", "--test-name-pattern=x", "--import", "./loader.mjs", "--experimental-strip-types"]), ["--import", "./loader.mjs", "--experimental-strip-types"]);
+	// A test flag's separate value goes with it, else node would take it for the worker's script.
+	assert.deepEqual(workerExecArgv(["--test-name-pattern", "x", "--test-reporter", "spec", "--test", "--conditions=dev"]), ["--conditions=dev"]);
 });
 
 /** A child process's environment with no katy session or token, its hero `hero`. */
@@ -97,12 +99,14 @@ test("a worker never starts another worker: perfReport and timeInWorker refuse i
 		`const { perfReport, timeInWorker } = await import(${JSON.stringify(perf)});`,
 		`const codes = [];`,
 		`for (const call of [() => perfReport(${JSON.stringify(hero)}, {}), () => timeInWorker(${JSON.stringify(hero)}, "status", 0)])`,
-		`  await call().then(() => codes.push("ran"), (error) => codes.push(error.code));`,
+		`  await call().then(() => codes.push("ran"), (error) => codes.push({ code: error.code, message: error.message }));`,
 		`console.log(JSON.stringify(codes));`,
 	].join("\n");
 	const out = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: hero, env: childEnv(hero, { KATY_PERF_WORKER: "1" }), encoding: "utf8", timeout: 60_000 });
 	assert.equal(out.status, 0, out.stderr);
-	assert.deepEqual(JSON.parse(out.stdout.trim()), ["perf-nested", "perf-nested"]);
+	const said = JSON.parse(out.stdout.trim()) as { code: string; message: string }[];
+	assert.deepEqual(said.map((s) => s.code), ["perf-nested", "perf-nested"]);
+	assert.match(said[0]!.message, /KATY_PERF_WORKER=1/, "the refusal names the marker");
 });
 
 test("perf's progress line names the command, its place and its runs", () => {

@@ -196,7 +196,7 @@ const startedAsWorker = process.env.KATY_PERF_WORKER === "1";
 
 /** A worker never starts another worker: whatever re-enters perfReport or timeInWorker in one is refused. */
 function refuseInWorker() {
-	if (startedAsWorker) throw new KatyError("katy:perf's worker may not start another worker.", 500, "perf-nested");
+	if (startedAsWorker) throw new KatyError("katy:perf's worker may not start another worker (this process was started with KATY_PERF_WORKER=1).", 500, "perf-nested");
 }
 
 /** node flags that run code of their own instead of the script, each taking the next argument as its value unless given with `=`. */
@@ -207,7 +207,7 @@ const NO_SCRIPT_FLAGS = new Set(["-i", "--interactive", "-c", "--check"]);
 /**
  * The node flags a worker is forked with: its parent's, less those that would run something other than the worker:
  * `-e`/`--eval`, `-p`/`--print` and `--input-type` (each with its value), `-i` and `-c`, and a test runner's `--test*`
- * (node --test must not make the worker a test file). A parent started with `node -e <code>` would otherwise fork a
+ * with any value (node --test must not make the worker a test file). A parent started with `node -e <code>` would otherwise fork a
  * worker that runs <code> again, and so forks again, in a chain.
  */
 export function workerExecArgv(execArgv: readonly string[]): string[] {
@@ -219,7 +219,13 @@ export function workerExecArgv(execArgv: readonly string[]): string[] {
 			continue;
 		}
 		const name = arg.split("=")[0]!;
-		if ((name !== arg && EVAL_FLAGS.has(name)) || NO_SCRIPT_FLAGS.has(arg) || arg.startsWith("--test")) continue;
+		if ((name !== arg && EVAL_FLAGS.has(name)) || NO_SCRIPT_FLAGS.has(arg)) continue;
+		if (arg.startsWith("--test")) {
+			// In execArgv a bare word is always the previous flag's value (`--test-name-pattern x`): it goes too, else node
+			// would take it for the worker's script.
+			if (name === arg && execArgv[i + 1] !== undefined && !execArgv[i + 1]!.startsWith("-")) i++;
+			continue;
+		}
 		kept.push(arg);
 	}
 	return kept;
