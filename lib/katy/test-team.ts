@@ -99,7 +99,7 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 			const head = flag(args, gh ? "--head" : "--source-branch");
 			const base = flag(args, gh ? "--base" : "--target-branch");
 			const state = gh ? ({ open: "open", merged: "merged", closed: "closed", all: "all" } as Record<string, string>)[flag(args, "--state")] : ({ active: "open", completed: "merged", abandoned: "closed", all: "all" } as Record<string, string>)[flag(args, "--status")];
-			const hits = prs.filter((p) => p.branch === head && p.target === base && (state === "all" || p.state === state));
+			const hits = prs.filter((p) => p.branch === head && (!base || p.target === base) && (state === "all" || p.state === state));
 			return { code: 0, stderr: "", stdout: JSON.stringify(hits.map((p) => (gh ? json(p) : { ...json(p), description: p.body.slice(0, 400) }))) };
 		}
 		if (verb === "show" || verb === "view") {

@@ -106,6 +106,8 @@ export type Facts = {
 	ci: "success" | "failure" | "pending" | "none" | null; dco: "success" | "failure" | "pending" | "none" | null;
 	behind: number | null; mergeable: "clean" | "conflict" | "blocked" | "unknown";
 };
+/** The PR from a branch into any target, in any state (`byBranch`): an open one first, else the newest. */
+export type BranchPr = { status: "found"; id: string; state: PrState; url: string; target: string } | { status: "none" } | { status: "unknown"; hint: string };
 export type Done = { ok: true; id?: string; url?: string } | { ok: false; hint: string };
 export type Attached = { name: string; url: string; markdown: string; reused?: boolean };
 
@@ -123,6 +125,8 @@ export interface PrProvider {
 	merged(branch: string, target: string): Promise<{ merged: boolean | null; id?: string; hint?: string }>;
 	/** Whether a PR from `branch` into `target` was closed unmerged (abandoned): null when the CLI can't say. */
 	abandoned(branch: string, target: string): Promise<boolean | null>;
+	/** The PR from `branch` into any target, in any state: an open one first, else the newest; `unknown` when the CLI can't say. */
+	byBranch(branch: string): Promise<BranchPr>;
 	/** A PR's state, head, checks, mergeability and how far it is behind its target, read only (the ready check). */
 	facts(id: string): Promise<{ ok: true; facts: Facts } | { ok: false; hint: string }>;
 	/** Opens a draft PR. */
@@ -170,6 +174,13 @@ function parseJson<T>(text: string): T | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** A branch's PR among `list` (any state, any target): an open one first, else the newest by id; none for an empty list. */
+function branchPr(list: PrInfo[]): BranchPr {
+	const byId = [...list].sort((a, b) => Number(b.id) - Number(a.id));
+	const p = byId.find((each) => each.state === "open") ?? byId[0];
+	return p ? { status: "found", id: p.id, state: p.state, url: p.url, target: p.target } : { status: "none" };
 }
 
 /** Azure DevOps's resource id, for an az access token to its REST API. */
@@ -261,6 +272,13 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			if (!Array.isArray(list)) return null;
 			const newest = [...list].sort((a, b) => (b.number ?? 0) - (a.number ?? 0))[0];
 			return newest ? newest.state === "CLOSED" : false;
+		},
+		async byBranch(branch) {
+			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state,url,headRefName,baseRefName", "--limit", "20"]);
+			if (r.code !== 0) return { status: "unknown", hint: cliHint("gh", r) };
+			const list = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(list)) return { status: "unknown", hint: "gh printed something that isn't JSON" };
+			return branchPr(list.map(info));
 		},
 		async create(branch, target, title, body) {
 			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });
@@ -360,6 +378,13 @@ export function azProvider(origin: Extract<Origin, { host: "ado" }>, run: Runner
 			if (!Array.isArray(all)) return null;
 			const newest = [...all].sort((a, b) => (b.pullRequestId ?? 0) - (a.pullRequestId ?? 0))[0];
 			return newest ? newest.status === "abandoned" : false;
+		},
+		async byBranch(branch) {
+			const r = await call(run, "az", ["repos", "pr", "list", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--status", "all", "--top", "20", "-o", "json"]);
+			if (r.code !== 0) return { status: "unknown", hint: cliHint("az", r) };
+			const all = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(all)) return { status: "unknown", hint: "az printed something that isn't JSON" };
+			return branchPr(all.map(info));
 		},
 		async create(branch, target, title, body) {
 			// No merge strategy is set: the trunk's branch policy decides it. A hero whose trunk refuses direct pushes may allow
