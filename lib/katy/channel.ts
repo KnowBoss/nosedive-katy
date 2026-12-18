@@ -1963,14 +1963,16 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	async function anchor(rawThread: unknown, rawReplyTo: unknown, command: string): Promise<{ thread?: string; replyTo?: string }> {
 		let thread = cleanThread(rawThread).thread;
 		await revive(thread);
+		// Nothing to anchor: a new thread, with no log to read.
+		if (!thread && !given(rawReplyTo)) return {};
 		// A deleted thread is one the pilot removed: a write there would land in a tombstone, which an app hides or brings
-		// back unasked. Refused, naming a live way to say it (#263). A closed thread, archived or not, still takes it.
+		// back unasked. Refused, naming a live way to say it (#263). A closed thread, archived or not, still takes it. The
+		// rotation never archives a deleted thread (its tombstone stays live), so the revive above never brings one back.
 		const { threads, items } = foldOf(await events());
 		const deleted = (id: string) => threads.get(id)?.state === "deleted";
 		const gone = (id: string) => new KatyError(`Thread ${id} was deleted, so nothing was written: ${command === "katy:propose" ? "propose in a live find-work thread (katy:thread lists them), or --reply-to <its request's id>" : "leave --thread and --reply-to off to start a new thread, or give a live thread's id (katy:thread lists them)"}.`, 409, "deleted");
 		if (thread && deleted(thread)) throw gone(thread);
-		if (!given(rawReplyTo)) {
-			if (!thread) return {};
+		if (thread && !given(rawReplyTo)) {
 			// A well-formed id that names no thread would start a stray one an app can't find: refused, as --reply-to is.
 			if (thread !== UNSORTED_THREAD && !threads.has(thread)) {
 				// A proposal can't start a thread (say refuses one with no thread), so its hint names only the ways that work.
@@ -1991,6 +1993,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			throw new KatyError(`There is no such message, answer or request of the pilot's as ${replyTo}: to answer in its thread anyway, run ${command} again with --thread <thread id> alone (no --reply-to).${near.length ? ` Did you mean ${near.join(" or ")}?` : ""}`, 404, "missing");
 		}
 		const its = ("thread" in asked && asked.thread) || asked.id;
+		// By construction too, not only because a delete takes a thread's items with it.
+		if (deleted(its)) throw gone(its);
 		// A reply goes in the thread of what it answers: a --thread naming another is a mix-up, refused (warden, moot on #32).
 		if (thread && thread !== its) throw new KatyError(`${replyTo} is in thread ${its}, not ${thread}: give --reply-to alone, or --thread alone to answer elsewhere.`, 409, "thread-mismatch");
 		thread = its;
