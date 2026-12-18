@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Hero } from "./hero.ts";
+import { stateConfig } from "./state.ts";
 
 /** What onboard says for a pilot whose doc gives no pronouns: katy never guesses them from a name. */
 export const PRONOUNS_NOT_GIVEN = "not given, use they/them";
@@ -38,6 +40,55 @@ export function pilotPronouns(text: string): string | null {
 	if (said) return said;
 	const gist = /^gist:[ \t]*(.*)$/m.exec(head)?.[1];
 	return slashed(gist) ?? slashed(body);
+}
+
+/** The hero's `kind: pilot` doc named `name` (its path), or null when there is none. */
+export function pilotDocFile(heroDir: string, name: string): string | null {
+	let files: string[];
+	try {
+		files = readdirSync(join(heroDir, "kb")).filter((file) => file.endsWith(".md"));
+	} catch {
+		return null;
+	}
+	for (const file of files) {
+		const path = join(heroDir, "kb", file);
+		let head: string | undefined;
+		try {
+			head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(path, "utf8"))?.[1];
+		} catch {
+			continue;
+		}
+		if (head && /^kind:\s*pilot\s*$/m.test(head) && /^name:\s*["']?([^"'\s]+)/m.exec(head)?.[1] === name) return path;
+	}
+	return null;
+}
+
+/**
+ * The `meta.timezone` a pilot doc's text gives, as written (quotes dropped), or null when it gives none: the pilot's own
+ * IANA zone (katy-rpc 1.28.13, lib/katy/timezone.ts). Whether it is valid is the caller's to check.
+ */
+export function pilotDocTimeZone(text: string): string | null {
+	const head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+	const value = /^\s+timezone:[ \t]*(.*)$/m.exec(head)?.[1];
+	return value === undefined ? null : plain(value);
+}
+
+/**
+ * The current pilot's doc: the pilot katy's state resolves (`stateConfig`: KATY_STATE_PILOT, the hero's `katy:
+ * state-pilot`, else the `kind: pilot` doc whose `meta.git-email` is `git config user.email`), or null when none.
+ */
+export async function currentPilotDoc(hero: Hero, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+	const pilot = await stateConfig(hero, env).then((config) => config.pilot, () => null);
+	return pilot ? pilotDocFile(hero.dir, pilot) : null;
+}
+
+/** The pilot doc's `meta.timezone` from its file, or null when the file can't be read or gives none. */
+export function readPilotDocTimeZone(file: string): string | null {
+	try {
+		return pilotDocTimeZone(readFileSync(file, "utf8"));
+	} catch {
+		return null;
+	}
 }
 
 /**

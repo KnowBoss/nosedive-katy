@@ -4,13 +4,13 @@ import type { KatyEvent } from "./channel.ts";
  * The pilot's timezone (katy-rpc 1.28.13), so katy's wall-clock times ("since 09:28", "before 14:15") and "midnight" are
  * the pilot's, not the machine's katy runs on (a cloud dev box is often in UTC):
  *
- * - an app sends the pilot's IANA zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`) as `timeZone` with its
- *   presence and typing pings (`presence ... --time-zone <zone>`); katy keeps it on the signal it logs, and the latest
- *   valid one counts;
- * - an optional `- **Timezone**: America/Toronto` in the pilot's `.nosedive/local/KATY.md` overrides it;
- * - with neither, the machine's own zone, as before.
+ * 1. the pilot's own setting: `meta.timezone` on their `kind: pilot` doc (the pilot katy's state resolves, lib/katy/pilots.ts);
+ * 2. else the zone an app sends (`Intl.DateTimeFormat().resolvedOptions().timeZone`) as `timeZone` with its presence and
+ *    typing pings (`presence ... --time-zone <zone>`), kept on the signal katy logs, the latest valid one counting;
+ * 3. else the machine's own zone, as before.
  *
- * A zone `Intl.DateTimeFormat` refuses is ignored, wherever it comes from. Durations (the 4 h day gap, Break after, the
+ * A zone `Intl.DateTimeFormat` refuses is ignored, wherever it comes from; `katy:status` shows the zone in use, its
+ * source, and a pilot doc's value it ignored. Durations (the 4 h day gap, Break after, the
  * idle timer) don't depend on it.
  */
 
@@ -27,18 +27,6 @@ export function validTimeZone(value: unknown): string | undefined {
 	}
 }
 
-/**
- * The zone a KATY.md's `- **Timezone**: <zone>` line names, when valid. Markdown is stripped from the label and from
- * around the value, never inside it: `America/New_York` keeps its underscore. A trailing period is dropped.
- */
-export function parseTimeZone(text: string): string | undefined {
-	for (const line of text.split(/\r?\n/)) {
-		const named = /^\s*(?:[-*+]\s+)?[*_`]*\s*time\s*-?\s*zone\s*[*_`]*\s*[:=-]?\s*[*_`]*\s*(.+)$/i.exec(line);
-		if (named) return validTimeZone(named[1]!.trim().replace(/^[*_`]+|[*_`]+$/g, "").replace(/\.$/, ""));
-	}
-	return undefined;
-}
-
 /** The latest valid zone an app sent, on the pilot's presence, activity or timezone signals, or undefined. */
 export function latestTimeZone(events: readonly KatyEvent[]): string | undefined {
 	for (let i = events.length - 1; i >= 0; i--) {
@@ -50,9 +38,33 @@ export function latestTimeZone(events: readonly KatyEvent[]): string | undefined
 	return undefined;
 }
 
-/** The pilot's zone: KATY.md's override, else the latest an app sent, else undefined (the machine's). */
-export function pilotTimeZone(events: readonly KatyEvent[], override?: string): string | undefined {
-	return validTimeZone(override) ?? latestTimeZone(events);
+/** The pilot's zone: their pilot doc's `meta.timezone` when valid, else the latest an app sent, else undefined (the machine's). */
+export function pilotTimeZone(events: readonly KatyEvent[], pilotDoc?: string | null): string | undefined {
+	return validTimeZone(pilotDoc) ?? latestTimeZone(events);
+}
+
+/** A clock's config with the pilot doc's zone on it (`timeZone`), when the doc gives one; as it was otherwise. */
+export function withPilotZone<T extends { timeZone?: string }>(config: T | null, pilotDoc: string | null | undefined): T | null {
+	return config && pilotDoc ? { ...config, timeZone: pilotDoc } : config;
+}
+
+/** The machine's own zone, as Intl reads it (a UTC box says UTC). */
+export function machineTimeZone(): string {
+	return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+/**
+ * What `katy:status` shows of the pilot's clock: the zone in use and where it came from, `pilot-doc` (their pilot doc's
+ * `meta.timezone`), `app` (the latest an app sent) or `machine`; and `ignored`, the pilot doc's value when it isn't a
+ * zone `Intl.DateTimeFormat` takes, with why.
+ */
+export function timeZoneView(events: readonly KatyEvent[], pilotDoc?: string | null) {
+	const fromDoc = validTimeZone(pilotDoc);
+	const fromApp = latestTimeZone(events);
+	const ignored = pilotDoc && !fromDoc ? { ignored: { value: pilotDoc, why: "the pilot doc's meta.timezone isn't an IANA zone (such as America/Toronto): ignored" } } : {};
+	if (fromDoc) return { zone: fromDoc, source: "pilot-doc" as const };
+	if (fromApp) return { zone: fromApp, source: "app" as const, ...ignored };
+	return { zone: machineTimeZone(), source: "machine" as const, ...ignored };
 }
 
 const formats = new Map<string, Intl.DateTimeFormat>();

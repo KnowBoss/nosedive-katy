@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { isPilotAction, parseDuration, setting } from "./takeover.ts";
-import { parseTimeZone, pilotTimeZone, wallClock } from "./timezone.ts";
+import { pilotTimeZone, wallClock } from "./timezone.ts";
 
 /**
  * Katy's end-of-day reminder (goal katy-break-reminder): when any pilot has been active for more than 8 hours, remind
@@ -26,9 +26,9 @@ import { parseTimeZone, pilotTimeZone, wallClock } from "./timezone.ts";
  *
  *     - **Break after**: 8h
  *     - **Remind every**: 30m
- *     - **Timezone**: America/Toronto
  *
- * Timezone (optional, any IANA zone) overrides the one an app sends; with neither, the machine's. `off` (or never, none, 0) on Break after turns it off.
+ * `off` (or never, none, 0) on Break after turns it off. The pilot's zone is not a KATY.md setting: it is their pilot
+ * doc's `meta.timezone`, set on the config by its caller as `timeZone` (lib/katy/timezone.ts).
  */
 export type BreakConfig = { afterMs: number; everyMs: number; timeZone?: string };
 
@@ -55,8 +55,7 @@ export function parseBreak(text: string): BreakConfig | null {
 	if (afterMs === null) return null;
 	const every = setting(text, /remind every/);
 	const everyMs = every === undefined ? DEFAULT_REMIND_MS : parseDuration(every);
-	const timeZone = parseTimeZone(text);
-	return { afterMs: afterMs ?? DEFAULT_BREAK_MS, everyMs: everyMs || DEFAULT_REMIND_MS, ...(timeZone ? { timeZone } : {}) };
+	return { afterMs: afterMs ?? DEFAULT_BREAK_MS, everyMs: everyMs || DEFAULT_REMIND_MS };
 }
 
 /** The reminder in the pilot's own `.nosedive/local/KATY.md` (no file: the defaults), or null when off. */

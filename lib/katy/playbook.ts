@@ -665,6 +665,10 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the
   End of day question (your session's \`answer\` is refused, \`not-pilot\`).
   \`katy:status\` shows it as \`breaktime\`.
+- **The pilot's clock**: the End of day's and the idle timer's times and midnight are on the pilot's zone: their pilot
+  doc's \`meta.timezone\` first, else the zone their app sends, else the machine's. \`katy:status\` shows it as
+  \`timeZone\` (\`zone\`, \`source\`, and \`ignored\` when the pilot doc's isn't a valid IANA zone): when the pilot says a
+  time is off, read it there, and suggest they set \`meta.timezone\` on their pilot doc (for example America/Toronto).
 - **Rest** (\`stop\`: katy winds its team down, and stores everything the next session needs on disk): start no
   subagents, make no pushes, merges, lands, force pushes or PRs, and tell every running subagent to stop at a safe point
   (commit, no push) and report. Reads stay allowed. katy's own publishing

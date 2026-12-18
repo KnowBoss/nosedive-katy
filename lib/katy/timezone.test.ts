@@ -1,28 +1,63 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { presenceOf, type KatyEvent } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { isPilotAction } from "./takeover.ts";
 import { makeHero } from "./test-hero.ts";
-import { latestTimeZone, midnightAfter, parseTimeZone, pilotTimeZone, validTimeZone, wallClock } from "./timezone.ts";
+import { latestTimeZone, machineTimeZone, midnightAfter, pilotTimeZone, timeZoneView, validTimeZone, wallClock, withPilotZone } from "./timezone.ts";
+import { pilotDocTimeZone } from "./pilots.ts";
 
 // Issue #194: katy's wall-clock times and midnight are the pilot's, not the machine's. These use zones other than the
 // machine's whatever it is (a UTC box in CI), so each expectation is in absolute time.
 
-test("a timezone is valid when Intl.DateTimeFormat takes it; KATY.md's Timezone line names one", () => {
+test("a timezone is valid when Intl.DateTimeFormat takes it; a pilot doc's meta.timezone is read as written", () => {
 	assert.equal(validTimeZone("America/Toronto"), "America/Toronto");
 	assert.equal(validTimeZone(" UTC "), "UTC");
 	assert.equal(validTimeZone("Mars/Olympus"), undefined);
 	assert.equal(validTimeZone(""), undefined);
 	assert.equal(validTimeZone(42), undefined);
-	assert.equal(parseTimeZone("# Me\n\n- **Timezone**: America/Toronto\n"), "America/Toronto");
-	assert.equal(parseTimeZone("* time zone = Asia/Kolkata"), "Asia/Kolkata");
-	assert.equal(parseTimeZone("- **Timezone**: Nowhere/Land"), undefined, "an invalid zone is ignored");
-	assert.equal(parseTimeZone("- **Take over after**: 30m"), undefined, "no line");
-	assert.equal(parseTimeZone("- **Timezone**: America/New_York"), "America/New_York", "markdown is stripped around the value, never inside it");
-	assert.equal(parseTimeZone("- **Timezone:** America/Argentina/Buenos_Aires."), "America/Argentina/Buenos_Aires", "bold colon, trailing period");
-	assert.equal(parseTimeZone("- `Timezone`: `Europe/Paris`"), "Europe/Paris");
+	const doc = (meta: string) => `---\nkind: pilot\nname: ada\nmeta:\n  git-email: ada@example.com\n${meta}---\n\n# Ada\n`;
+	assert.equal(pilotDocTimeZone(doc("  timezone: America/New_York\n")), "America/New_York", "underscores kept");
+	assert.equal(pilotDocTimeZone(doc("  timezone: \"Europe/Paris\"\n")), "Europe/Paris", "quotes dropped");
+	assert.equal(pilotDocTimeZone(doc("  timezone: Nowhere/Land\n")), "Nowhere/Land", "as written: the caller checks it");
+	assert.equal(pilotDocTimeZone(doc("")), null, "none given");
+	assert.equal(pilotDocTimeZone("# Ada\n\ntimezone: Europe/Paris\n"), null, "only the doc's meta counts, never its body");
+});
+
+test("the pilot's zone, in order: their pilot doc's, else the app's, else the machine's; an invalid pilot doc zone is ignored", () => {
+	const app: KatyEvent = { kind: "signal", id: "01a2899f-0000-7000-8000-000000000001", at: "2026-12-10T14:00:00.000Z", type: "timezone", data: { timeZone: "Europe/Paris" } };
+	assert.equal(pilotTimeZone([app], "Asia/Kolkata"), "Asia/Kolkata", "1. the pilot doc's");
+	assert.equal(pilotTimeZone([app], null), "Europe/Paris", "2. the app's");
+	assert.equal(pilotTimeZone([], null), undefined, "3. none: the machine's");
+	assert.equal(pilotTimeZone([app], "Nowhere/Land"), "Europe/Paris", "an invalid pilot doc zone is ignored");
+	assert.deepEqual(timeZoneView([app], "Asia/Kolkata"), { zone: "Asia/Kolkata", source: "pilot-doc" });
+	assert.deepEqual(timeZoneView([app], null), { zone: "Europe/Paris", source: "app" });
+	assert.deepEqual(timeZoneView([], null), { zone: machineTimeZone(), source: "machine" });
+	const ignored = timeZoneView([app], "Nowhere/Land") as { zone: string; source: string; ignored?: { value: string; why: string } };
+	assert.deepEqual([ignored.zone, ignored.source, ignored.ignored?.value], ["Europe/Paris", "app", "Nowhere/Land"]);
+	assert.match(ignored.ignored!.why, /isn't an IANA zone/);
+	assert.deepEqual(withPilotZone<{ afterMs: number; warnMs: number; timeZone?: string }>({ afterMs: 1, warnMs: 1 }, "Asia/Kolkata"), { afterMs: 1, warnMs: 1, timeZone: "Asia/Kolkata" });
+	assert.equal(withPilotZone(null, "Asia/Kolkata"), null, "an off clock stays off");
+});
+
+test("katy:status shows the zone in use and its source, from the pilot doc katy resolves by git email; an invalid one is named as ignored", async () => {
+	const hero = makeHero();
+	spawnSync("git", ["-C", hero, "config", "user.email", "ada@example.com"]);
+	const pilotDoc = (zone: string) => writeFileSync(join(hero, "kb", "01a2899f-0000-7000-8000-0000000000a1.md"), `---\nkind: pilot\nid: 01a2899f-0000-7000-8000-0000000000a1\nname: ada\nmeta:\n  git-email: ada@example.com\n  timezone: ${zone}\n---\n\n# Ada\n`);
+	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "" };
+	const status = async () => ((await runCommand("status", {}, { cwd: hero, env })) as { timeZone: { zone: string; source: string; ignored?: { value: string } } }).timeZone;
+	assert.deepEqual(await status(), { zone: machineTimeZone(), source: "machine" }, "no pilot doc, no app: the machine's");
+	await runCommand("presence", { presence: "here", pilot: "ada", via: "brij", timeZone: "Europe/Paris" }, { cwd: hero, env });
+	assert.deepEqual(await status(), { zone: "Europe/Paris", source: "app" });
+	pilotDoc("Asia/Kolkata");
+	assert.deepEqual(await status(), { zone: "Asia/Kolkata", source: "pilot-doc" }, "the pilot doc wins");
+	pilotDoc("Nowhere/Land");
+	const ignored = await status();
+	assert.deepEqual([ignored.zone, ignored.source, ignored.ignored?.value], ["Europe/Paris", "app", "Nowhere/Land"], "an invalid one is ignored, and status says so");
 });
 
 test("a request that switches nothing still keeps a new zone, as a timezone signal that is no action and no switch", async () => {
@@ -71,7 +106,7 @@ test("the pilot's clock: HH:MM and the next midnight in their zone, DST included
 	assert.equal(wallClock(at), `${String(new Date(at).getHours()).padStart(2, "0")}:${String(new Date(at).getMinutes()).padStart(2, "0")}`);
 });
 
-test("an app's zone rides on its presence and typing pings: the latest valid one counts, KATY.md's overrides, an invalid one is ignored", async () => {
+test("an app's zone rides on its presence and typing pings: the latest valid one counts, the pilot doc's overrides, an invalid one is ignored", async () => {
 	const hero = makeHero();
 	let t = Date.parse("2026-12-10T14:00:00Z");
 	const channel = heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), () => t);
@@ -92,6 +127,6 @@ test("an app's zone rides on its presence and typing pings: the latest valid one
 	const last = events.at(-1) as { type?: string; data?: Record<string, string> };
 	assert.deepEqual([last.type, last.data?.timeZone], ["activity", undefined], "nor kept");
 	assert.equal(latestTimeZone(events), "Europe/Paris", "the latest valid one still counts");
-	assert.equal(pilotTimeZone(events, "Asia/Kolkata"), "Asia/Kolkata", "KATY.md's overrides it");
-	assert.equal(pilotTimeZone(events, "Nowhere/Land"), "Europe/Paris", "an invalid override is ignored");
+	assert.equal(pilotTimeZone(events, "Asia/Kolkata"), "Asia/Kolkata", "the pilot doc's overrides it");
+	assert.equal(pilotTimeZone(events, "Nowhere/Land"), "Europe/Paris", "an invalid pilot doc zone is ignored");
 });

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { wrappedUp } from "./breaktime.ts";
-import { midnightAfter, parseTimeZone, pilotTimeZone, wallClock } from "./timezone.ts";
+import { midnightAfter, pilotTimeZone, wallClock } from "./timezone.ts";
 
 /**
  * Katy's idle takeover: each pilot can set a timer in their KATY.md for how long katy waits before taking over; katy
@@ -28,6 +28,7 @@ import { midnightAfter, parseTimeZone, pilotTimeZone, wallClock } from "./timezo
  *   so the wording never says shipping (after a moot, the pilot chose "carry on").
  * Away or stop: no clock. Every step is an event in katy's log, under its lock, so two clocks never act twice.
  */
+/** `timeZone`: the pilot doc's `meta.timezone`, set by the caller (lib/katy/timezone.ts); never read from KATY.md. */
 export type TakeoverConfig = { afterMs: number; warnMs: number; timeZone?: string };
 
 export const DEFER_OPTIONS = ["+15 min", "+1 h", "Not today"] as const;
@@ -85,8 +86,7 @@ export function parseTakeover(text: string): TakeoverConfig | null {
 	// A lead as long as the timer or longer would warn at once: warn at half the timer instead.
 	const lead = parsed ?? 0;
 	const warnMs = lead >= afterMs ? Math.round(afterMs / 2) : lead;
-	const timeZone = parseTimeZone(text);
-	return { afterMs, warnMs, ...(timeZone ? { timeZone } : {}) };
+	return { afterMs, warnMs };
 }
 
 /** The takeover in the pilot's own `.nosedive/local/KATY.md`, or null. */

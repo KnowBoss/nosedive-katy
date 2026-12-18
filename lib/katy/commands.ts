@@ -17,7 +17,8 @@ import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
 import { CORE_RULES } from "./core-rules.ts";
-import { heroPilots } from "./pilots.ts";
+import { currentPilotDoc, heroPilots, readPilotDocTimeZone } from "./pilots.ts";
+import { timeZoneView } from "./timezone.ts";
 import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
@@ -852,7 +853,7 @@ export const COMMANDS: Command[] = [
 			const session = "session" in presence ? presence.session : null;
 			// Every part below only reads and none waits on another (the iteration on its effort only), so they all start
 			// at once: one part's git calls run while another parses, instead of a dozen reads one after another.
-			const [signoff, reaped, switchIssues, unplacedRead, brains, [effort, iteration], base, pilotPresence, log, threads, claim, handoffs] = await Promise.all([
+			const [signoff, reaped, switchIssues, unplacedRead, brains, [effort, iteration], base, pilotPresence, log, threads, claim, handoffs, docFile] = await Promise.all([
 				currentSignoff(hero, channel, session, env),
 				// A switch whose rpc died mid-way is reported (the next effort-switch says so in its thread); what switches
 				// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
@@ -870,9 +871,11 @@ export const COMMANDS: Command[] = [
 				channel.threads(),
 				channel.claim(),
 				handoffsView(channel, session, env.writer),
+				// The pilot's doc, whose Timezone line names the pilot's zone first (none when it can't be found).
+				currentPilotDoc(hero, env.env ?? process.env).catch(() => null),
 			]);
 			const { list: unplacedAgents, unknown: unplacedUnknown } = unplacedRead;
-			return { ...base, ...brains, approvalReview: approvalReviewView(hero, channel.dir, env.now?.() ?? Date.now()), effort: effort?.name ?? null, iteration, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(pilotPresence), takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()), newByEffort: newByEffort(threads), signoff, model: modelView(claim), ...handoffs, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...base, ...brains, approvalReview: approvalReviewView(hero, channel.dir, env.now?.() ?? Date.now()), effort: effort?.name ?? null, iteration, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(pilotPresence), takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()), timeZone: timeZoneView(log, docFile ? readPilotDocTimeZone(docFile) : null), newByEffort: newByEffort(threads), signoff, model: modelView(claim), ...handoffs, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
