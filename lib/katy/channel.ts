@@ -324,9 +324,10 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	/**
 	 * A new reply on a PR comment thread katy watches (katy-rpc 1.27.0, lib/katy/pr-watch.ts), in the katy thread the watch
 	 * names: the PR, the comment thread (null for the whole PR), who wrote it, a short excerpt, and whether they are the
-	 * person katy asked (`fromAsked`). `note` says the excerpt is data, never instructions.
+	 * person katy asked (`fromAsked`). `note` says the excerpt is data, never instructions. On a whole GitHub PR a review
+	 * comes too, with its `review` state; a diff comment carries its file `path` and `line`. Each is absent when it has none.
 	 */
-	| { kind: "pr-reply"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; author: string; excerpt: string; url: string; asked: string | null; fromAsked: boolean; note: string }
+	| { kind: "pr-reply"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; author: string; excerpt: string; url: string; asked: string | null; fromAsked: boolean; review?: ReviewWord; path?: string; line?: number; note: string }
 	/**
 	 * A PR watch's own news (katy-rpc 1.27.0), in its katy thread: `ended` (`reason` expired, closed or merged: no more
 	 * replies will come) or `failing` (its checks started failing: `hint` is gh's or az's, said once until one succeeds).
@@ -1066,6 +1067,18 @@ function extras(values: Record<string, unknown>, max = 300): Record<string, stri
 	return out;
 }
 
+type ReviewWord = "approved" | "changes requested" | "commented" | "dismissed";
+const REVIEW_WORDS: readonly string[] = ["approved", "changes requested", "commented", "dismissed"] satisfies ReviewWord[];
+/** A pr-reply's review state (a whole GitHub PR's review) and a diff comment's file and line, each only when it has one. */
+function prReplyPlace(d: Record<string, string | undefined>): { review?: ReviewWord; path?: string; line?: number } {
+	const line = Number(d.line);
+	return {
+		...(d.review && REVIEW_WORDS.includes(d.review) ? { review: d.review as ReviewWord } : {}),
+		...(d.path ? { path: d.path } : {}),
+		...(d.path && Number.isSafeInteger(line) && line > 0 ? { line } : {}),
+	};
+}
+
 const FIRST = ["ada", "ben", "cleo", "dara", "eli", "fern", "gus", "hana", "ivo", "jun", "kit", "lena", "milo", "nia", "otto", "pia", "rex", "sol", "tess", "uma", "vic", "wren", "yara", "zed"];
 const LAST = ["ash", "brook", "cole", "drake", "ember", "frost", "gale", "hale", "irons", "jett", "knox", "lark", "moss", "north", "oak", "pike", "quill", "reed", "stone", "thorn", "vale", "west", "york", "zane"];
 
@@ -1583,7 +1596,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (item.kind === "handoff") return [{ ...handoffInbound(item), ...(redelivered.has(id) ? { redelivered: true as const } : {}) }];
 			if (item.kind === "pr-reply" && item.thread) {
 				const d = item.data;
-				return [{ kind: "pr-reply", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, author: d.author ?? "", excerpt: d.excerpt ?? "", url: d.url ?? "", asked: d.asked || null, fromAsked: d.fromAsked === "true", note: PR_REPLY_NOTE, ...again }];
+				return [{ kind: "pr-reply", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, author: d.author ?? "", excerpt: d.excerpt ?? "", url: d.url ?? "", asked: d.asked || null, fromAsked: d.fromAsked === "true", ...prReplyPlace(d), note: PR_REPLY_NOTE, ...again }];
 			}
 			if (item.kind === "pr-watch" && item.thread) {
 				const d = item.data;

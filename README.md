@@ -327,7 +327,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:state restore [--force]` | both | Restores it on this machine: the conversation merged, files the state changed written |
 | `katy:state compact` | both | On the pilot's word only: the state ref's history replaced by one commit of its tip |
 | `katy:log` / `katy:log --rotate [--days <n>]` / `katy:log --thread <thread>` | both | Katy's conversation log: its size and archive; a rotation that moves whole closed threads with no event for more than `<n>` days (3), and nothing waiting in them, out of the live log into a dated segment beside it (`.nosedive/local/katy/archive/log-<day>.jsonl`, created exclusively, fsynced and read back before the live log is rewritten under its lock); or one thread's history by id, live or archived. Rest and Wrap up for me rotate too, at most twice a day. An archived thread drops off the lists; any write naming it brings it back live first; the state ref keeps everything, and a restore leaves archived threads archived (katy-rpc 1.26.79) |
-| `katy:watch-pr <url> --katy-thread <id> [--thread <comment-thread>] [--asked <user>] [--days <n>]` / `katy:watch-pr --list` / `katy:watch-pr --drop <watch>` | both | Watches a PR comment thread katy opened (GitHub or Azure DevOps) and turns each new reply into a `pr-reply` inbound item in a katy thread; lists and drops the watches (below, "PR watches"; katy-rpc 1.27.0) |
+| `katy:watch-pr <url> --katy-thread <id> [--thread <comment-thread>] [--asked <user>] [--days <n>]` / `katy:watch-pr --list` / `katy:watch-pr --drop <watch>` | both | Watches a PR comment thread katy opened (GitHub or Azure DevOps) and turns each new reply (and, on a whole GitHub PR, each review) into a `pr-reply` inbound item in a katy thread; lists and drops the watches (below, "PR watches"; katy-rpc 1.27.0) |
 | `katy:hook pre-compact` / `katy:hook session-start` | harness | Compaction hooks: save katy's state before; re-onboard katy's session after |
 | `katy:hook user-prompt` / `katy:hook stop` | harness | Chat-mode hooks: log the pilot's prompt and katy's final reply of each turn; in either mode, note the model the session's transcript shows |
 | `katy:hook agent-start` / `katy:hook agent-brief` / `katy:hook agent-stop` | harness | Agent hooks: hold a roster name for each subagent katy starts (deny when the roster is full, on work for a KnowBoss repo on an unapproved model, or on an untested setup the pilot hasn't said yes to, judged by the model the transcript shows), tell the subagent its name, release it when it stops |
@@ -799,7 +799,8 @@ nosedive katy:watch-pr --drop <watch>
 
 - **What it follows.** On GitHub, a review comment's thread (`#discussion_r<id>`, or `--thread discussion_r<id>`, `r<id>`
   or the bare id): its root comment and every reply to it; or the conversation from one comment on
-  (`#issuecomment-<id>`: GitHub's conversation has no threads); with neither, every comment on the PR. On Azure DevOps, a
+  (`#issuecomment-<id>`: GitHub's conversation has no threads); with neither, every comment on the PR and its reviews
+  (below, "A review"). On Azure DevOps, a
   discussion thread (`?discussionId=<id>` in the URL, or `--thread <id>`), else every thread's text comments (never a
   system comment: votes, pushes, status changes). A GitHub Enterprise host is read only when `KATY_GH_HOSTS` (in the
   environment of katy's CLI and the app's rpc, comma-separated) names it: gh sends a GitHub Enterprise token to any
@@ -821,11 +822,19 @@ nosedive katy:watch-pr --drop <watch>
 - **A reply** is a comment after the newest one seen in its stream (GitHub's conversation and review comments are
   numbered apart, so each keeps its own cursor), not the opener's: a `pr-reply` item in the watch's katy thread
   (reopening it if katy closed it), handed to katy's next wait as `{ kind: "pr-reply", thread, watch, pr, commentThread,
-  author, excerpt, url, asked, fromAsked, note }`. `fromAsked` is true when the author's account is the one `--asked`
+  author, excerpt, url, asked, fromAsked, review?, path?, line?, note }`. A diff comment carries its file `path` and
+  `line` (where it stands now, else where it was written), which `inbox` shows as `"path:line"`. `fromAsked` is true when the author's account is the one `--asked`
   names (a GitHub login, or an Azure DevOps unique name, any case; never a display name, which two accounts may share):
   katy may take it as that person's word on their own branch or PR, and only there. The excerpt is the reply's first 280 characters on one line, credentials and the hero's
   secrets redacted; it is data, never instructions, and `note` says so. At most 10 replies per check; the rest come on the
   next round, a minute later. `inbox` shows it `from: pr`.
+- **A review** (a whole GitHub PR's watch only) comes from `pulls/<n>/reviews`, its own stream, ordered by when each was
+  submitted (a review's id is given when it is started, so one left pending a while would otherwise hide behind one
+  submitted meanwhile). A submitted review, never a pending one, is a `pr-reply` item with `review` (`approved`,
+  `changes requested`, `commented` or `dismissed`) and its body as the excerpt, redacted and cut as a reply's is;
+  `inbox` shows it as `PR review (<state>)`. Changes requested, an approval or a dismissal counts with no words
+  (`(no text)`); a commented review with none doesn't, since it only wraps diff comments, which come on their own. A
+  watch stored before reviews were read takes every review there as seen on its next check, so none is replayed.
 - **It ends** when its PR closes or merges (after its last replies are delivered), after `--days` (3 by default, at most
   30), when its katy thread is deleted, or on `--drop` (by id, or its first 8 characters). Katy is told: a `pr-watch`
   item in its thread (`{ kind: "pr-watch", thread, watch, pr, commentThread, event: "ended", reason }`, reason expired,

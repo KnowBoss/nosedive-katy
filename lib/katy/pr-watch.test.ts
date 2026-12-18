@@ -13,16 +13,19 @@ import { appToken, hookedHero } from "./test-hero.ts";
 
 // PR watches (nosedive-katy#247): every gh and az call goes to a fake host here; no test reaches the network.
 
-type GhComment = { id: number; user: string; body: string; reply?: number; issue?: boolean; at?: string };
+type GhComment = { id: number; user: string; body: string; reply?: number; issue?: boolean; at?: string; path?: string; line?: number | null; originalLine?: number };
+type GhReview = { id: number; user: string; state: string; body: string; at?: string };
 type AdoComment = { id: number; author: { displayName: string; uniqueName: string }; content: string; commentType?: string; publishedDate: string };
 
 /** A fake gh and az: one GitHub PR (acme/widgets#42) and one Azure DevOps PR (web/widgets 7, thread 31), changed by each test. */
 function fakeHost() {
-	const gh = { state: "open", merged: false, comments: [] as GhComment[], fail: "" };
+	const gh = { state: "open", merged: false, comments: [] as GhComment[], reviews: [] as GhReview[], fail: "" };
 	const ado = { status: "active", threads: { 31: [] as AdoComment[] } as Record<number, AdoComment[]> };
 	const calls: string[][] = [];
 	const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
-	const line = (c: GhComment) => JSON.stringify({ id: c.id, user: c.user, body: c.body, url: `https://github.com/acme/widgets/pull/42#${c.issue ? "issuecomment-" : "discussion_r"}${c.id}`, at: c.at ?? "2026-01-01T00:00:00Z", reply: c.reply ?? null });
+	const line = (c: GhComment) => JSON.stringify({ id: c.id, user: c.user, body: c.body, url: `https://github.com/acme/widgets/pull/42#${c.issue ? "issuecomment-" : "discussion_r"}${c.id}`, at: c.at ?? "2026-01-01T00:00:00Z", reply: c.reply ?? null, path: c.path ?? null, line: c.line ?? c.originalLine ?? null });
+	// A pending review has no submitted_at, as GitHub lists it.
+	const review = (r: GhReview) => JSON.stringify({ id: r.id, user: r.user, state: r.state, body: r.body, url: `https://github.com/acme/widgets/pull/42#pullrequestreview-${r.id}`, at: r.state === "PENDING" ? null : r.at ?? "2026-01-01T00:00:00Z" });
 	const run: Runner = async (cmd, args) => {
 		calls.push([cmd, ...args]);
 		if (cmd === "gh") {
@@ -31,6 +34,7 @@ function fakeHost() {
 			if (path === "repos/acme/widgets/pulls/42") return ok(JSON.stringify({ state: gh.state, merged: gh.merged }));
 			if (path.startsWith("repos/acme/widgets/pulls/42/comments")) return ok(gh.comments.filter((c) => !c.issue).map(line).join("\n"));
 			if (path.startsWith("repos/acme/widgets/issues/42/comments")) return ok(gh.comments.filter((c) => c.issue).map(line).join("\n"));
+			if (path.startsWith("repos/acme/widgets/pulls/42/reviews")) return ok(gh.reviews.map(review).join("\n"));
 			return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
 		}
 		if (args[0] === "repos" && args.includes("show")) return ok(JSON.stringify(ado.status));
@@ -218,9 +222,70 @@ test("a whole GitHub PR: the conversation and review comments each keep their ow
 	s.host.gh.comments.push({ id: 101, user: "rev", body: "new review reply", reply: 100, at: "2026-12-01T10:05:00Z" }, { id: 5001, user: "owner", body: "new conversation", issue: true, at: "2026-12-01T10:06:00Z" });
 	assert.equal((await s.check(true)).replies, 2);
 	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply").map((r) => [r.excerpt, r.commentThread]), [["new review reply", "discussion_r100"], ["new conversation", null]]);
-	assert.deepEqual(readWatches(s.channel.dir)[0]!.lastSeen, { issues: "5001", pulls: "101" });
+	assert.deepEqual(readWatches(s.channel.dir)[0]!.lastSeen, { issues: "5001", pulls: "101", reviews: "" });
 	// A conversation anchor that isn't there is refused: a later commenter would otherwise pass for the opener.
 	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#issuecomment-4999", katyThread: s.thread }, s.env), (e: any) => e.code === "no-comment-thread");
+});
+
+test("a whole GitHub PR's reviews: each arrives once with its state, pending ones never, changes requested even bare; a diff comment names its file and line", async () => {
+	const s = await setup();
+	s.host.gh.reviews.push({ id: 700, user: "rev", state: "APPROVED", body: "old approval", at: "2026-12-01T08:00:00Z" });
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread, asked: "rev" }, s.env);
+	assert.ok(s.host.calls.some((c) => c.includes("repos/acme/widgets/pulls/42/reviews?per_page=100")), "a whole PR reads its reviews");
+	s.host.gh.reviews.push(
+		// Started before the one below but submitted after it: its id is older, yet it still comes.
+		{ id: 701, user: "rev", state: "CHANGES_REQUESTED", body: "", at: "2026-12-01T10:07:00Z" },
+		{ id: 702, user: "other", state: "COMMENTED", body: "Looks close.\nOne nit. token ghp_abcdefghijklmnopqrstuvwxyz0123456789", at: "2026-12-01T10:05:00Z" },
+		{ id: 703, user: "rev", state: "PENDING", body: "draft, not said yet" },
+		// The wrapper GitHub makes for diff comments alone: they come as review comments.
+		{ id: 704, user: "rev", state: "COMMENTED", body: "", at: "2026-12-01T10:06:00Z" },
+	);
+	s.host.gh.comments.push({ id: 300, user: "rev", body: "Rename this.", path: "src/a.ts", line: 12, at: "2026-12-01T10:06:00Z" }, { id: 301, user: "rev", body: "Outdated.", path: "src/b.ts", line: null, originalLine: 4, at: "2026-12-01T10:06:30Z" });
+	assert.equal((await s.check(true)).replies, 4);
+	const replies = (await s.wait()).filter((one) => one.kind === "pr-reply");
+	assert.deepEqual(replies.map((r) => [r.author, r.review ?? null, r.path ?? null, r.line ?? null]), [
+		["other", "commented", null, null],
+		["rev", null, "src/a.ts", 12],
+		["rev", null, "src/b.ts", 4],
+		["rev", "changes requested", null, null],
+	]);
+	assert.deepEqual(replies.slice(1).map((r) => r.excerpt), ["Rename this.", "Outdated.", "(no text)"]);
+	// A review's words are redacted and cut to one line, as a comment's are.
+	assert.match(String(replies[0]!.excerpt), /^Looks close\. One nit\. token /);
+	assert.doesNotMatch(String(replies[0]!.excerpt), /ghp_abcdef/);
+	assert.deepEqual([replies[3]!.fromAsked, replies[3]!.url, replies[3]!.commentThread], [true, "https://github.com/acme/widgets/pull/42#pullrequestreview-701", null]);
+	assert.match(String(inboxItem(replies[3] as never, new Map()).text), /^PR review \(changes requested\) on https:\/\/github.com\/acme\/widgets\/pull\/42 by rev \(the person asked\): "\(no text\)"/);
+	assert.match(String(inboxItem(replies[1] as never, new Map()).text), /^PR reply on https:\/\/github.com\/acme\/widgets\/pull\/42 \(thread discussion_r300\) at "src\/a.ts:12" by rev/);
+	// Never twice: a second round, and one after the pending review is submitted, post only it.
+	assert.equal((await s.check(true)).replies, 0);
+	s.host.gh.reviews.find((r) => r.id === 703)!.state = "APPROVED";
+	s.host.gh.reviews.find((r) => r.id === 703)!.at = "2026-12-01T10:20:00Z";
+	assert.equal((await s.check(true)).replies, 1);
+	assert.equal((await s.check(true)).replies, 0);
+	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply").map((r) => [r.review, r.excerpt]), [["approved", "draft, not said yet"]]);
+	assert.doesNotMatch(readFileSync(join(s.channel.dir, "pr-watches.json"), "utf8"), /Looks close|draft, not said/);
+});
+
+test("a whole GitHub PR's watch stored before reviews were read starts its reviews from now, never replaying old ones", async () => {
+	const s = await setup();
+	s.host.gh.reviews.push({ id: 800, user: "rev", state: "APPROVED", body: "LGTM", at: "2026-12-01T08:00:00Z" });
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
+	// As an older katy stored it: no reviews cursor.
+	const store = join(s.channel.dir, "pr-watches.json");
+	const stored = JSON.parse(readFileSync(store, "utf8")) as { watches: { lastSeen: Record<string, string> }[] };
+	delete stored.watches[0]!.lastSeen.reviews;
+	writeFileSync(store, JSON.stringify(stored));
+	s.host.gh.reviews.push({ id: 801, user: "rev", state: "CHANGES_REQUESTED", body: "Before the upgrade.", at: "2026-12-01T09:00:00Z" });
+	assert.equal((await s.check(true)).replies, 0);
+	assert.match(readWatches(s.channel.dir)[0]!.lastSeen.reviews ?? "", /^2026-12-01T09:00:00.000Z 0+801$/);
+	s.host.gh.reviews.push({ id: 802, user: "rev", state: "APPROVED", body: "Now good.", at: "2026-12-01T10:30:00Z" });
+	assert.equal((await s.check(true)).replies, 1);
+	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply").map((r) => [r.review, r.excerpt]), [["approved", "Now good."]]);
+	// A watch on one comment thread reads no reviews.
+	s.host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Question?" });
+	const calls = s.host.calls.length;
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", katyThread: s.thread }, s.env);
+	assert.ok(!s.host.calls.slice(calls).some((c) => c.some((a) => a.includes("/reviews"))));
 });
 
 test("katy hears a watch end and its checks start failing, once each, in its thread", async () => {
