@@ -452,7 +452,21 @@ export function fold(events: readonly KatyEvent[]): Folded {
 	const links: string[] = [];
 	/** katy said something in `thread` (a message, a question, a proposal, its close): what a wait left there is handled. */
 	const katySpoke = (thread: string) => {
-		for (const [id, at] of waited) if (at.thread === thread) waited.delete(id);
+		const ids = waitedIn.get(thread);
+		if (!ids) return;
+		for (const id of ids) if (waited.get(id)?.thread === thread) waited.delete(id);
+		waitedIn.delete(thread);
+	};
+	/**
+	 * The ids a wait left in each thread, so katySpoke finds a thread's without scanning every one waited (a scan per
+	 * katy event made a long log's fold quadratic). An id moved or dropped since stays listed; katySpoke checks `waited`.
+	 */
+	const waitedIn = new Map<string, Set<string>>();
+	const setWaited = (id: string, at: { thread: string; link?: string }) => {
+		waited.set(id, at);
+		let ids = waitedIn.get(at.thread);
+		if (!ids) waitedIn.set(at.thread, ids = new Set());
+		ids.add(id);
 	};
 	/** Katy's own word, not its clocks' or scripted work's (an effort switch's notes, the idle timer, the End of day). */
 	const ownWord = (event: { session?: string; takeover?: unknown; breaktime?: unknown; winddown?: unknown }) =>
@@ -577,7 +591,7 @@ export function fold(events: readonly KatyEvent[]): Folded {
 				const state = delivery.get(id);
 				if (!state) continue;
 				const item = byId.get(id) as { kind: string; thread?: string } | undefined;
-				if (event.via === "wait" && item) waited.set(id, { thread: item.thread ?? id, ...(event.link ? { link: event.link } : {}) });
+				if (event.via === "wait" && item) setWaited(id, { thread: item.thread ?? id, ...(event.link ? { link: event.link } : {}) });
 				else waited.delete(id);
 				state.status = "heard";
 				setStatus(id, "heard");

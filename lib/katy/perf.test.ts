@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { atOnceAll, gitSubcommand, measure, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { atOnceAll, gitSubcommand, measure, perfCall, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 /** Whether process `pid` still runs (a zombie, ended but not yet reaped, counts as gone). */
@@ -138,6 +138,9 @@ test("measure reports wall time, the longest event-loop stall and the spawns", a
 test("perf's flags: reads only, warm 0 to 20; warm runs as a median; a table per command", () => {
 	assert.deepEqual(perfCommands(undefined), ["status", "agents", "efforts"]);
 	assert.deepEqual(perfCommands("efforts, thread efforts"), ["efforts", "thread"]);
+	// brain-list times `brain --list`, the brains alone; every other read is its command with no params.
+	assert.deepEqual(perfCommands("status brain-list"), ["status", "brain-list"]);
+	assert.deepEqual([perfCall("brain-list"), perfCall("status")], [["brain", { list: true }], ["status", {}]]);
 	assert.throws(() => perfCommands("status,tell"), (error: { code?: string; message: string }) => error.code === "invalid" && /reads only.*not tell/.test(error.message));
 	assert.equal(perfWarm(undefined), 3);
 	assert.equal(perfWarm("0"), 0);

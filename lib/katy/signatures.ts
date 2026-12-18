@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { catFileBatch } from "./catfile.ts";
 import { git, must, why } from "./gitx.ts";
 import type { KatySignoff } from "./channel.ts";
 import type { SetupConfirm } from "./tested-setups.ts";
@@ -137,11 +138,24 @@ export async function verifySignature(dir: string, remote: string, pilot: string
 
 /** One sign-off commit read back, its digest recomputed from its `rules/` and record. */
 async function readSignature(dir: string, commit: string, pilot: string, digest: string): Promise<Verified> {
-	const record = JSON.parse(await must(dir, ["show", `${commit}:signoff.json`]));
+	// Two git calls whatever the rule count: one ls-tree lists every source's entries, one cat-file --batch reads the
+	// record and every rule (a git call per rule took a large pilot's sign-off ~80 forks and a third of a second).
+	const listed = await must(dir, ["ls-tree", "-z", "--name-only", commit, "--", ...SOURCES.map((source) => `rules/${source}/`)]);
+	const paths = listed.split("\0").filter(Boolean);
+	const signoffJson = `${commit}:signoff.json`;
+	const objects = await catFileBatch(dir, [signoffJson, ...paths.map((path) => `${commit}:${path}`)]);
+	const stored = objects?.get(signoffJson);
+	if (!objects || stored?.type !== "blob") throw new Error(`git cat-file: ${signoffJson} can't be read`);
+	const record = JSON.parse(stored.text);
 	const rules = { core: [] as string[], hero: [] as string[], pilot: [] as string[], zerostars: [] as string[] };
 	for (const source of SOURCES) {
-		const names = (await git(dir, ["ls-tree", "--name-only", `${commit}:rules/${source}`])).stdout.split("\n").filter(Boolean).sort();
-		for (const name of names) rules[source].push((await git(dir, ["cat-file", "blob", `${commit}:rules/${source}/${name}`])).stdout);
+		const prefix = `rules/${source}/`;
+		const names = paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length)).sort();
+		// An entry that isn't a blob (a subtree) reads as empty, as `cat-file blob` failing did.
+		for (const name of names) {
+			const object = objects.get(`${commit}:${prefix}${name}`);
+			rules[source].push(object?.type === "blob" ? object.text : "");
+		}
 	}
 	const recomputed = signoffDigest({ pilot: record.pilot, session: record.session, at: record.at, rules, setup: record.setup ?? null });
 	// It proves the record hashes to its digest, on this pilot's ref; not who wrote it (anyone who can push to origin can).

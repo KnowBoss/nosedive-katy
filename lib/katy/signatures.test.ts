@@ -4,7 +4,8 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { signaturesRef, verifySignature } from "./signatures.ts";
+import { trackSpawns } from "./perf.ts";
+import { lastSignature, signaturesRef, verifySignature } from "./signatures.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 // The pilot's signatures ref: an append-only chain of sign-offs on the hero's origin, each with the
@@ -55,6 +56,24 @@ test("a sign-off is a commit on the pilot's signatures ref: signoff.json and the
 	assert.match(sh(remote, "log", "-1", "--format=%B", commit), new RegExp(`^Nosedive-Katy: ${signed.signoff.digest}$`, "m"));
 	const shown = await run(a, "signoff", { digest: signed.signoff.digest });
 	assert.deepEqual([shown.signature.commit, shown.signature.verified], [commit, true]);
+});
+
+test("the last sign-off reads back verified in four git calls, however many rules it signed", async () => {
+	const { a } = origin();
+	machine(a);
+	// Twelve pilot rules: one git call per rule would be a dozen more.
+	writeFileSync(join(a, ".nosedive", "local", "KATY.md"), Array.from({ length: 12 }, (_, i) => `- **Rule ${i}**: keep ${i}.\n`).join(""));
+	const signed = await sign(a, "s1");
+	const tracker = trackSpawns();
+	try {
+		const last = await lastSignature(a, "test-pilot");
+		assert.deepEqual([last?.commit, last?.verified, last?.signoff.digest], [signed.signature.commit, true, signed.signoff.digest]);
+		assert.ok(last!.rules.pilot.length >= 12, JSON.stringify(last!.rules.pilot));
+		// rev-parse the ref, log it, ls-tree the rules, one cat-file --batch for the record and every rule.
+		assert.deepEqual(tracker.counts().git, { "rev-parse": 1, log: 1, "ls-tree": 1, "cat-file": 1 });
+	} finally {
+		tracker.stop();
+	}
 });
 
 test("the chain stays linear and fast-forward only: each sign-off's parent is the one before", async () => {
