@@ -185,6 +185,56 @@ test("anyone else is refused, loudly, and nothing is written", async () => {
 	assert.equal(cli(hero, "thread-title", { session: "s2", thread: "00000000-0000-4000-8000-000000000001", title: "x" }).code, "taken-over");
 });
 
+test("park and unpark as the pilot are guarded writes; katy's own <session> form is held by the claim, not the guard", async () => {
+	const hero = await claimed();
+	const thread = ((await runCommand("tell", { text: "an idea for later", ...PILOT }, { cwd: hero })) as { thread: string }).thread;
+	const before = log(hero);
+	// A stray process parks or unparks as the pilot: refused, nothing written.
+	for (const name of ["park", "unpark"]) {
+		const stray = cli(hero, name, { thread, ...PILOT });
+		assert.equal(stray.code, "not-katy", `${name} --pilot from a stray process`);
+		assert.equal(stray.status, 403);
+		assert.equal(cli(hero, name, { thread, ...PILOT }, { KATY_SESSION: "s2" }).code, "not-katy", `${name} --pilot from another session`);
+	}
+	assert.equal(log(hero), before, "nothing was written");
+	// Katy's session gives the pilot's form.
+	assert.equal(cli(hero, "park", { thread, ...PILOT }, { KATY_SESSION: "s1" }).changed, true);
+	// A running app holding its named katy:rpc gives it too: in band, and by its token.
+	startApp(hero);
+	const app = await rpcFor(hero, "brij");
+	try {
+		const unparked = await app.call("unpark", { thread, ...PILOT });
+		assert.equal(unparked.ok, true, unparked.error);
+		const parked = cli(hero, "park", { thread, ...PILOT }, { KATY_TOKEN: app.ready.token });
+		assert.equal(parked.ok, true, parked.error);
+		assert.equal(parked.changed, true);
+	} finally {
+		await app.close();
+	}
+	// Katy's own form passes the guard with no KATY_SESSION: the claim holds it to its session.
+	const own = cli(hero, "unpark", { session: "s1", thread });
+	assert.equal(own.ok, true, own.error);
+	assert.equal(own.changed, true);
+	assert.equal(cli(hero, "park", { session: "s2", thread }).code, "taken-over");
+	assert.equal(cli(hero, "unpark", { session: "s2", thread }).code, "taken-over");
+});
+
+test("park checks katy's claim under the log's lock: a session taken over while it waited writes nothing", async () => {
+	const hero = await claimed();
+	const thread = ((await runCommand("tell", { text: "park me", ...PILOT }, { cwd: hero })) as { thread: string }).thread;
+	// s1 parks as katy, but s2 takes the claim over while the park waits for the log's lock.
+	const lock = join(hero, ".nosedive", "local", "katy", "log.lock");
+	const { mkdirSync, rmdirSync, writeFileSync } = await import("node:fs");
+	mkdirSync(lock);
+	const park = runCommand("park", { session: "s1", thread }, { cwd: hero, writer: { session: "s1" } }).then(() => "ok", (error: { code?: string }) => error.code);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const claimFile = join(hero, ".nosedive", "local", "katy", "claim.json");
+	writeFileSync(claimFile, JSON.stringify({ ...JSON.parse(readFileSync(claimFile, "utf8")), session: "s2" }));
+	rmdirSync(lock);
+	assert.equal(await park, "taken-over");
+	assert.doesNotMatch(log(hero), /"kind":"park"/);
+});
+
 test("in-process callers (katy's own code) are not the process boundary: no writer, no guard", async () => {
 	const hero = await claimed();
 	assert.equal((await runCommand("tell", { text: "in process", ...PILOT }, { cwd: hero })).ok, true);
