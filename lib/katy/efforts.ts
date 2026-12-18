@@ -7,11 +7,11 @@ import { renameBusySync } from "./busy-rename.ts";
 import { catFileBatch } from "./catfile.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { effortMint } from "./effort-mint.ts";
-import { type Category, type EffortRoot, frontOf, readEffortRoot, type Stage, unq } from "./effort-root.ts";
+import { type Category, type EffortRoot, frontOf, heroPrOf, metaLines, PAST_PRS_KEPT, pastPrsOf, readEffortRoot, type Stage, unq } from "./effort-root.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type LastPr, lastPrOf, legacyLead, metaLines, PAST_PRS_KEPT, type PastPr, pastPrsOf, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge
@@ -705,7 +705,7 @@ export const iterationText = (i: Iteration) => `iteration ${i.n} (${i.branch})`;
 export function renderEfforts(l: { mode: Mode; efforts: Row[]; trunk: string }, retired: ReadonlySet<string> = new Set()): string {
 	const lines = ["# Efforts", "", `- ${l.mode.mode === HERO_MODE ? "**" : ""}hero${l.mode.mode === HERO_MODE ? "** (current)" : ""}: Focus on the hero, no effort and no PR in context, on the trunk; kb cleanup only (\`katy:effort hero\`; \`main\` still works)`];
 	for (const e of l.efforts) {
-		const bits = [`stage ${e.stage}`, `lead ${e.lead}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", ...(e.iteration ? [iterationText(e.iteration)] : []), `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
+		const bits = [`stage ${e.stage}`, `lead ${e.lead}${e.mine ? " (you)" : ""}`, `branch ${e.branch}`, e.heroPr ? `PR ${e.heroPr}` : e.lastPr ? `no PR yet (last PR ${e.lastPr.number} merged${e.lastPr.iteration ? `, iteration ${e.lastPr.iteration}` : ""})` : "no PR", e.local ? `local ${e.local}${e.split ? " (split)" : ""}` : "no local branch", ...(e.iteration ? [iterationText(e.iteration)] : []), `${e.worktrees} worktree${e.worktrees === 1 ? "" : "s"}`, ...(e.established ? [] : [retired.has(e.name) ? "not on the trunk (retired)" : "branch only (its root isn't on the trunk yet)"])];
 		lines.push(`- ${e.current ? "**" : ""}${e.name}${e.current ? "** (current)" : ""}: ${bits.join(", ")}`);
 	}
 	if (l.mode.mode === "none") lines.push("", `The main checkout is on ${l.mode.branch ?? "no branch"}, which no effort records to.`);
@@ -823,6 +823,37 @@ export function setMeta(text: string, key: string, value: string | null): string
 		fm.splice(i, 0, `  ${key}: ${value}`);
 	}
 	return `---\n${fm.join("\n")}${rest}`;
+}
+
+/**
+ * An effort doc whose merged PR has moved out of `meta.hero-pr` (an iteration's close, once the PR merged, as it cuts
+ * iteration `closed` + 1): `meta.hero-pr` removed, and the merged PR put first in `meta.past-prs`, with the iteration it
+ * closed, keeping the newest `PAST_PRS_KEPT`. The merged PR is `merged` (`url` as the host gave it; `id` its number),
+ * else the root's `meta.hero-pr` when its number is `merged.id` (or no id is known); a deprecated bare number, with no
+ * URL to keep, is only removed. No `meta.hero-pr` and no merged URL: the doc as it was.
+ */
+export function withPastPr(text: string, closed: number | null, merged: { id?: string | null; url?: string | null } = {}): string {
+	const root = metaLines(frontOf(text));
+	const own = heroPrOf(unq(root.match(/^ {2}hero-pr: (.+)$/m)?.[1]?.trim() ?? ""));
+	const given = heroPrOf(merged.url ?? "");
+	const id = merged.id ? Number(String(merged.id).replace(/^#/, "")) : null;
+	const pr = given.heroPrUrl ? given : own.heroPrUrl && (id === null || own.heroPr === id) ? own : null;
+	if (!own.heroPr && !pr) return text;
+	const kept = pastPrsOf(root).filter((p) => p.url !== pr?.heroPrUrl);
+	const past = pr ? [{ url: pr.heroPrUrl!, number: pr.heroPr!, iteration: closed }, ...kept].slice(0, PAST_PRS_KEPT) : kept;
+	const { fm, rest } = splitFront(setMeta(text, "hero-pr", null));
+	// The old list goes whole (its key and its indented entries), then the new one where it stood, else at meta's end.
+	const at = metaIndex(fm, "past-prs");
+	let end = at + 1;
+	if (at >= 0) while (end < fm.length && /^ {3,}\S/.test(fm[end]!)) end++;
+	if (at >= 0) fm.splice(at, end - at);
+	if (!past.length) return `---\n${fm.join("\n")}${rest}`;
+	const list = `  past-prs:${past.map((p) => `\n    - url: ${p.url}${p.iteration ? `\n      iteration: ${p.iteration}` : ""}`).join("")}`;
+	if (at >= 0) {
+		fm.splice(at, 0, list);
+		return `---\n${fm.join("\n")}${rest}`;
+	}
+	return setMeta(`---\n${fm.join("\n")}${rest}`, "past-prs", "").replace(/^ {2}past-prs: $/m, () => list);
 }
 
 /**

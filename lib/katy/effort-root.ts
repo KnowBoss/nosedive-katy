@@ -99,6 +99,34 @@ export function heroPrOf(raw: string): { heroPr: number | null; heroPrUrl: strin
 	return { heroPr, heroPrUrl: url && heroPr ? v : null, bare: !url && heroPr !== null };
 }
 
+/** How many merged PRs an effort root keeps in `meta.past-prs`, newest first. */
+export const PAST_PRS_KEPT = 5;
+
+/** One of an effort's merged PRs, as `meta.past-prs` keeps it: its URL, its number read from it, the iteration it closed. */
+export type PastPr = { url: string; number: number; iteration: number | null };
+
+/**
+ * The effort's last merged PR, as `katy:efforts` and `katy:pr` report it (`lastPr`): the newest of `meta.past-prs`,
+ * which an iteration's close moves out of `meta.hero-pr` when it cuts the next iteration.
+ */
+export type LastPr = { number: number; url: string; state: "merged"; iteration: number | null };
+
+/** `meta.past-prs`' entries (`- url: <PR URL>` with `iteration: <n>`), newest first; an entry with no PR URL is skipped. */
+export function pastPrsOf(block: string): PastPr[] {
+	const list = block.match(/^ {2}past-prs:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
+	const out: PastPr[] = [];
+	for (const m of list.matchAll(/^ {4}- url: (.+)\n(?: {6}iteration: (\d+)[ \t]*(?:\n|$))?/gm)) {
+		const pr = heroPrOf(unq(m[1]!.trim()));
+		if (!pr.heroPr || !pr.heroPrUrl) continue;
+		const n = m[2] ? Number(m[2]) : NaN;
+		out.push({ url: pr.heroPrUrl, number: pr.heroPr, iteration: Number.isSafeInteger(n) && n > 0 ? n : null });
+	}
+	return out;
+}
+
+/** The last merged PR from `past-prs` (newest first), else null. */
+export const lastPrOf = (past: readonly PastPr[]): LastPr | null => (past[0] ? { number: past[0].number, url: past[0].url, state: "merged", iteration: past[0].iteration } : null);
+
 /**
  * Where katy warns of an effort root that names its lead by the deprecated `meta.pilot` alone: stderr, once per doc (by
  * its id, else its path) per process, however often it is read. `warn` is swappable for tests.
@@ -116,10 +144,11 @@ export function warnLegacyLead(doc: string, path = doc): void {
  * An effort root as read from its doc: `lead` is its meta.lead (else the deprecated meta.pilot; lead wins when both are
  * set); `branch` its meta.hero-branch (else the deprecated meta.branch); `heroPr` and `heroPrUrl` from meta.hero-pr (a
  * bare number, deprecated, gives no URL); `deprecated` names the meta keys written in a deprecated form (`pilot`,
- * `branch`, `hero-pr`); `findWork` its own `meta.find-work` list; `goals` the docs it links `goals.feat`; `form` how
+ * `branch`, `hero-pr`); `pastPrs` its merged PRs (`meta.past-prs`, newest first) and `lastPr` the newest of them;
+ * `findWork` its own `meta.find-work` list; `goals` the docs it links `goals.feat`; `form` how
  * its kind is written (canonical, maybe stale; literal; bare).
  */
-export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[]; form: Exclude<KindForm, { form: "none" }> };
+export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; pastPrs: PastPr[]; lastPr: LastPr | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[]; form: Exclude<KindForm, { form: "none" }> };
 
 /**
  * An effort root's front matter (`path`: where it lives, for the deprecation warning), or null when the doc isn't one:
@@ -146,7 +175,8 @@ export function readEffortRoot(text: string, path: string): EffortRoot | null {
 	// Only `meta.find-work`'s own rows: its lines run until the next direct meta key.
 	const list = block.match(/^  find-work:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
 	for (const m of list.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
+	const pastPrs = pastPrsOf(block);
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals, form };
+	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, pastPrs, lastPr: lastPrOf(pastPrs), deprecated, stage: stageOf(meta("stage")), findWork, goals, form };
 }
