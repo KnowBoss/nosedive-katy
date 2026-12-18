@@ -127,6 +127,9 @@ test("say, ask, tell, close --finding and its follow-ups write no credential to 
 		finding: `Done: ${CLASSES[5]!.text} and ${CLASSES[19]!.text}`,
 		followUps: [{ title: `Follow ${CLASSES[6]!.text}`, text: `Check ${CLASSES[7]!.text}` }],
 	});
+	// A retitle, Katy's or the pilot's, is a title too.
+	await channel.retitle(thread, `Renamed ${CLASSES[8]!.text}`, { session: "s1" });
+	await channel.retitle(thread, `Renamed again ${CLASSES[9]!.text}`, { pilot: PILOT });
 	const text = log();
 	for (const leaked of leaks) assert.ok(!text.includes(JSON.stringify(leaked).slice(1, -1)), `${leaked} must not reach log.jsonl`);
 	assert.ok(text.includes("deploy with use <redacted> now"), "the rest of the message is kept");
