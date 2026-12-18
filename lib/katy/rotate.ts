@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { pendingRetries } from "./approval-retry.ts";
 import { fold, itemThread, KatyError, presenceOf, readOf, threadOwners, UNSORTED_THREAD, type KatyChannel, type KatyEvent, type KatyItem, type KatyThread } from "./channel.ts";
 import { archiveDirOf, archivedThread, listSegments, readLogIndex, readSegment, writeLogIndex, writeSegment } from "./log-archive.ts";
 import { BY_WRAP_UP } from "./takeover.ts";
@@ -71,6 +72,8 @@ export function planRotation(text: string, o: { now: number; days?: number }): R
 		if (delivery && delivery.status !== "heard") held.add(threadOfItem(item) ?? "");
 	}
 	for (const { thread } of folded.waited.values()) held.add(thread);
+	// The pilot's pick on an approval that ran out of time (lib/katy/approval-retry.ts), until katy replies to it.
+	for (const { thread } of pendingRetries(events, "")) held.add(thread);
 	const cutoff = o.now - (o.days ?? ROTATE_DAYS) * DAY_MS;
 	const threads = new Map<string, string>();
 	for (const thread of folded.threads.values()) {
