@@ -1,5 +1,5 @@
 import { type Category, readEffortRoot, type Stage } from "./effort-root.ts";
-import { effortOn, helperMarked, type Iteration, readMarker } from "./efforts.ts";
+import { effortOn, helperMarked, type Iteration, readMarker, rootsOf } from "./efforts.ts";
 import { git, type Hero } from "./hero.ts";
 
 // Find work, ported from an earlier bridge cape (a button on agent cards that has katy find something for the agent to
@@ -60,14 +60,15 @@ export function trunkOf(dir: string): string {
 	return git(dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").out.replace(/^origin\//, "") || "main";
 }
 
-/** The effort roots a rev's `.nosedive/config.yaml` lists (`efforts/...` lines of `roots:`). */
+/** The effort roots a rev's `.nosedive/config.yaml` lists (`efforts/...` entries of `roots:`, plain or `capes: inherit`). */
 export function effortsAt(dir: string, rev: string): Effort[] {
 	const config = git(dir, "show", `${rev}:.nosedive/config.yaml`);
 	if (!config.ok) return [];
 	const out: Effort[] = [];
-	for (const m of config.out.matchAll(/^ {2}- (efforts\/\S+\.md)\s*$/gm)) {
-		const doc = git(dir, "show", `${rev}:${m[1]}`);
-		const effort = doc.ok ? parseEffort(doc.out, m[1]!) : null;
+	for (const path of rootsOf(config.out)) {
+		if (!/^efforts\/\S+\.md$/.test(path)) continue;
+		const doc = git(dir, "show", `${rev}:${path}`);
+		const effort = doc.ok ? parseEffort(doc.out, path) : null;
 		if (effort) out.push(effort);
 	}
 	return out;
