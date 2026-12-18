@@ -350,9 +350,18 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	| { kind: "pr-reply"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; author: string; excerpt: string; url: string; asked: string | null; fromAsked: boolean; review?: ReviewWord; path?: string; line?: number; note: string }
 	/**
 	 * A PR watch's own news (katy-rpc 1.27.0), in its katy thread: `ended` (`reason` expired, closed or merged: no more
-	 * replies will come) or `failing` (its checks started failing: `hint` is gh's or az's, said once until one succeeds).
+	 * replies will come) or `failing` (its checks started failing: `hint` is gh's or az's, said once until one succeeds);
+	 * `watching` (katy-rpc 1.28.15), an iteration's close set it on its effort PR, waiting for the merge.
 	 */
-	| { kind: "pr-watch"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; event: "ended" | "failing"; reason: string | null; hint: string | null }
+	| { kind: "pr-watch"; id: string; at: string; thread: string; watch: string; pr: string; commentThread: string | null; event: "ended" | "failing" | "watching"; reason: string | null; hint: string | null }
+	/**
+	 * An iteration's close to carry on (katy-rpc 1.28.15, lib/katy/close-continue.ts), handed back by katy's wait, not
+	 * logged: the effort PR the close waits on merged (`state` merged), closed unmerged (`closed`: ask the pilot, `command`
+	 * null) or its watch ended another way (`unknown`). `act: true`: katy runs `command` (as `note` says) before anything
+	 * else. It comes back on every wait until push.json shows the close moved past waiting. `id` is the watch's end notice
+	 * in `thread`, else the watch's id.
+	 */
+	| { kind: "close-continue"; id: string; at: string; thread: string; effort: string; iteration: number; branch: string; pr: string; state: "merged" | "closed" | "unknown"; act: true; command: string | null; note: string }
 	/**
 	 * A round of new reviews on the pilot's own PR (katy-rpc 1.28.0, katy:watch-pr --mine), one item per PR per round: the
 	 * PR, its title and head, the reviewers, one line per point (`- <author> (<state>): <point>`, redacted), whether any
@@ -1652,7 +1661,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			}
 			if (item.kind === "pr-watch" && item.thread) {
 				const d = item.data;
-				return [{ kind: "pr-watch", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, event: d.event === "failing" ? "failing" : "ended", reason: d.reason || null, hint: d.hint || null, ...again }];
+				return [{ kind: "pr-watch", id, at: item.at, thread: item.thread, watch: d.watch ?? "", pr: d.pr ?? "", commentThread: d.commentThread || null, event: d.event === "failing" || d.event === "watching" ? d.event : "ended", reason: d.reason || null, hint: d.hint || null, ...again }];
 			}
 			if (item.kind === "pr-review" && item.thread) {
 				const d = item.data;
@@ -3020,8 +3029,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		prReply: (where: { thread?: unknown; title?: unknown }, data: Record<string, unknown>) =>
 			signal("pr-reply", extras(data, 2000), undefined, given(where.thread) ? { thread: cleanId(where.thread, "A thread") } : { title: cleanTitle(where.title) }),
 
-		/** A PR watch ended or started failing (katy-rpc 1.27.0), said in its thread for katy's next wait, as no one's word. */
-		prWatchNote: (thread: unknown, data: Record<string, unknown>) => signal("pr-watch", extras(data, 2000), undefined, { thread: cleanId(thread, "A thread") }),
+		/**
+		 * A PR watch ended or started failing (katy-rpc 1.27.0), said in its thread for katy's next wait, as no one's word; or
+		 * a close's watch started (1.28.15), in its thread or, given `{ title }`, a new one.
+		 */
+		prWatchNote: (where: unknown, data: Record<string, unknown>) => signal("pr-watch", extras(data, 2000), undefined, where !== null && typeof where === "object" && "title" in where ? { title: cleanTitle(where.title) } : { thread: cleanId(where, "A thread") }),
 
 		/**
 		 * A round of new reviews on the pilot's own PR (katy-rpc 1.28.0, katy:watch-pr --mine), queued for katy's next wait

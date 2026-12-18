@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, blockedAgents, pendingApprovals, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
 import { approvalRequestOf, reviewReminder, unreviewedApprovals } from "./approval-review.ts";
 import { KATY_DIR, KatyError, trimEndOf } from "./channel.ts";
+import { closeContinue, closeReminder } from "./close-continue.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -116,7 +117,7 @@ export function shellQuote(value: string): string {
  * hands on says them (a reconnect without --model leaves katy not knowing its model: katy issue #138); else it says to
  * give them.
  */
-export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}, review: readonly ApprovalCard[] = []): string {
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}, review: readonly ApprovalCard[] = [], close: readonly string[] = []): string {
 	const who = shellQuote(session);
 	const harness = runsOn.harness && runsOn.harness !== "unknown" ? runsOn.harness : null;
 	const model = runsOn.model || null;
@@ -130,6 +131,8 @@ export function reminder(session: string, brain: string | null, path: string, la
 	if (cards.length) lines.push("", ...cards);
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
 	else if (last?.offline) lines.push("", `The pre-compact save was kept on this machine only (${last.at}, not pushed: ${last.why}). Run \`nosedive katy:state save\` once the remote is reachable.`);
+	// A close to carry on (katy-rpc 1.28.15): what katy:wait hands back, so a compaction can't drop it.
+	if (close.length) lines.push("", ...close);
 	if (brain === null) lines.push("", `There is no BRAIN.md at ${path} yet: write it now from what you know.`);
 	else lines.push("", `Your live state, ${path}:`, "", trimEndOf(brain, /\n/));
 	return `${lines.join("\n")}\n`;
@@ -157,7 +160,9 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const runsOn = { harness: local?.session === input.session ? local.harness : null, model: input.model || null };
 	// Approval review on: the cards katy hasn't recommended on yet, so a compaction can't drop one (off: nothing asks).
 	const review = approvalReview(hero).on ? unreviewedApprovals(channel.dir) : [];
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review) };
+	// A close to carry on (katy-rpc 1.28.15): what katy:wait hands back, so a compaction can't drop it.
+	const close = closeReminder(await closeContinue(hero.dir, channel).catch(() => null));
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review, close) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)

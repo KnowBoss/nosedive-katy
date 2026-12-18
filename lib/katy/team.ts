@@ -5,7 +5,8 @@ import { checkDive } from "./design-gate.ts";
 import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, setMeta } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
-import { docOfText, findHero, type Hero } from "./hero.ts";
+import { docOfText, findHero, type Hero, heroChannel } from "./hero.ts";
+import { armCloseWatch } from "./close-continue.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
 import { azProvider, ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
@@ -524,6 +525,17 @@ function refuseClobber(pending: Pending | null, mine: Pending | null): void {
 	throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "pending");
 }
 
+/**
+ * A close waiting for its PR to merge watches that PR (katy-rpc 1.28.15, lib/katy/close-continue.ts), set once and kept
+ * in push.json: answered as `watch` (its id, the PR, its katy thread, `existing` when it was set already, or `error`).
+ */
+async function watchClose(hero: Hero, main: string, t: TeamEnv, url: string | null | undefined): Promise<{ watch?: Record<string, unknown> }> {
+	const pending = readPending(main);
+	if (!pending) return {};
+	const r = await armCloseWatch(heroChannel(hero), main, pending, { url, ...(t.run ? { run: t.run } : {}), ...(t.env ? { env: t.env } : {}) });
+	return { watch: "error" in r ? { error: r.error } : { id: r.watch.id, pr: r.watch.pr, thread: r.watch.thread, existing: r.existing } };
+}
+
 /** A push plan's check, condense and compact steps, as katy:push answers them. */
 function planSteps(plan: Plan, effort: { name: string; branch: string }): Record<string, unknown>[] {
 	return [
@@ -581,7 +593,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		// Review asked for more: the iteration moved on since the close, so the close starts over from step 1 with it.
 		const onIter = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${iteration.branch}^{commit}`]);
 		const moved = !merged && !!onIter && !!mine.source && onIter !== mine.source;
-		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], then: `merge the PR (the pilot's word), then katy:push --close-iteration again: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
+		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
 		if (merged && done) {
 			clearPending(o.main);
 			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
@@ -606,7 +618,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			];
 			if (pr.action === "failed" || pr.action === "refused" || pr.action === "too-long") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
 			writePending(o.main, { ...mine, phase: "merge", pr: pr.id ?? null, ...(done ? { done: true } : {}) });
-			return { step: "described", ...(done ? { done: true } : {}), steps, then: `once the pilot merges the PR, katy:push --close-iteration again: it cuts ${after}` };
+			return { step: "described", ...(done ? { done: true } : {}), steps, ...await watchClose(hero, o.main, t, pr.url), then: `once the pilot merges the PR, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${after}` };
 		}
 		if (state === "moved") clearPending(o.main);
 	}
