@@ -540,9 +540,12 @@ export const pendingFile = (main: string) => join(main, ".nosedive", "local", "k
 /**
  * A prepared push. An iteration's close (`katy:push --close-iteration`) adds `iteration` (the one it closes) and `source`
  * (the iteration's tip the effort's branch was fast-forwarded to), and, once the PR is described, `phase: merge` and the
- * PR's `pr` id: the next run waits for that PR to merge, then cuts the next iteration.
+ * PR's `pr` id: the next run waits for that PR to merge, then cuts the next iteration. While it waits, `watch` is the PR
+ * watch on that PR (lib/katy/close-continue.ts), so katy's wait hands back the close once the PR merges.
  */
-export type Pending = { effort: string; branch: string; old: string; tip: string; at: string; iteration?: { n: number; branch: string }; source?: string; phase?: "push" | "merge"; pr?: string | null; done?: boolean };
+export type Pending = { effort: string; branch: string; old: string; tip: string; at: string; iteration?: { n: number; branch: string }; source?: string; phase?: "push" | "merge"; pr?: string | null; done?: boolean; watch?: CloseWatch };
+/** The PR watch a close waiting for its PR to merge set (katy-rpc 1.28.15): its id, the PR's URL and the katy thread it reports to. */
+export type CloseWatch = { id: string; pr: string; thread: string; at: string };
 export function readPending(main: string): Pending | null {
 	try {
 		return JSON.parse(readFileSync(pendingFile(main), "utf8")) as Pending;

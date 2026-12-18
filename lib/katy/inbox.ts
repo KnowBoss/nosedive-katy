@@ -38,6 +38,8 @@ function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | und
 	if (kind === "pr-review") return "pr";
 	// A PR watch's own news (ended, failing), and a follower's pointers to it (katy-rpc 1.28.3): katy's poller's.
 	if (kind === "pr-watch" || kind === "pr-pointer") return "katy";
+	// A close to carry on (katy-rpc 1.28.15): katy's own close, handed back by its wait.
+	if (kind === "close-continue") return "katy";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -113,7 +115,12 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 		case "pr-watch":
 			out.text = raw.event === "failing"
 				? `PR watch on ${text(raw.pr)} is failing: ${text(raw.hint)}`
+				: raw.event === "watching"
+				? `PR watch on ${text(raw.pr)} set by the iteration's close: its merge comes back as a close-continue item`
 				: `PR watch on ${text(raw.pr)} ended (${text(raw.reason)}): no more replies come from it`;
+			break;
+		case "close-continue":
+			out.text = text(raw.note);
 			break;
 		case "approval-request":
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation: its id, who asks and what, as data.
