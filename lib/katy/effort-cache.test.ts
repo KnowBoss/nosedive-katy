@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseBatch } from "./catfile.ts";
-import { addRootsLine, clearEffortCache, type Effort, effortCacheSize, effortDoc, effortsAt, type EffortOpts, parseEffort, readEfforts, rootsOf } from "./efforts.ts";
+import { addRootsLine, clearEffortCache, type Effort, effortCacheSize, effortsAt, type EffortOpts, parseEffort, readEfforts, rootsOf } from "./efforts.ts";
+import { effortDoc } from "./test-crud.ts";
 import { DIVE_BRANCH, git, out1, trunkOf } from "./gitx.ts";
 import { commit, sh, team } from "./test-team.ts";
 

@@ -7,6 +7,8 @@ import type { Args, Ctx } from "nosedive-core";
 import { type Signer, newSigner } from "./approvals.ts";
 import { hashToken, mintToken } from "./guard.ts";
 import { findHero } from "./hero.ts";
+// Nor nosedive's crud for katy:effort --new: the root is minted as crud writes it, with no core to run.
+import "./test-crud.ts";
 
 // Katy's tests spawn none of the doctor's checks (npx, gh, az, git ls-remote): those come back unknown. Its own tests pass a fake run.
 process.env.KATY_DOCTOR_RUN ??= "off";

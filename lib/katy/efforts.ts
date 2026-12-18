@@ -6,11 +6,12 @@ import { KatyError } from "./channel.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { catFileBatch } from "./catfile.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
-import { type Category, EFFORT_SCOPE, type EffortRoot, frontOf, readEffortRoot, type Stage, unq } from "./effort-root.ts";
+import { effortMint } from "./effort-mint.ts";
+import { type Category, type EffortRoot, frontOf, readEffortRoot, type Stage, unq } from "./effort-root.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, EFFORT_SCOPE, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, legacyLead, metaLines, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge
@@ -784,15 +785,6 @@ export function dropRootsLine(config: string, path: string): string {
 	return `${lines.join("\n")}\n`;
 }
 
-/**
- * The effort root's text, of katy's kind in the canonical form `nosedive crud <id> --kind katy:effort` writes (the bare
- * `kind: effort` and katy's scope, pinned to the kind's current schema, before meta): its owner as `meta.lead`, never
- * the deprecated `meta.pilot`.
- */
-export function effortDoc(e: { id: string; name: string; lead: string; branch: string; gist: string }): string {
-	return `---\nkind: effort\nid: ${e.id}\nname: ${e.name}\ngist: ${JSON.stringify(e.gist)}\n${EFFORT_SCOPE}meta:\n  lead: ${e.lead}\n  hero-branch: ${e.branch}\n---\n\n# ${e.name[0]!.toUpperCase()}${e.name.slice(1).replace(/-/g, " ")}\n`;
-}
-
 /** The front matter's lines and the rest of a doc, for a meta edit. */
 function splitFront(text: string): { fm: string[]; rest: string } {
 	const t = text.replace(/\r\n/g, "\n");
@@ -873,7 +865,7 @@ export async function bookkeepingCommit(main: string, base: string, o: { files?:
 export type Created = { effort: string; branch: string; local: string; base: string; split: boolean; pushed: boolean; commit: string; path: string; lead: string; pilot: string };
 
 /**
- * Makes an effort: its root (`efforts/<name>/<id>.md`, of katy's effort kind, canonical) and its sorted `roots:` line in one
+ * Makes an effort: its root (`efforts/<name>/<id>.md`, of katy's effort kind, minted by core's crud: effort-mint.ts) and its sorted `roots:` line in one
  * bookkeeping commit built with plumbing on its branch's base, and a local branch recording to the effort's branch.
  * `branch` defaults to `nosedive/effort/<name>`: a new branch starts at the trunk's tip (or `from`'s effort's tip) and is
  * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it). Never
@@ -910,9 +902,11 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	const baseBranch = exists ? remoteBranch : from ? from.branch : trunk;
 	if (baseBranch !== trunk) await must(o.main, ["fetch", "-q", remote, `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]);
 	const base = await must(o.main, ["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`]);
-	const id = uuid7();
-	const path = `efforts/${name}/${id}.md`;
-	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id, name, lead, branch: remoteBranch, gist: `The ${name} effort: say what it is for` })]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
+	// Core's crud mints the root (its id, and its text in the canonical form, pinned as core pins katy's effort kind);
+	// katy commits it as crud wrote it, its meta.lead the lead, never the deprecated meta.pilot.
+	const root = await effortMint.mint(o.main, { name, lead, branch: remoteBranch, gist: `The ${name} effort: say what it is for` });
+	const path = `efforts/${name}/${root.id}.md`;
+	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, root.text]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
 	const head = await headBranch(o.main);
 	const split = head && head !== trunk ? await isSplit(o.main, head) : null;
 	let pushed = false;

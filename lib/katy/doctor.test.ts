@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { test } from "node:test";
 import { CORE_TIMEOUT_MS, declaredUserSettings, doctor, type DoctorRun, hostKind, missingSettings, remoteHost, runReadOnly, shownUrl } from "./doctor.ts";
+import { corePins, KATY_CAPE_ID, learnPins } from "./canonical-kind.ts";
 import { installClaudeHooks } from "./hooks.ts";
+import { TEST_PIN } from "./test-crud.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
 import { effortDescription, GITHUB_BODY_MAX } from "./ensure.ts";
 import { PILOT, team } from "./test-team.ts";
@@ -366,6 +368,8 @@ test("doctor warns, never fails, of an effort root in the deprecated meta forms:
 test("doctor names each effort root that needs re-kinding to the canonical form (literal, bare, stale), with crud's fix; never a canonical one", async () => {
 	const t = team(1, "git@github.com:o/hero.git");
 	const o = t.machines[0]!;
+	// The effort kind's current pin, as core hands it to a katy action: what a stale root is told from.
+	learnPins([{ owner: KATY_CAPE_ID, kinds: { effort: { version: TEST_PIN.version, digest: TEST_PIN.schema } } }]);
 	try {
 		const made = await createEffort(o, "alpha");
 		await switchEffort(o, "alpha");
@@ -396,6 +400,7 @@ test("doctor names each effort root that needs re-kinding to the canonical form 
 		rekind(minted, "canonical again");
 		assert.equal(await kindOf(), undefined, "canonical again: nothing to re-kind");
 	} finally {
+		corePins.clear();
 		t.done();
 	}
 });

@@ -4,8 +4,9 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootEntryPath, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootEntryPath, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
 import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
+import { effortDoc } from "./test-crud.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
 import { findWorkIn, readEfforts as readFindWorkEfforts } from "./find-work.ts";
 import { currentEffortName, withHeroPr } from "./team.ts";
@@ -25,7 +26,6 @@ test("parseEffort reads the kind's meta (katy's, and the bridge cape's bridge:ef
 	assert.equal(parseEffort("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n---\n", "p"), null, "no branch");
 	for (const bad of ["Bad", "state", "main", "-x", "x".repeat(41), "01a25154-0000-7000-8000-0000000000e1", "nosedive-0123456789ab-x"]) assert.ok(effortName(bad), bad);
 	assert.equal(effortName("example-effort"), null);
-	assert.match(effortDoc({ id: "i", name: "x-y", lead: "p", branch: "b", gist: "g" }), /^---\nkind: effort\n[^]*\nscopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n/, "the canonical form crud writes");
 });
 
 test("addRootsLine keeps the effort lines sorted and is idempotent; dropRootsLine takes one out; rootsOf reads block and flow styles", () => {
@@ -943,7 +943,6 @@ test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecate
 	// The same case-sensitive pattern as the kind's schema, so what katy reads as a URL is what the schema accepts.
 	const pattern = new RegExp(readFileSync(join(capeDir, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8").match(/^ +pattern: (\^https:.*)$/m)![1]!);
 	for (const v of [gh, ado, `${gh}/`, "HTTPS://github.com/o/r/pull/1", "https://github.com/o/r/PULL/1", "https://dev.azure.com/o/p/_git/r/pullRequest/1", "https://example.test/x"]) assert.equal(heroPrOf(v).heroPrUrl !== null, pattern.test(v), v);
-	assert.match(effortDoc({ id: "i", name: "alpha", lead: "p", branch: "nosedive/effort/alpha", gist: "g" }), /^ {2}hero-branch: nosedive\/effort\/alpha$/m, "a new root writes hero-branch");
 	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n  stage: design\n"), gh);
 	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  hero-pr: ${gh}\\n  stage: design\\n`), "renamed and rewritten where they stand");
 	assert.deepEqual(parseEffort(upgraded, "p")!.deprecated, []);

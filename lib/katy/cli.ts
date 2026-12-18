@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { type FileHandle, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Args, Ctx } from "nosedive-core";
+import { learnPins } from "./canonical-kind.ts";
 import { KatyError, MAX_TEXT } from "./channel.ts";
 import { findHero, type Hero } from "./hero.ts";
 import { failure, runCommand } from "./commands.ts";
@@ -25,6 +26,8 @@ export type TextInto = "text" | "question" | "finding";
  * of the JSON unless `--json` is given, which prints the JSON without `markdown`. A failure prints its JSON either way.
  */
 export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInto, opts: { table?: boolean } = {}): Promise<void> {
+	// Katy's kinds' current pins, as core recorded them for the katy it runs: what a stale effort root is told from.
+	learnPins(ctx.capes);
 	try {
 		// `--text-file <path>`: read here, so the command sees only the text, never the path.
 		const params = textInto ? await textFromFile(args, ctx, textInto, name) : (args as Record<string, unknown>);
@@ -117,6 +120,7 @@ export async function hook(step: "pre-compact" | "session-start" | "user-prompt"
 		process.exit(0);
 	};
 	if (step === "permission") for (const signal of signals) process.once(signal, stopped);
+	learnPins(ctx.capes);
 	try {
 		const input = await ctx.stdin().catch(() => "");
 		const result = await runCommand("hook", { step, input }, { cwd: ctx.cwd });
@@ -147,6 +151,7 @@ export async function perf(args: Args, ctx: Ctx): Promise<void> {
 export async function rpc(args: Args, ctx: Ctx): Promise<void> {
 	const app = typeof args.app === "string" ? args.app : undefined;
 	const protocol = typeof args.protocol === "string" ? args.protocol : undefined;
+	learnPins(ctx.capes);
 	const { refused } = await serveRpc(process.stdin, process.stdout, { cwd: ctx.cwd }, { ...(app ? { app } : {}), ...(protocol ? { protocol } : {}), watchParent: true });
 	if (refused) throw new KatyFailed(`katy:rpc refused: ${refused}`);
 }
