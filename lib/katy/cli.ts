@@ -20,12 +20,17 @@ export class KatyFailed extends Error {}
 /** The parameter a `--text-file` usage fills: say's, propose's and handoff's text, ask's question, close's finding. */
 export type TextInto = "text" | "question" | "finding";
 
-export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInto): Promise<void> {
+/**
+ * `table`: the command's answer has a `markdown` view for a person at a shell (katy:worktrees --audit), printed in place
+ * of the JSON unless `--json` is given. A failure prints its JSON either way.
+ */
+export async function cli(name: string, args: Args, ctx: Ctx, textInto?: TextInto, opts: { table?: boolean } = {}): Promise<void> {
 	try {
 		// `--text-file <path>`: read here, so the command sees only the text, never the path.
 		const params = textInto ? await textFromFile(args, ctx, textInto, name) : (args as Record<string, unknown>);
 		// Who runs it: katy's session (KATY_SESSION) or an app's process (KATY_TOKEN); conversation writes from neither are refused while katy is claimed.
-		ctx.out(JSON.stringify(await runCommand(name, params, { cwd: ctx.cwd, writer: writerFromEnv(process.env) })));
+		const result = await runCommand(name, params, { cwd: ctx.cwd, writer: writerFromEnv(process.env) });
+		ctx.out(opts.table && args.json !== true && typeof result.markdown === "string" ? result.markdown : JSON.stringify(result));
 	} catch (error) {
 		const failed = failure(error);
 		ctx.out(JSON.stringify(failed));

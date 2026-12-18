@@ -38,6 +38,7 @@ import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
 import { addWatch, dropWatch, listWatches } from "./pr-watch.ts";
+import { auditWorktrees } from "./worktrees.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -1150,6 +1151,15 @@ export const COMMANDS: Command[] = [
 		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced, one whose approval card has waited over 2 minutes blocked, and one with background work of its own still running waiting",
 		async run(_params, env) {
 			return rosterViewAsync(open(env).hero, env.now?.() ?? Date.now());
+		},
+	},
+	{
+		name: "worktrees", side: "both", usage: "worktrees --audit [--json]",
+		gist: "A read-only audit of the worktrees and clones agents leave behind: each one's repo and branch, changes, unpushed commits, PR and agent, and whether it is safe to delete, with the command that removes it",
+		async run(params, env) {
+			if (!flag(params, "audit")) throw new KatyError("Give --audit.", 400, "invalid");
+			// Read-only: no fetch, push, delete or config write (lib/katy/worktrees.ts); deleting is the pilot's to approve.
+			return auditWorktrees(open(env).hero, { env: env.env ?? process.env, ...(env.run ? { run: env.run } : {}) });
 		},
 	},
 	{

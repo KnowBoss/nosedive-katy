@@ -1,0 +1,274 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runCommand } from "./commands.ts";
+import { azProvider, ghProvider, type Runner } from "./pr.ts";
+import { rosterHero, tempDir } from "./test-hero.ts";
+import { fakeHost, type FakePr } from "./test-team.ts";
+import { ownerOfFile, statusCounts, type AuditRow } from "./worktrees.ts";
+
+// katy:worktrees --audit (issue 219): every repo here is a temp one, every PR a fake answer. Nothing reaches a host.
+
+const ID = { name: "t", email: "t@example.com" };
+const sh = (dir: string, ...args: string[]) => {
+	const r = spawnSync("git", ["-C", dir, "-c", `user.name=${ID.name}`, "-c", `user.email=${ID.email}`, ...args], { encoding: "utf8" });
+	if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+	return r.stdout.trim();
+};
+const try_ = (dir: string, ...args: string[]) => spawnSync("git", ["-C", dir, "-c", `user.name=${ID.name}`, "-c", `user.email=${ID.email}`, ...args], { encoding: "utf8" });
+const commit = (dir: string, subject: string, files: Record<string, string> = {}) => {
+	for (const [file, text] of Object.entries(files)) writeFileSync(join(dir, file), text);
+	sh(dir, "add", "-A");
+	sh(dir, "commit", "-q", "--allow-empty", "-m", subject);
+	return sh(dir, "rev-parse", "HEAD");
+};
+
+const HERO_URL = "https://github.com/acme/hero.git";
+const WIDGETS_URL = "https://github.com/acme/widgets.git";
+
+/** A gh answering `pr list --head <branch>` per repo from `prs` (`repo:branch`), and failing where `fail` says. */
+function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" | "CLOSED"; base?: string }[]>, fail: Record<string, string> = {}) {
+	const calls: string[][] = [];
+	const run: Runner = async (cmd, args) => {
+		calls.push([cmd, ...args]);
+		const flag = (f: string) => args[args.indexOf(f) + 1] ?? "";
+		const key = `${flag("--repo")}:${flag("--head")}`;
+		if (cmd !== "gh" || args[1] !== "list") return { code: 1, stdout: "", stderr: `unexpected ${cmd} ${args.join(" ")}` };
+		if (fail[key]) return { code: 1, stdout: "", stderr: fail[key]! };
+		const list = (prs[key] ?? []).map((p) => ({ number: p.number, state: p.state, url: `https://github.com/${flag("--repo")}/pull/${p.number}`, headRefName: flag("--head"), baseRefName: p.base ?? "main" }));
+		return { code: 0, stdout: JSON.stringify(list), stderr: "" };
+	};
+	return { run, calls };
+}
+
+/**
+ * The world the audit reads: a hero (with worktrees of its own), a widgets remote with clones of it in the user's
+ * worktrees folder, a cache repo with a worktree, one clone that backs others, and loose files.
+ */
+function world() {
+	const root = tempDir("katy-worktrees-");
+	const user = join(root, "user");
+	const wt = join(user, "worktrees");
+	mkdirSync(wt, { recursive: true });
+	const at = (name: string) => join(wt, name);
+
+	// The hero: feats/a (pushed, PR merged) and feats/b (an agent's), on a remote it has fetched.
+	const h = rosterHero();
+	const heroBare = join(root, "hero.git");
+	sh(root, "init", "-q", "--bare", "-b", "main", heroBare);
+	sh(h.dir, "remote", "add", "origin", heroBare);
+	commit(h.a, "a's work", { "a.txt": "a" });
+	sh(h.dir, "push", "-q", "origin", "main", "a", "b");
+	sh(h.dir, "worktree", "add", "-q", "-b", "notes", at("hero-notes"));
+	commit(at("hero-notes"), "pass: a turn");
+	commit(at("hero-notes"), "seed: tree rendered");
+	sh(h.dir, "worktree", "add", "-q", "--detach", at("hero-detached"), "main");
+	sh(h.dir, "fetch", "-q", "origin");
+	sh(h.dir, "remote", "set-url", "origin", HERO_URL);
+	sh(h.b, "config", "--worktree", "nosedive.agent", "milo-hart");
+
+	// widgets: main at m1 then m2 (f changed), and eq, a branch whose one commit a clone will cherry-pick.
+	const bare = join(root, "widgets.git");
+	sh(root, "init", "-q", "--bare", "-b", "main", bare);
+	const seed = join(root, "widgets-seed");
+	sh(root, "init", "-q", "-b", "main", seed);
+	const m1 = commit(seed, "m1", { "f.txt": "1\n" });
+	commit(seed, "m2", { "f.txt": "2\n" });
+	sh(seed, "switch", "-q", "-c", "eq");
+	commit(seed, "eq: one change", { "eq.txt": "eq\n" });
+	sh(seed, "switch", "-q", "main");
+	for (const b of ["done", "feature", "mystery", "side", "done2"]) {
+		sh(seed, "switch", "-q", "-c", b, "main");
+		commit(seed, `${b} work`, { [`${b}.txt`]: b });
+	}
+	sh(seed, "push", "-q", bare, "main", "eq", "done", "feature", "mystery", "side", "done2");
+	const clone = (name: string, ...args: string[]) => {
+		sh(root, "clone", "-q", ...args, bare, at(name));
+		return at(name);
+	};
+	const hosted = (dir: string) => sh(dir, "remote", "set-url", "origin", WIDGETS_URL);
+
+	const merged = clone("w-merged", "-b", "done");
+	const open = clone("w-open", "-b", "feature");
+	const unknown = clone("w-unknown", "-b", "mystery");
+	const unpushed = clone("w-unpushed");
+	sh(unpushed, "switch", "-q", "-c", "wip");
+	commit(unpushed, "wip: not pushed", { "wip.txt": "wip" });
+
+	// A rebase paused on a conflict: topic from m1 changes f, rebased onto main, which changed it too.
+	const rebase = clone("w-rebase");
+	sh(rebase, "switch", "-q", "-c", "topic", m1);
+	commit(rebase, "topic: f", { "f.txt": "topic\n" });
+	sh(rebase, "push", "-q", "-u", "origin", "topic");
+	assert.notEqual(try_(rebase, "rebase", "origin/main").status, 0, "the rebase stops on its conflict");
+
+	// Local commits patch-equivalent to eq's, under new shas.
+	const equiv = clone("w-equiv", "-b", "eq");
+	sh(equiv, "reset", "-q", "--hard", "origin/main");
+	sh(equiv, "-c", "user.name=someone-else", "cherry-pick", "origin/eq");
+
+	// Clones that back other worktrees: one an open PR's (so it stays), one whose worktree is safe.
+	const backer = clone("w-backer");
+	sh(backer, "worktree", "add", "-q", "-b", "side", at("w-backer-wt"), "origin/side");
+	const host = clone("w-host");
+	sh(host, "worktree", "add", "-q", "-b", "done2", at("w-host-done"), "origin/done2");
+
+	// An agent works in a dirty clone outside the hero: katy:agent's record.
+	const held = clone("w-agent", "-b", "feature");
+	writeFileSync(join(held, "in-progress.md"), "work in progress");
+	mkdirSync(join(h.dir, ".nosedive", "local", "katy"), { recursive: true });
+	writeFileSync(join(h.dir, ".nosedive", "local", "katy", "agents.json"), JSON.stringify({ worktrees: [{ path: held, agent: "ada-voss", repo: WIDGETS_URL, branch: "feature", pr: null, feat: null, dive: null, since: "2026-01-01T00:00:00.000Z" }] }));
+
+	// A cache repo (a git dir of its own, as nosedive's are) with a detached worktree at main.
+	const cache = join(user, "cache", "github.com", "0123456789abcdef.git");
+	sh(root, "init", "-q", "--bare", cache);
+	sh(cache, "remote", "add", "origin", bare);
+	sh(cache, "fetch", "-q", "origin");
+	sh(cache, "worktree", "add", "-q", "--detach", at("tester-widgets"), "origin/main");
+
+	for (const dir of [merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache]) hosted(dir);
+
+	// Not a work tree, and loose files: two that belong to an entry, one that doesn't.
+	mkdirSync(at("empty-dir"));
+	writeFileSync(at("w-open.pr.md"), "draft body");
+	writeFileSync(at("w-merged-notes.md"), "notes");
+	writeFileSync(at("stray.txt"), "?");
+
+	const gh = fakeGh({
+		"acme/hero:a": [{ number: 11, state: "MERGED" }],
+		"acme/widgets:done": [{ number: 21, state: "MERGED" }],
+		"acme/widgets:feature": [{ number: 22, state: "OPEN" }],
+		"acme/widgets:eq": [{ number: 23, state: "MERGED" }],
+		"acme/widgets:side": [{ number: 24, state: "OPEN" }],
+		"acme/widgets:done2": [{ number: 25, state: "MERGED" }],
+	}, { "acme/widgets:mystery": "To get started with GitHub CLI, please run:  gh auth login" });
+	const repos = [h.dir, merged, open, unknown, unpushed, rebase, equiv, backer, host, held, cache];
+	return { root, user, wt, at, h, gh, repos, cache, backer, host };
+}
+
+/** Everything a run could change in a repo: its refs, HEADs, config (worktree config too) and status. */
+function snapshot(dirs: string[]): string {
+	return dirs.map((dir) => [
+		sh(dir, "for-each-ref", "--format=%(refname) %(objectname)"),
+		sh(dir, "worktree", "list", "--porcelain"),
+		try_(dir, "config", "--list", "--show-origin").stdout,
+		try_(dir, "status", "--porcelain").stdout,
+	].join("\n")).join("\n---\n");
+}
+
+const row = (rows: AuditRow[], entry: string) => {
+	const found = rows.find((r) => r.entry === entry);
+	assert.ok(found, `a row for ${entry}`);
+	return found;
+};
+
+test("worktrees --audit: one row per entry, the first matching rule's verdict, and it changes nothing", async () => {
+	const w = world();
+	const before = snapshot(w.repos);
+	const env = { ...process.env, NOSEDIVE_USER_DIR: w.user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
+	const audit = await runCommand("worktrees", { audit: true }, { cwd: w.h.dir, env, run: w.gh.run });
+	assert.equal(snapshot(w.repos), before, "no ref, HEAD, config or status changed");
+	assert.ok(w.gh.calls.length && w.gh.calls.every((c) => c[1] === "pr" && c[2] === "list"), "only PR lists were asked for");
+	const rows = audit.rows as AuditRow[];
+
+	// Hero worktrees.
+	const a = row(rows, "feats/a");
+	assert.deepEqual([a.kind, a.branch, a.pr.state, a.pr.id, a.verdict], ["hero", "a", "merged", "11", "SAFE"]);
+	assert.equal(a.remove, `git -C ${w.h.dir} worktree remove ${w.h.a}`);
+	const b = row(rows, "feats/b");
+	assert.deepEqual([b.agent, b.verdict], ["milo-hart", "KEEP"]);
+	assert.match(b.reason, /milo-hart works in it/);
+	const notes = row(rows, "hero-notes");
+	assert.deepEqual([notes.kind, notes.verdict, notes.unpushed.length, notes.unpushed.every((c) => c.localOnly && !c.upstream)], ["hero", "CHECK", 2, true]);
+	assert.match(notes.reason, /2 unpushed commits with no upstream equivalent \(2 local-only nosedive bookkeeping, never push it\)/);
+	const detached = row(rows, "hero-detached");
+	assert.deepEqual([detached.branch, detached.pr.state, detached.verdict], [null, "n/a", "SAFE"]);
+	assert.match(detached.reason, /detached at a commit already upstream/);
+
+	// Clones.
+	const merged = row(rows, "w-merged");
+	assert.deepEqual([merged.kind, merged.repo, merged.pr.state, merged.verdict, merged.remove], ["clone", "widgets", "merged", "SAFE", `rm -rf ${w.at("w-merged")}`]);
+	assert.deepEqual([row(rows, "w-open").verdict, row(rows, "w-open").reason], ["KEEP", "PR 22 is open"]);
+	const unknown = row(rows, "w-unknown");
+	assert.deepEqual([unknown.pr.state, unknown.verdict], ["unknown", "CHECK"]);
+	assert.match(unknown.reason, /PR state unknown: gh isn't logged in/);
+	const unpushed = row(rows, "w-unpushed");
+	assert.deepEqual([unpushed.verdict, unpushed.unpushed.length, unpushed.unpushed[0]!.upstream, unpushed.upstream], ["CHECK", 1, false, null]);
+	const rebase = row(rows, "w-rebase");
+	assert.deepEqual([rebase.inProgress, rebase.rebasing, rebase.branch, rebase.verdict], ["rebase", "topic", null, "CHECK"]);
+	assert.ok(rebase.dirty && rebase.dirty.conflicts >= 1, "its conflict is counted");
+	assert.match(rebase.reason, /a rebase is in progress \(topic\)/);
+	const equiv = row(rows, "w-equiv");
+	assert.deepEqual([equiv.unpushed.length, equiv.unpushed[0]!.upstream, equiv.ahead, equiv.behind, equiv.verdict], [1, true, 1, 1, "SAFE"]);
+	assert.match(equiv.reason, /PR 23 merged; its 1 local commit already upstream/);
+	const held = row(rows, "w-agent");
+	assert.deepEqual([held.agent, held.verdict, held.dirty?.untracked], ["ada-voss", "KEEP", 1]);
+
+	// A clone backs other worktrees: kept while one of them is, removed after them once all are safe.
+	const backerWt = row(rows, "w-backer-wt");
+	assert.deepEqual([backerWt.kind, realpathSync(backerWt.owner!), backerWt.verdict], ["worktree", realpathSync(w.backer), "KEEP"]);
+	const backer = row(rows, "w-backer");
+	assert.deepEqual([backer.verdict, backer.backs.map((p) => realpathSync(p))], ["KEEP", [realpathSync(w.at("w-backer-wt"))]]);
+	assert.match(backer.reason, /its git dir backs 1 worktree not safe to remove: w-backer-wt/);
+	const hostWt = row(rows, "w-host-done");
+	assert.deepEqual([hostWt.verdict, hostWt.pr.id, hostWt.remove], ["SAFE", "25", `git -C ${w.host} worktree remove ${w.at("w-host-done")}`]);
+	const host = row(rows, "w-host");
+	assert.equal(host.verdict, "SAFE");
+	assert.match(host.reason, /on the trunk, nothing unpushed; remove after its worktrees: w-host-done/);
+	const removal = audit.removal as string[];
+	assert.ok(removal.indexOf(hostWt.remove!) < removal.indexOf(host.remove!), "a worktree goes before the clone that backs it");
+
+	// A cache worktree is removed through its cache.
+	const tester = row(rows, "tester-widgets");
+	assert.deepEqual([tester.kind, realpathSync(tester.owner!), tester.verdict], ["cache", realpathSync(w.cache), "SAFE"]);
+	assert.match(tester.remove!, /^git -C \S+0123456789abcdef\.git worktree remove \S+tester-widgets$/);
+
+	// Not a work tree, and loose files.
+	assert.deepEqual([row(rows, "empty-dir").kind, row(rows, "empty-dir").verdict], ["other", "CHECK"]);
+	assert.deepEqual([row(rows, "w-open.pr.md").belongsTo, row(rows, "w-open.pr.md").verdict], ["w-open", "KEEP"]);
+	assert.deepEqual([row(rows, "w-merged-notes.md").verdict, row(rows, "w-merged-notes.md").remove], ["SAFE", `rm ${w.at("w-merged-notes.md")}`]);
+	assert.deepEqual([row(rows, "stray.txt").belongsTo, row(rows, "stray.txt").verdict], [null, "CHECK"]);
+	assert.equal(removal.at(-1), `rm ${w.at("w-merged-notes.md")}`, "loose files last");
+
+	// Totals on top, with the fetch caveat, and the same rows as the table.
+	const totals = audit.totals as Record<string, number>;
+	assert.equal(totals.entries, rows.length);
+	assert.equal(totals.safe + totals.keep + totals.check, rows.length);
+	assert.deepEqual([totals.files, totals.dirs], [3, rows.length - 3]);
+	const md = audit.markdown as string;
+	assert.match(md.split("\n")[0]!, new RegExp(`^\\*\\*${rows.length} entries\\*\\* .*SAFE ${totals.safe}, KEEP ${totals.keep}, CHECK ${totals.check}\\.$`));
+	assert.match(md, /only as fresh as each repo's last fetch/);
+	for (const r of rows) assert.ok(md.includes(`| ${r.entry} |`), `the table has ${r.entry}`);
+	assert.match(md, /\| w-rebase \| widgets@detached \w+ \| standalone clone \| rebase in progress; 1 conflicted/);
+});
+
+test("worktrees needs --audit", async () => {
+	const h = rosterHero();
+	await assert.rejects(runCommand("worktrees", {}, { cwd: h.dir, env: { ...process.env, NOSEDIVE_HERO: "" } }), /Give --audit/);
+});
+
+test("byBranch finds a branch's PR in any state and into any target: an open one first, else the newest", async () => {
+	const pr = (o: Partial<FakePr> & { id: string; branch: string }): FakePr => ({ title: "t", body: "b", draft: false, target: "main", state: "open", ...o });
+	const prs = [pr({ id: "5", branch: "x", state: "closed", target: "dev" }), pr({ id: "7", branch: "x", state: "merged" }), pr({ id: "3", branch: "y", state: "open", target: "release" }), pr({ id: "9", branch: "y", state: "merged" })];
+	for (const provider of [ghProvider({ host: "github", owner: "o", repo: "r" }, fakeHost(prs).run), azProvider({ host: "ado", org: "a", project: "p", repo: "r" }, fakeHost(prs).run)]) {
+		assert.deepEqual(await provider.byBranch("x"), { status: "found", id: "7", state: "merged", url: provider.name === "gh" ? "https://github.com/o/hero/pull/7" : "https://dev.azure.com/a/p/_git/r/pullrequest/7", target: "main" }, provider.name);
+		assert.equal(((await provider.byBranch("y")) as { id: string }).id, "3", `${provider.name}: the open one beats a newer merged one`);
+		assert.deepEqual(await provider.byBranch("z"), { status: "none" });
+	}
+	const out = await ghProvider({ host: "github", owner: "o", repo: "r" }, fakeHost([], { list: "gh auth login" }).run).byBranch("x");
+	assert.equal(out.status, "unknown");
+});
+
+test("statusCounts reads porcelain -z: staged, modified, untracked and conflicts; a rename's old path skipped", () => {
+	assert.deepEqual(statusCounts(["M  a", " M b", "MM c", "?? d", "UU e", "AA f", "R  new", "old", ""].join("\0")), { staged: 3, modified: 2, untracked: 1, conflicts: 2 });
+	assert.deepEqual(statusCounts(""), { staged: 0, modified: 0, untracked: 0, conflicts: 0 });
+});
+
+test("a loose file belongs to the longest entry name it starts with", () => {
+	assert.equal(ownerOfFile("w-open.pr.md", ["w", "w-open", "w-op"]), "w-open");
+	assert.equal(ownerOfFile("w-open-issue.md", ["w-open", "w-open-issue"]), "w-open-issue");
+	assert.equal(ownerOfFile("w-openly.md", ["w-open"]), null);
+	assert.equal(ownerOfFile("stray.txt", ["w-open"]), null);
+});
