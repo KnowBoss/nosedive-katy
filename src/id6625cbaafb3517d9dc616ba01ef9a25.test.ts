@@ -75,6 +75,24 @@ test("ask --thread naming no thread is refused as missing, as --reply-to is, and
 	assert.deepEqual([known.json.ok, known.json.thread], [true, started.json.thread], "a thread that exists still takes it");
 });
 
+test("ask into a deleted thread is refused as deleted and writes nothing; a closed thread still takes it (#263)", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
+	const pilot = { pilot: "test-pilot", via: "brij" };
+	const told = await setup.tell("which one?");
+	const kept = await setup.tell("and then?");
+	await runCommand("close", { thread: told, ...pilot }, { cwd: hero });
+	await runCommand("close", { thread: kept, ...pilot }, { cwd: hero });
+	await runCommand("delete", { thread: told, ...pilot }, { cwd: hero });
+	const before = (await runCommand("thread", {}, { cwd: hero })).items as unknown[];
+	const refused = await runImpl(ask, hero, { session: "s1", question: "A or B?", options: ["A", "B"], thread: told });
+	assert.deepEqual([refused.failed, refused.json.code], [true, "deleted"]);
+	assert.match(refused.json.error, /start a new thread/);
+	assert.equal(((await runCommand("thread", {}, { cwd: hero })).items as unknown[]).length, before.length, "no question written");
+	const closed = await runImpl(ask, hero, { session: "s1", question: "Reopen it?", options: ["Yes", "No"], thread: kept });
+	assert.deepEqual([closed.json.ok, closed.json.thread], [true, kept], "a closed thread that isn't deleted still takes it");
+});
+
 test("ask that starts a thread without --title names it from its question (katy-thread-titles)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero } = await (await import("../lib/katy/test-hero.ts")).hookedHero();

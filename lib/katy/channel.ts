@@ -1963,10 +1963,16 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	async function anchor(rawThread: unknown, rawReplyTo: unknown, command: string): Promise<{ thread?: string; replyTo?: string }> {
 		let thread = cleanThread(rawThread).thread;
 		await revive(thread);
+		// A deleted thread is one the pilot removed: a write there would land in a tombstone, which an app hides or brings
+		// back unasked. Refused, naming a live way to say it (#263). A closed thread, archived or not, still takes it.
+		const { threads, items } = foldOf(await events());
+		const deleted = (id: string) => threads.get(id)?.state === "deleted";
+		const gone = (id: string) => new KatyError(`Thread ${id} was deleted, so nothing was written: ${command === "katy:propose" ? "propose in a live find-work thread (katy:thread lists them), or --reply-to <its request's id>" : "leave --thread and --reply-to off to start a new thread, or give a live thread's id (katy:thread lists them)"}.`, 409, "deleted");
+		if (thread && deleted(thread)) throw gone(thread);
 		if (!given(rawReplyTo)) {
 			if (!thread) return {};
 			// A well-formed id that names no thread would start a stray one an app can't find: refused, as --reply-to is.
-			if (thread !== UNSORTED_THREAD && !foldOf(await events()).threads.has(thread)) {
+			if (thread !== UNSORTED_THREAD && !threads.has(thread)) {
 				// A proposal can't start a thread (say refuses one with no thread), so its hint names only the ways that work.
 				const instead = command === "katy:propose" ? "the find-work thread's id (katy:thread lists them), or --reply-to <its request's id>" : "the id of the message that started it (katy:thread lists them), --reply-to <the pilot's message id>, or leave --thread off to start one";
 				throw new KatyError(`There is no thread ${thread}: give ${instead}.`, 404, "missing");
@@ -1974,9 +1980,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			return { thread };
 		}
 		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
-		const pilots = foldOf(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
+		const pilots = items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
 		const asked = pilots.find((item) => "id" in item && item.id === replyTo);
 		if (!asked || !("id" in asked)) {
+			// A delete takes the thread's messages with it, but the message that started it still names its tombstone.
+			if (deleted(replyTo)) throw gone(replyTo);
 			// A garbled id (its head right, its tail another id's) is the usual cause: name the pilot's items whose id starts the same.
 			const head = `${replyTo.split("-")[0]}-`;
 			const near = pilots.flatMap((item) => "id" in item && item.id.startsWith(head) ? [item.id] : []).slice(0, 3);
