@@ -25,7 +25,7 @@ const gh = (prs: Record<string, Fake>, calls: string[][] = []): Runner => async 
 		return { code: 0, stderr: "", stdout: JSON.stringify({ number: Number(args[2]), url: `https://github.com/o/r/pull/${args[2]}`, state: f.state ?? "OPEN", isDraft: f.draft ?? false, headRefOid: f.head ?? HEAD, baseRefName: "main", body: f.body ?? PROOF, mergeable: f.mergeable ?? "MERGEABLE", mergeStateStatus: f.merge ?? "CLEAN", statusCheckRollup: f.rollup ?? GREEN }) };
 	}
 	if (args[0] === "api") {
-		const f = prs[String(args[1]).includes("compare") ? calls.filter((c) => c[1] === "pr").pop()![3]! : ""];
+		const f = prs[args.some((a) => a.includes("/compare/")) ? calls.filter((c) => c[1] === "pr").pop()![3]! : ""];
 		return f?.apiFails ? { code: 1, stdout: "", stderr: "HTTP 404" } : { code: 0, stdout: `${f?.behind ?? 0}\n`, stderr: "" };
 	}
 	return { code: 1, stdout: "", stderr: "unexpected" };
@@ -99,9 +99,11 @@ test("a ref that isn't a PR is invalid", async () => {
 });
 
 test("a GitHub PR's URL is a ref, as katy:agent --pr records it and the wind-down prints it, any tab or fragment after it", async () => {
-	const { prs, calls } = await check({ "114": {}, "7": { draft: true } }, ["https://github.com/o/r/pull/114", "https://github.com/o/r/pull/7/files#discussion_r1"]);
-	assert.deepEqual(prs.map((p) => [p.repo, p.number, p.ready]), [["o/r", 114, true], ["o/r", 7, false]]);
-	assert.ok(calls.filter((c) => c[1] === "pr").every((c) => c[4] === "--repo" && c[5] === "o/r"), JSON.stringify(calls));
+	const { prs, calls } = await check({ "114": { behind: 2 }, "7": { draft: true } }, ["https://github.com/o/r/pull/114", "https://github.com/o/r/pull/7/files#discussion_r1"]);
+	assert.deepEqual(prs.map((p) => [p.repo, p.number, p.ready, p.behindMain]), [["o/r", 114, false, 2], ["o/r", 7, false, 0]]);
+	// The URL's host goes to gh, github.com included, so GH_HOST can't send the read to another host.
+	assert.ok(calls.filter((c) => c[1] === "pr").every((c) => c[4] === "--repo" && c[5] === "github.com/o/r"), JSON.stringify(calls));
+	assert.ok(calls.filter((c) => c[1] === "api").every((c) => c[2] === "--hostname" && c[3] === "github.com"), JSON.stringify(calls));
 });
 
 test("a GitHub Enterprise PR's URL is read on its host only when KATY_GH_HOSTS trusts it; any other host is untrusted-host", async () => {
@@ -115,6 +117,7 @@ test("a GitHub Enterprise PR's URL is read on its host only when KATY_GH_HOSTS t
 	assert.deepEqual(none, []);
 	await assert.rejects(check({}, ["http://github.com/o/r/pull/1"]), (e: any) => e.code === "invalid");
 	await assert.rejects(check({}, ["https://github.com/o/r/issues/1"]), (e: any) => e.code === "invalid");
+	await assert.rejects(check({}, ["https://a.b.visualstudio.com/Proj/_git/widgets/pullrequest/5"]), (e: any) => e.code === "invalid");
 });
 
 test("an Azure DevOps PR's URL is a ref, on dev.azure.com or <org>.visualstudio.com, read through az", async () => {

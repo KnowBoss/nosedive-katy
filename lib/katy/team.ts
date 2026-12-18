@@ -353,7 +353,8 @@ async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
 	for (const ref of given) {
 		if (/^[a-z][a-z\d+.-]*:\/\//i.test(ref.trim())) {
 			const { ref: r } = parsePrUrl(ref, t.env ?? process.env);
-			const provider = r.host === "ado" ? azProvider({ host: "ado", org: r.org, project: r.project, repo: r.repo }, t.run, t.fetch) : ghProvider({ host: "github", owner: r.owner, repo: r.repo, ...(r.hostname === "github.com" ? {} : { hostname: r.hostname }) }, t.run);
+			// The URL's host is always passed to gh, github.com included: a bare owner/repo goes to GH_HOST when it is set.
+			const provider = r.host === "ado" ? azProvider({ host: "ado", org: r.org, project: r.project, repo: r.repo }, t.run, t.fetch) : ghProvider({ host: "github", owner: r.owner, repo: r.repo, hostname: r.hostname }, t.run);
 			asked.push({ provider, repo: where(provider.origin), id: String(r.number) });
 			continue;
 		}
