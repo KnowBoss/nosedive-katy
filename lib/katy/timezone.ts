@@ -4,7 +4,7 @@ import type { KatyEvent } from "./channel.ts";
  * The pilot's timezone (katy-rpc 1.28.13), so katy's wall-clock times ("since 09:28", "before 14:15") and "midnight" are
  * the pilot's, not the machine's katy runs on (a cloud dev box is often in UTC):
  *
- * 1. the pilot's own setting: `meta.timezone` on their `katy:pilot` doc (the pilot katy's state resolves, lib/katy/pilots.ts);
+ * 1. the pilot's own setting: `meta.timezone` on their pilot doc (the pilot katy's state resolves, lib/katy/pilots.ts);
  * 2. else the zone an app sends (`Intl.DateTimeFormat().resolvedOptions().timeZone`) as `timeZone` with its presence and
  *    typing pings (`presence ... --time-zone <zone>`), kept on the signal katy logs, the latest valid one counting;
  * 3. else the machine's own zone, as before.

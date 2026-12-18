@@ -32,7 +32,7 @@ export { BRAIN_MIGRATION };
  *   denied), nothing is kept and the save reports `refused`. Every other entry on the ref (the bridge's chat, contexts, a
  *   claim) is carried over by object id and mode, never decoded; only katy's own paths are rewritten.
  *
- * Who the pilot is and where the ref lives are pluggable (`StateConfig`): by default the `katy:pilot` doc whose
+ * Who the pilot is and where the ref lives are pluggable (`StateConfig`): by default the pilot doc whose
  * `meta.git-email` is the hero's `git config user.email`, and `refs/nosedive/pilot/<pilot>/state` on origin.
  */
 
@@ -104,8 +104,8 @@ async function commitIdentity(dir: string, pilot: string): Promise<string[]> {
 // ---- who the pilot is, and where the state lives
 
 /**
- * The default resolver: the `katy:pilot` doc in the hero's kb whose `meta.git-email` is `git config user.email`. A doc
- * still of the bare `kind: pilot` is read the same, and warned of once (lib/katy/pilot-kind.ts).
+ * The default resolver: the pilot doc in the hero's kb whose `meta.git-email` is `git config user.email`: katy's pilot
+ * kind, or a hero's own `kind: pilot`, read the same and warned of once (lib/katy/pilot-kind.ts).
  */
 export const pilotByGitEmail: PilotResolver = async (hero) => {
 	const email = (await git(hero.dir, ["config", "user.email"])).stdout.trim().toLowerCase();
@@ -154,7 +154,7 @@ function configured(hero: Hero, name: string): string | null {
 export async function stateConfig(hero: Hero, env: NodeJS.ProcessEnv = process.env, resolver: PilotResolver = pilotByGitEmail): Promise<StateConfig> {
 	const pilot = env.KATY_STATE_PILOT || configured(hero, "state-pilot") || (await resolver(hero, env));
 	if (!pilot || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(pilot)) {
-		throw new KatyError(`Katy can't tell who the pilot is: no katy:pilot doc in ${join(hero.dir, "kb")} has meta.git-email equal to git config user.email. Add one, or name the pilot (KATY_STATE_PILOT, or katy: state-pilot: in .nosedive/local/config.yaml).`, 400, "no-pilot");
+		throw new KatyError(`Katy can't tell who the pilot is: no pilot doc in ${join(hero.dir, "kb")} has meta.git-email equal to git config user.email. Add one, or name the pilot (KATY_STATE_PILOT, or katy: state-pilot: in .nosedive/local/config.yaml).`, 400, "no-pilot");
 	}
 	const ref = (env.KATY_STATE_REF || configured(hero, "state-ref") || DEFAULT_REF).replace(/<pilot>/g, pilot);
 	if (!/^refs\/[A-Za-z0-9._/-]+$/.test(ref) || ref.includes("..")) throw new KatyError(`${ref} is not a ref katy can save to.`, 400, "invalid");
