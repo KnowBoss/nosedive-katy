@@ -90,8 +90,12 @@ test("a crud-written katy pilot (kind: pilot with katy's canonical scope) resolv
 	assert.deepEqual(heroPilots(dir).map((p) => p.name), ["bo"], "a feat with a pilot's meta is no pilot");
 	assert.deepEqual(barePilotDocs(dir), []);
 	assert.deepEqual(warned, [], "a crud-written pilot is never warned of");
-	// The flow form of the same scope reads the same.
+	// The flow forms of the same scope read the same: a flow mapping in a block sequence, and a flow sequence.
 	assert.deepEqual(pilotForm(`kind: pilot\nscopes:\n  - ${KATY_CAPE_ID}: {canonical: true, version: abc, schema: ${PILOT_SCHEMA_DIGEST}}\n`), { form: "canonical", stale: null });
+	assert.deepEqual(pilotForm(`kind: pilot\nscopes: [{${KATY_CAPE_ID}: {canonical: true, version: abc, schema: ${PILOT_SCHEMA_DIGEST}}}]\n`), { form: "canonical", stale: null });
+	assert.deepEqual(pilotForm(`kind: pilot\nscopes: [{"${KATY_CAPE_ID}": {"canonical": true, "schema": "000000000000"}}]\n`), { form: "canonical", stale: "000000000000" });
+	assert.deepEqual(pilotForm("kind: pilot\nscopes: [{01a1336b-c0b8-7cde-b7c6-285196062297: {canonical: true}}]\n"), { form: "bare" }, "another owner's flow scope");
+	assert.deepEqual(pilotForm("kind: pilot\nscopes: []\n"), { form: "bare" });
 });
 
 test("the literal kind: katy:pilot still reads, with no warning", async () => {
