@@ -674,9 +674,9 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
 
 /**
  * Claude Code's SubagentStart, for the session katy's claim names. A subagent katy's hooks know (started again while
- * held, or resumed after its stop released the name, which it gets back while idle, or placed again since its release with
- * no hold on it: katy's `katy:agent` before the resume) is told its name again; resumed while another holds or works under
- * that name, it takes none and is told so (`elsewhereBriefText`). Else, in
+ * held, or resumed after its stop released the name, which it gets back while no later subagent had it, idle or placed
+ * again since its release: katy's `katy:agent` before the resume; see pastNameOf) is told its name again; resumed while
+ * another holds, had or works under that name, it takes none and is told so (`elsewhereBriefText`). Else, in
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's oldest hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
  * Each is told the command rules; a subagent that takes no name is told only those (`unnamedBriefText`). Claude Code's
@@ -714,14 +714,12 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		// A name this very call freed (its subagent finished) is taken off its worktree once the call is done, unless it was
 		// given that worktree after the finish mark (prunedOff): then it stays placed, the name's next work.
 		const isPlaced = (n: string) => placed.has(n) && !(freed.has(n) && prunedOff(placed.get(n) ?? null, freed.get(n)!));
-		// A resumed subagent whose name was released: the same name, if nobody holds it now. Before any open hold, so a
-		// resume never takes a new call's.
+		// A resumed subagent whose name was released: the same name while it is still its own (pastNameOf, the rule its
+		// approval cards name it by: nobody holds it, no later subagent had it, and a placement of it was made since its
+		// release, katy's `katy:agent` before the resume, #204). Before any open hold, so a resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
-			// Placed again since its release, with no hold on the name and no subagent having had it since (pastNameOf): katy
-			// placed it for this comeback (`katy:agent` before the resume), so it is this subagent's, not elsewhere (#204).
-			const placedForIt = pastNameOf(value, input.agentId!) === past.agent && (Date.parse(placed.get(past.agent) ?? "") || 0) >= (Date.parse(past.at) || Infinity);
-			if (value.started.some((r) => r.agent === past.agent) || (isPlaced(past.agent) && !placedForIt)) return { value, result: { elsewhere: past.agent } };
+			if (pastNameOf(value, input.agentId!, isPlaced(past.agent) ? placed.get(past.agent) ?? null : undefined) !== past.agent) return { value, result: { elsewhere: past.agent } };
 			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}

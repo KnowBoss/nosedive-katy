@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, w
 import { join } from "node:path";
 import { test } from "node:test";
 import { pendingApprovals } from "../lib/katy/approvals.ts";
+import { asker } from "../lib/katy/asker.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import type { KatyChannel } from "../lib/katy/channel.ts";
@@ -548,6 +549,8 @@ test("a freed name given a worktree after its finish mark stays placed: a resume
 	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"), "no name, told its earlier name works elsewhere");
 	assert.ok(!started(hero).some((r) => r.agent === "ada-voss"), "not bound to the resume");
 	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.b, "still placed");
+	// Its cards agree with its brief: placed before its release, the name isn't a1's (#204).
+	assert.equal(asker(hero, { connected: false } as never, { cwd: h.dir, session: "s1", agentId: "a1" }).agent, null);
 });
 
 test("katy:agent on the worktree a name already has refreshes its time once its subagent finished, so the prune leaves it placed (#167)", async () => {
@@ -701,8 +704,11 @@ test("a resumed subagent whose name another subagent took since its stop gets no
 	assign(hero, "ada-voss", h.a);
 	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a2 holds it");
 	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"), "a running subagent holds it: still elsewhere");
-	// a2 stops too, and katy places the name again: it was a2's last, so neither a1's card nor its brief takes it.
+	// a2 stops too: the name is idle, but it was a2's last, so neither a1's card nor its brief takes it.
 	await runHook(agentStop, h.dir, withTranscript(sub("SubagentStop", "a2")));
+	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a later subagent had it, idle now");
+	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"), "the brief agrees with the card");
+	// Nor once katy places the name again.
 	await new Promise((done) => setTimeout(done, 20));
 	assign(hero, "ada-voss", h.b);
 	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a later subagent had it");

@@ -570,8 +570,8 @@ running (it finished) it is the name's next work, so its time is now.
   katy's session that takes no name (a subagent's own, one unnamed under a soft limit) is told the command rules alone
   (and the `--at`); a resumed one whose earlier name another holds or works under is told so too: "Your earlier name
   <name> now works elsewhere: don't run katy:agent under it, and never --done it." (why `name-elsewhere`). A
-  resumed subagent gets its released name back while that name is idle, before any new hold, or while katy has placed
-  it again since its release (`katy:agent <name> --worktree` before the resume) and no other subagent held it since. Internal agents (an empty
+  resumed subagent gets its released name back, before any new hold, while no other subagent held it since and the name
+  is idle or katy placed it again since its release (`katy:agent <name> --worktree` before the resume); its cards name it by the same rule. Internal agents (an empty
   `agent_type`) get nothing. SubagentStart carries no `tool_use_id`; where Claude Code's `agent-<id>.meta.json` beside
   the subagent's transcript names its Agent call (`toolUseId`), that call's hold is its own whatever type it was held
   as, else two parallel subagents of one type may swap names, never share one. Where it says the subagent was spawned
