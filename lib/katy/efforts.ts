@@ -300,13 +300,42 @@ export async function retiredWhy(main: string, e: Pick<Effort, "name" | "branch"
 	return null;
 }
 
-/** The entries of a config's `roots:`, block (`  - <path>`) or flow (`roots: [a, b]`) style. */
+/**
+ * The path of one `roots:` entry, in either of core's forms: a plain path, or a one-line mapping
+ * `{ root: <path>, capes: inherit }` (a root that also wears the primary root's capes). Null when it names none.
+ */
+export function rootEntryPath(entry: string): string | null {
+	const s = entry.trim();
+	if (!s.startsWith("{")) return unq(s) || null;
+	const m = /[{,]\s*root\s*:\s*([^,}\s]+)/.exec(s);
+	return m ? unq(m[1]!) || null : null;
+}
+
+/** A flow sequence's items, split on the commas outside `{ … }`. */
+function flowItems(s: string): string[] {
+	const out: string[] = [];
+	let depth = 0;
+	let cur = "";
+	for (const ch of s) {
+		if (ch === "," && depth === 0) {
+			out.push(cur);
+			cur = "";
+			continue;
+		}
+		if (ch === "{") depth++;
+		else if (ch === "}") depth--;
+		cur += ch;
+	}
+	out.push(cur);
+	return out;
+}
+
+/** The paths of a config's `roots:`, block (`  - <entry>`) or flow (`roots: [a, b]`) style, each entry plain or `{ root: <path>, capes: inherit }`. */
 export function rootsOf(config: string): string[] {
 	const text = config.replace(/\r\n/g, "\n");
 	const flow = text.match(/^roots:\s*\[([^\]]*)\]\s*$/m);
-	if (flow) return flow[1]!.split(",").map((s) => unq(s.trim())).filter(Boolean);
-	const block = text.match(/^roots:\s*\n((?:[ \t]+-[^\n]*\n?)*)/m)?.[1] ?? "";
-	return [...block.matchAll(/^[ \t]+-\s*(\S+)\s*$/gm)].map((m) => unq(m[1]!));
+	const entries = flow ? flowItems(flow[1]!) : [...(text.match(/^roots:\s*\n((?:[ \t]+-[^\n]*\n?)*)/m)?.[1] ?? "").matchAll(/^[ \t]+-[ \t]*(.*?)\s*$/gm)].map((m) => m[1]!);
+	return entries.map(rootEntryPath).filter((p): p is string => p !== null);
 }
 
 // The effort scan, cached by commit. A commit's tree never changes, so the efforts a commit's config lists are read once
@@ -678,33 +707,48 @@ export function uuid7(now = Date.now()): string {
 	return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-/** A `roots:` block with one more line, kept sorted among the `efforts/` lines (after the last root when there are none). */
-export function addRootsLine(config: string, line: string): string {
-	const lines = config.replace(/\n*$/, "").split("\n").filter((l, _, all) => l !== "" || all.length > 1);
-	if (lines.length === 1 && lines[0] === "") lines.pop();
-	const start = lines.findIndex((l) => l === "roots:");
-	if (start < 0) return `${lines.length ? `${lines.join("\n")}\n` : ""}roots:\n  - ${line}\n`;
+/** The path a `roots:` block line (`  - <entry>`) names, plain or `{ root: <path>, capes: inherit }`; null for any other line. */
+const blockPath = (l: string): string | null => (/^ {2}- /.test(l) ? rootEntryPath(l.slice(4)) : null);
+
+/** The end (exclusive) of the `roots:` block that starts at `start`. */
+function blockEnd(lines: readonly string[], start: number): number {
 	let end = start + 1;
 	while (end < lines.length && /^ {2}- /.test(lines[end]!)) end++;
-	const item = `  - ${line}`;
-	if (lines.slice(start + 1, end).includes(item)) return `${lines.join("\n")}\n`;
+	return end;
+}
+
+/**
+ * A `roots:` block with one more root, kept sorted by path among the `efforts/` entries (after the last root when there
+ * are none). With `inherit` it is written `{ root: <path>, capes: inherit }`, so the root wears the primary root's capes
+ * too. A path already listed, in either form, leaves the config as it is.
+ */
+export function addRootsLine(config: string, path: string, opts: { inherit?: boolean } = {}): string {
+	const lines = config.replace(/\n*$/, "").split("\n").filter((l, _, all) => l !== "" || all.length > 1);
+	if (lines.length === 1 && lines[0] === "") lines.pop();
+	const item = opts.inherit ? `  - { root: ${path}, capes: inherit }` : `  - ${path}`;
+	const start = lines.findIndex((l) => l === "roots:");
+	if (start < 0) return `${lines.length ? `${lines.join("\n")}\n` : ""}roots:\n${item}\n`;
+	const end = blockEnd(lines, start);
+	if (lines.slice(start + 1, end).some((l) => blockPath(l) === path)) return `${lines.join("\n")}\n`;
+	const effort = (i: number) => blockPath(lines[i]!)?.startsWith("efforts/") ?? false;
 	let at = end;
 	let first = -1;
-	for (let i = start + 1; i < end; i++) if (lines[i]!.startsWith("  - efforts/")) first = first < 0 ? i : first;
-	if (first >= 0 && line.startsWith("efforts/")) {
+	for (let i = start + 1; i < end; i++) if (first < 0 && effort(i)) first = i;
+	if (first >= 0 && path.startsWith("efforts/")) {
 		at = first;
-		while (at < end && lines[at]!.startsWith("  - efforts/") && lines[at]! < item) at++;
+		while (at < end && effort(at) && blockPath(lines[at]!)! < path) at++;
 	}
 	lines.splice(at, 0, item);
 	return `${lines.join("\n")}\n`;
 }
 
-/** A `roots:` block without a line (and without `roots:` when it was the last). */
-export function dropRootsLine(config: string, line: string): string {
+/** A `roots:` block without a root, in either form (and without `roots:` when it was the last). */
+export function dropRootsLine(config: string, path: string): string {
 	const lines = config.replace(/\n*$/, "").split("\n");
 	const start = lines.findIndex((l) => l === "roots:");
 	if (start < 0) return `${lines.join("\n")}\n`;
-	const kept = lines.filter((l, i) => !(i > start && l === `  - ${line}`));
+	const end = blockEnd(lines, start);
+	const kept = lines.filter((l, i) => !(i > start && i < end && blockPath(l) === path));
 	if (kept[start + 1] === undefined || !/^ {2}- /.test(kept[start + 1]!)) kept.splice(start, 1);
 	return `${kept.join("\n")}\n`;
 }

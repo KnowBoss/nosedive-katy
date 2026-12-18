@@ -4,10 +4,10 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortDoc, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootEntryPath, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
 import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
-import { findWorkIn } from "./find-work.ts";
+import { findWorkIn, readEfforts as readFindWorkEfforts } from "./find-work.ts";
 import { currentEffortName, withHeroPr } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
@@ -39,6 +39,57 @@ test("addRootsLine keeps the effort lines sorted and is idempotent; dropRootsLin
 	assert.equal(dropRootsLine(two, "efforts/a/1.md"), one);
 	assert.deepEqual(rootsOf(two), ["kb/a.md", "capes/x.md", "efforts/a/1.md", "efforts/b/2.md"]);
 	assert.deepEqual(rootsOf("id: h\nroots: [kb/a.md, 'efforts/b/2.md']\n"), ["kb/a.md", "efforts/b/2.md"]);
+});
+
+test("rootsOf reads core's `{ root: <path>, capes: inherit }` entries beside plain ones, in block and flow styles", () => {
+	assert.deepEqual(rootsOf("roots:\n  - kb/root.md\n  - { root: efforts/alpha/x.md, capes: inherit }\n  - efforts/beta/y.md\n"), ["kb/root.md", "efforts/alpha/x.md", "efforts/beta/y.md"]);
+	assert.deepEqual(rootsOf("roots:\r\n  - {capes: inherit, root: 'efforts/a/1.md'}\r\n  - kb/a.md\r\nid: h\r\n"), ["efforts/a/1.md", "kb/a.md"], "key order, quotes and CRLF");
+	assert.deepEqual(rootsOf("id: h\nroots: [kb/a.md, { root: efforts/b/2.md, capes: inherit }, \"efforts/c/3.md\"]\n"), ["kb/a.md", "efforts/b/2.md", "efforts/c/3.md"]);
+	assert.deepEqual(rootsOf("roots:\n  - { capes: inherit }\n  - kb/a.md\n"), ["kb/a.md"], "a mapping naming no root is skipped");
+	assert.deepEqual([rootEntryPath(" { root: efforts/a/1.md, capes: inherit } "), rootEntryPath("'kb/a.md'"), rootEntryPath("{ capes: inherit }"), rootEntryPath("")], ["efforts/a/1.md", "kb/a.md", null, null]);
+});
+
+test("addRootsLine writes either form, sorted by path among the efforts/ entries of both forms, and is idempotent across forms", () => {
+	const base = "id: h\nroots:\n  - kb/a.md\n  - { root: efforts/b/2.md, capes: inherit }\n";
+	const one = addRootsLine(base, "efforts/a/1.md", { inherit: true });
+	assert.equal(one, "id: h\nroots:\n  - kb/a.md\n  - { root: efforts/a/1.md, capes: inherit }\n  - { root: efforts/b/2.md, capes: inherit }\n");
+	const two = addRootsLine(one, "efforts/c/3.md");
+	assert.match(two, /- \{ root: efforts\/b\/2\.md, capes: inherit \}\n {2}- efforts\/c\/3\.md\n$/, "a plain one sorts among inherit ones");
+	assert.equal(addRootsLine(addRootsLine("roots:\n  - kb/a.md\n  - efforts/c/3.md\n", "efforts/b/2.md", { inherit: true }), "efforts/a/1.md"), "roots:\n  - kb/a.md\n  - efforts/a/1.md\n  - { root: efforts/b/2.md, capes: inherit }\n  - efforts/c/3.md\n");
+	assert.equal(addRootsLine(two, "efforts/a/1.md"), two, "listed inherit, added plain: unchanged");
+	assert.equal(addRootsLine(two, "efforts/c/3.md", { inherit: true }), two, "listed plain, added inherit: unchanged");
+	assert.equal(addRootsLine("id: h\n", "efforts/a/1.md", { inherit: true }), "id: h\nroots:\n  - { root: efforts/a/1.md, capes: inherit }\n");
+	assert.deepEqual(rootsOf(two), ["kb/a.md", "efforts/a/1.md", "efforts/b/2.md", "efforts/c/3.md"]);
+});
+
+test("dropRootsLine takes a root out in either form, only from the roots: block, and roots: with its last one", () => {
+	const both = "id: h\nroots:\n  - kb/a.md\n  - { root: efforts/a/1.md, capes: inherit }\n  - efforts/b/2.md\nother:\n  - efforts/a/1.md\n";
+	assert.equal(dropRootsLine(both, "efforts/a/1.md"), "id: h\nroots:\n  - kb/a.md\n  - efforts/b/2.md\nother:\n  - efforts/a/1.md\n");
+	assert.equal(dropRootsLine(both, "efforts/b/2.md"), "id: h\nroots:\n  - kb/a.md\n  - { root: efforts/a/1.md, capes: inherit }\nother:\n  - efforts/a/1.md\n");
+	assert.equal(dropRootsLine(both, "efforts/none.md"), both);
+	assert.equal(dropRootsLine("id: h\nroots:\n  - {root: efforts/a/1.md, capes: inherit}\n", "efforts/a/1.md"), "id: h\n");
+});
+
+test("an effort whose roots line is `capes: inherit` is listed by efforts and find work, and retires cleanly", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const c = await createEffort(o, "alpha");
+		sh(o.main, "switch", "-q", "--detach", c.commit);
+		const plain = sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`);
+		const inherit = commit(o.main, "alpha wears the hero's capes", { ".nosedive/config.yaml": addRootsLine(dropRootsLine(plain, c.path), c.path, { inherit: true }) });
+		assert.match(sh(o.main, "show", `${inherit}:.nosedive/config.yaml`), /\n {2}- \{ root: efforts\/alpha\/[0-9a-f-]+\.md, capes: inherit \}$/);
+		sh(o.main, "push", "-q", "-f", "origin", `${inherit}:refs/heads/nosedive/effort/alpha`, `${inherit}:refs/heads/main`);
+		sh(o.main, "switch", "-q", "-C", "alpha", inherit);
+		sh(o.main, "fetch", "-q", "origin");
+		assert.deepEqual((await listEfforts(o)).efforts.map((e) => e.name), ["alpha"]);
+		assert.deepEqual(readFindWorkEfforts({ dir: o.main }).map((e) => e.name), ["alpha"]);
+		const r = await retireEffort(o, "alpha", { merged: true, pr: "7" });
+		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\//, "the inherit line goes");
+		assert.equal(sh(o.main, "ls-tree", "-r", "--name-only", r.commit!).includes("efforts/"), false);
+	} finally {
+		t.done();
+	}
 });
 
 test("setMeta sets, adds and removes one meta key, leaving the rest", () => {
