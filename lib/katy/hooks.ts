@@ -845,7 +845,8 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const nested = meta?.spawnDepth === 1 ? undefined : value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
 		if (hold) {
-			if (!meta?.toolUseId) alike = could.slice(1).map((r) => r.agent);
+			// The other names it could be: the holds still free, and those another subagent of the batch took by a guess.
+			if (!meta?.toolUseId) alike = [...could.slice(1), ...value.started.filter((r) => r.guess && r.agentId && r.session === input.session && r.type === input.type)].map((r) => r.agent);
 			return take(hold, !meta?.toolUseId);
 		}
 		// Katy's own subagent (Claude Code says so) that no hold names: its Agent call held none (agent-start wasn't loaded,
