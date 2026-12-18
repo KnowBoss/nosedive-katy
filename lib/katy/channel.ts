@@ -1911,7 +1911,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		}
 		const effort = closing.effort;
 		for (const plan of plans) {
-			const hit = (plan.from ? byFrom.get(plan.from) : undefined) ?? byTitle.get(plan.key);
+			// An expired approval's Decide is its own call: tracked only by the question it came from, never by a shared title.
+			const hit = (plan.from ? byFrom.get(plan.from) : undefined) ?? (plan.approval ? undefined : byTitle.get(plan.key));
 			if (hit) {
 				tracked.push({ thread: hit, title: folded.threads.get(hit)?.title ?? opened.find((each) => each.thread === hit)?.title ?? plan.named.title, ...(plan.from ? { from: plan.from } : {}) });
 				continue;
@@ -1929,7 +1930,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			// Always tagged, the hero included: a thread's first effort is always recorded, so katy's first reply there can't move it.
 			events.push({ kind: "tag", id: mint(), at: iso(), thread: id, effort, by: "katy", session, ...(closing.feat ? { feat: closing.feat.id } : {}) });
 			opened.push({ thread: id, title: plan.named.title, kind: plan.options ? "decide" : "conversation", ...(plan.from ? { from: plan.from } : {}) });
-			byTitle.set(plan.key, id);
+			if (!plan.approval) byTitle.set(plan.key, id);
 			if (plan.from) byFrom.set(plan.from, id);
 		}
 		return { events, opened, tracked };

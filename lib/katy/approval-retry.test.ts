@@ -124,9 +124,35 @@ test("a close that follows up an expired ask's Decide keeps it the pilot's: its 
 	assert.deepEqual([carried.options.map((o) => o.label), carried.text, carried.approval!.command, carried.approval!.standing], [["Allow", "Deny"], q!.text, "npm publish", undefined]);
 	const allowId = carried.options.find((o) => o.label === "Allow")!.id;
 	await assert.rejects(runCommand("answer", { question: carried.id, option: allowId, pilot: "test-pilot" }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
+	// A late click on the spent original is refused: one card, one pick.
+	await assert.rejects(pick(q!, "Deny"), (e: { code?: string }) => e.code === "expired");
 	await pick(carried, "Allow");
 	const back = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
 	assert.deepEqual(back.map((i) => [i.decision, i.question]), [["allow", carried.id]]);
+});
+
+test("two expired asks with the same title each keep their own follow-up Decide when their thread closes", async () => {
+	const { channel, expire, questions } = await setup();
+	await expire("npm publish");
+	await expire("npm publish");
+	const [a, b] = await questions();
+	assert.equal(a!.thread, b!.thread);
+	assert.notEqual(a!.approval!.card, b!.approval!.card);
+	await channel.closeByKaty("s1", a!.thread!, { finding: "Moving them on.", followUps: [{ from: a!.id, title: "Publish" }, { from: b!.id, title: "Publish" }] });
+	const carried = (await questions()).slice(2);
+	assert.deepEqual(carried.map((q) => [q.approval!.card, q.options.map((o) => o.label).join("/")]), [[a!.approval!.card, "Allow/Deny"], [b!.approval!.card, "Allow/Deny"]]);
+});
+
+test("a --no-ack look keeps a pick's minute too: it isn't handed back on every poll", async () => {
+	const { dir, expire, questions, pick } = await setup();
+	await expire("npm publish");
+	const [q] = await questions();
+	await pick(q!, "Allow");
+	const look = async (now: number) => ((await runCommand("wait", { session: "s1", timeout: 0, "no-ack": true }, { cwd: dir, now: () => now })) as { inbound: Item[] }).inbound.filter((i) => i.kind === "approval-retry");
+	const t = Date.now();
+	assert.equal((await look(t)).length, 1);
+	assert.equal((await look(t + 1_000)).length, 0, "not again within its minute");
+	assert.equal((await look(t + RETRY_AGAIN_MS + 1_000)).length, 1, "back once its minute is up");
 });
 
 test("rotation keeps a closed thread whose pick katy hasn't replied to, and moves it once katy has", async () => {

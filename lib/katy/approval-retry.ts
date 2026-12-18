@@ -117,8 +117,9 @@ export type ApprovalRetry = Extract<KatyInbound, { kind: "approval-retry" }>;
 export const replyCommand = (session: string, answer: string) => `katy:say ${session} --reply-to ${answer} --text-file <what you did>`;
 
 /**
- * The picks katy hasn't handled, oldest first: each answered Decide on an expired card, in a thread not deleted, whose
- * answer katy hasn't replied to (a message or question of its own with `replyTo` the answer).
+ * The picks katy hasn't handled, oldest first: each answered Decide on an expired card, in a thread not deleted and not
+ * spent by a close's follow-up, whose answer katy hasn't replied to (a message or question of its own with `replyTo` the
+ * answer).
  */
 export function pendingRetries(events: readonly KatyEvent[], session: string): ApprovalRetry[] {
 	const asks = events.filter(isAsk);
@@ -128,6 +129,9 @@ export function pendingRetries(events: readonly KatyEvent[], session: string): A
 	return asks.flatMap((ask): ApprovalRetry[] => {
 		const thread = ask.thread ?? ask.id;
 		if (threads.get(thread)?.state === "deleted") return [];
+		// A Decide a close carried into a follow-up is spent: only the follow-up's pick counts, so one card gives one pick.
+		const asked = items.find((item) => item.kind === "question" && item.id === ask.id);
+		if (asked?.kind === "question" && asked.expired) return [];
 		const answer = items.find((item) => item.kind === "answer" && item.question === ask.id && !item.undone);
 		if (answer?.kind !== "answer" || replied.has(answer.id)) return [];
 		const label = ask.options.find((option) => option.id === answer.option)?.label;
