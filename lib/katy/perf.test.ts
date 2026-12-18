@@ -3,7 +3,8 @@ import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { atOnceAll, gitSubcommand, measure, perfCall, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, type Sample, type SpawnCounts } from "./perf.ts";
+import { pathToFileURL } from "node:url";
+import { atOnceAll, gitSubcommand, measure, perfCall, perfCommands, perfConcurrent, perfProgress, perfTable, perfWarm, programOf, timeInWorker, trackSpawns, warmOf, workerExecArgv, type Sample, type SpawnCounts } from "./perf.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 
 /** Whether process `pid` still runs (a zombie, ended but not yet reaped, counts as gone). */
@@ -50,6 +51,58 @@ test("a timed-out worker is killed with every child it started", { skip: process
 	const left = alive(pid);
 	if (left) process.kill(pid, "SIGKILL");
 	assert.equal(left, false, "the worker's child did not outlive it");
+});
+
+test("the worker is forked with none of its parent's eval, print, REPL, check or test flags", () => {
+	assert.deepEqual(workerExecArgv(["--input-type=module", "-e", "code"]), []);
+	assert.deepEqual(workerExecArgv(["--input-type", "module", "--eval", "code", "--max-old-space-size=512"]), ["--max-old-space-size=512"]);
+	assert.deepEqual(workerExecArgv(["--eval=code", "-p", "1", "-pe", "2", "--print=3", "-i", "-c", "--conditions=dev"]), ["--conditions=dev"]);
+	assert.deepEqual(workerExecArgv(["--test", "--test-name-pattern=x", "--import", "./loader.mjs", "--experimental-strip-types"]), ["--import", "./loader.mjs", "--experimental-strip-types"]);
+});
+
+/** A child process's environment with no katy session or token, its hero `hero`. */
+const childEnv = (hero: string, more: Record<string, string> = {}) => {
+	const { KATY_SESSION: _s, KATY_TOKEN: _t, KATY_APP_PID: _a, KATY_PERF_WORKER: _w, ...rest } = process.env;
+	return { ...rest, NOSEDIVE_HERO: hero, ...more };
+};
+
+test("perfReport called from `node --input-type=module -e` starts one worker per command, which runs the worker, not the -e code", () => {
+	const hero = makeHero();
+	const dir = tempDir("katy-perf-eval-");
+	// Every run of the -e code adds a line: a worker that ran it again (the chain) adds a second and stops there.
+	const runs = join(dir, "runs");
+	const code = [
+		`import { appendFileSync, existsSync } from "node:fs";`,
+		`const again = existsSync(${JSON.stringify(runs)});`,
+		`appendFileSync(${JSON.stringify(runs)}, process.pid + "\\n");`,
+		`if (again) process.exit(3);`,
+		`const { perfReport, trackSpawns } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, "perf.ts")).href)});`,
+		`const tracker = trackSpawns();`,
+		`const report = await perfReport(${JSON.stringify(hero)}, { commands: "status,agents", warm: 0 });`,
+		`console.log(JSON.stringify({ spawns: tracker.counts(), commands: report.results.map((r) => r.command) }));`,
+	].join("\n");
+	const out = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: hero, env: childEnv(hero), encoding: "utf8", timeout: 120_000 });
+	assert.equal(out.status, 0, out.stderr);
+	assert.equal(readFileSync(runs, "utf8").trim().split("\n").length, 1, "the -e code ran once, in the parent only");
+	const said = JSON.parse(out.stdout.trim().split("\n").pop()!) as { spawns: SpawnCounts; commands: string[] };
+	assert.deepEqual(said.commands, ["status", "agents"], "each worker ran perf's worker and answered");
+	// The parent's other children are findHero's git; its node children are the workers.
+	assert.equal(said.spawns.programs.node, 2, "one worker forked per command");
+});
+
+test("a worker never starts another worker: perfReport and timeInWorker refuse in a process started as one", () => {
+	const hero = makeHero();
+	const perf = pathToFileURL(join(import.meta.dirname, "perf.ts")).href;
+	const code = [
+		`const { perfReport, timeInWorker } = await import(${JSON.stringify(perf)});`,
+		`const codes = [];`,
+		`for (const call of [() => perfReport(${JSON.stringify(hero)}, {}), () => timeInWorker(${JSON.stringify(hero)}, "status", 0)])`,
+		`  await call().then(() => codes.push("ran"), (error) => codes.push(error.code));`,
+		`console.log(JSON.stringify(codes));`,
+	].join("\n");
+	const out = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd: hero, env: childEnv(hero, { KATY_PERF_WORKER: "1" }), encoding: "utf8", timeout: 60_000 });
+	assert.equal(out.status, 0, out.stderr);
+	assert.deepEqual(JSON.parse(out.stdout.trim()), ["perf-nested", "perf-nested"]);
 });
 
 test("perf's progress line names the command, its place and its runs", () => {
