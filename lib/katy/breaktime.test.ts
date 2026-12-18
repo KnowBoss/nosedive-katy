@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { wallClock } from "./timezone.ts";
+import { wallClock, withPilotZone } from "./timezone.ts";
 import { BREAK_HINTS, BREAK_OPTIONS, BREAK_TITLE, breakConfig, breakTick, BY_WRAP_UP, DEFAULT_BREAK_MS, DEFAULT_REMIND_MS, parseBreak, workingDay } from "./breaktime.ts";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
@@ -14,7 +14,7 @@ import { makeHero } from "./test-hero.ts";
 const MIN = 60_000;
 const H = 60 * MIN;
 
-async function clockHero(katyMd: string | null) {
+async function clockHero(katyMd: string | null, pilotZone?: string) {
 	const hero = makeHero();
 	const local = findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }).local;
 	mkdirSync(local, { recursive: true });
@@ -22,7 +22,8 @@ async function clockHero(katyMd: string | null) {
 	let t = Date.parse("2026-12-10T09:00:00.000Z");
 	const now = () => t;
 	const channel = heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), now);
-	const config = breakConfig(local);
+	// The pilot doc's meta.timezone, as the rpc's clock puts it on the config.
+	const config = withPilotZone(breakConfig(local), pilotZone);
 	const tick = () => breakTick(channel, config, "s1", () => ["ada-voss on feat login (feat-a)"]);
 	const questions = async () => (await channel.items()).filter((item) => item.kind === "question") as { id: string; thread?: string; options: { id: string; label: string }[]; attention?: string }[];
 	const pick = async (label: string) => {
@@ -262,10 +263,10 @@ test("I'm done quiets the idle takeover all night, not for 4 h; the next morning
 	assert.equal((await takeover()).step, "warned", "the next morning: the idle timer as usual");
 });
 
-test("the End of day's times are on the pilot's clock (the zone their app sends, KATY.md's overriding), and each button has a hint", async () => {
+test("the End of day's times are on the pilot's clock (their pilot doc's zone, else the one their app sends), and each button has a hint", async () => {
 	// The pilot is at UTC-5 (Toronto in December) and starts at 09:28 their time: "since 09:28", whatever the machine's zone.
-	const day = async (katyMd: string, ...zones: string[]) => {
-		const c = await clockHero(katyMd);
+	const day = async (pilotZone: string | undefined, ...zones: string[]) => {
+		const c = await clockHero("- **Break after**: 1h\n", pilotZone);
 		const start = Date.parse("2026-12-10T14:28:00Z");
 		c.at(start);
 		await c.channel.tell("start my day", { user: "test-pilot" });
@@ -276,7 +277,7 @@ test("the End of day's times are on the pilot's clock (the zone their app sends,
 		const head = (await c.channel.items()).find((i) => i.kind === "message" && (i as { title?: string }).title === BREAK_TITLE) as { text: string };
 		return { c, head };
 	};
-	const toronto = await day("- **Break after**: 1h\n", "America/Toronto");
+	const toronto = await day(undefined, "America/Toronto");
 	assert.match(toronto.head.text, /since 09:28\./);
 	const q = (await toronto.c.questions()).pop()! as { options: { label: string; hint?: string }[] };
 	assert.deepEqual(q.options.map((o) => [o.label, o.hint]), BREAK_OPTIONS.map((label) => [label, BREAK_HINTS[label]]));
@@ -288,8 +289,9 @@ test("the End of day's times are on the pilot's clock (the zone their app sends,
 	await toronto.c.tick();
 	const snoozed = (await toronto.c.channel.items()).filter((i) => i.kind === "message" && i.from === "katy").pop() as { text: string };
 	assert.match(snoozed.text, /after 11:29 /, "an hour after the 10:29 pick, Toronto time");
-	assert.match((await day("- **Break after**: 1h\n- **Timezone**: Asia/Kolkata\n", "America/Toronto")).head.text, /since 19:58\./, "KATY.md's zone wins");
-	assert.match((await day("- **Break after**: 1h\n", "America/Toronto", "Mars/Olympus")).head.text, /since 09:28\./, "an invalid zone is ignored: the latest valid one counts");
-	assert.match((await day("- **Break after**: 1h\n- **Timezone**: Nowhere/Land\n")).head.text, new RegExp(`since ${wallClock(Date.parse("2026-12-10T14:28:00Z"))}\\.`), "neither: the machine's, as before");
-	assert.equal(parseBreak("- **Timezone**: America/Toronto")?.timeZone, "America/Toronto");
+	assert.match((await day("Asia/Kolkata", "America/Toronto")).head.text, /since 19:58\./, "the pilot doc's zone wins over the app's");
+	assert.match((await day("Nowhere/Land", "America/Toronto")).head.text, /since 09:28\./, "an invalid pilot doc zone is ignored: the app's counts");
+	assert.match((await day(undefined, "America/Toronto", "Mars/Olympus")).head.text, /since 09:28\./, "an invalid zone is ignored: the latest valid one counts");
+	assert.match((await day("Nowhere/Land")).head.text, new RegExp(`since ${wallClock(Date.parse("2026-12-10T14:28:00Z"))}\\.`), "neither: the machine's, as before");
+	assert.equal(parseBreak("- **Timezone**: America/Toronto")?.timeZone, undefined, "KATY.md sets no zone");
 });

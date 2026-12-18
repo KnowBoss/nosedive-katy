@@ -12,6 +12,8 @@ import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
 import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
+import { currentPilotDoc, readPilotDocTimeZone } from "./pilots.ts";
+import { withPilotZone } from "./timezone.ts";
 import { wrapUpCompact, windDownStep } from "./winddown.ts";
 import { approvalReview, rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
@@ -257,13 +259,19 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		let ticking = false;
 		let breakSeen = -1;
 		let breakAt = 0;
+		// The pilot's doc is found once (who the pilot is takes a git read); its meta.timezone is read on every tick, so an
+		// edit counts at once (lib/katy/timezone.ts).
+		let pilotDoc: Promise<string | null> | undefined;
 		clock = setInterval(() => {
 			if (ticking) return;
 			ticking = true;
 			void channel.claim()
 				.then(async (claim) => {
 					const session = claim?.session ?? "katy-clock";
-					await takeoverTick(channel, takeoverConfig(hero.local), session).catch(() => undefined);
+					pilotDoc ??= currentPilotDoc(hero, env.env ?? process.env).catch(() => null);
+					const docFile = await pilotDoc;
+					const zone = docFile ? readPilotDocTimeZone(docFile) : null;
+					await takeoverTick(channel, withPilotZone(takeoverConfig(hero.local), zone), session).catch(() => undefined);
 					// Stop's wind-down (lib/katy/winddown.ts): Safe to switch once a hold expired or a SubagentStop never came.
 					await windDownStep(hero, channel).catch(() => undefined);
 					// The end-of-day reminder (lib/katy/breaktime.ts) on the same clock: busy agents and their feats (by name) are what's in flight.
@@ -272,7 +280,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 					if (mtime === breakSeen && Date.now() - breakAt < 300_000) return;
 					breakSeen = mtime;
 					breakAt = Date.now();
-					await breakTick(channel, breakConfig(hero.local), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`), wrapUpCompact(hero)).catch(() => undefined);
+					await breakTick(channel, withPilotZone(breakConfig(hero.local), zone), session, () => rosterView(hero).roster.filter((r) => r.busy).map((r) => `${r.name}${r.worktree?.feat ? ` on ${docName(hero.dir, r.worktree.feat) ?? `feat ${r.worktree.feat.slice(-6)}`}` : ""}${r.worktree?.branch ? ` (${r.worktree.branch})` : ""}`), wrapUpCompact(hero)).catch(() => undefined);
 				})
 				.catch(() => undefined)
 				.finally(() => { ticking = false; });
