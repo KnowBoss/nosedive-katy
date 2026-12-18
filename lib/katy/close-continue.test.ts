@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { closeContinue, closeDue, CLOSE_COMMAND, CONTINUE_AGAIN_MS, withClose } from "./close-continue.ts";
+import { CLOSE_COMMAND, closeCommand, closeContinue, closeDueIn, CONTINUE_AGAIN_MS, CONTINUES_ENV, withClose } from "./close-continue.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
 import { findHero, heroChannel } from "./hero.ts";
@@ -90,21 +90,32 @@ test("the close watches its PR once it waits for the merge, once; the merge hand
 		const round = await h.merge();
 		assert.deepEqual(round.ended.map((e) => e.reason), ["merged"]);
 		const item = await closeContinue(o.main, channel);
-		assert.deepEqual(item && [item.kind, item.state, item.act, item.command, item.effort, item.iteration, item.branch, item.thread], ["close-continue", "merged", true, CLOSE_COMMAND, "alpha", 1, ITER1, watch.thread]);
-		// It rides along on every wait; a wait with nothing else due returns at once, at most once a minute.
+		assert.deepEqual(item && [item.kind, item.state, item.act, item.command, item.effort, item.iteration, item.branch, item.thread], ["close-continue", "merged", true, closeCommand(watch.id), "alpha", 1, ITER1, watch.thread]);
+		assert.equal(closeCommand(watch.id), `${CONTINUES_ENV}=${watch.id} ${CLOSE_COMMAND}`);
+		// It rides along on what a wait returns; a wait with nothing else ends when it falls due: at once, then a minute on.
 		const now = Date.now();
-		assert.equal(await closeDue(o.main, channel, now), true);
-		assert.deepEqual((await withClose(o.main, channel, [], { now, record: true })).inbound.map((one) => one.kind), ["close-continue"]);
-		assert.equal(await closeDue(o.main, channel, now + 1_000), false, "handed over a second ago");
-		assert.deepEqual((await withClose(o.main, channel, [], { now: now + 1_000 })).inbound.map((one) => one.kind), ["close-continue"], "still handed back");
-		assert.equal(await closeDue(o.main, channel, now + CONTINUE_AGAIN_MS), true);
+		const other = { kind: "message", id: "x", at: "", text: "hi" } as const;
+		assert.equal(await closeDueIn(o.main, channel, now), 0);
+		assert.deepEqual((await withClose(o.main, channel, [], { now, record: true, due: true })).inbound.map((one) => one.kind), ["close-continue"]);
+		assert.equal(await closeDueIn(o.main, channel, now + 1_000), CONTINUE_AGAIN_MS - 1_000, "handed over a second ago");
+		assert.deepEqual((await withClose(o.main, channel, [], { now: now + 1_000 })).inbound, [], "an empty wait not due stays empty");
+		assert.deepEqual((await withClose(o.main, channel, [other], { now: now + 1_000 })).inbound.map((one) => [one.kind, one.redelivered]), [["message", undefined], ["close-continue", true]], "rides along");
+		assert.equal(await closeDueIn(o.main, channel, now + CONTINUE_AGAIN_MS), 0);
 
-		// Running its command cuts .2: the close is past waiting, and the item stops.
-		const done = await runCommand("push", { "close-iteration": true }, env);
+		// Its command is bound to the watch: named with another, the close refuses and changes nothing.
+		const stale = (await runCommand("push", { "close-iteration": true }, { ...env, env: { ...process.env, [CONTINUES_ENV]: "01a28000-0000-7000-8000-0000000000aa" } }).catch((e: { code: string }) => e)) as { code: string };
+		assert.equal(stale.code, "stale");
+		assert.equal(readPending(o.main)?.phase, "merge");
+
+		// Running its command cuts .2: the close is past waiting, and the item stops; acted on late, it is stale.
+		const bound = { ...env, env: { ...process.env, [CONTINUES_ENV]: watch.id } };
+		const done = await runCommand("push", { "close-iteration": true }, bound);
 		assert.equal(done.step, "done");
 		assert.notEqual(sh(o.main, "ls-remote", h.t.remote, `refs/heads/${ITER2}`), "");
 		assert.equal(await closeContinue(o.main, channel), null);
-		assert.deepEqual((await withClose(o.main, channel, [])).inbound, []);
+		assert.deepEqual((await withClose(o.main, channel, [other], { due: true })).inbound.map((one) => one.kind), ["message"]);
+		const late = (await runCommand("push", { "close-iteration": true }, bound).catch((e: { code: string }) => e)) as { code: string };
+		assert.equal(late.code, "stale", "a late run never starts closing .2");
 	} finally {
 		h.t.done();
 	}
@@ -118,10 +129,16 @@ test("the close's PR closed unmerged: the item asks the pilot, runs nothing, and
 		await checkWatches(h.hero, channel, { run: h.env.run, force: true });
 		const item = await closeContinue(o.main, channel);
 		assert.deepEqual(item && [item.state, item.command], ["closed", null]);
-		assert.match(item!.note, /closed unmerged\. Don't carry the close on: ask the pilot/);
-		assert.ok(await closeContinue(o.main, channel), "again");
-		// The pilot says start over: the close's run ends the old one, and the item stops.
-		const over = (await runCommand("push", { "close-iteration": true }, h.env).catch((e: { code: string }) => e)) as { code: string };
+		assert.match(item!.note, /closed unmerged\. Don't carry the close on: ask the pilot once/);
+		assert.match(item!.note, /drop the close \(run KATY_CLOSE_CONTINUES=\S+ nosedive katy:push --close-iteration once: it ends the close/);
+		// It wakes a wait once; after that it waits on the pilot, riding along only.
+		const now = Date.now();
+		assert.equal(await closeDueIn(o.main, channel, now), 0);
+		await withClose(o.main, channel, [], { now, record: true, due: true });
+		assert.equal(await closeDueIn(o.main, channel, now + 10 * CONTINUE_AGAIN_MS), Infinity);
+		assert.ok(await closeContinue(o.main, channel), "still there");
+		// The pilot says drop it: the bound command ends the close, and the item stops.
+		const over = (await runCommand("push", { "close-iteration": true }, { ...h.env, env: { ...process.env, [CONTINUES_ENV]: readPending(o.main)!.watch!.id } }).catch((e: { code: string }) => e)) as { code: string };
 		assert.equal(over.code, "closed");
 		assert.equal(await closeContinue(o.main, channel), null);
 	} finally {
@@ -144,11 +161,13 @@ test("katy:wait and katy:inbox hand the item back on every wait, and the compact
 	const kinds = (first.inbound as { kind: string }[]).map((one) => one.kind);
 	assert.deepEqual(kinds, ["pr-watch", "close-continue"], "the end notice, then the close to carry on");
 	const item = (first.inbound as Record<string, unknown>[])[1]!;
-	assert.deepEqual([item.id, item.state, item.command, item.iteration, item.thread], [ended.id, "merged", CLOSE_COMMAND, 3, thread]);
-	assert.match(String(first.hint), /^First the close-continue item: run nosedive katy:push --close-iteration now/);
-	// The notice is heard; the close comes back anyway, until push.json moves on.
-	assert.deepEqual((await h.wait()).map((one) => [one.kind, one.redelivered]), [["close-continue", true]]);
-	const inbox = await runCommand("inbox", { session: "s1", timeout: 0 }, cwd);
+	assert.deepEqual([item.id, item.state, item.command, item.iteration, item.thread], [ended.id, "merged", closeCommand(watch), 3, thread]);
+	assert.match(String(first.hint), /^First the close-continue item: run KATY_CLOSE_CONTINUES=\S+ nosedive katy:push --close-iteration now/);
+	// The notice is heard; within the minute an idle wait stays empty, then the close comes back, until push.json moves on.
+	assert.deepEqual(await h.wait(), []);
+	const later = (await runCommand("wait", { session: "s1", timeout: 0 }, { ...cwd, now: () => Date.now() + CONTINUE_AGAIN_MS })).inbound as Record<string, unknown>[];
+	assert.deepEqual(later.map((one) => [one.kind, one.redelivered]), [["close-continue", true]]);
+	const inbox = await runCommand("inbox", { session: "s1", timeout: 0 }, { ...cwd, now: () => Date.now() + 2 * CONTINUE_AGAIN_MS });
 	assert.deepEqual((inbox.items as { kind: string; from: string }[]).map((one) => [one.kind, one.from]), [["close-continue", "katy"]]);
 
 	// After a compaction, the reminder lists it.
@@ -156,7 +175,7 @@ test("katy:wait and katy:inbox hand the item back on every wait, and the compact
 	try {
 		const printed = (await runHook(sessionStart, h.hero, JSON.stringify({ session_id: "s1", source: "compact" }))).join("\n");
 		assert.match(printed, /A close-continue item is pending/);
-		assert.match(printed, /run nosedive katy:push --close-iteration now, from nosedive\/effort\/alpha\.3/);
+		assert.match(printed, /run KATY_CLOSE_CONTINUES=\S+ nosedive katy:push --close-iteration now, from nosedive\/effort\/alpha\.3/);
 	} finally {
 		delete process.env.KATY_STATE_PILOT;
 	}

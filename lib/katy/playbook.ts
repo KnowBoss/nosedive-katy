@@ -209,9 +209,10 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`katy:push --close-iteration\` as for \`push\`, with \`--done\` when \`next\` is \`done\` (push.json keeps it, so a later run
   cuts nothing even without it), each step and refusal in its thread, the lease force-push and the merge still the
   pilot's own word (a card, never this request). Once described, the close watches its PR itself (\`watch\` in its
-  answer); when it merges your wait hands back a \`close-continue\` item (\`act: true\`): run its \`command\` at once,
-  before anything else. It comes back on every wait until you do. \`state: closed\` means the PR closed unmerged: run
-  nothing, and ask the pilot in its thread whether to reopen it, start the close over or drop it. Once the PR merged, run it once more: \`next: iteration\` cuts the next
+  answer); when it merges your wait hands back a \`close-continue\` item (\`act: true\`): run its \`command\` as given (it
+  names the watch, so a late run is refused \`stale\`) at once, before anything else. It comes back on your waits until
+  you do. \`state: closed\` means the PR closed unmerged: run nothing, and ask the pilot once, in its thread, whether to
+  reopen it (then run the close), drop the close (one run of the command does) or drop it and start over. Once the PR merged, run it once more: \`next: iteration\` cuts the next
   iteration; \`next: done\` cuts none and ends the close, and the pilot's Done is their word to retire: \`katy:effort
   --retire <effort>\` as "Retire an effort" says; its deletes still need their own word), \`roster\`, \`effort\` (the switchover, in its "Switching to <to>" thread:
   katy's script already said stand by and prepares the git environment, so never switch yourself. \`state: preparing\`:

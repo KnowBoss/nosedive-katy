@@ -412,12 +412,15 @@ that left it unset: a later run tries again). Its home is the thread the pilot a
 `close-iteration-request` for the effort), else a new `Close iteration <n>` thread, and a `pr-watch` note there
 (`event: watching`) says so. When the watch ends, `katy:wait` (and `katy:inbox`) hands back a `close-continue` item,
 `act: true`, with the effort, iteration, branch, PR and `state`: `merged`, with `command`, the exact
-`nosedive katy:push --close-iteration` to run; `closed` (unmerged), with no command: katy asks the pilot what to do
-(reopen it, start the close over, or drop it) instead of carrying on; or `unknown` (the watch ended another way, such
-as dropped), with the command, which checks the PR itself and watches it again while it is open. The item is not
-logged: it comes back on every wait, riding along on what the wait returns, until push.json shows the close moved
-past waiting (the next iteration cut, the effort done, the close started over or dropped). A wait with nothing else due
-returns it at once, at most once a minute (`--no-ack` doesn't count). The compaction reminder lists it too.
+`KATY_CLOSE_CONTINUES=<watch> nosedive katy:push --close-iteration` to run, bound to the watch (a close that no longer
+waits on that watch refuses it, `stale`, so an item acted on late never starts closing the next iteration); `closed`
+(unmerged), with no command: katy asks the pilot once what to do instead of carrying on (reopen it, then run the close;
+drop it, as one run of the close does, answering `closed`; or drop it and start over); or `unknown` (the watch ended
+another way, such as dropped), with the command, which checks the PR itself and watches it again while it is open. The
+item is not logged: it rides along on what later waits return until push.json shows the close moved past waiting (the
+next iteration cut, the effort done, the close dropped). An idle wait ends when it falls due and returns it alone: at
+once the first time, then at most once a minute, a closed one never again (`--no-ack` doesn't count). The compaction
+reminder lists it too.
 
 If review asks for more, push it to the iteration: the next run starts the close over with it, and its lease push
 replaces the earlier compaction on the effort's branch. While a close waits for its PR to merge, another push or close
