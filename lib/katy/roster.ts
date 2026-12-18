@@ -1140,21 +1140,31 @@ export function busyNames(hero: Hero): Set<string> {
 
 /**
  * The name katy's hooks bound to a subagent (`agent_id`), else the name its stop released while that name is still its
- * own (pastNameOf), else null.
+ * own (pastNameOf, judged against the worktree it is placed in now), else null.
  */
-export function nameOfAgent(hero: Pick<Hero, "local">, agentId: string): string | null {
-	return started(hero).find((r) => r.agentId === agentId)?.agent ?? pastNameOf(readStartedFile(hero), agentId);
+export function nameOfAgent(hero: Pick<Hero, "dir" | "local">, agentId: string): string | null {
+	const bound = started(hero).find((r) => r.agentId === agentId)?.agent;
+	if (bound) return bound;
+	const value = readStartedFile(hero);
+	const name = pastNameOf(value, agentId);
+	if (!name) return null;
+	const w = assignments(hero).find((a) => a.agent === name);
+	return w ? pastNameOf(value, agentId, w.since) : name;
 }
 
 /**
  * The name a released subagent had (its `past` record), while no other has taken it since: no hold names it for another
- * subagent or a new call, and no subagent released after it had it. A subagent resumed after its stop (SendMessage) may
- * run with no SubagentStart, or one that bound nothing, and its approval cards still name it (#204).
+ * subagent or a new call, no subagent released after it had it, and, when the name is placed (`placedSince`, the
+ * placement's time), it was placed since this release (katy's `katy:agent` before the resume), not before it. A
+ * subagent resumed after its stop (SendMessage) may run with no SubagentStart, or one that bound nothing: agent-brief
+ * gives the name back and its approval cards name it by this one rule (#204).
  */
-export function pastNameOf(value: Pick<StartedFile, "started" | "past">, agentId: string): string | null {
+export function pastNameOf(value: Pick<StartedFile, "started" | "past">, agentId: string, placedSince?: string | null): string | null {
 	const past = value.past.findLast((p) => p.agentId === agentId);
 	if (!past || value.started.some((r) => r.agent === past.agent && r.agentId !== agentId)) return null;
-	return value.past.findLast((p) => p.agent === past.agent)?.agentId === agentId ? past.agent : null;
+	if (value.past.findLast((p) => p.agent === past.agent)?.agentId !== agentId) return null;
+	if (placedSince !== undefined && (Date.parse(placedSince ?? "") || 0) < (Date.parse(past.at) || Infinity)) return null;
+	return past.agent;
 }
 
 /** Drops the first hold `match` finds, remembering its subagent for a resume; returns it, or null when none matched. */
