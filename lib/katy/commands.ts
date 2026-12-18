@@ -39,7 +39,7 @@ import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./bre
 import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
-import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, setMine, unfollowEffort } from "./pr-watch.ts";
+import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, moveClosedHomes, setMine, unfollowEffort } from "./pr-watch.ts";
 import { closeDueIn, closeHint, withClose } from "./close-continue.ts";
 import { auditWorktrees } from "./worktrees.ts";
 
@@ -1078,11 +1078,16 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "close", side: "both", usage: "close <session> <thread> [--since <id>] [--finding <text>] [--follow-up:<n> <json>]... | close <thread> --pilot <user> [--device <id>] [--via <app>]", cliUsage: "close <session> <thread> --text-file <path> [--since <id>] [--follow-up:<n> <json>]...",
-		gist: "Closes a thread: katy when it is done (opening a thread for each item still needing the pilot), or the pilot's Close anyway, which katy hears",
+		gist: "Closes a thread: katy when it is done (opening a thread for each item still needing the pilot), or the pilot's Close anyway, which katy hears; each PR watch homed there moves to an open follower, else to the standing PR watches thread",
 		async run(params, env) {
 			const { channel } = open(env);
-			if (given(param(params, "pilot"))) return channel.closeByPilot(str(params, "thread"), pilot(params));
-			return channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding"), followUps: followUps(params) });
+			const closed = given(param(params, "pilot"))
+				? await channel.closeByPilot(str(params, "thread"), pilot(params))
+				: await channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding"), followUps: followUps(params) });
+			// A PR watch never stays homed on a closed thread (katy-rpc 1.28.18, nosedive-katy#300): `moved` says where each went.
+			// A move that fails here (the store busy or broken) is the poller's next round's: the close stands.
+			const moved = await moveClosedHomes(channel, { only: String(closed.thread) }).catch(() => []);
+			return { ...closed, moved };
 		},
 	},
 	...(["park", "unpark"] as const).map((name): Command => ({

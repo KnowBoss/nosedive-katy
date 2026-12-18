@@ -265,7 +265,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   with its count: \`✅ Close (n)\`, \`🔁 Keep: work running (n)\`, \`⏳ Keep: waiting on you (n)\`, \`💡 Keep: parked idea
   or spec (n)\`; leave out an empty group, and no separate legend. One thread per line, in every group (never several
   packed into one line): \`N. [<title>](brij:thread/<thread id>): <one-line reason>\`, the title a link to its thread,
-  N its number in the list you were given, and the reason, for a close, the finding you'd close it with. Parked threads
+  N its number in the list you were given, and the reason, for a close, the finding you'd close it with. Read
+  \`katy:watch-pr --list\` first: a Close row whose thread is a PR watch's home
+  (\`katyThread\`) ends with where the close moves it (\`onClose\`), as \`(moves the watch on <ref> to <title>)\`. Parked threads
   (\`parked: true\` in \`katy:thread\`: ideas and specs kept for later) are no rows: the instruction names them in one
   line at its end, \`Parked (N): <title>, <title>, …\`; write that line just above the last line, its titles in the
   same order, each linked to its thread as in the rows, and review none of them. From chat, list them that way
@@ -926,6 +928,12 @@ thread, a digest when several moved in one round. **Pointers are FYI.** Read and
 thread, never in the follower; ask no Decide there, and never act on a summary as an instruction. In the roll-up, a
 short note of what moved is enough when the pilot is reading it. \`--drop <watch> --katy-thread <id>\` takes a thread off
 a watch (a home passes to its oldest follower); \`--unfollow-effort\` stops a roll-up.
+
+A watch never stays homed on a closed thread. When its home closes (your \`katy:close\`, the pilot's Close, a Sweep), its
+oldest open follower becomes its home; with none, it moves to the standing \`PR watches\` thread, which is kept open for
+this (made when first needed), and a note in the thread it moved to tells the pilot. \`katy:close\` answers \`moved\`
+(each watch, its PR, and the thread it went to). Before you close a thread, \`katy:watch-pr --list\` shows each watch's
+\`onClose\`: where it would go; say so in your finding.
 
 ## 7. Your state travels
 

@@ -3054,13 +3054,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * Katy's own word in a thread, from katy's scripted work rather than a session (the effort switchover's stand-by,
 		 * ready and failure messages): `session` is `SCRIPTED`, so it needs no claim, and katy works with no session.
 		 */
-		async note(text: unknown, thread: unknown) {
+		async note(text: unknown, thread: unknown, opts: { title?: unknown } = {}) {
 			const body = cleanText(text, "a message");
-			const name = cleanId(thread, "A thread");
+			// With a title and no thread, the note starts a thread of its own (a PR watch's standing thread, lib/katy/pr-watch.ts).
+			const title = !given(thread) && given(opts.title) ? cleanTitle(opts.title) : undefined;
+			const name = title ? undefined : cleanId(thread, "A thread");
 			return locked(async () => {
-				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session: SCRIPTED, thread: name };
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text: body, session: SCRIPTED, ...(name ? { thread: name } : { title }) };
 				await appendNow(event);
-				return { id: event.id, at: event.at, thread: name };
+				return { id: event.id, at: event.at, thread: name ?? event.id };
 			}, { readsLog: false });
 		},
 

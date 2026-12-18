@@ -165,7 +165,8 @@ test("a merged PR ends its watch after its last replies; an expired watch ends; 
 	s.tick(86_400_000);
 	assert.deepEqual((await s.check()).ended.map((e) => e.reason), ["expired"]);
 	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
-	await runCommand("close", { thread: s.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
+	// Closed with no katy:close (which would move the watch) and deleted before the poller's next round.
+	await s.channel.closeByPilot(s.thread, { user: "test-pilot", via: "brij" });
 	await runCommand("delete", { thread: s.thread, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
 	assert.deepEqual((await s.check(true)).ended.map((e) => e.reason), ["thread-deleted"]);
 });

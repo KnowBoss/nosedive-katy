@@ -8,7 +8,8 @@ import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { inboxItem } from "./inbox.ts";
 import type { Runner } from "./pr.ts";
-import { checkWatches, DISCOVER_EVERY_MS, effortPrUrls, MAX_FOLLOWERS, readWatches } from "./pr-watch.ts";
+import { checkWatches, DISCOVER_EVERY_MS, effortPrUrls, MAX_FOLLOWERS, readWatches, STANDING_TITLE } from "./pr-watch.ts";
+import { PLAYBOOK } from "./playbook.ts";
 import { hookedHero } from "./test-hero.ts";
 
 // PR watches with a home thread and followers (nosedive-katy#276): one watch per PR, items in its home, a pointer in each
@@ -78,8 +79,9 @@ async function setup(o: { mine?: boolean } = {}) {
 		const items = await h.wait();
 		return (kind: string) => items.filter((one) => one.kind === kind);
 	};
+	// Deleted: closed with no katy:close (which would move its watches first), then deleted before the poller's next round.
 	const remove = async (id: string) => {
-		await runCommand("close", { thread: id, pilot: "test-pilot", via: "brij" }, { cwd: h.hero });
+		await channel.closeByPilot(id, { user: "test-pilot", via: "brij" });
 		await runCommand("delete", { thread: id, pilot: "test-pilot", via: "brij" }, { cwd: h.hero });
 	};
 	return { ...h, host, env, found, channel, check, thread, watch, inbound, remove, tick: (ms: number) => void (clock += ms) };
@@ -413,4 +415,107 @@ test("a store from before followers, with two watches on one PR, is read as one:
 	writeFileSync(store, JSON.stringify(raw));
 	const watches = readWatches(s.channel.dir);
 	assert.deepEqual(watches.map((w) => [w.id, w.katyThread, w.followers, w.lastSeen.issues]), [[first!.id, a, [b], "500"]]);
+});
+
+// A closed home never keeps a watch (nosedive-katy#300).
+
+/** katy's own notes in a thread, oldest first. */
+async function notesIn(channel: { events: () => Promise<readonly unknown[]> }, thread: string): Promise<string[]> {
+	return (await channel.events()).flatMap((e) => {
+		const m = e as { kind?: string; from?: string; thread?: string; id?: string; text?: string };
+		return m.kind === "message" && m.from === "katy" && (m.thread ?? m.id) === thread ? [String(m.text)] : [];
+	});
+}
+
+test("closing a watch's home makes its oldest open follower the home, with a note there; the closed thread follows on; closing a follower moves nothing", async () => {
+	const s = await setup({ mine: false });
+	const pr = s.host.add({ number: 7, mine: false });
+	const [home, old, rollup] = [await s.thread("Ship the widget"), await s.thread("Old roll-up"), await s.thread("Iteration 2 PRs")];
+	const id = ((await s.watch(PR7, home)).watch as { id: string }).id;
+	await s.watch(PR7, old);
+	await s.watch(PR7, rollup);
+	// A follower closing moves nothing: it just hears no pointers while closed.
+	const quiet = await runCommand("close", { thread: old, pilot: "test-pilot", via: "brij" }, s.env);
+	assert.deepEqual(quiet.moved, []);
+	assert.deepEqual([readWatches(s.channel.dir)[0]!.katyThread, readWatches(s.channel.dir)[0]!.followers], [home, [old, rollup]]);
+	// Where it would go, for a Sweep's proposal: the oldest open follower, never a closed one.
+	const listed = await runCommand("watch-pr", { list: true }, s.env) as { watches: { onClose: unknown }[]; standing: unknown };
+	assert.deepEqual([listed.watches[0]!.onClose, listed.standing], [{ to: rollup, title: "Iteration 2 PRs", via: "follower" }, null]);
+	const closed = await runCommand("close", { thread: home, pilot: "test-pilot", via: "brij" }, s.env);
+	assert.deepEqual(closed.moved, [{ watch: id, pr: PR7, ref: "o/app#7", from: home, to: rollup, via: "follower" }]);
+	assert.deepEqual([readWatches(s.channel.dir)[0]!.katyThread, readWatches(s.channel.dir)[0]!.followers], [rollup, [old, home]]);
+	const note = (await notesIn(s.channel, rollup)).at(-1);
+	assert.match(String(note),/^The home thread of this PR watch closed, so its replies and reviews come here now:\n- o\/app#7 \(https:\/\/github\.com\/o\/app\/pull\/7\), from “Ship the widget”$/);
+	// The next reply goes to the new home; the closed threads hear nothing.
+	pr.comments.push({ id: 1, user: "reviewer", body: "Done?", at: "2026-12-01T10:05:00Z" });
+	await s.check();
+	const got = await s.inbound();
+	assert.deepEqual([got("pr-reply").map((r) => r.thread), got("pr-pointer").length], [[rollup], 0]);
+	// Reopened, the old home is a follower again and hears the next reply as a pointer.
+	await runCommand("reopen", { thread: home, pilot: "test-pilot", via: "brij" }, s.env);
+	pr.comments.push({ id: 2, user: "reviewer", body: "Ping.", at: "2026-12-01T10:06:00Z" });
+	await s.check();
+	assert.deepEqual((await s.inbound())("pr-pointer").map((p) => p.thread), [home]);
+});
+
+test("with no open follower, a closed home's watch moves to the standing PR watches thread: made once, reused, made again once the pilot closes it", async () => {
+	const s = await setup({ mine: false });
+	const seven = s.host.add({ number: 7, mine: false });
+	s.host.add({ number: 9, mine: false });
+	const [a, b] = [await s.thread("Seven"), await s.thread("Nine")];
+	const w7 = ((await s.watch(PR7, a)).watch as { id: string }).id;
+	const w9 = ((await s.watch(PR9, b)).watch as { id: string }).id;
+	const before = await runCommand("watch-pr", { list: true }, s.env) as { watches: { onClose: unknown }[] };
+	assert.deepEqual(before.watches[0]!.onClose, { to: null, title: STANDING_TITLE, via: "standing" }, "none yet: made when first needed");
+	// katy's own close (a Sweep's apply closes this way too).
+	const closed = await runCommand("close", { session: "s1", thread: a, finding: "Shipped." }, s.env);
+	const moved = closed.moved as { to: string }[];
+	const standing = moved[0]!.to;
+	assert.deepEqual(closed.moved, [{ watch: w7, pr: PR7, ref: "o/app#7", from: a, to: standing, via: "standing" }]);
+	const made = (await s.channel.threads()).find((t) => t.id === standing)!;
+	assert.deepEqual([made.title, made.state], ["PR watches", "open"]);
+	const notes = await notesIn(s.channel, standing);
+	assert.equal(notes.length, 2);
+	assert.match(notes[0]!, /^I keep this thread open for PR watches/);
+	assert.match(notes[1]!, /o\/app#7 .*from “Seven”/);
+	assert.deepEqual(readWatches(s.channel.dir).map((w) => [w.katyThread, w.followers]), [[standing, [a]], [b, []]]);
+	const listed = await runCommand("watch-pr", { list: true }, s.env) as { watches: { onClose: unknown }[]; standing: unknown };
+	assert.deepEqual([listed.standing, listed.watches[1]!.onClose], [standing, { to: standing, title: STANDING_TITLE, via: "standing" }]);
+	// The next reply comes to the standing thread.
+	seven.comments.push({ id: 1, user: "reviewer", body: "Merging after lunch.", at: "2026-12-01T10:05:00Z" });
+	await s.check();
+	assert.deepEqual((await s.inbound())("pr-reply").map((r) => r.thread), [standing]);
+	// A second close reuses it.
+	const second = await runCommand("close", { thread: b, pilot: "test-pilot", via: "brij" }, s.env);
+	assert.deepEqual(second.moved, [{ watch: w9, pr: PR9, ref: "o/app#9", from: b, to: standing, via: "standing" }]);
+	assert.equal((await notesIn(s.channel, standing)).length, 3);
+	// The pilot closes the standing thread: its watches move to a new one, never left on the closed one.
+	const again = await runCommand("close", { thread: standing, pilot: "test-pilot", via: "brij" }, s.env);
+	const fresh = (again.moved as { to: string }[])[0]!.to;
+	assert.notEqual(fresh, standing);
+	assert.deepEqual((again.moved as { watch: string; to: string; via: string }[]).map((m) => [m.watch, m.to, m.via]), [[w7, fresh, "standing"], [w9, fresh, "standing"]]);
+	assert.match((await notesIn(s.channel, fresh))[1]!, /^The home thread of these 2 PR watches closed, so their replies and reviews come here now:\n- o\/app#7 .*\n- o\/app#9 /);
+	assert.deepEqual(readWatches(s.channel.dir).map((w) => w.followers), [[a, standing], [b, standing]]);
+});
+
+test("a home closed with no katy:close (an older app, a wind-down) moves at the poller's next round, before any item goes there", async () => {
+	const s = await setup({ mine: false });
+	const pr = s.host.add({ number: 7, mine: false });
+	const home = await s.thread("Ship the widget");
+	await s.watch(PR7, home);
+	await s.channel.closeByPilot(home, { user: "test-pilot", via: "brij" });
+	assert.equal(readWatches(s.channel.dir)[0]!.katyThread, home, "nothing moved it yet");
+	pr.comments.push({ id: 1, user: "reviewer", body: "Done?", at: "2026-12-01T10:05:00Z" });
+	await s.check();
+	const [w] = readWatches(s.channel.dir);
+	const standing = (await s.channel.threads()).find((t) => t.id === w!.katyThread)!;
+	assert.deepEqual([standing.title, standing.state, w!.followers], ["PR watches", "open", [home]]);
+	assert.deepEqual((await s.inbound())("pr-reply").map((r) => r.thread), [standing.id], "the reply in the standing thread, never the closed home");
+	assert.equal((await s.channel.threads()).find((t) => t.id === home)!.state, "resolved", "the closed home stays closed");
+});
+
+test("katy's playbook: a close says where its watches went, and a Sweep's Close row names the watch it moves", () => {
+	assert.match(PLAYBOOK, /A watch never stays homed on a closed thread/);
+	assert.match(PLAYBOOK, /`katy:close` answers `moved`/);
+	assert.match(PLAYBOOK, /a Close row whose thread is a PR watch's home\n {2}\(`katyThread`\) ends with where the close moves it \(`onClose`\), as `\(moves the watch on <ref> to <title>\)`/);
 });

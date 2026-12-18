@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync, writ
 import { join } from "node:path";
 import { isBot } from "./assess.ts";
 import { renameBusySync } from "./busy-rename.ts";
-import { HIDDEN, ID, KatyError, openDecidesOf, plainLine, PR_REVIEW_OPTIONS, UNSORTED_THREAD, type KatyChannel } from "./channel.ts";
+import { HIDDEN, ID, KatyError, openDecidesOf, plainLine, PR_REVIEW_OPTIONS, UNSORTED_THREAD, type KatyChannel, type KatyThread } from "./channel.ts";
 import { chatText } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { cliHint, originUrl, parseOrigin, runCmd, type Runner } from "./pr.ts";
@@ -79,7 +79,7 @@ export type PrWatch = {
 	/**
 	 * The katy threads that follow the watch's PR from elsewhere (katy-rpc 1.28.3, nosedive-katy#276), oldest first: each
 	 * gets one `pr-pointer` per round naming the PR and its home thread, never the items themselves. Dropping or deleting
-	 * the home passes it to the oldest follower.
+	 * the home passes it to the oldest follower; closing it, to the oldest open one (else the standing PR watches thread).
 	 */
 	followers: string[];
 	/** Who katy asked there (a login, a unique name or a display name), or null. */
@@ -182,16 +182,19 @@ function folded(watches: readonly PrWatch[]): PrWatch[] {
 export type Follows = { list: EffortFollow[]; checkedAt: string | null };
 const NO_FOLLOWS: Follows = { list: [], checkedAt: null };
 
-/** The store whole: the watches, the `--mine` setting (off when it has none) and the effort follows. Refused `broken` as readWatches says. */
-function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting; follows: Follows } {
+/**
+ * The store whole: the watches, the `--mine` setting (off when it has none), the effort follows and the standing PR
+ * watches thread (null until a watch first needs it). Refused `broken` as readWatches says.
+ */
+function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting; follows: Follows; standing: string | null } {
 	let text: string;
 	try {
 		text = readFileSync(store(dir), "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { watches: [], mine: MINE_OFF, follows: NO_FOLLOWS };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { watches: [], mine: MINE_OFF, follows: NO_FOLLOWS, standing: null };
 		throw new KatyError(`katy can't read its PR watches (${store(dir)}): ${(error as Error).message}`, 500, "broken");
 	}
-	let raw: { watches?: unknown; mine?: unknown; follows?: unknown } | null = null;
+	let raw: { watches?: unknown; mine?: unknown; follows?: unknown; standing?: unknown } | null = null;
 	try {
 		raw = JSON.parse(text) as { watches?: unknown };
 	} catch { /* below */ }
@@ -203,23 +206,25 @@ function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting; follow
 	const f = raw.follows as { list?: unknown; checkedAt?: unknown } | undefined;
 	const list = f && typeof f === "object" && Array.isArray(f.list) ? (f.list as EffortFollow[]).filter((e) => e && typeof e.effort === "string" && typeof e.katyThread === "string").map((e) => ({ effort: e.effort, katyThread: e.katyThread, since: typeof e.since === "string" ? e.since : "", prs: urls(e.prs), closed: urls(e.closed) })) : [];
 	const follows = { list, checkedAt: f && typeof f === "object" && typeof f.checkedAt === "string" ? f.checkedAt : null };
-	return { watches, mine, follows };
+	const standing = typeof raw.standing === "string" && ID.test(raw.standing) ? raw.standing : null;
+	return { watches, mine, follows, standing };
 }
 
 /**
- * Writes the store whole: a temp file beside it, renamed over it, so a reader never sees half of it. The `--mine` setting
- * and the effort follows are kept unless given.
+ * Writes the store whole: a temp file beside it, renamed over it, so a reader never sees half of it. The `--mine` setting,
+ * the effort follows and the standing thread are kept unless given.
  */
-function writeWatches(dir: string, watches: PrWatch[], mine?: MineSetting, follows?: Follows) {
-	if (!mine || !follows) {
+function writeWatches(dir: string, watches: PrWatch[], mine?: MineSetting, follows?: Follows, standing?: string | null) {
+	if (!mine || !follows || standing === undefined) {
 		const stored = readStore(dir);
 		mine ??= stored.mine;
 		follows ??= stored.follows;
+		if (standing === undefined) standing = stored.standing;
 	}
 	mkdirSync(dir, { recursive: true });
 	const tmp = join(dir, `.pr-watches.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
 	try {
-		writeFileSync(tmp, `${JSON.stringify({ watches, ...(mine.on ? { mine } : {}), ...(follows.list.length ? { follows } : {}) }, null, "\t")}\n`, { mode: 0o600 });
+		writeFileSync(tmp, `${JSON.stringify({ watches, ...(mine.on ? { mine } : {}), ...(follows.list.length ? { follows } : {}), ...(standing ? { standing } : {}) }, null, "\t")}\n`, { mode: 0o600 });
 		renameBusySync(tmp, store(dir));
 	} catch (error) {
 		rmSync(tmp, { force: true });
@@ -700,6 +705,78 @@ function leaveThread(w: PrWatch, thread: string): PrWatch {
 	return { ...w, katyThread: next, followers: rest };
 }
 
+/** The title of the standing thread katy keeps open for PR watches whose home closed with no open follower (nosedive-katy#300). */
+export const STANDING_TITLE = "PR watches";
+const STANDING_INTRO = "I keep this thread open for PR watches whose home thread closed with no other open thread following them: their replies and reviews come here from now on.";
+
+/** A watch katy moved off a home that closed: to its oldest open follower (`follower`), or to the standing PR watches thread (`standing`). */
+export type Moved = { watch: string; pr: string; ref: string; from: string; to: string; via: "follower" | "standing" };
+type States = ReadonlyMap<string, KatyThread["state"]>;
+
+/** Where `w` goes when its home closes: its oldest open follower, else null (the standing PR watches thread). */
+const followerHome = (w: PrWatch, states: States): string | null => w.followers.find((t) => states.get(t) === "open") ?? null;
+
+/** The standing thread to move a watch to: the stored one while it is open, else none (a new one is made). */
+const openStanding = (standing: string | null, states: States): string | null => (standing && states.get(standing) === "open" ? standing : null);
+
+/**
+ * Moves every PR watch whose home thread closed (nosedive-katy#300): its oldest open follower becomes its home; with none,
+ * it moves to the standing `PR watches` thread katy keeps open for this, made when first needed (and made again once
+ * the pilot closes or deletes it). The closed home stays as a follower while there is room, so a reopened thread still
+ * hears of it. Each thread a watch moved to gets a note from katy naming the watches and where they came from. `only`:
+ * just the watches homed on that thread (katy:close's own close); `threads`, the threads as the caller just read them.
+ * A watch is never left homed on a closed thread: katy:close moves them at once, and each poller round moves any a close
+ * from elsewhere left (an effort's wind-down, a close an older app made).
+ */
+export async function moveClosedHomes(channel: KatyChannel, o: { only?: string; threads?: readonly KatyThread[] } = {}): Promise<Moved[]> {
+	const threads = o.threads ?? (await channel.threads());
+	const states: States = new Map(threads.map((t) => [t.id, t.state]));
+	const titles = new Map(threads.map((t) => [t.id, t.title]));
+	const closed = (w: PrWatch) => w.katyThread !== null && states.get(w.katyThread) === "resolved" && (o.only === undefined || w.katyThread === o.only);
+	if (!readWatches(channel.dir).some(closed)) return [];
+	return withWatchLock(channel.dir, async () => {
+		const { watches, standing: stored } = readStore(channel.dir);
+		let standing = openStanding(stored, states);
+		const moved: Moved[] = [];
+		const next: PrWatch[] = [];
+		for (const w of watches) {
+			if (!closed(w)) {
+				next.push(w);
+				continue;
+			}
+			const from = w.katyThread!;
+			const follower = followerHome(w, states);
+			// The standing thread is made before the store is written: a round that dies between leaves an empty thread, never a watch on a closed home.
+			standing ??= follower ? null : (await channel.note(STANDING_INTRO, undefined, { title: STANDING_TITLE })).thread;
+			const to = follower ?? standing!;
+			const rest = w.followers.filter((t) => t !== to);
+			next.push({ ...w, katyThread: to, followers: rest.length < MAX_FOLLOWERS ? [...rest, from] : rest });
+			moved.push({ watch: w.id, pr: w.pr, ref: prRefName(w.ref), from, to, via: follower ? "follower" : "standing" });
+		}
+		writeWatches(channel.dir, next, undefined, undefined, standing ?? stored);
+		// Then one note per thread moved to (FYI: a lost note loses no watch).
+		const name = (id: string) => `“${titles.get(id) ?? id}”`;
+		for (const to of new Set(moved.map((m) => m.to))) {
+			const here = moved.filter((m) => m.to === to);
+			const lines = here.map((m) => `- ${m.ref} (${m.pr}), from ${name(m.from)}`);
+			const text = [`The home thread of ${here.length === 1 ? "this PR watch" : `these ${here.length} PR watches`} closed, so ${here.length === 1 ? "its" : "their"} replies and reviews come here now:`, ...lines].join("\n");
+			await channel.note(text, to).catch(() => undefined);
+		}
+		return moved;
+	});
+}
+
+/**
+ * Where `w` would go if its home closed now: its oldest open follower, else the standing PR watches thread (`to` null
+ * when it would be made). Read only: katy:watch-pr --list shows it per watch, for katy's Sweep proposal.
+ */
+function onCloseOf(w: PrWatch, states: States, titles: ReadonlyMap<string, string | undefined>, standing: string | null) {
+	const follower = followerHome(w, states);
+	if (follower) return { to: follower, title: titles.get(follower) ?? null, via: "follower" as const };
+	const open = openStanding(standing, states);
+	return { to: open, title: STANDING_TITLE, via: "standing" as const };
+}
+
 /**
  * When a watch a katy thread asks for (`--days`) ends: its end moves out to it, never in. A reply watch only an effort kept
  * (no end) gets one, so it never outlives the ask once the effort lets it go; a later look joins the effort's thread to a
@@ -741,12 +818,19 @@ export async function dropWatch(channel: KatyChannel, id: string, katyThread?: s
 	});
 }
 
-/** The watches, oldest first, each with its katy thread's title, and whether `--mine` is on. */
+/**
+ * The watches, oldest first, each with its katy thread's title and, for one with a home, where it moves if that home
+ * closes (`onClose`: `to` its oldest open follower, else the standing PR watches thread, null while there is none yet),
+ * whether `--mine` is on, and the standing thread (null while there is none open).
+ */
 export async function listWatches(channel: KatyChannel) {
-	const titles = await openThreads(channel);
-	const { watches, mine, follows } = readStore(channel.dir);
+	const threads = await channel.threads();
+	const titles = new Map(threads.filter((t) => t.state !== "deleted").map((t) => [t.id, t.title]));
+	const states: States = new Map(threads.map((t) => [t.id, t.state]));
+	const { watches, mine, follows, standing } = readStore(channel.dir);
 	return {
-		watches: watches.map((w) => watchView(w, titles)), mine: mine.on, mineSkipped: mine.skipped ?? [],
+		watches: watches.map((w) => ({ ...watchView(w, titles), ...(w.katyThread ? { onClose: onCloseOf(w, states, titles, standing) } : {}) })), mine: mine.on, mineSkipped: mine.skipped ?? [],
+		standing: openStanding(standing, states),
 		efforts: follows.list.map((f) => ({ effort: f.effort, katyThread: f.katyThread, katyThreadTitle: titles.get(f.katyThread) ?? null, since: f.since, prs: f.prs, closed: f.closed })),
 		interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000,
 	};
@@ -1283,6 +1367,7 @@ export const MAX_POINTERS = 20;
  * naming every watch it follows that posted there or ended (closed, merged) this round, with the home's id: a single
  * pointer, or a digest of several. A deleted follower leaves; a deleted home passes to the oldest follower, and a reply
  * watch left with no thread ends. Effort follows are brought up to their efforts' lists every DISCOVER_EVERY_MS at most.
+ * A closed home moves first (moveClosedHomes, katy-rpc 1.28.18), to an open follower or the standing PR watches thread.
  */
 export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: Runner; now?: () => number; force?: boolean; env?: NodeJS.ProcessEnv; effortPrs?: EffortPrs } = {}): Promise<CheckReport> {
 	const clock = () => o.now?.() ?? Date.now();
@@ -1290,7 +1375,9 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 	const env = o.env ?? process.env;
 	const run = watchRunner(o.run, o.env);
 	if (await claimDiscovery(channel.dir, clock(), Boolean(o.force))) report.discovered = await discover(hero, channel, run, env, clock);
-	const threads = await channel.threads();
+	let threads = await channel.threads();
+	// A home closed by anything but katy:close (which moves its watches itself) moves now, before any item goes to it.
+	if ((await moveClosedHomes(channel, { threads }).catch(() => [])).length) threads = await channel.threads();
 	const states = new Map(threads.map((t) => [t.id, t.state]));
 	if (await claimEffortRefresh(channel.dir, clock(), Boolean(o.force))) {
 		const moved = await refreshEfforts(channel, { run, env, clock, effortPrs: o.effortPrs ?? effortPrUrls(hero, env), deleted: new Set(threads.filter((t) => t.state === "deleted").map((t) => t.id)) });
