@@ -8,7 +8,7 @@ import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { inboxItem } from "./inbox.ts";
 import type { Runner } from "./pr.ts";
-import { checkWatches, excerpt, nextWait, parseWatchUrl, readWatches, WATCH_INTERVAL_MS, WATCH_MAX_INTERVAL_MS } from "./pr-watch.ts";
+import { checkWatches, excerpt, nextWait, parseWatchUrl, readPr, readWatches, WATCH_INTERVAL_MS, WATCH_MAX_INTERVAL_MS } from "./pr-watch.ts";
 import { appToken, hookedHero } from "./test-hero.ts";
 
 // PR watches (nosedive-katy#247): every gh and az call goes to a fake host here; no test reaches the network.
@@ -19,7 +19,7 @@ type AdoComment = { id: number; author: { displayName: string; uniqueName: strin
 
 /** A fake gh and az: one GitHub PR (acme/widgets#42) and one Azure DevOps PR (web/widgets 7, thread 31), changed by each test. */
 function fakeHost() {
-	const gh = { state: "open", merged: false, comments: [] as GhComment[], reviews: [] as GhReview[], fail: "" };
+	const gh = { state: "open", merged: false, comments: [] as GhComment[], reviews: [] as GhReview[], fail: "", viewer: "pilot-account" };
 	const ado = { status: "active", threads: { 31: [] as AdoComment[] } as Record<number, AdoComment[]> };
 	const calls: string[][] = [];
 	const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
@@ -35,6 +35,8 @@ function fakeHost() {
 			if (path.startsWith("repos/acme/widgets/pulls/42/comments")) return ok(gh.comments.filter((c) => !c.issue).map(line).join("\n"));
 			if (path.startsWith("repos/acme/widgets/issues/42/comments")) return ok(gh.comments.filter((c) => c.issue).map(line).join("\n"));
 			if (path.startsWith("repos/acme/widgets/pulls/42/reviews")) return ok(gh.reviews.map(review).join("\n"));
+			// gh's own account: the pilot's, which posts katy's comments.
+			if (args[1] === "user") return ok(`${gh.viewer}\n`);
 			return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
 		}
 		if (args[0] === "repos" && args.includes("show")) return ok(JSON.stringify(ado.status));
@@ -266,6 +268,32 @@ test("a whole GitHub PR's reviews: each arrives once with its state, pending one
 	assert.equal((await s.check(true)).replies, 0);
 	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply").map((r) => [r.review, r.excerpt]), [["approved", "draft, not said yet"]]);
 	assert.doesNotMatch(readFileSync(join(s.channel.dir, "pr-watches.json"), "utf8"), /Looks close|draft, not said/);
+});
+
+test("a whole GitHub PR's watch never echoes gh's own account (katy's comments, posted as the pilot): its comments and reviews are no reply", async () => {
+	const s = await setup();
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: s.thread }, s.env);
+	s.host.gh.comments.push(
+		{ id: 6000, user: "Pilot-Account", body: "Katy's summary, posted as the pilot.", issue: true, at: "2026-12-01T10:01:00Z" },
+		{ id: 400, user: "pilot-account", body: "Katy's diff note.", path: "src/a.ts", line: 3, at: "2026-12-01T10:02:00Z" },
+		{ id: 6001, user: "rev", body: "A real answer.", issue: true, at: "2026-12-01T10:03:00Z" },
+	);
+	s.host.gh.reviews.push({ id: 900, user: "pilot-account", state: "COMMENTED", body: "Katy's review.", at: "2026-12-01T10:04:00Z" });
+	assert.equal((await s.check(true)).replies, 1);
+	assert.equal((await s.check(true)).replies, 0, "never twice");
+	assert.deepEqual((await s.wait()).filter((one) => one.kind === "pr-reply").map((r) => [r.author, r.excerpt]), [["rev", "A real answer."]]);
+	// gh's account is looked up once per host, not every round.
+	assert.equal(s.host.calls.filter((c) => c[0] === "gh" && c[2] === "user").length, 1);
+	// Unknown, the check fails rather than risk an echo.
+	const fresh = fakeHost();
+	fresh.gh.viewer = "";
+	const watch = readWatches(s.channel.dir)[0]!;
+	const read = await readPr(watch, fresh.run);
+	assert.deepEqual(read, { ok: false, hint: "gh named no account" });
+	// A thread's watch keeps every comment, the pilot's own anchor included: it leaves out its opener instead.
+	s.host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Question?" });
+	const added = await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", katyThread: s.thread }, s.env);
+	assert.equal(added.existing, false);
 });
 
 test("a whole GitHub PR's watch stored before reviews were read starts its reviews from now, never replaying old ones", async () => {

@@ -338,7 +338,28 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 	}
 	// Oldest first by when each was written; ids order only within one stream (conversation and review comments are numbered apart).
 	comments.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.stream === b.stream ? (a.stream === "reviews" ? (a.order < b.order ? -1 : a.order > b.order ? 1 : 0) : Number(a.order) - Number(b.order)) : 0));
+	// A whole PR has no opener to leave out, but katy's own comments and reviews are posted as gh's account there (the
+	// pilot's): they are never a reply. A thread's watch leaves out its opener instead, and needs its anchor, so keeps all.
+	if (!thread) {
+		const me = await viewer(ref.hostname, run);
+		if ("hint" in me) return { ok: false, hint: me.hint };
+		return { ok: true, state, comments: comments.filter((c) => !wroteBy(c, me.login)) };
+	}
 	return { ok: true, state, comments };
+}
+
+/** gh's own login per host, per runner (one lookup a process for the real gh): read once it is known, never cached on failure. */
+const viewers = new WeakMap<Runner, Map<string, string>>();
+async function viewer(hostname: string, run: Runner): Promise<{ login: string } | { hint: string }> {
+	const known = viewers.get(run)?.get(hostname);
+	if (known) return { login: known };
+	const r = await call(run, "gh", ["api", ...(hostname === "github.com" ? [] : ["--hostname", hostname]), "user", "--jq", ".login"]);
+	const login = r.stdout.trim();
+	// gh's account is unknown: a read that might echo katy's own comments back fails, as any other gh failure does.
+	if (r.code !== 0 || !login) return { hint: r.code !== 0 ? cliHint("gh", r) : "gh named no account" };
+	if (!viewers.has(run)) viewers.set(run, new Map());
+	viewers.get(run)!.set(hostname, login);
+	return { login };
 }
 
 type AdoComment = { id?: number; author?: { displayName?: string; uniqueName?: string }; content?: string; commentType?: string; publishedDate?: string; isDeleted?: boolean };
