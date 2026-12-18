@@ -62,6 +62,7 @@ test("core's parser sends each pr form to its usage", async () => {
 	assert.deepEqual(at("pr --ready-check"), { usage: "pr --ready-check [--effort <name>]", args: { readyCheck: true, effort: undefined } });
 	assert.deepEqual(at("pr --ready-check owner/name#80 81"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80", "81"] } });
 	assert.deepEqual(at("pr owner/name#80 --ready-check"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["owner/name#80"] } });
+	assert.deepEqual(at("pr --ready-check https://github.com/owner/name/pull/80"), { usage: "pr <ref>... --ready-check", args: { readyCheck: true, ref: ["https://github.com/owner/name/pull/80"] } });
 });
 
 test("core's parser sends effort --new with --lead, or its older alias --pilot, to the one usage", async () => {

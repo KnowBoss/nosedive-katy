@@ -8,7 +8,8 @@ import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, t
 import { docOfText, findHero, type Hero } from "./hero.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
-import { ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
+import { azProvider, ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
+import { parsePrUrl } from "./pr-watch.ts";
 import { verdict } from "./ready.ts";
 import { clearPending, type Pending, pendingState, type Plan, planPush, readPending, realign, writePending } from "./push.ts";
 import { type CloseRefusal, cutNext, mergeIn, nextIteration, pushIn } from "./close-iteration.ts";
@@ -339,8 +340,10 @@ const where = (o: PrProvider["origin"]) => (o.host === "ado" ? `${o.org}/${o.pro
 
 /**
  * `katy:pr --ready-check [<ref>...] [--effort <name>]`: whether each PR is ready to ask the pilot to merge, read only.
- * A ref is `owner/name#<n>` (GitHub, any repo) or `<n>`/`#<n>` (the hero's own origin, GitHub or Azure DevOps); none
- * names the current effort's PR (or `--effort`'s). A PR the host can't be asked about is not ready, never an error.
+ * A ref is a PR's URL (GitHub, a GitHub Enterprise host `KATY_GH_HOSTS` names, or Azure DevOps: `parsePrUrl`, as
+ * `katy:agent --pr` records it), `owner/name#<n>` (GitHub, any repo) or `<n>`/`#<n>` (the hero's own origin, GitHub or
+ * Azure DevOps); none names the current effort's PR (or `--effort`'s). A PR the host can't be asked about is not ready,
+ * never an error.
  */
 async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
 	const given = (Array.isArray(p.ref) ? p.ref : p.ref === undefined ? [] : [p.ref]).map(String);
@@ -348,6 +351,12 @@ async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
 	let heroOf: Awaited<ReturnType<typeof heroProvider>> | undefined;
 	const hero = async () => (heroOf ??= await heroProvider((await context(t)).hero, t));
 	for (const ref of given) {
+		if (/^[a-z][a-z\d+.-]*:\/\//i.test(ref.trim())) {
+			const { ref: r } = parsePrUrl(ref, t.env ?? process.env);
+			const provider = r.host === "ado" ? azProvider({ host: "ado", org: r.org, project: r.project, repo: r.repo }, t.run, t.fetch) : ghProvider({ host: "github", owner: r.owner, repo: r.repo, ...(r.hostname === "github.com" ? {} : { hostname: r.hostname }) }, t.run);
+			asked.push({ provider, repo: where(provider.origin), id: String(r.number) });
+			continue;
+		}
 		const m = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(ref);
 		if (m) {
 			const [owner, repo] = m[1]!.split("/") as [string, string];
@@ -355,7 +364,7 @@ async function readyCheck(p: Record<string, unknown>, t: TeamEnv) {
 			continue;
 		}
 		const n = /^#?(\d+)$/.exec(ref)?.[1];
-		if (!n) throw new KatyError(`${ref} isn't a PR: write owner/name#<number>, or a number for the hero's origin`, 400, "invalid");
+		if (!n) throw new KatyError(`${ref} isn't a PR: write its URL, owner/name#<number>, or a number for the hero's origin`, 400, "invalid");
 		const chosen = await hero();
 		asked.push({ provider: chosen.provider, hint: "hint" in chosen ? chosen.hint : undefined, repo: chosen.provider ? where(chosen.provider.origin) : "", id: n });
 	}
