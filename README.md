@@ -403,7 +403,9 @@ iteration n, closes it in one flow, its state kept in `.nosedive/local/katy/push
    from the trunk (with the effort's branch merged in when the PR merged by rebase, so the next close fast-forwards it
    again), commits `root(<effort>): start iteration <n+1>` setting the root's `meta.iteration`, pushes it plainly, then
    moves the local branch onto it (`git reset --keep`) recording to it, as `push -u` sets. Origin holding n+1 already
-   is refused with the commands that take it up.
+   is refused with the commands that take it up. A host that deleted the effort's branch when the PR merged ("delete
+   source branch") is fine: the close recreates it at the trunk's merged tip with a plain push and says so in the
+   `next` step's notes. Until the PR merged, nothing is recreated.
 
 Step 4 carries itself on (katy-rpc 1.28.15): once the close reaches "waiting for the PR to merge" (step 3, and any
 `waiting` run after it) it sets a whole-PR watch on the effort PR, as `katy:watch-pr` does, for up to 30 days, its id

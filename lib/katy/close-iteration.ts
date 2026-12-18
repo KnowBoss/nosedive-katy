@@ -140,8 +140,12 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
  * then the local branch `git reset --keep` onto it and set to record to it, as `push -u` does (a split checkout keeps its
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
  * behind), or origin already has the next iteration (the refusal says how to take it up).
+ *
+ * `merged`: the caller saw the PR merged. A host that deletes the source branch on completion (katy#299) leaves origin
+ * without the effort's branch then: it is recreated at the trunk's merged tip, a plain push creating it (never a force
+ * push), and a note says so. Without `merged`, a missing effort branch is refused as before.
  */
-export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string; mergedPr?: { id?: string | null; url?: string | null } }): Promise<Cut | CloseRefusal> {
+export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string; merged?: boolean; mergedPr?: { id?: string | null; url?: string | null } }): Promise<Cut | CloseRefusal> {
 	const { main, effort, iteration, local } = o;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
@@ -158,11 +162,23 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	const has = await onOrigin(main, remote, next.branch);
 	if (has === null) return { step: "next", why: `couldn't ask ${remote} for ${next.branch}` };
 	if (has) return { step: "next", why: `${remote} already has ${next.branch}: ${adopt}` };
+	const notes: string[] = [];
+	if (o.merged) {
+		const kept = await onOrigin(main, remote, effort.branch);
+		if (kept === null) return { step: "next", why: `couldn't ask ${remote} for ${effort.branch}` };
+		if (!kept) {
+			const t = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`]);
+			if (t.code !== 0) return { step: "next", why: `couldn't fetch ${trunk}: ${why(t)}` };
+			const merged = (await rev(main, `refs/remotes/origin/${trunk}`))!;
+			const p = await git(main, ["push", "-q", remote, `${merged}:refs/heads/${effort.branch}`]);
+			if (p.code !== 0) return { step: "next", why: `${remote} lost ${effort.branch} when its PR merged, and it couldn't be recreated at ${trunk}'s tip (a plain push): ${why(p)}` };
+			notes.push(`${remote} had no ${effort.branch} (deleted when its PR merged): recreated at ${trunk}'s merged tip ${merged.slice(0, 12)}, a plain push`);
+		}
+	}
 	const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${effort.branch}:refs/remotes/origin/${effort.branch}`]);
 	if (f.code !== 0) return { step: "next", why: `couldn't fetch ${trunk} and ${effort.branch}: ${why(f)}` };
 	const trunkTip = (await rev(main, `refs/remotes/origin/${trunk}`))!;
 	const onEffort = await rev(main, `refs/remotes/origin/${effort.branch}`);
-	const notes: string[] = [];
 	// A PR merged by rebase leaves the effort's branch off the trunk (its commits there under other hashes): the next
 	// iteration takes it by merge, so its close fast-forwards the effort's branch with a plain push again.
 	let base = trunkTip;
