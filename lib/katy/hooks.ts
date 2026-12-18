@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, blockedAgents, pendingApprovals, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { approvalRequestOf, reviewReminder, unreviewedApprovals } from "./approval-review.ts";
 import { KATY_DIR, KatyError, trimEndOf } from "./channel.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
@@ -12,7 +13,7 @@ import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, restedFirst, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, approvalReview, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, restedFirst, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -115,7 +116,7 @@ export function shellQuote(value: string): string {
  * hands on says them (a reconnect without --model leaves katy not knowing its model: katy issue #138); else it says to
  * give them.
  */
-export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}): string {
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}, review: readonly ApprovalCard[] = []): string {
 	const who = shellQuote(session);
 	const harness = runsOn.harness && runsOn.harness !== "unknown" ? runsOn.harness : null;
 	const model = runsOn.model || null;
@@ -124,6 +125,9 @@ export function reminder(session: string, brain: string | null, path: string, la
 		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`KATY_SESSION=${who} nosedive katy:onboard --session ${who}${said}\` and do what it says.${model ? "" : ` Add \`${harness ? "" : "--harness <your harness> "}--model <id>\`, the model id your harness runs you as now, there and on katy:connect: a reconnect without --model leaves katy not knowing your model, and it publishes nothing until you say it.`}`,
 		"Then open your reply with the items under \"## Open with these\" in BRAIN.md below, one at a time, and remind the pilot of what is under \"## Waiting on the pilot\".",
 	];
+	// Approval review on (katy-rpc 1.28.12): the cards waiting with no recommendation of katy's, each with its command.
+	const cards = reviewReminder(review, who);
+	if (cards.length) lines.push("", ...cards);
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
 	else if (last?.offline) lines.push("", `The pre-compact save was kept on this machine only (${last.at}, not pushed: ${last.why}). Run \`nosedive katy:state save\` once the remote is reachable.`);
 	if (brain === null) lines.push("", `There is no BRAIN.md at ${path} yet: write it now from what you know.`);
@@ -151,7 +155,9 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	// transcript's: at SessionStart it holds only turns from before the compaction, so its model may not be the one running.
 	const local = await channel.claim();
 	const runsOn = { harness: local?.session === input.session ? local.harness : null, model: input.model || null };
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn) };
+	// Approval review on: the cards katy hasn't recommended on yet, so a compaction can't drop one (off: nothing asks).
+	const review = approvalReview(hero).on ? unreviewedApprovals(channel.dir) : [];
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
@@ -1210,10 +1216,7 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	// katy-rpc 1.26.48: a card brij can show is queued for katy's next wait too, so katy, which knows what it asked each
 	// agent to do, can recommend on it (`approval-recommend`). Best effort: a failure leaves the card as it was made.
 	if (card.appKey) {
-		await channel.approvalRequest({
-			approval: card.id, expiresAt: card.expiresAt, tool: card.tool, summary: card.summary, command: clip(card.command, 2000), cwd: card.cwd,
-			asker: card.asker, askerShort: card.askerShort, askerKind: card.askerKind, agent: card.agent, askRule: card.askRule, feat: card.feat?.name ?? card.feat?.id, dive: card.dive?.name ?? card.dive?.id, via: card.via,
-		}).catch(() => undefined);
+		await channel.approvalRequest(approvalRequestOf(card)).catch(() => undefined);
 	}
 	return card;
 }

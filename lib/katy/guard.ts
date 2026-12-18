@@ -21,6 +21,8 @@ export type Writer = { rpc?: { app?: string }; session?: string; token?: string 
 export const GUARDED = new Set([
 	"tell", "braindump", "answer", "withdraw", "close", "reopen", "delete", "seen", "close-request", "help-request", "thread-request", "unsettle", "find-work",
 	"proposal-approve", "proposal-decline", "push-request", "close-iteration-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
+	// `approval-review <setting>`, the pilot's switch on katy's reviews of approval cards (katy-rpc 1.28.12); with none it reads it.
+	"approval-review",
 	// `thread-title <thread> <title> --pilot`, the pilot's rename (katy-rpc 1.27.6); katy's own form names its session.
 	"thread-title",
 	// `log --rotate` rewrites the log (lib/katy/rotate.ts); `log` and `log --thread` only read it.
@@ -114,6 +116,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	// presence with no value reads it: open to all.
 	const none = (value: unknown) => value === undefined || value === null || value === "" || value === false;
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
+	// approval-review with no setting reads it: open to all.
+	if (name === "approval-review" && none(params.setting)) return;
 	// log with no --rotate reads it: open to all.
 	if (name === "log" && none(params.rotate)) return;
 	// watch-pr --list reads the watches: open to all.

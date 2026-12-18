@@ -11,7 +11,8 @@ import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } fr
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, katyOnly, observeModel, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
-import { APPROVER, approvalsDir, decideApproval, keyId, qualifiedApp, recommendApproval, type Signer, waitApproval } from "./approvals.ts";
+import { APPROVER, approvalsDir, decideApproval, keyId, pendingApprovals, qualifiedApp, recommendApproval, type Signer, waitApproval } from "./approvals.ts";
+import { reviewDue, withReview } from "./approval-review.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -21,7 +22,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, waitingNow } from "./roster.ts";
+import { approvalReview, assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, setApprovalReview, waitingNow } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -482,6 +483,17 @@ function presenceView(value: PilotPresence) {
 	return { ...value, rules: value.presence === "away" && value.by === BY_WRAP_UP ? WRAP_UP_RULES : PRESENCE_RULES[value.presence], label: PRESENCE_LABELS[value.presence], labels: PRESENCE_LABELS };
 }
 
+/**
+ * Approval review as katy's answers carry it (katy-rpc 1.28.12): the pilot's setting (`on`; `error` when katy couldn't
+ * read the local config, so it took on), and each card brij shows that waits on the pilot, `reviewed` once katy
+ * recommended on it.
+ */
+function approvalReviewView(hero: Hero, katyDir: string, now: number) {
+	const { on, error } = approvalReview(hero);
+	const pending = pendingApprovals(katyDir, now).filter((card) => card.appKey).map((card) => ({ approval: card.id, expiresAt: card.expiresAt, reviewed: Boolean(card.recommendation), recommendation: card.recommendation ?? null }));
+	return { on, pending, ...(error ? { error } : {}) };
+}
+
 /** A writer that is katy's own session: a session id, and no app's rpc or token. */
 function katySession(writer: Writer | undefined): boolean {
 	return Boolean(writer?.session && !writer.rpc?.app && !writer.token);
@@ -680,13 +692,21 @@ export const COMMANDS: Command[] = [
 			const raw = params.timeout;
 			const seconds = raw === undefined || raw === "" ? WAIT_DEFAULT : Number(raw);
 			if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new KatyError("--timeout takes 0 to 3600 seconds.", 400, "invalid");
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
+			const session = str(params, "session");
 			// What a wait returns is marked heard in the same step (a reader that only looks passes --no-ack).
 			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
-			const inbound = await channel.wait(str(params, "session"), seconds * 1000, undefined, { ack });
+			// Approval review (katy-rpc 1.28.12): a card katy hasn't recommended on, not handed over in the last minute,
+			// makes this wait return at once; every unreviewed card rides along once on whatever the wait returns.
+			const review = approvalReview(hero).on;
+			const clock = () => env.now?.() ?? Date.now();
+			const due = review && reviewDue(channel.dir, clock()).length > 0;
+			const got = await channel.wait(session, due ? 0 : seconds * 1000, undefined, { ack });
+			const { inbound, review: toReview } = review ? withReview(channel.dir, got, session, { now: clock(), record: ack }) : { inbound: got, review: [] };
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
-			return { inbound, presence: presenceView(await channel.pilotPresence()), ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			const first = toReview.length ? `First recommend on each item with review: true (${toReview.length === 1 ? "an approval card" : `${toReview.length} approval cards`} with no recommendation of yours): fill in its recommend command and run it. ` : "";
+			return { inbound, presence: presenceView(await channel.pilotPresence()), approvalReview: review, ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${first}${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{
@@ -706,18 +726,25 @@ export const COMMANDS: Command[] = [
 			const fields = inboxFields(asked);
 			if (format === "text" && asked && !fields.includes("id")) throw new KatyError("--format text needs id among --fields: a line is answered by its item's id.", 400, "invalid");
 			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
 			const session = str(params, "session");
 			const clock = () => env.now?.() ?? Date.now();
 			const started = clock();
 			let inbound: Awaited<ReturnType<typeof channel.wait>> = [];
+			// Approval review (katy-rpc 1.28.12), as katy:wait has it: a card katy hasn't recommended on, not handed over in
+			// the last minute, ends the wait at once; every unreviewed card rides along once on what it returns.
+			const review = approvalReview(hero).on;
 			// Each round is one `wait`, cut to what --max-wait leaves; empty means nothing came, so go round again until something
 			// does or --max-wait passes. --timeout 0 only checks, once.
 			for (;;) {
+				const due = review && reviewDue(channel.dir, clock()).length > 0;
 				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
-				inbound = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left)));
-				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
+				inbound = await channel.wait(session, due ? 0 : Math.max(0, Math.min(seconds * 1000, left)));
+				if (inbound.length || due || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
 			}
+			// The log's items only are acked below: a card handed back for review is no log item.
+			const logIds = inbound.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
+			if (review) inbound = withReview(channel.dir, inbound, session, { now: clock(), record: ack }).inbound;
 			const waited = Math.round((clock() - started) / 1000);
 			const presence = presenceView(await channel.pilotPresence());
 			const quiet = "then run the next katy:inbox on its own in the background and end your turn with no text: the pilot reads only the app.";
@@ -735,11 +762,10 @@ export const COMMANDS: Command[] = [
 			const view = all.map((one) => pick(one, format === "text" && !asked ? ["id", "thread"] : fields));
 			const out: Record<string, unknown> = { items: view };
 			if (format === "text") out.text = all.map(inboxLine).join("\n");
-			const ids = inbound.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
 			// The answer is built; only now is what it holds marked heard, so a crash before it prints leaves the items to come again.
 			let acked: string[] = [];
-			if (ack && ids.length) {
-				try { acked = (await channel.ack(session, ids)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
+			if (ack && logIds.length) {
+				try { acked = (await channel.ack(session, logIds)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
 			}
 			return { ...out, acked, waited, presence, hint: `${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
 		},
@@ -840,7 +866,7 @@ export const COMMANDS: Command[] = [
 				handoffsView(channel, session, env.writer),
 			]);
 			const { list: unplacedAgents, unknown: unplacedUnknown } = unplacedRead;
-			return { ...base, ...brains, effort: effort?.name ?? null, iteration, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(pilotPresence), takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()), newByEffort: newByEffort(threads), signoff, model: modelView(claim), ...handoffs, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			return { ...base, ...brains, approvalReview: approvalReviewView(hero, channel.dir, env.now?.() ?? Date.now()), effort: effort?.name ?? null, iteration, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(pilotPresence), takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()), newByEffort: newByEffort(threads), signoff, model: modelView(claim), ...handoffs, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
@@ -1358,6 +1384,22 @@ export const COMMANDS: Command[] = [
 			// Who: `katy` only from the CLI, on a mark katy's katy-only hook left for this call; else `unverified` (recommendApproval).
 			const card = recommendApproval(channel.dir, str(params, "approval"), str(params, "recommendation").toLowerCase(), chatText(str(params, "reason"), secrets), rule ? chatText(rule, secrets) : null, env.now?.() ?? Date.now(), { via: env.writer?.rpc ? "rpc" : "cli", session });
 			return { approval: card };
+		},
+	},
+	{
+		name: "approval-review", side: "both", usage: "approval-review | approval-review <setting>",
+		gist: "The pilot's approval review, on by default: while on, katy's wait hands back each approval card until katy recommends on it, and the compaction reminder lists the ones waiting; reading is open, only the pilot sets it, at a shell or through an app such as brij",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			const now = env.now?.() ?? Date.now();
+			const value = param(params, "setting");
+			if (!given(value)) return { approvalReview: approvalReviewView(hero, channel.dir, now) };
+			const wanted = String(value).trim().toLowerCase();
+			if (wanted !== "on" && wanted !== "off") throw new KatyError(`Approval review is on or off, not ${JSON.stringify(value)}.`, 400, "invalid");
+			// The pilot's own switch on katy's work: never katy's session, so katy can't turn off what checks it.
+			if (katySession(env.writer)) throw new KatyError("Only the pilot sets approval review, at a shell or through an app such as brij: katy's session never does.", 403, "not-pilot");
+			const { changed } = setApprovalReview(hero, wanted === "on");
+			return { approvalReview: approvalReviewView(hero, channel.dir, now), changed };
 		},
 	},
 	{

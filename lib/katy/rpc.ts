@@ -13,7 +13,7 @@ import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
 import { wrapUpCompact, windDownStep } from "./winddown.ts";
-import { rosterView } from "./roster.ts";
+import { approvalReview, rosterView } from "./roster.ts";
 import { statSync as statLog } from "node:fs";
 import { docRef } from "./asker.ts";
 import { APPROVER, approvalsDir, expireApprovals, newSigner, pendingApprovals, qualifiedApp, type Signer } from "./approvals.ts";
@@ -32,7 +32,7 @@ export const TAKEOVER_TICK_MS = 15_000;
  * request) and another major is refused with code `version`.
  */
 export const RPC_PROTOCOL = "katy-rpc";
-export const RPC_VERSION = "1.28.11";
+export const RPC_VERSION = "1.28.12";
 const MAJOR = Number(RPC_VERSION.split(".")[0]);
 
 /**
@@ -201,6 +201,7 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 	const stale = approver ? expireApprovals(channel.dir, (card) => !mine(card), "stale") : [];
 	let staleNote: string | null = stale.length ? `brij restarted: ${stale.length === 1 ? "a waiting prompt" : `${stale.length} waiting prompts`} went back to the terminal; answer ${stale.length === 1 ? "it" : "them"} there, or re-ask.` : null;
 	let lastCards: string | null = null;
+	let lastReview: boolean | null = null;
 	const checkCards = () => {
 		const q = approver ? qualifiedApp(hero.local, channel.dir) : null;
 		if (!q || q.pub !== signer?.publicKey) {
@@ -213,9 +214,13 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		const cards = pendingApprovals(channel.dir);
 		// 1.26.48: katy's recommendation on a card changes it too, so brij shows it as soon as it lands.
 		const ids = JSON.stringify(cards.map((card) => [card.id, card.recommendation ?? null, card.reason ?? null, card.rule ?? null, card.recommendedBy ?? null]));
-		if (ids === lastCards && !staleNote) return;
+		// 1.28.12: the pilot's approval review setting, and whether katy reviewed each card (recommended on it); a
+		// change of setting sends the cards again, so brij's toggle and its "Katy reviewing…" follow it.
+		const review = approvalReview(hero).on;
+		if (ids === lastCards && review === lastReview && !staleNote) return;
 		lastCards = ids;
-		write({ event: "approvals", approvals: cards, ...(staleNote ? { note: staleNote, stale: stale.map((card) => ({ id: card.id, summary: card.summary, askerShort: card.askerShort })) } : {}) });
+		lastReview = review;
+		write({ event: "approvals", approvals: cards.map((card) => ({ ...card, reviewed: Boolean(card.recommendation) })), approvalReview: review, ...(staleNote ? { note: staleNote, stale: stale.map((card) => ({ id: card.id, summary: card.summary, askerShort: card.askerShort })) } : {}) });
 		staleNote = null;
 	};
 	let cardWatch: ReturnType<typeof watchDir> | undefined;
