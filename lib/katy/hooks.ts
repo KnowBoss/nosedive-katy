@@ -1043,13 +1043,126 @@ export const KATY_ONLY_IF = "Bash(*katy:* *)";
 
 const UUIDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
+const KATY_ACTION = /^katy:[a-z][\w-]*$/;
+const NOSEDIVE_WORD = /(^|\/)nosedive(@[\w.-]+)?$/;
+
+/**
+ * What joins a katy action (`katy:<action>` after a nosedive word) to anything else in one Bash call (a heredoc, `&&`,
+ * `||`, `;`, a pipe, a second line, a substitution, a subshell, a trailing `&`), or null: no katy action, or a plain one.
+ * It reads the shell's quoting, so `&&` or `;` inside a quoted argument is text, and skips a heredoc's body.
+ */
+export function katyChain(command: string): string | null {
+	const segments: string[][] = [[]];
+	const joins: string[] = [];
+	const flags: string[] = [];
+	const heredocs: { delim: string; strip: boolean }[] = [];
+	let word: string | null = null;
+	const add = (text: string) => { word = (word ?? "") + text; };
+	const end = () => { if (word !== null) segments[segments.length - 1]!.push(word); word = null; };
+	const split = (what: string | null) => { end(); if (what) joins.push(what); segments.push([]); };
+	let i = 0;
+	while (i < command.length) {
+		const c = command[i]!;
+		const next = command[i + 1];
+		if (c === "'") {
+			const close = command.indexOf("'", i + 1);
+			add(command.slice(i + 1, close < 0 ? command.length : close));
+			i = close < 0 ? command.length : close + 1;
+		} else if (c === '"') {
+			let j = i + 1;
+			let text = "";
+			for (; j < command.length && command[j] !== '"'; j++) {
+				if (command[j] === "\\" && j + 1 < command.length) text += command[++j];
+				else {
+					if (command[j] === "`" || (command[j] === "$" && command[j + 1] === "(")) flags.push("a command substitution");
+					text += command[j];
+				}
+			}
+			add(text);
+			i = j + 1;
+		} else if (c === "\\") {
+			if (next !== "\n" && next !== undefined) add(next);
+			i += 2;
+		} else if (c === " " || c === "\t") {
+			end();
+			i++;
+		} else if (c === "#" && word === null) {
+			while (i < command.length && command[i] !== "\n") i++;
+		} else if (c === "\n") {
+			split("a second command on a new line");
+			i++;
+			for (const doc of heredocs.splice(0)) {
+				while (i < command.length) {
+					const eol = command.indexOf("\n", i);
+					const line = command.slice(i, eol < 0 ? command.length : eol);
+					i = eol < 0 ? command.length : eol + 1;
+					if ((doc.strip ? line.replace(/^\t+/, "") : line) === doc.delim) break;
+				}
+			}
+		} else if (c === ";") {
+			split("`;`");
+			i++;
+		} else if (c === "&" && next === "&") {
+			split("`&&`");
+			i += 2;
+		} else if (c === "&" && (next === ">" || /[<>]$/.test(word ?? ""))) {
+			add(c);
+			i++;
+		} else if (c === "&") {
+			flags.push("a trailing `&`");
+			split(null);
+			i++;
+		} else if (c === "|") {
+			split(next === "|" ? "`||`" : "a pipe `|`");
+			i += next === "|" || next === "&" ? 2 : 1;
+		} else if (c === "<" && next === "<" && command[i + 2] === "<") {
+			flags.push("a here-string `<<<`");
+			add("<<<");
+			i += 3;
+		} else if (c === "<" && next === "<") {
+			end();
+			i += 2;
+			const strip = command[i] === "-";
+			if (strip) i++;
+			while (command[i] === " " || command[i] === "\t") i++;
+			const start = i;
+			while (i < command.length && !/[\s;&|<>()]/.test(command[i]!)) i++;
+			heredocs.push({ delim: command.slice(start, i).replace(/['"\\]/g, ""), strip });
+			flags.push("a heredoc");
+		} else if (c === "`" || (c === "$" && next === "(")) {
+			flags.push("a command substitution");
+			split(null);
+			i += c === "`" ? 1 : 2;
+		} else if (c === "(" || c === ")") {
+			if (c === "(") flags.push("a subshell");
+			split(null);
+			i++;
+		} else {
+			add(c);
+			i++;
+		}
+	}
+	end();
+	const filled = segments.filter((words) => words.length > 0);
+	const katy = filled.some((words) => words.some((w, at) => KATY_ACTION.test(w) && words.slice(0, at).some((before) => NOSEDIVE_WORD.test(before))));
+	if (!katy) return null;
+	if (flags.length) return flags[0]!;
+	return filled.length > 1 ? joins[0] ?? "a second command" : null;
+}
+
+/** Why katy-only refuses a chained katy command: read by the agent that ran it, not by the pilot. */
+export function chainReason(what: string): string {
+	return `run a katy command on its own, never chained with anything else (this one has ${what}): the pilot's allow rules match only a plain katy command, so a chained one stops for their approval. Write the text with your file-write tool (Write) to .nosedive/local/katy/drafts/say.md in the hero, then run the katy command alone in a Bash call of its own, such as \`npx -y nosedive@dev katy:say <session> --text-file say.md\`; any other step gets its own Bash call (a wait: the harness's background option, not \`&\`).`;
+}
+
 /**
  * Claude Code's PreToolUse on Bash, for the calls `KATY_ONLY_IF` matches. Claude Code's input carries `agent_id` only for
  * a subagent's call, and a subagent shares its parent's session id, so a command's own session check can't tell katy from
  * its subagent: this hook can, for a call whose text names the command. A subagent's `approval-recommend` is denied in
  * any session; its `katy:wait` or `katy:inbox` in katy's own session (the one katy's claim names). Each
  * `approval-recommend` it sees leaves a mark on the cards it names (`markRecommend`), the session's own or the
- * subagent's, so the card says who recommended: `katy` only on the session's own mark.
+ * subagent's, so the card says who recommended: `katy` only on the session's own mark. Any session's katy command
+ * chained with anything else (`katyChain`) is denied too, with `chainReason` telling the agent how to send it plainly.
  *
  * A guard against an honest subagent's mistake, not a boundary: it reads the command's text, so quoting, a script,
  * `katy:rpc`'s stdin or a write to katy's files gets around it (and such a recommendation is marked `unverified`).
@@ -1059,12 +1172,14 @@ export async function katyOnly(channel: KatyChannel, input: PermissionHookInput)
 	const none = (marked: string[] = []) => ({ event: "katy-only" as const, denied: null, marked, printed: null });
 	const deny = (denied: string, reason: string, marked: string[] = []) => ({ event: "katy-only" as const, denied, marked, printed: preToolUse({ permissionDecision: "deny", permissionDecisionReason: `katy: ${reason}` }) });
 	if (!command) return none();
+	const chained = katyChain(command);
 	if (/approval-recommend\b/.test(command)) {
 		const ids = command.match(UUIDS) ?? [];
 		const marked = input.session ? markRecommend(channel.dir, ids, { session: input.session, agentId: input.agentId ?? null }) : [];
 		if (input.agentId) return deny("approval-recommend", "only katy's own session recommends on an approval card, never a subagent. Tell katy what you know in your report instead.", marked);
-		return none(marked);
+		return chained ? deny("chained", chainReason(chained), marked) : none(marked);
 	}
+	if (chained) return deny("chained", chainReason(chained));
 	if (!input.agentId) return none();
 	const waits = /\bkaty:(wait|inbox)\b/.exec(command);
 	if (waits && input.session && (await channel.claim())?.session === input.session) return deny(waits[1]!, `katy:${waits[1]} hands over katy's own inbound (the pilot's messages, approval requests) and marks it heard: only katy's own session runs it, never a subagent.`);

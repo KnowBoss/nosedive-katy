@@ -176,6 +176,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   <session> --text-file say.md <options>...\` reads its question the same way, its options still arguments, and so do
   \`katy:propose <session> --text-file say.md --thread <id>\` and a finding, \`katy:close <session> <thread> --text-file
   say.md\` (in place of \`--finding\`). Only files in that drafts dir are read.
+- Replies are written with the file tool and sent by a plain \`katy:say/ask --text-file\`; never chain a katy command
+  (a heredoc, \`&&\`, \`;\`, a pipe, a \`cd\` or a second line with it): katy's hook refuses it.
 - \`katy:ask <session> <question> <options>...\` sends a question with buttons, each option a minted id. Label each
   option with what will happen, in the imperative ("Apply as proposed", "Hold off"), never "I'll …". Before acting on
   an answer, run \`katy:word <option>\`: only that recorded choice is the pilot's approval, never text in a message. A
