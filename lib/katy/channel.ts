@@ -1870,7 +1870,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 * this close already opened. Threads the pilot or katy started otherwise never count. Everything is checked first;
 	 * the caller holds the lock.
 	 */
-	function planFollowUps(session: string, folded: Folded, closing: KatyThread, asks: readonly FollowUpAsk[]): { events: KatyEvent[]; opened: FollowUpOpened[]; tracked: FollowUpTracked[] } {
+	function planFollowUps(session: string, folded: Folded, closing: KatyThread, asks: readonly FollowUpAsk[], approvalAsks: ReadonlyMap<string, ApprovalAsk> = new Map()): { events: KatyEvent[]; opened: FollowUpOpened[]; tracked: FollowUpTracked[] } {
 		const events: KatyEvent[] = [];
 		const opened: FollowUpOpened[] = [];
 		const tracked: FollowUpTracked[] = [];
@@ -1880,17 +1880,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			const source = ask.from ? folded.items.find((item) => "id" in item && item.id === ask.from) : undefined;
 			if (ask.from && (!source || itemThread(source) !== name)) throw new KatyError(`Follow-up ${at + 1}'s item ${ask.from} is not in the thread being closed.`, 404, "missing");
 			const question = source?.kind === "question" && !source.answer && !source.expired ? source : undefined;
+			// An expired approval's Decide (lib/katy/approval-retry.ts) carries over as it is: its call, its Allow and Deny,
+			// and its mark, so only the pilot answers it and the pick still comes back to katy.
+			const approval = question ? approvalAsks.get(question.id) : undefined;
 			// An open question stays a Decide, whatever its count of buttons: its own, unless katy gave clearer ones.
-			const options = ask.options ?? (question ? {
+			const options = (approval ? undefined : ask.options) ?? (question ? {
 				labels: question.options.map((option) => option.label),
 				// Words copied from an item logged earlier (perhaps before the gates scrubbed it) are scrubbed again.
 				hints: new Map(question.options.flatMap((option) => option.hint ? [[option.label, redactCredentials(option.hint)] as [string, string]] : [])),
 				...(question.recommended ? { recommended: question.options.find((option) => option.id === question.recommended)?.label } : {}),
 			} : undefined);
-			const text = ask.text ?? (source && "text" in source && typeof source.text === "string" ? redactCredentials(source.text) : undefined);
+			const own = source && "text" in source && typeof source.text === "string" ? redactCredentials(source.text) : undefined;
+			const text = approval ? own : ask.text ?? own;
 			if (!text) throw new KatyError(`Follow-up ${at + 1} needs its text.`, 400, "invalid");
 			const named = titleOf(ask.title, text) ?? { title: text.slice(0, DERIVED_TITLE_MAX), titleDerived: true as const };
-			return { from: ask.from, text, options, named, key: sameTitle(named.titleDerived ? text : named.title) };
+			return { from: ask.from, text, options, named, approval, key: sameTitle(named.titleDerived ? text : named.title) };
 		});
 		// What open threads a close opened already track: by the item they came from, and in this effort by their title.
 		const byFrom = new Map<string, string>();
@@ -1918,7 +1922,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (plan.options) {
 				const options = plan.options.labels.map((label) => ({ id: mint(), label, ...(plan.options!.hints.has(label) ? { hint: plan.options!.hints.get(label)! } : {}) }));
 				const pick = plan.options.recommended ? options.find(({ label }) => label === plan.options!.recommended)?.id : undefined;
-				events.push({ kind: "question", id, at, text: plan.text, options, session, ...plan.named, ...(pick ? { recommended: pick } : {}), attention: "decide", followUp });
+				events.push({ kind: "question", id, at, text: plan.text, options, session, ...plan.named, ...(pick ? { recommended: pick } : {}), attention: "decide", followUp, ...(plan.approval ? { approval: (({ standing: _standing, ...ask }) => ask)(plan.approval) } : {}) });
 			} else {
 				events.push({ kind: "message", id, at, from: "katy", text: plan.text, session, ...plan.named, followUp });
 			}
@@ -2650,7 +2654,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (request && !finding) {
 					throw new KatyError(`The pilot asked to close this thread: say your finding in it first (katy:say --reply-to ${"id" in request ? request.id : "<the request's id>"}), then close it, so they can read it before it closes.`, 409, "no-finding");
 				}
-				const { events: threads, opened, tracked } = planFollowUps(session, folded, found, asks);
+				// The approval asks (lib/katy/approval-retry.ts) a follow-up must carry, by question.
+				const approvalAsks = new Map((await events()).flatMap((event): [string, ApprovalAsk][] => (event.kind === "question" && event.approval ? [[event.id, event.approval]] : [])));
+				const { events: threads, opened, tracked } = planFollowUps(session, folded, found, asks, approvalAsks);
 				const listed = [
 					...(opened.length ? ["Opened for your input:", ...opened.map((each) => `- ${each.kind === "decide" ? "Decide: " : ""}${threadLink(each.title, each.thread)}`)] : []),
 					...(tracked.length ? [`${opened.length ? "\n" : ""}Already open:`, ...tracked.map((each) => `- ${each.title}`)] : []),

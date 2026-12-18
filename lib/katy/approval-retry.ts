@@ -48,7 +48,9 @@ export function decideText(card: ApprovalCard): string {
 	const who = whoAsks(card);
 	const command = card.command;
 	const f = fence(command);
-	const advice = card.recommendation ? [`Katy recommended ${card.recommendation} on the card: ${card.reason ?? "no reason given"}${card.rule ? ` (${card.rule})` : ""}`, ""] : [];
+	// Katy's own only when the card says katy's session made it (approvals.ts's recommendedBy); else unverified.
+	const by = card.recommendedBy === "katy" ? "Katy recommended" : "An unverified recommendation on the card:";
+	const advice = card.recommendation ? [`${by} ${card.recommendation}${card.recommendedBy === "katy" ? " on the card" : ""}: ${card.reason ?? "no reason given"}${card.rule ? ` (${card.rule})` : ""}`, ""] : [];
 	return [
 		`${who} wants to ${card.summary}`,
 		"",

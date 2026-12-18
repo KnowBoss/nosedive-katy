@@ -761,11 +761,14 @@ server-side branch protection on the trunk, which no local process can get aroun
   answers first (the hook is stopped), the CLI entry expires the card at once.
 - **No answer in time never strands an agent** (katy-rpc 1.28.19). When a card's wait runs out unanswered, the hook
   answers `deny`, its `message` telling the agent the pilot hasn't answered yet, to stop at a safe point and report, and
-  that Katy has kept its ask: never a fallback to a terminal prompt no one is watching. Katy keeps the ask as an
-  Allow/Deny Decide ("`<agent>` wants to run `` `<command>` ``", with the tool, cwd and the call in full; the question
-  carries them and the card's digest, and Katy's recommendation and reason when the card had one) in the card's feat's
-  thread when that feat has exactly one open thread, else in a standing "Approvals that ran out of time" thread. Only
-  the pilot answers it: katy's own session is refused `not-pilot` on it (`katy:answer`, `katy:settle`). The pilot's
+  that Katy has kept its ask: never a fallback to a terminal prompt no one is watching, even when the card file can't
+  be read at the deadline (the hook keeps the call it holds). Katy keeps the ask as an Allow/Deny Decide ("`<agent>`
+  wants to run `` `<command>` ``", with the tool, cwd and the call in full; the question carries them and the card's
+  digest, and the recommendation the card ended with, named Katy's only when katy's session made it) in the card's
+  feat's thread when that feat has exactly one open thread, else in a standing "Approvals that ran out of time"
+  thread. Only the pilot answers it: katy's own session is refused `not-pilot` on it (`katy:answer`, `katy:settle`; a
+  stray `KATY_TOKEN` that is no running app's changes nothing), `katy:import` never answers it, and a close's
+  follow-up of it keeps it as it is (call, Allow and Deny, and its mark). The pilot's
   pick comes back on katy's wait as an `approval-retry` item in place of the plain answer: `allow`, have the agent
   re-run exactly that call (it raises a fresh card); `deny`, drop it. It comes back on later waits (at once the first
   time, then each at most once a minute, whatever else a wait carries) and in the compaction reminder until katy
