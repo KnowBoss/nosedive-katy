@@ -104,7 +104,8 @@ one `katy:ask` (its question and options as given: Confirm all shown, Review one
 changed since their last sign-off (each rule added, changed with its old and new text, or removed, and the hero's,
 core and zerostars changes, each hero or core change with the names of their unchanged rules it touches, never their
 text), each rule with only what it bears on; with no earlier sign-off, every rule. Confirm all
-shown is `katy:rules <session> --review <screen>`. Review one by one: each open rule marked `ask` own as its own
+shown is `katy:rules <session> --review <screen>`; screens that share an id (a rule or the diff split across them) are
+recorded together, once the pilot confirmed each. Review one by one: each open rule marked `ask` own as its own
 question, the rest together in one (`katy:rules <session> <ids>...`). Not now: record nothing and act on none of
 their rules. Once every rule is resolved, `katy:rules` records their sign-off, their signature: cite it (pilot and digest) whenever you act on their rules, and put its
 trailer (`signoff.trailer`, `Nosedive-Katy: <digest>`) on every commit you or your subagents make, beside the DCO's

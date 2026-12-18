@@ -77,7 +77,10 @@ export type SignedRules = { core: string[]; hero: string[]; pilot: string[]; zer
 /** The pilot's last sign-off, from their verified signatures ref (any session): what a start carries and diffs against. */
 export type PreviousSignoff = { digest: string; at: string; session: string; rules: SignedRules };
 
-/** One screen of the review: a `katy:ask` question with its options, confirming exactly `ids` (`katy:rules <session> --review <id>`). */
+/**
+ * One screen of the review: a `katy:ask` question with its options, confirming exactly `ids` (`katy:rules <session> --review
+ * <id>`). An id on several screens (a rule or the diff too long for one) is confirmed only with every screen it is on.
+ */
 export type ReviewScreen = { id: string; sections: (string | null)[]; ids: string[]; question: string; options: string[] };
 /**
  * One change since the last sign-off: a rule `added`, `removed`, or `changed` (`was` its old text, `text` its new); or a
@@ -481,6 +484,10 @@ export function screenText(line: string): string {
 
 /** A screen's soft budget, for reading: past it, the review splits between sections. */
 const SCREEN_BUDGET = 8000;
+/** The longest list of the rules that hold whatever the pilot picks repeated on every screen; longer, it is listed once. */
+const HOLDS_MAX = 4000;
+/** The longest section heading a screen's title carries; longer, it is cut there and shown in full under it. */
+const HEADING_MAX = 200;
 
 /** A run of a review screen's body: a title, then its items one per line, each item's id (if any) with its last part. */
 type ReviewBlock = { section?: string | null; title: string; cont: string; sep: string; items: { text: string; id?: string }[] };
@@ -531,18 +538,22 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		!since
 			? "Your own katy rules, to sign. None holds until you do, and a rule of yours only tightens these, which hold whatever you pick:"
 			: `Your katy rules changed since you signed them (sign-off ${since.digest}, ${since.at}). Only what changed is shown: every other rule of yours carries over from that sign-off, as signed. A rule of yours only tightens these, which hold whatever you pick:`,
-		holds.length ? holds.join("; ") : "(no core rules or hero guards)",
+		// Too long to repeat on every screen, they are listed once, first.
+		!holds.length ? "(no core rules or hero guards)" : holds.join("; ").length <= HOLDS_MAX ? holds.join("; ") : "(too many to repeat on every screen: listed on the first)",
 		"Shown as written, each line behind │; ‹ › ［ ］ ＆ stand for < > [ ] & so nothing in a rule can render away.",
 		!since ? "No earlier sign-off to compare with: every rule is shown." : "",
 	].filter(Boolean);
-	// The diff is shown once, first, and the changes entry is confirmed with its last part: every screen fits a katy:ask.
-	const blocks: ReviewBlock[] = [
+	// The diff is shown once, first, and the changes entry goes on every screen that shows part of it.
+	const diffBlocks: ReviewBlock[] = [
 		{ title: "Removed from your rules (they stop applying):", cont: "Removed from your rules (cont.):", sep: "\n", items: removed.map((d) => ({ text: diffLine(d) })) },
 		{ title: "Moved in your rules (the same rules, so nothing else changes; signing records the new order):", cont: "Moved in your rules (cont.):", sep: "\n", items: moved.map((d) => ({ text: diffLine(d) })) },
 		{ title: "Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign):", cont: "Changed in the hero's rules, katy's core rules or the zerostars (cont.):", sep: "\n", items: others.map((d) => ({ text: withTouches(d) })) },
 	].filter((block) => block.items.length);
-	const lastChange = blocks.at(-1)?.items.at(-1);
-	if (change && lastChange) lastChange.id = change.id;
+	if (change) for (const block of diffBlocks) for (const item of block.items) item.id = change.id;
+	const blocks: ReviewBlock[] = [
+		...(holds.join("; ").length > HOLDS_MAX ? [{ title: "These hold whatever you pick:", cont: "These hold whatever you pick (cont.):", sep: "\n", items: holds.map((text) => ({ text })) }] : []),
+		...diffBlocks,
+	];
 	// The rules to sign: every one with no earlier sign-off, else only those added or edited.
 	const shown = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => !conflict.carried);
 	// Group the shown rules by section, in file order.
@@ -552,8 +563,11 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		const item = { text: entry(rule, ++n), id: conflict.id };
 		if (last && "section" in last && last.section === rule.section) last.items.push(item);
 		else {
+			// A heading too long for a title is cut there, and shown in full as the section's first line.
 			const heading = screenText(rule.section ?? "(no heading)");
-			blocks.push({ section: rule.section, title: `## ${heading}`, cont: `## ${heading} (cont.)`, sep: "\n\n", items: [item] });
+			const short = heading.length > HEADING_MAX ? `${[...heading].slice(0, HEADING_MAX).join("")}…` : heading;
+			const items = short === heading ? [item] : [{ text: `(the heading in full: ${heading})` }, item];
+			blocks.push({ section: rule.section, title: `## ${short}`, cont: `## ${short} (cont.)`, sep: "\n\n", items });
 		}
 	}
 	const tail = since
@@ -562,7 +576,7 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 	const screens: ReviewScreen[] = [];
 	// A screen's body has what MAX_TEXT leaves once the head and tail every screen repeats are counted.
 	const room = MAX_TEXT - [...head, "", tail].join("\n\n").length;
-	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: change && !lastChange ? [change.id] : [], body: [] };
+	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: change && !diffBlocks.length ? [change.id] : [], body: [] };
 	const close = () => {
 		if (!current.body.length && !current.ids.length) return;
 		const question = [...head, ...current.body, tail].join("\n\n");
@@ -583,16 +597,16 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 			[title, lines] = [block.cont, []];
 		};
 		const fits = (piece: string) => [...current.body, `${title}${block.sep}${[...lines, piece].join("\n")}`].join("\n\n").length <= room;
-		// Past the cap, a block goes on under its (cont.) title, between its items; an item longer than a screen alone, between its lines.
-		const most = Math.max(1000, room - Math.max(block.title.length, block.cont.length) - block.sep.length);
+		// Past the cap, a block goes on under its (cont.) title, between its items; an item longer than a screen alone, between
+		// its lines. The head is bounded (HOLDS_MAX) and so are titles (HEADING_MAX), so a screen always has this much room.
+		const most = room - Math.max(block.title.length, block.cont.length) - block.sep.length;
 		for (const item of block.items) {
-			const pieces = cutText(item.text, most);
-			pieces.forEach((piece, i) => {
+			for (const piece of cutText(item.text, most)) {
 				if (!fits(piece)) { put(); close(); }
 				lines.push(piece);
-				// Its id goes with its last part: confirming a screen confirms only what it showed whole.
-				if (item.id && i === pieces.length - 1) current.ids.push(item.id);
-			});
+				// Its id goes on every screen that shows part of it: katy:rules confirms it only with all of them.
+				if (item.id && !current.ids.includes(item.id)) current.ids.push(item.id);
+			}
 		}
 		put();
 	}
@@ -601,7 +615,7 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		since,
 		diff,
 		screens,
-		how: "Ask each screen, in order, with katy:ask <session> <question> <options>... as given (a long question with --text-file); each fits one ask. Confirm all shown: katy:rules <session> --review <screen>. Review one by one: ask each open conflict marked ask own on its own (the changes-since-your-sign-off entry among them) and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their unsigned rules and ask per act. Rules carried from the last sign-off are never asked again: they hold once the changes-since-your-sign-off entry (if any) is confirmed.",
+		how: "Ask each screen, in order, with katy:ask <session> <question> <options>... as given (a long question with --text-file); each fits one ask. Confirm all shown: katy:rules <session> --review <screen>; screens that share an id (a rule or the diff split across them) are confirmed together, --review <screen> for each, once the pilot confirmed every one. Review one by one: ask each open conflict marked ask own on its own (the changes-since-your-sign-off entry among them) and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their unsigned rules and ask per act. Rules carried from the last sign-off are never asked again: they hold once the changes-since-your-sign-off entry (if any) is confirmed.",
 	};
 }
 

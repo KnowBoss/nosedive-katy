@@ -332,7 +332,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   \`review.screens\` is one \`katy:ask <session> <question> <options>...\`, its question and options as given (a long
   question through \`--text-file\`, as above), usually one screen. A long review is several, each within katy:ask's
   limit, asked in order: the diff first, a section or rule too long for one going on under its \`(cont.)\`
-  heading, each confirmed on its own. It shows only what changed since their last sign-off, as a diff: each rule added, each rule changed with its
+  heading. Screens that share an id (a rule or the diff split across them) are recorded together, once the pilot
+  confirmed each: \`katy:rules\` refuses one without the others. It shows only what changed since their last sign-off, as a diff: each rule added, each rule changed with its
   old and new text, each rule removed, and the hero's, core and zerostars changes (the hero's KATY.md holds for every
   pilot, so its changes are shown to each and signed with the rest), each hero or core change with the names of their
   unchanged rules it touches (\`touches your rules: …\`): those carry, and hold again once the change is signed. With no earlier sign-off it shows every rule. Each rule comes with only the hero and core rules it bears on, and

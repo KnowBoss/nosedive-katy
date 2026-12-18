@@ -367,34 +367,52 @@ test("a long file splits between sections, never inside one; the screens' ids to
 	for (const s of screens) assert.equal(new Set(s.sections).size, s.sections.length, "a section on one screen only");
 });
 
-test("every screen fits one katy:ask: the diff shown once and split, a long section split between its rules, a rule longer than a screen split too", () => {
-	const words = (n: number) => "words ".repeat(n).trim();
+const words = (n: number) => "words ".repeat(n).trim();
+
+test("every screen fits one katy:ask: the guards and the diff shown once and split, a long section, heading or rule split too", () => {
+	const core = `${Array.from({ length: 400 }, (_, r) => `- **Core ${r}**: never do thing ${r}.`).join("\n")}\n`;
 	const heroNow = `# KATY\n\n## Always\n\n${Array.from({ length: 60 }, (_, r) => `- **Hero ${r}**: ${words(70)}`).join("\n")}\n`;
-	const pilotNow = `## Big\n\n${Array.from({ length: 50 }, (_, r) => `- **Big ${r}**: ${words(80)}`).join("\n")}\n\n## Huge\n\n- **Huge**: ${words(4000)}\n`;
+	const pilotNow = `## Big\n\n${Array.from({ length: 50 }, (_, r) => `- **Big ${r}**: ${words(80)}`).join("\n")}\n\n## Huge\n\n- **Huge**: ${words(4000)}\n\n## ${"Heading ".repeat(100)}\n\n- **Tone**: dry.\n`;
 	const previous: PreviousSignoff = {
 		digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old",
 		rules: { core: [], hero: Array.from({ length: 40 }, (_, r) => `**Old hero ${r}**: ${words(60)}`), pilot: Array.from({ length: 40 }, (_, r) => `Gone\n**Gone ${r}**: ${words(60)}`) },
 	};
-	const folded = foldRules(heroNow, pilotNow, undefined, [], null, previous);
+	const folded = foldRules(heroNow, pilotNow, undefined, [], core, previous);
 	const screens = folded.review!.screens;
 	for (const s of screens) assert.ok(s.question.length <= MAX_TEXT, `${s.question.length} > ${MAX_TEXT}`);
-	// The screens together confirm every rule shown and the changes entry, each once.
-	const ids = screens.flatMap((s) => s.ids);
-	assert.equal(new Set(ids).size, ids.length);
-	assert.deepEqual([...ids].sort(), folded.conflicts.filter((c) => !c.carried).map((c) => c.id).sort());
-	// The diff is shown once, its changes entry confirmed with its last part, before any rule's screen.
+	// The screens together confirm every rule shown and the changes entry.
+	assert.deepEqual([...new Set(screens.flatMap((s) => s.ids))].sort(), folded.conflicts.filter((c) => !c.carried).map((c) => c.id).sort());
+	// The guards that hold whatever the pilot picks, too many to repeat, are listed once, first.
+	assert.match(screens[0]!.question, /These hold whatever you pick:\ncore "Core 0"/);
+	assert.ok(screens.every((s) => s.question.includes("(too many to repeat on every screen: listed on the first)")));
+	assert.equal(screens.filter((s) => s.question.includes("These hold whatever you pick:")).length, 1);
+	// The diff is shown once, the changes entry on every screen that shows part of it and no other.
 	const changes = folded.conflicts.find((c) => c.topic === CHANGES_TOPIC)!;
-	const diffScreens = screens.filter((s) => s.question.includes("- pilot: (Gone)") || /hero: \*\*(Old hero|Hero) /.test(s.question));
+	const diffScreens = screens.filter((s) => s.question.includes("- pilot: (Gone)") || /(hero|core): \*\*(Old hero|Hero|Core) /.test(s.question));
 	assert.ok(diffScreens.length > 1, "the diff alone is longer than a screen");
-	assert.deepEqual(diffScreens.map((s) => s.ids.includes(changes.id)), diffScreens.map((_, i) => i === diffScreens.length - 1));
+	assert.deepEqual(screens.filter((s) => s.ids.includes(changes.id)), diffScreens);
 	assert.equal(screens.filter((s) => s.question.includes("Changed in the hero's rules, katy's core rules or the zerostars (they hold")).length, 1);
-	// A section over the cap goes on under its (cont.) heading; the rule longer than a screen too, its id with its last part.
+	// A section over the cap goes on under its (cont.) heading; the rule longer than a screen too, its id on each part's screen.
 	assert.ok(screens.some((s) => s.question.includes("## Big (cont.)")));
 	const huge = folded.conflicts.find((c) => c.pilot.startsWith("**Huge**"))!;
 	const hugeScreens = screens.filter((s) => s.question.includes("## Huge"));
 	assert.ok(hugeScreens.length > 1);
-	assert.deepEqual(hugeScreens.map((s) => s.ids.includes(huge.id)), hugeScreens.map((_, i) => i === hugeScreens.length - 1));
+	assert.deepEqual(screens.filter((s) => s.ids.includes(huge.id)), hugeScreens);
 	assert.equal(hugeScreens.map((s) => s.question).join("").split("words").length - 1, 4000, "every word of it shown");
+	// A heading too long for a title is cut there and shown in full under it.
+	const tone = screens.find((s) => s.question.includes("│ **Tone**: dry."))!.question;
+	assert.match(tone, new RegExp(`## ${"Heading ".repeat(25).slice(0, 200)}…\n\n\\(the heading in full: ${"Heading ".repeat(100).trim()}\\)`));
+});
+
+test("a rule split across screens is confirmed only with every screen that shows part of it", async () => {
+	const dir = hero({ hero: HERO, pilot: `## Huge\n\n- **Huge**: ${words(4000)}\n` });
+	await run(dir, "connect", { session: "s1", harness: "codex" });
+	const screens = (await onboard(dir, "s1")).katyRules.review.screens;
+	assert.equal(screens.length, 2);
+	assert.deepEqual(screens[0].ids, screens[1].ids);
+	await assert.rejects(run(dir, "rules", { session: "s1", review: screens[1].id }), new RegExp(`confirm them together once the pilot confirmed each: --review ${screens[0].id}\\. Nothing was confirmed`));
+	assert.equal((await run(dir, "rules", { session: "s1" })).open.length, 1, "nothing confirmed");
+	assert.ok((await run(dir, "rules", { session: "s1", review: screens.map((s: any) => s.id) })).signoff);
 });
 
 test("the playbook and the skill: the review screen first, one by one on request, not now acts on none", () => {

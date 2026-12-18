@@ -920,6 +920,10 @@ export const COMMANDS: Command[] = [
 			// A review screen's id confirms exactly the rules it showed; any edit to either file changes it, so it fails then.
 			const reviews = list(params, "review");
 			const screens = reviews.map((id) => fresh.review?.screens.find((screen) => screen.id === id));
+			// A rule or diff split across screens is confirmed only with every screen that shows part of it, never from its tail.
+			const given = new Set(screens.filter(Boolean).map((screen) => screen!.id));
+			const missing = [...new Set(screens.flatMap((screen) => screen?.ids ?? []).flatMap((id) => (fresh.review?.screens ?? []).filter((s) => s.ids.includes(id) && !given.has(s.id)).map((s) => s.id)))];
+			if (missing.length) throw new KatyError(`Refused: these screens show part of what the screens given show, so confirm them together once the pilot confirmed each: --review ${missing.join(" --review ")}. Nothing was confirmed.`, 400, "invalid");
 			const wanted = list(params, "ids").concat(list(params, "id"));
 			const known = new Set(fresh.conflicts.map((c) => c.id).filter(Boolean));
 			const ids = [...new Set([...wanted.filter((id) => known.has(id)), ...screens.flatMap((screen) => screen?.ids ?? [])])];
