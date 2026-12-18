@@ -13,18 +13,15 @@ import { type ApprovalAsk, fold, type KatyChannel, type KatyEvent, type KatyInbo
  *
  * Once the pilot picks, katy's wait hands the pick back as an `approval-retry` item (`withRetries`), in place of the
  * plain answer: Allow, have the agent re-run exactly that call (the harness asks again, with a fresh card); Deny, drop
- * it. It comes back on katy's waits, at once the first time and then at most once a minute when nothing else is due,
- * until katy replies to the pilot's answer (`katy:say --reply-to <answer>`), or the thread is deleted. Pure code: no
+ * it. It comes back on katy's waits, at once the first time and then each at most once a minute, whatever else a
+ * wait carries, until katy replies to the pilot's answer (`katy:say --reply-to <answer>`), or the thread is deleted. Pure code: no
  * model reads or writes anything here, and nothing here allows a call: only a card's own signed decision does.
  */
 
 /** The title of katy's standing thread for asks whose card ran out of time and that have no feat thread. */
 export const STANDING_TITLE = "Approvals that ran out of time";
-/** How long after a wait handed a pick over before a wait with nothing else due returns it again. */
+/** How long after a wait handed a pick over before a wait returns it again. */
 export const RETRY_AGAIN_MS = 60_000;
-/** The most of a command a Decide's text shows (the question keeps the card's whole command). */
-const SHOWN_COMMAND = 2000;
-
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const clock = (iso: string) => iso.slice(11, 16);
 /** A fence that no run of backticks in `text` closes early. */
@@ -42,11 +39,16 @@ export function expiredMessage(app: string, waitedMs: number, kept: boolean): st
 /** Who a Decide names as asking: the roster name, else the card's short asker. */
 const whoAsks = (card: Pick<ApprovalCard, "agent" | "askerShort">) => card.agent ?? card.askerShort;
 
-/** The Decide's text: who wants to do what, the call in full (as far as SHOWN_COMMAND), and what each button does. */
+/**
+ * The Decide's text: who wants to do what, the call in full (a card holds at most hooks.ts's MAX_COMMAND, 8000
+ * characters, so nothing the pilot allows is hidden), Katy's recommendation when the card had one, and what each
+ * button does.
+ */
 export function decideText(card: ApprovalCard): string {
 	const who = whoAsks(card);
-	const command = clip(card.command, SHOWN_COMMAND);
+	const command = card.command;
 	const f = fence(command);
+	const advice = card.recommendation ? [`Katy recommended ${card.recommendation} on the card: ${card.reason ?? "no reason given"}${card.rule ? ` (${card.rule})` : ""}`, ""] : [];
 	return [
 		`${who} wants to ${card.summary}`,
 		"",
@@ -58,6 +60,7 @@ export function decideText(card: ApprovalCard): string {
 		"",
 		`${f}\n${command}\n${f}`,
 		"",
+		...advice,
 		`**Allow**: Katy has ${who} re-run exactly this step (you'll get a fresh card for it). **Deny**: Katy drops it.`,
 	].join("\n");
 }
@@ -72,9 +75,9 @@ type Question = Extract<KatyEvent, { kind: "question" }>;
 const isAsk = (event: KatyEvent): event is Question & { approval: ApprovalAsk } => event.kind === "question" && Boolean(event.approval);
 
 /**
- * Keeps an expired card's ask as a Decide, under the log's lock: in the newest open thread on the card's feat (or its
- * dive's feat), else in katy's open standing thread (`STANDING_TITLE`), else in a new standing thread. A card already
- * kept answers its Decide again, adding nothing. Answers the question and its thread.
+ * Keeps an expired card's ask as a Decide, under the log's lock: in the card's feat's (or its dive's feat's) thread when
+ * that feat has exactly one open thread, else in katy's open standing thread (`STANDING_TITLE`), else in a new standing
+ * thread. A card already kept answers its Decide again, adding nothing. Answers the question and its thread.
  */
 export async function keepExpiredAsk(channel: KatyChannel, card: ApprovalCard): Promise<{ question: string; thread: string; existing: boolean }> {
 	return channel.transact<{ question: string; thread: string; existing: boolean }>(async (events, { mint, iso }) => {
@@ -83,7 +86,9 @@ export async function keepExpiredAsk(channel: KatyChannel, card: ApprovalCard): 
 		const { threads } = fold(events);
 		const open = (id: string | undefined) => (id ? threads.get(id)?.state === "open" : false);
 		const feat = card.feat?.id ?? card.dive?.feat ?? null;
-		const byFeat = feat ? [...threads.values()].filter((t) => t.state === "open" && t.feat?.id === feat).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.id : undefined;
+		// The feat's thread only when it has exactly one open thread: with more, which is the agent's is a guess.
+		const featThreads = feat ? [...threads.values()].filter((t) => t.state === "open" && t.feat?.id === feat) : [];
+		const byFeat = featThreads.length === 1 ? featThreads[0]!.id : undefined;
 		const standing = byFeat ? undefined : [...events].reverse().filter(isAsk).find((event) => event.approval.standing && open(event.thread))?.thread;
 		const who = whoAsks(card);
 		const mark: ApprovalAsk = {
@@ -197,8 +202,8 @@ export async function withRetries(channel: KatyChannel, inbound: KatyInbound[], 
 			out.push(retry);
 		} else out.push(item);
 	}
-	const due = pending.some((item) => !given.has(item.id) && dueAt(handed[item.id]) <= now);
-	const again = inbound.length || due ? pending.filter((item) => !given.has(item.id)).map((item) => (handed[item.id] ? { ...item, redelivered: true as const } : item)) : [];
+	// Each older pick on its own minute: other traffic on this wait doesn't bring them all back.
+	const again = pending.filter((item) => !given.has(item.id) && dueAt(handed[item.id]) <= now).map((item) => (handed[item.id] ? { ...item, redelivered: true as const } : item));
 	const retries = [...pending.filter((item) => given.has(item.id)), ...again];
 	if (o.record && retries.length) writeHanded(channel.dir, retries.map((item) => item.id), new Set(pending.map((item) => item.id)), now);
 	return { inbound: [...out, ...again], retries };

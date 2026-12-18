@@ -974,7 +974,10 @@ export const COMMANDS: Command[] = [
 			// session settles a pick from the pilot's message (katy:settle) instead of answering it.
 			if (katySession(env.writer)) {
 				const id = str(params, "question");
-				if ((await open(env).channel.events()).some((e) => e.kind === "question" && e.id === id && e.breaktime)) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
+				const q = (await open(env).channel.events()).find((e) => e.kind === "question" && e.id === id);
+				if (q?.kind === "question" && q.breaktime) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
+				// An approval card that ran out of time (lib/katy/approval-retry.ts): its Allow or Deny is the pilot's own.
+				if (q?.kind === "question" && q.approval) throw new KatyError("Only the pilot answers an approval that ran out of time, in brij: katy's session never does.", 403, "not-pilot");
 			}
 			return open(env).channel.answer(str(params, "question"), str(params, "option"), pilot(params));
 		},
@@ -1074,6 +1077,9 @@ export const COMMANDS: Command[] = [
 			if (env.writer?.rpc?.app || (env.writer?.token && !env.writer.session) || (env.writer?.session && env.writer.session !== session)) {
 				throw new KatyError("Refused: only katy's own session settles a question from the pilot's message; an app records the pilot's click with katy:answer.", 403, "not-katy");
 			}
+			// An approval card that ran out of time (lib/katy/approval-retry.ts): only the pilot's own click in brij answers it.
+			const id = str(params, "question");
+			if ((await open(env).channel.events()).some((e) => e.kind === "question" && e.id === id && e.approval)) throw new KatyError("Only the pilot answers an approval that ran out of time, in brij: katy never settles it from chat.", 403, "not-pilot");
 			return open(env).channel.settle(session, str(params, "question"), str(params, "option"), str(params, "from"));
 		},
 	},
@@ -1445,9 +1451,11 @@ export const COMMANDS: Command[] = [
 			const value = param(params, "seconds");
 			if (!given(value)) return { approveWait: approveWaitView(hero) };
 			const text = String(value).trim();
-			const seconds = /^\d{1,6}$/.test(text) ? Number(text) : NaN;
+			const asked = /^\d{1,6}$/.test(text) ? Number(text) : NaN;
 			const { minSeconds, maxSeconds } = approveWaitView(hero);
-			if (!Number.isInteger(seconds) || seconds < minSeconds || seconds > maxSeconds) throw new KatyError(`The approve wait is a whole number of seconds from ${minSeconds} to ${maxSeconds}, not ${JSON.stringify(value)}.`, 400, "invalid");
+			if (!Number.isInteger(asked)) throw new KatyError(`The approve wait is a whole number of seconds (${minSeconds} to ${maxSeconds}), not ${JSON.stringify(value)}.`, 400, "invalid");
+			// Outside the bounds, the nearest bound: the answer's approveWait says what was set.
+			const seconds = Math.min(maxSeconds, Math.max(minSeconds, asked));
 			// The pilot's own setting: katy's session never changes how long the pilot has to answer.
 			if (katySession(env.writer)) throw new KatyError("Only the pilot sets the approve wait, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
 			const { changed } = setApproveWait(hero, seconds);

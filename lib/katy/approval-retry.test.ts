@@ -96,6 +96,17 @@ test("an expired ask goes in the open thread on its feat", async () => {
 	const [q] = await questions();
 	assert.equal(q!.approval!.standing, undefined);
 	assert.match(decideText(card), /^ada-stone wants to run `make deploy`\n/);
+	assert.doesNotMatch(decideText(card), /Katy recommended/);
+	// Two open threads on the feat: which is the agent's is a guess, so the next one goes in the standing thread.
+	await runCommand("say", { session: "s1", text: "Another part of it.", title: "The feat, part two", feat }, { cwd: dir });
+	const next = await keepExpiredAsk(channel, { ...card, id: "0f0e0d0c-0b0a-4908-8706-050403020101" });
+	assert.notEqual(next.thread, made.thread);
+	assert.equal((await questions()).find((x) => x.id === next.question)!.approval!.standing, true);
+	// The Decide shows the whole command (a card holds at most 8000 characters), and Katy's recommendation on the card.
+	const long = `echo ${"a".repeat(7_000)} && rm -rf /`;
+	const text = decideText({ ...card, command: long, recommendation: "deny", reason: "Deletes the root.", rule: "no rm -rf" });
+	assert.ok(text.includes(long), "nothing cut");
+	assert.match(text, /Katy recommended deny on the card: Deletes the root\. \(no rm -rf\)/);
 });
 
 test("Allow comes back to katy as an approval-retry item until katy replies; Deny says drop it", async () => {
@@ -106,6 +117,12 @@ test("Allow comes back to katy as an approval-retry item until katy replies; Den
 	// Unanswered: nothing for katy.
 	assert.deepEqual(pendingRetries(await channel.events(), "s1"), []);
 	assert.deepEqual((await wait()).inbound.filter((i) => i.kind === "approval-retry"), []);
+	// Only the pilot answers it: katy's own session can neither answer nor settle it.
+	const allowId = allow!.options.find((o) => o.label === "Allow")!.id;
+	await assert.rejects(runCommand("answer", { question: allow!.id, option: allowId, pilot: "test-pilot" }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
+	const said = (await runCommand("say", { session: "s1", text: "allow it" }, { cwd: dir })) as { id: string };
+	await assert.rejects(runCommand("settle", { session: "s1", question: allow!.id, option: allowId, from: said.id }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
+	assert.deepEqual(pendingRetries(await channel.events(), "s1"), []);
 	await pick(allow!, "Allow");
 	// The wait hands back the pick in place of the plain answer, with the call and what to do.
 	const first = await wait();
@@ -124,14 +141,17 @@ test("Allow comes back to katy as an approval-retry item until katy replies; Den
 	// The compaction reminder lists it.
 	const reminded = await sessionStart(hero, channel, process.env, { session: "s1", source: "compact", model: null } as never);
 	assert.match(reminded.printed ?? "", /approval card that ran out of time.*\n- Allowed: .*git push origin HEAD:refs\/heads\/feature/);
-	// Deny: its own item, to drop it; it rides along with the redelivered allow.
+	// Deny a second on: its own item at once, to drop it; the allow, handed back a second ago, waits for its own minute.
 	await pick(deny!, "Deny");
-	const both = (await wait(later + 1_000)).inbound;
-	assert.deepEqual(both.map((i) => [i.kind, i.decision]), [["approval-retry", "deny"], ["approval-retry", "allow"]]);
-	assert.match(String(both[0]!.note), /^The pilot denied this call .* Drop it/);
+	const denied = (await wait(later + 1_000)).inbound;
+	assert.deepEqual(denied.map((i) => [i.kind, i.decision]), [["approval-retry", "deny"]]);
+	assert.match(String(denied[0]!.note), /^The pilot denied this call .* Drop it/);
+	// A minute on, both are due again, together.
+	const both = (await wait(later + 1_000 + RETRY_AGAIN_MS)).inbound;
+	assert.deepEqual(both.map((i) => [i.kind, i.decision, i.redelivered]), [["approval-retry", "allow", true], ["approval-retry", "deny", true]]);
 	// katy replies to each answer: handled, gone for good.
 	await runCommand("say", { session: "s1", text: "Asked the agent to re-run it.", "reply-to": item.id }, { cwd: dir });
-	await runCommand("say", { session: "s1", text: "Dropped it.", "reply-to": both[0]!.id }, { cwd: dir });
+	await runCommand("say", { session: "s1", text: "Dropped it.", "reply-to": denied[0]!.id }, { cwd: dir });
 	assert.deepEqual(pendingRetries(await channel.events(), "s1"), []);
 	assert.deepEqual((await wait(later + 10 * RETRY_AGAIN_MS)).inbound, []);
 });

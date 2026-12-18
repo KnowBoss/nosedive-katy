@@ -324,7 +324,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:approval-decide <approval> <outcome> [--pilot <user>]` | app | The pilot's Allow or Deny on a card, signed by brij's own named rpc, which holds the key (`not-app` otherwise; `changed` for a card that no longer shows its call); recorded as `approval` is |
 | `katy:approval-recommend <session> <approval> <recommendation> <reason> [--rule <rule>]` | katy | katy's recommendation on a pending card, `approve`, `deny` or `ask` with a one-line reason (and the `ask` rule that applies), shown on brij's card; advisory only, it never decides the card (`not-katy` from any other session; the card's `recommendedBy` is `katy` or `unverified`; the first stands, a later one `already-recommended` with the card's own in `details`; `already`, `expired`) (katy-rpc 1.26.48; below) |
 | `katy:approval-review` / `katy:approval-review <setting>` | both | The pilot's approval review, on by default (`katy: { approval-review: on\|off }` in the local config): while on, katy's wait hands back each card brij shows until katy recommends on it, and the compaction reminder lists the ones waiting. Reading answers the setting and each pending card's `reviewed`; `on` or `off` sets it, from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.12; below) |
-| `katy:approve-wait` / `katy:approve-wait <seconds>` | both | How long an approval card waits for the pilot, 5 to 500 s (`katy: { approve-wait: <seconds> }` in the local config, else KATY.md's `Approve wait`, else 300 s): when it runs out the agent is denied, told to stop and report, and the ask becomes a Decide whose pick comes back as an `approval-retry` item. Reading answers `approveWait` with its `source`; a whole number of seconds sets it, from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.19; below) |
+| `katy:approve-wait` / `katy:approve-wait <seconds>` | both | How long an approval card waits for the pilot, 5 to 500 s (`katy: { approve-wait: <seconds> }` in the local config, else KATY.md's `Approve wait`, else 300 s): when it runs out the agent is denied, told to stop and report, and the ask becomes a Decide whose pick comes back as an `approval-retry` item. Reading answers `approveWait` with its `source`; a whole number of seconds sets it (outside 5 to 500, the nearest bound), from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.19; below) |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
 | `katy:retag <session> <thread> <effort>` / `--feat <feat>` | agent | Moves a thread to an effort (or the hero, `hero` or `main`), or to its feat's effort |
@@ -763,12 +763,14 @@ server-side branch protection on the trunk, which no local process can get aroun
   answers `deny`, its `message` telling the agent the pilot hasn't answered yet, to stop at a safe point and report, and
   that Katy has kept its ask: never a fallback to a terminal prompt no one is watching. Katy keeps the ask as an
   Allow/Deny Decide ("`<agent>` wants to run `` `<command>` ``", with the tool, cwd and the call in full; the question
-  carries them and the card's digest) in the newest open thread on the card's feat, else in a standing "Approvals that
-  ran out of time" thread. The pilot's pick comes back on katy's wait as an `approval-retry` item in place of the plain
-  answer: `allow`, have the agent re-run exactly that call (it raises a fresh card); `deny`, drop it. It comes back on
-  later waits (at once the first time, then at most once a minute when nothing else is due) and in the compaction
-  reminder until katy replies to the pilot's answer (`katy:say --reply-to <answer>`), or the thread is deleted. Nothing
-  here allows a call: only a card's own signed decision does.
+  carries them and the card's digest, and Katy's recommendation and reason when the card had one) in the card's feat's
+  thread when that feat has exactly one open thread, else in a standing "Approvals that ran out of time" thread. Only
+  the pilot answers it: katy's own session is refused `not-pilot` on it (`katy:answer`, `katy:settle`). The pilot's
+  pick comes back on katy's wait as an `approval-retry` item in place of the plain answer: `allow`, have the agent
+  re-run exactly that call (it raises a fresh card); `deny`, drop it. It comes back on later waits (at once the first
+  time, then each at most once a minute, whatever else a wait carries) and in the compaction reminder until katy
+  replies to the pilot's answer (`katy:say --reply-to <answer>`), or the thread is deleted. Nothing here allows a
+  call: only a card's own signed decision does.
 - Who asks: `katy:asker`, from the hook's `session_id`, `agent_id`, `agent_type` and `cwd`, so a subagent's call names
   the subagent. A card made by `katy:approval-request` (a plain command) says "an unverified caller", names no agent,
   feat or dive, and never allows itself; the agent's own `description` is shown after katy's note, as "The agent says: ...".

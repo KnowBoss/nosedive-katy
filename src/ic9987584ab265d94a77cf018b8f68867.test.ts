@@ -26,12 +26,14 @@ test("approve-wait <seconds>", async () => {
 	const byApp = await runImpl(set, hero, { seconds: "5" }, app);
 	assert.deepEqual([byApp.json.approveWait.waitMs, byApp.json.changed], [5_000, true]);
 	assert.equal((await runImpl(set, hero, { seconds: "5" }, app)).json.changed, false);
-	// 5 to 500 whole seconds, nothing else.
-	for (const bad of ["4", "501", "1.5", "5m", "-10", "soon"]) {
+	// Whole seconds only; outside 5 to 500, the nearest bound, which the answer says.
+	for (const bad of ["1.5", "5m", "-10", "soon"]) {
 		const out = await runImpl(set, hero, { seconds: bad }, app);
 		assert.deepEqual([out.failed, out.json.code], [true, "invalid"], bad);
 	}
-	const viaRpc = await runCommand("approve-wait", { seconds: "500" }, { cwd: hero, writer: { rpc: { app: "brij" } } });
+	const low = await runImpl(set, hero, { seconds: "4" }, app);
+	assert.deepEqual([low.failed, low.json.approveWait.seconds, low.json.changed], [false, 5, false]);
+	const viaRpc = await runCommand("approve-wait", { seconds: "501" }, { cwd: hero, writer: { rpc: { app: "brij" } } });
 	assert.deepEqual([(viaRpc.approveWait as { seconds: number }).seconds, viaRpc.changed], [500, true]);
 	assert.match(readFileSync(config, "utf8"), /approve-wait: 500\n/);
 });
