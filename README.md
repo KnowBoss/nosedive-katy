@@ -123,13 +123,14 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   or take-over starts with nothing observed, judged by its own `--model` until its hooks see one.
 - A reconnect never carries a model forward (the session may have restarted on another). One that leaves out `--model`
   leaves katy not knowing the model: the claim drops its `model` and records `modelUnknown: {at, was}` (`was`, the
-  working model before it), and the connect answers `model: null` with that `modelUnknown`. Until a connect says a model
+  working model before it, null when there was none), and the connect answers `model: null` with that `modelUnknown`.
+  (A session's first connect without `--model` stays as above: `unknown`, nothing refused.) Until a connect says a model
   or Claude Code's Stop or Agent-call hook observes one (not UserPromptSubmit's, which reads the turn before the
   prompt, so maybe from before the reconnect), there is no working model: `setup` is `unknown` but `pending`, its
   `hint` naming `katy:connect <session> --harness <harness> --model <id>` and its `ask` the words for the pilot, and the
   untested-setup gate refuses as for an untested setup, saying so and naming `--model`; the approved-model gate refuses
   KnowBoss work too (no model is not approved). `katy:setup --confirm` records the pilot's yes for no model, which
-  lifts it until a model is said. The pilot's yes from before stays on the claim, holding again once the model said or
+  lifts it until a model is said; `setup` then has no `ask`, and its `hint` still says to name the model. The pilot's yes from before stays on the claim, holding again once the model said or
   observed next is the one it was for. What the hooks observed before stays on the claim, judged by nothing meanwhile,
   so a `--model` said after it can't talk past it.
 - A reconnect whose `--model` differs from the model katy knew the session by (the claimed one, else the one before an
@@ -137,8 +138,8 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
   by, and whether it publishes; not when it names the observed model, which the hooks' notice covers.
 - After a compaction, `katy:hook session-start`'s reminder puts the claim's harness and the model the session runs on
   now on onboard's line (`--harness <harness> --model <id>`, which onboard's `next` carries to `katy:connect`): the hook
-  input's `model` (Claude Code's SessionStart sends it), else the transcript's latest model; with neither, it tells the
-  session to add `--model <id>`.
+  input's `model` (Claude Code's SessionStart sends it, a string or `{id}`). Never the transcript's: at SessionStart it
+  holds only turns from before the compaction. With none, it tells the session to add `--model <id>`.
 - `katy:status` answers `model`: `{harness, claimed, observed, observedAt, working, source: "observed" |
   "self-reported" | "unknown", drift, warning, unknown}`, null with no claim; `source` is `unknown` with no working
   model, and `unknown` is `{at, was}` while a reconnect without `--model` is why, else null.
