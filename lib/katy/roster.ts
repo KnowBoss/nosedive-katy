@@ -792,7 +792,7 @@ export type RosterView = { roster: RosterEntry[]; fillers?: { filling: string; l
 function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { names: string[]; generated: string[]; migrated: string[] }, on: boolean, list: Assignment[], activity: (w: Assignment) => string | null, uncertain = false): RosterView {
 	const file = readStartedFile(hero);
 	const timeout = waitTimeout(hero.local);
-	const held = live(file.started, now, holdWait(file.waits, now, timeout));
+	const held = live(reconciled(file.started), now, holdWait(file.waits, now, timeout));
 	const katyDir = join(hero.local, KATY_DIR);
 	const blocked = blockedAgents(katyDir, now);
 	// Tidy's fillers: each shown as filling for the blocked agent. One whose subagent runs stays until it stops, its card
@@ -905,7 +905,7 @@ export function unplace(hero: Pick<Hero, "local">, w: Assignment): void {
  * A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId` and its
  * own transcript (`transcript`, where Claude Code keeps it), whose writes say it is still alive.
  */
-export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null; worktree?: string | null };
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null; worktree?: string | null; guess?: true };
 
 /**
  * What Claude Code keeps about a subagent in `agent-<id>.meta.json` beside its transcript (undocumented): the Agent call
@@ -941,8 +941,63 @@ export function finishedAgent(record: Pick<StartedRecord, "transcript" | "since"
 	if (marked < (Date.parse(record.since) || 0)) return false;
 	return (mtime(transcript) ?? 0) <= marked;
 }
-/** A subagent a name was released from, so a resumed subagent gets the same name back. */
-type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string };
+/** A subagent a name was released from (`at`), so a resumed subagent gets the same name back, with its Agent call (`tool`). */
+type PastRecord = { agentId: string; agent: string; description: string; type: string; at: string; tool?: string | null };
+
+/** The past record of a hold released at `now`. */
+const pastOf = (r: StartedRecord & { agentId: string }, now: number): PastRecord => ({ agentId: r.agentId, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString(), ...(r.tool ? { tool: r.tool } : {}) });
+
+/**
+ * How long a released name rests before a new subagent gets it (#179): the old one's report and its task notification
+ * still arrive under that name for a while, and a resumed one gets it back meanwhile. Only an order: with no other name
+ * idle, the one released longest ago goes, and a name a brief asks for is never held back.
+ */
+export const REUSE_COOLDOWN = 3 * 60_000;
+
+/**
+ * `names` in the order a new subagent takes them: those not released within REUSE_COOLDOWN of `now` first, in roster
+ * order, then those still resting, the one released longest ago first.
+ */
+export function restedFirst(names: readonly string[], past: readonly Pick<PastRecord, "agent" | "at">[], now: number): string[] {
+	const released = new Map<string, number>();
+	for (const p of past) released.set(p.agent, Math.max(released.get(p.agent) ?? 0, Date.parse(p.at) || 0));
+	const resting = (n: string) => now - (released.get(n) ?? -Infinity) < REUSE_COOLDOWN;
+	return [...names.filter((n) => !resting(n)), ...names.filter(resting).sort((a, b) => released.get(a)! - released.get(b)!)];
+}
+
+/**
+ * The holds set right by Claude Code's meta files (#179). A hold bound by a guess (`guess`: agent-brief had neither the
+ * subagent's meta file nor its launch result, so parallel starts were bound in call order) whose subagent's meta file,
+ * once written, names another Agent call (`toolUseId`) moves that subagent to its own call's hold, with that hold's name
+ * and task, unless a subagent known to be that call's holds it already. A guessed subagent it pushes off takes the hold
+ * left behind, still a guess; else that hold waits again for its own subagent. The list unchanged (the same array)
+ * when nothing moves.
+ */
+export function reconciled(list: StartedRecord[], metaOf: (r: StartedRecord) => SubagentMeta | null = (r) => subagentMeta(r.transcript)): StartedRecord[] {
+	const at = new Map(list.flatMap((r, i) => (r.tool ? [[r.tool, i] as const] : [])));
+	const moves = new Map<number, number>();
+	const taken = new Set<number>();
+	list.forEach((r, i) => {
+		if (!r.guess || !r.agentId || !r.transcript) return;
+		const own = metaOf(r)?.toolUseId;
+		const j = own && own !== r.tool ? at.get(own) : undefined;
+		if (j === undefined || taken.has(j) || (list[j]!.agentId && !list[j]!.guess)) return;
+		moves.set(i, j);
+		taken.add(j);
+	});
+	if (!moves.size) return list;
+	const out = list.map((r) => ({ ...r }));
+	const bind = (to: number, from: StartedRecord | null, guess: boolean) => {
+		const { guess: _, ...rest } = out[to]!;
+		out[to] = from ? { ...rest, agentId: from.agentId, transcript: from.transcript ?? null, ...(guess ? { guess: true as const } : {}) } : { ...rest, agentId: null, transcript: null };
+	};
+	// Pushed off: a guessed subagent on a hold another's meta file claims, that moves nowhere itself.
+	const pushed = [...taken].filter((j) => list[j]!.agentId && !moves.has(j)).map((j) => list[j]!);
+	const left = [...moves.keys()].filter((i) => !taken.has(i));
+	for (const [i, j] of moves) bind(j, list[i]!, false);
+	left.forEach((i, k) => bind(i, pushed[k] ?? null, true));
+	return out;
+}
 /**
  * An Agent call a subagent made in katy's session: its subagent starts with katy's session id too, so SubagentStart
  * takes this, in call order, rather than one of katy's holds.
@@ -1091,7 +1146,7 @@ const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>
 /** The names katy's hooks hold now. */
 export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRecord[] {
 	const file = readStartedFile(hero);
-	return live(file.started, now, holdWait(file.waits, now, waitTimeout(hero.local)));
+	return live(reconciled(file.started), now, holdWait(file.waits, now, waitTimeout(hero.local)));
 }
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -1183,14 +1238,17 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 	let off: (readonly [string, number])[] = [];
 	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
-		const current = readStartedFile(hero);
+		const onDisk = readStartedFile(hero);
+		// Guessed bindings set right first, so a release, a prune and a resume all see each subagent on its own call's hold.
+		const fixed = reconciled(onDisk.started);
+		const current = fixed === onDisk.started ? onDisk : { ...onDisk, started: fixed };
 		const timeout = waitTimeout(hero.local);
 		const held = holdWait(current.waits, now, timeout);
 		// A hold `keep` names (a stop deciding its wait) is never pruned by this call.
 		const waitOf = (r: StartedRecord) => (opts.keep?.(r) ? "waiting" as const : held(r));
 		const kept = live(current.started, now, waitOf);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
-		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
+		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => pastOf(r as StartedRecord & { agentId: string }, now))] : current.past;
 		// A Tidy fill goes as a hold does: its call never started a subagent, or its subagent finished or went quiet.
 		const fills = live(current.tidyFills, now);
 		// A wait on a hold: gone with it, or once over (its subagent active again); stale, its hold is dropped above and its
@@ -1213,7 +1271,7 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
 		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
-		else if (gone.length || fills.length !== current.tidyFills.length || waits.length !== current.waits.length) writeStartedFile(hero, pruned);
+		else if (current !== onDisk || gone.length || fills.length !== current.tidyFills.length || waits.length !== current.waits.length) writeStartedFile(hero, pruned);
 		// A stale wait's name is taken off its worktree, as a finished one's is.
 		off = [...finishedAt, ...staleAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
@@ -1277,7 +1335,7 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 	return withStarted(hero, (value, now) => {
 		const found = value.started.find(match);
 		if (!found) return { result: null };
-		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString() }] : value.past;
+		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), pastOf(found as StartedRecord & { agentId: string }, now)] : value.past;
 		return { value: { ...value, started: value.started.filter((r) => r !== found), past }, result: found };
 	});
 }
