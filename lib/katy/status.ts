@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { configGet, configMap, configUnread, docks, gitAsync, type Hero, sharedRead } from "./hero.ts";
+import { configGet, docks, gitAsync, type Hero, nosediveConfigAsync, sharedRead, worktreeListAsync } from "./hero.ts";
 import type { KatyChannel, KatyItem } from "./channel.ts";
 import { dueChores } from "./assess.ts";
 import { listBuilds } from "./build.ts";
@@ -33,32 +33,24 @@ function contextOf(path: string): string | null {
 	return null;
 }
 
-/**
- * A checkout's `nosedive.*` config, every scope, in one git call (see configMap); empty when git can't read it (none
- * set exits 1), `unread` when git failed otherwise or timed out (configUnread).
- */
-async function nosediveConfig(dir: string): Promise<{ config: Map<string, string>; unread: boolean }> {
-	const r = await gitAsync(dir, "config", "-z", "--get-regexp", "^nosedive\\.");
-	return { config: r.ok ? configMap(r.raw) : new Map(), unread: configUnread(r) };
-}
-
 /** `git status --porcelain`'s answer as dirt: null when git failed or timed out (unknown, never clean). */
 const dirtOf = (st: { ok: boolean; out: string }) => (st.ok ? st.out.length > 0 : null);
 
 /**
  * The hero's worktrees, each read in parallel (GIT_CONCURRENCY git processes at most) and without blocking: one config
  * call and one `git status` each. `unread` when the list itself couldn't be read (its worktrees unknown, not none).
- * Overlapping calls share one read (sharedRead).
+ * Overlapping calls share one read (sharedRead); the list and each config read are shared with the agents' assignments
+ * (roster.ts), which katy:status reads at the same time.
  */
 export function readWorktrees(hero: Hero): Promise<{ list: Worktree[]; unread: boolean }> {
 	return sharedRead(`worktrees\0${hero.dir}`, async () => {
-		const list = await gitAsync(hero.dir, "worktree", "list", "--porcelain");
+		const list = await worktreeListAsync(hero.dir);
 		if (!list.ok) return { list: [], unread: true };
 		const main = hero.dir.replace(/\\/g, "/").toLowerCase();
 		const each = parseWorktrees(list.out).filter(({ path }) => path.replace(/\\/g, "/").toLowerCase() !== main);
 		return { list: await Promise.all(each.map(async ({ path, head, branch }): Promise<Worktree> => {
 			if (!existsSync(path)) return { path, branch, head, feat: null, dive: null, agent: null, dirty: false, context: null };
-			const [{ config, unread }, st] = await Promise.all([nosediveConfig(path), gitAsync(path, "status", "--porcelain")]);
+			const [{ config, unread }, st] = await Promise.all([nosediveConfigAsync(path), gitAsync(path, "status", "--porcelain")]);
 			return {
 				path, branch, head,
 				feat: configGet(config, "nosedive.feat") ?? configGet(config, "nosedive.helm.feat"),

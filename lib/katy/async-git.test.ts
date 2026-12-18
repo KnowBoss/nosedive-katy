@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { catFileBatch } from "./catfile.ts";
 import { GIT_READ_TIMEOUT_MS, gitDeadline, withGitTimeout } from "./gitx.ts";
-import { configMap, configUnread, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY, sharedReads } from "./hero.ts";
+import { configMap, configUnread, findHero, gitAsync, gitBin, gitSlots, GIT_ASYNC_TIMEOUT_MS, GIT_CONCURRENCY, scopedConfigMaps, sharedReads } from "./hero.ts";
 import { trackSpawns } from "./perf.ts";
 import { assign, assignments, assignmentsAsync, externalFile, rosterView, rosterViewAsync, unplacedAsync, withStarted, worktreeAgent } from "./roster.ts";
 import { serveRpc } from "./rpc.ts";
@@ -97,6 +97,14 @@ test("configMap: each key's last value, section and name lowercased, a subsectio
 	const map = configMap("nosedive.agent\none\0nosedive.agent\ntwo\0nosedive.Helm.feat\nx\0nosedive.dive\0");
 	assert.deepEqual([...map], [["nosedive.agent", "two"], ["nosedive.Helm.feat", "x"], ["nosedive.dive", ""]]);
 	assert.deepEqual([...configMap("")], []);
+});
+
+test("scopedConfigMaps: every scope's keys as configMap reads them, and the worktree scope's alone", () => {
+	const z = "global\0nosedive.agent\none\0local\0nosedive.Helm.feat\nx\0worktree\0nosedive.agent\ntwo\0worktree\0nosedive.dive\0";
+	const { config, worktree } = scopedConfigMaps(z);
+	assert.deepEqual([...config], [["nosedive.agent", "two"], ["nosedive.Helm.feat", "x"], ["nosedive.dive", ""]]);
+	assert.deepEqual([...worktree], [["nosedive.agent", "two"], ["nosedive.dive", ""]]);
+	assert.deepEqual(scopedConfigMaps(""), { config: new Map(), worktree: new Map() });
 });
 
 test("gitBin: the first git on PATH, looked up again when PATH changes", () => {
@@ -373,9 +381,38 @@ test("overlapping status and agents reads share one run: the same git calls as o
 		const both = await spawned(() => Promise.all([rosterViewAsync(hero, now), rosterViewAsync(hero, now), assignmentsAsync(hero)]));
 		assert.equal(both.git, roster.git, "agents twice and status's assignments: one read");
 		assert.deepEqual((both.answer as unknown[])[0], roster.answer);
+		// katy:status reads its worktrees and the assignments at once: one worktree list and one config read per worktree,
+		// shared, where each used to make its own.
+		tracker.reset();
+		const [trees] = await Promise.all([worktrees(hero), assignmentsAsync(hero)]);
+		const git = tracker.counts().git;
+		assert.equal(git.worktree, 1, "one worktree list");
+		assert.equal(git.config, trees.length + 1, "one config read per worktree, and extensions.worktreeConfig");
 		assert.equal(sharedReads(), 0, "nothing held once the reads end");
 		// Shared, never cached: a later call reads again.
 		assert.equal((await spawned(() => worktrees(hero))).git, one.git);
+	} finally {
+		tracker.stop();
+	}
+});
+
+test("unplaced agents read no assignments, and run no git, while no name is held long enough to be unplaced", async () => {
+	const { dir, a } = rosterHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	assign(hero, "ada-stone", a);
+	const now = Date.now();
+	const tracker = trackSpawns();
+	try {
+		assert.deepEqual(await unplacedAsync(hero, now), { list: [], unknown: false });
+		assert.equal(tracker.counts().total, 0, "no name held: nothing to read");
+		// A name held for a minute is not unplaced yet: still nothing read.
+		withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent: "milo-hart", session: "s1", tool: "t-milo", agentId: "m1", description: "milo-hart's task", type: "general-purpose", since: new Date(now - 60_000).toISOString() }] }, result: null }));
+		assert.deepEqual(await unplacedAsync(hero, now), { list: [], unknown: false });
+		assert.equal(tracker.counts().total, 0, "held, not long enough");
+		// Held over 5 minutes: the assignments are read, and it is listed.
+		withStarted(hero, (value) => ({ value: { ...value, started: value.started.map((r) => ({ ...r, since: new Date(now - 10 * 60_000).toISOString() })) }, result: null }));
+		assert.deepEqual((await unplacedAsync(hero, now)).list.map((u) => u.name), ["milo-hart"]);
+		assert.ok(tracker.counts().total > 0, "read once a name could be unplaced");
 	} finally {
 		tracker.stop();
 	}
@@ -390,8 +427,8 @@ test("a timed-out read is unknown: status's dirt is null, not clean, agents list
 	const now = Date.now();
 	withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent: "milo-hart", session: "s1", tool: "t-milo", agentId: "m1", description: "milo-hart's task", type: "general-purpose", since: new Date(now - 10 * 60_000).toISOString() }] }, result: null }));
 	assert.deepEqual((await worktrees(hero)).map((w) => w.dirty), [false, false], "clean when read");
-	// `git status` and per-worktree config reads hang; everything else runs.
-	const shim = gitShim(`case " $* " in *" status "*|*" --worktree "*) exec sleep 10;; esac\nexec ${JSON.stringify(realGit())} "$@"`);
+	// `git status` and per-worktree config reads (the one `--show-scope` read status and agents share) hang; everything else runs.
+	const shim = gitShim(`case " $* " in *" status "*|*" --show-scope "*) exec sleep 10;; esac\nexec ${JSON.stringify(realGit())} "$@"`);
 	try {
 		const trees = await withGitTimeout(500, () => readWorktrees(hero));
 		assert.equal(trees.unread, false);
@@ -422,7 +459,12 @@ test("a worktree list that fails, not only one that times out, leaves agents unr
 		const view = await rosterViewAsync(hero);
 		assert.deepEqual(view.unread, [dir], "the main checkout's list couldn't be read");
 		assert.equal(view.roster.find((r) => r.name === "ada-stone")?.busy, false, "nothing read, nothing placed");
-		assert.deepEqual(await unplacedAsync(hero), { list: [], unknown: true });
+		// No name held: nothing could be unplaced, so nothing is read and nothing is unknown.
+		const now = Date.now();
+		assert.deepEqual(await unplacedAsync(hero, now), { list: [], unknown: false });
+		// A name held over 5 minutes: the failed list hides whether it is placed.
+		withStarted(hero, (value) => ({ value: { ...value, started: [...value.started, { agent: "milo-hart", session: "s1", tool: "t-milo", agentId: "m1", description: "milo-hart's task", type: "general-purpose", since: new Date(now - 10 * 60_000).toISOString() }] }, result: null }));
+		assert.deepEqual(await unplacedAsync(hero, now), { list: [], unknown: true });
 	} finally {
 		shim.restore();
 	}

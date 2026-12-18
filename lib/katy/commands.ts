@@ -4,7 +4,7 @@ import { KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyE
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
-import { type BrainRef, brainPath, describeClaim, nextClaim } from "./live-state.ts";
+import { type BrainEntry, type BrainRef, brainPath, describeClaim, nextClaim } from "./live-state.ts";
 import { brainsOf, readBrain } from "./brains.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
@@ -106,6 +106,14 @@ function open(env: Env): { hero: Hero; channel: ReturnType<typeof heroChannel> }
 /** The effort current now, whole (null in the hero mode or with none): its root is the `--at` new docs are minted with. */
 async function effortNow(hero: Hero, env: Env) {
 	return currentEffort(hero.dir, await pilotOf(hero, env.env ?? process.env).catch(() => ""));
+}
+
+/**
+ * The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read only; a
+ * brain it can't read fails only `brains` (empty, with `brainsError`), never the caller (katy:status, katy:brain --list).
+ */
+function brainsView(hero: Hero, env: Env): Promise<{ brains: BrainEntry[]; brainsError?: string }> {
+	return brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
 }
 
 /**
@@ -790,27 +798,39 @@ export const COMMANDS: Command[] = [
 		async run(_params, env) {
 			const { hero, channel } = open(env);
 			const presence = await channel.presence();
-			const signoff = await currentSignoff(hero, channel, "session" in presence ? presence.session : null, env);
-			// A switch whose rpc died mid-way is reported (the next effort-switch says so in its thread); what switches
-			// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
-			const reaped = await reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null);
-			const switchIssues = readSwitchIssues(hero.dir);
-			// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
-			// A timed-out assignment read lists none, with `unplacedUnknown`: a name may already be placed there.
-			const { list: unplacedAgents, unknown: unplacedUnknown } = await unplacedAsync(hero, env.now?.() ?? Date.now());
-			// The brains, keyed by effort id: the live one first, then the parked ones newest first, orphans named. Read
-			// only; a brain status can't read fails only `brains` (empty, with `brainsError`), never the status.
-			const brains = await brainsOf(hero, env.env ?? process.env).then((list) => ({ brains: list }), (error: Error) => ({ brains: [], brainsError: error?.message ?? String(error) }));
-			// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
-			const effort = await effortNow(hero, env);
-			return { ...await status(hero, channel), ...brains, effort: effort?.name ?? null, iteration: await iterationNow(hero.dir, effort), at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(await pilotPresenceOf(hero, channel, env)), ...await (async () => { const log = await channel.events(); return { takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()) }; })(), newByEffort: newByEffort(await channel.threads()), signoff, model: modelView(await channel.claim()), ...await handoffsView(channel, "session" in presence ? presence.session : null, env.writer), ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
+			const session = "session" in presence ? presence.session : null;
+			// Every part below only reads and none waits on another (the iteration on its effort only), so they all start
+			// at once: one part's git calls run while another parses, instead of a dozen reads one after another.
+			const [signoff, reaped, switchIssues, unplacedRead, brains, [effort, iteration], base, pilotPresence, log, threads, claim, handoffs] = await Promise.all([
+				currentSignoff(hero, channel, session, env),
+				// A switch whose rpc died mid-way is reported (the next effort-switch says so in its thread); what switches
+				// couldn't write in the last day is listed (read, never consumed: any caller's status leaves them for katy's).
+				reapSwitch(hero, heroChannel(hero, env.now), { act: false }).catch(() => null),
+				readSwitchIssues(hero.dir),
+				// Names katy's agent hooks hold over 5 minutes with no worktree: katy has each run katy:agent --worktree.
+				// A timed-out assignment read lists none, with `unplacedUnknown`: a name may already be placed there.
+				unplacedAsync(hero, env.now?.() ?? Date.now()),
+				brainsView(hero, env),
+				// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
+				effortNow(hero, env).then(async (effort) => [effort, await iterationNow(hero.dir, effort)] as const),
+				status(hero, channel),
+				pilotPresenceOf(hero, channel, env),
+				channel.events(),
+				channel.threads(),
+				channel.claim(),
+				handoffsView(channel, session, env.writer),
+			]);
+			const { list: unplacedAgents, unknown: unplacedUnknown } = unplacedRead;
+			return { ...base, ...brains, effort: effort?.name ?? null, iteration, at: effort ? effortAt(effort).at : null, ...(unplacedAgents.length ? { unplacedAgents } : {}), ...(unplacedUnknown ? { unplacedUnknown: true } : {}), presence: presenceView(pilotPresence), takeover: takeoverView(log, takeoverConfig(hero.local)), breaktime: breakView(log, breakConfig(hero.local), env.now?.() ?? Date.now()), newByEffort: newByEffort(threads), signoff, model: modelView(claim), ...handoffs, ...(reaped ? { staleSwitch: reaped } : {}), ...(switchIssues.length ? { switchIssues } : {}) };
 		},
 	},
 	{
-		name: "brain", side: "both", usage: "brain <brain> | brain --archive",
-		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it; or archives the live one unchanged, before katy's session compacts it",
+		name: "brain", side: "both", usage: "brain <brain> | brain --archive | brain --list",
+		gist: "Reads one of the pilot's brains, live or parked, by its key (an effort's id, hero, or an orphaned folder's name), scrubbed as the state keeps it; lists them all, as katy:status does, without the rest of the status; or archives the live one unchanged, before katy's session compacts it",
 		async run(params, env) {
 			const { hero } = open(env);
+			// The brains alone, as katy:status lists them: an app's brains view reads this, not the whole status.
+			if (flag(params, "list")) return brainsView(hero, env);
 			// Compacting the brain (lib/katy/winddown.ts): the live BRAIN.md archived as it stands, as the wind-down does.
 			if (flag(params, "archive")) {
 				const archived = archiveBrain(hero, { force: true, now: env.now?.() });

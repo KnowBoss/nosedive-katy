@@ -6,7 +6,7 @@ import { blockedAgents, pendingApprovals } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { KATY_DIR, KatyError } from "./channel.ts";
 import { gitMissing } from "./gitx.ts";
-import { configGet, configMap, configUnread, git, gitAsync, gitBin, type Hero, sharedRead } from "./hero.ts";
+import { configGet, configMap, configUnread, git, gitAsync, gitBin, type Hero, nosediveConfigAsync, sharedRead, worktreeListAsync } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
 import { parseDuration, setting } from "./takeover.ts";
 
@@ -547,10 +547,14 @@ function ownConfig(dir: string): Map<string, string> {
 	return r.status === 0 ? configMap(r.stdout ?? "") : new Map();
 }
 
-/** ownConfig, without blocking; `unread` when git failed (configUnread) (who works there is unknown, not no one). */
+/**
+ * ownConfig, without blocking, while `extensions.worktreeConfig` is on (the only time it is asked); `unread` when git
+ * failed (configUnread) (who works there is unknown, not no one). Its worktree scope, from the one config read katy:status's
+ * worktree list shares (nosediveConfigAsync), so a status reads each worktree's config once, not twice.
+ */
 async function ownConfigAsync(dir: string): Promise<{ config: Map<string, string>; unread: boolean }> {
-	const r = await gitAsync(dir, ...OWN_CONFIG);
-	return { config: r.ok ? configMap(r.raw) : new Map(), unread: configUnread(r) };
+	const { worktree, unread } = await nosediveConfigAsync(dir);
+	return { config: worktree, unread };
 }
 
 /**
@@ -657,11 +661,17 @@ export async function assignmentsAsync(hero: Pick<Hero, "dir" | "local">, on?: b
  */
 function readAssignments(hero: Pick<Hero, "dir" | "local">, on?: boolean): Promise<{ list: Assignment[]; on: boolean; unread: boolean }> {
 	const read = async () => {
-		const [configOn, list] = await Promise.all([on === undefined ? readConfigOn(hero.dir) : { on, unread: false }, gitAsync(hero.dir, ...WORKTREE_LIST)]);
+		const configOnRead = on === undefined ? readConfigOn(hero.dir) : { on, unread: false };
+		const list = await worktreeListAsync(hero.dir);
+		// Each worktree's config is asked for as soon as the list is in, as katy:status's worktree read asks for it, so the
+		// two share one git call per worktree (nosediveConfigAsync) rather than racing; it is used only while per-worktree
+		// config is on.
 		const own = Promise.all(heroWorktrees(hero, list).map(async (w) => {
-			const mine = configOn.on && existsSync(w.path) ? await ownConfigAsync(w.path) : null;
+			const config = existsSync(w.path) ? ownConfigAsync(w.path) : null;
+			const mine = (await configOnRead).on ? await config : null;
 			return ownAs(w, mine?.config ?? null, mine?.unread);
 		}));
+		const configOn = await configOnRead;
 		const outside = Promise.all(readExternal(hero).map(fromExternalAsync));
 		return { list: [...await own, ...await outside], on: configOn.on, unread: configOn.unread || !list.ok };
 	};
@@ -1417,6 +1427,9 @@ export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now(), li
  * may already be placed there, and katy must not ask an agent to bind a worktree it may have. Ask again later.
  */
 export async function unplacedAsync(hero: Pick<Hero, "dir" | "local">, now = Date.now()): Promise<{ list: { name: string; description: string; since: string }[]; unknown: boolean }> {
+	// No name held long enough to be unplaced: nothing to list, and nothing a timed-out read could hide, so the
+	// assignments (a git call per worktree) aren't read at all.
+	if (!started(hero, now).some((r) => now - (Date.parse(r.since) || now) > UNPLACED_AFTER)) return { list: [], unknown: false };
 	const read = await readAssignments(hero);
 	if (read.unread || read.list.some((a) => a.unread)) return { list: [], unknown: true };
 	return { list: unplaced(hero, now, read.list), unknown: false };

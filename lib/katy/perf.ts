@@ -15,7 +15,9 @@ import { findHero } from "./hero.ts";
 // into one file, so a worker in a file of its own would not be there to fork.
 
 /** The commands katy:perf may time: reads only, so a run never writes the pilot's conversation or pushes anything. */
-export const PERF_READS = ["status", "agents", "efforts", "thread", "find-work-categories"] as const;
+export const PERF_READS = ["status", "agents", "efforts", "thread", "find-work-categories", "brain-list"] as const;
+/** The command and params each of PERF_READS runs, where it isn't the command of that name with none (`brain-list`: `brain --list`). */
+export const perfCall = (read: string): [command: string, params: Record<string, unknown>] => (read === "brain-list" ? ["brain", { list: true }] : [read, {}]);
 /** What katy:perf times with no `--commands`: what brij and /katy ask for on every load or change. */
 export const PERF_DEFAULT = ["status", "agents", "efforts"] as const;
 /** Warm runs per command with no `--warm`. */
@@ -315,7 +317,8 @@ async function perfWorker(): Promise<void> {
 		process.exit(1);
 	});
 	const tracker = trackSpawns();
-	const one = () => runCommand(command, {}, { cwd: process.cwd(), writer: { rpc: {} } });
+	const [name, params] = perfCall(command);
+	const one = () => runCommand(name, params, { cwd: process.cwd(), writer: { rpc: {} } });
 	// Overlapping calls, as an rpc answering requests at once runs them.
 	const n = Math.max(1, Number(atOnce) || 1);
 	const run = () => atOnceAll(n, one);

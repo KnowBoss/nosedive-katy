@@ -122,6 +122,45 @@ export function configKey(key: string): string {
 /** A key's value in a configMap, as `git config --get <key>` trimmed, or null when unset or empty. */
 export const configGet = (map: Map<string, string>, key: string): string | null => map.get(configKey(key))?.trim() || null;
 
+/**
+ * A `git config -z --show-scope --get-regexp` listing (`<scope>\0<key>\n<value>\0` per entry) as two configMaps: every
+ * scope's (`config`, as configMap gives a plain listing) and the worktree scope's alone (`worktree`, as `git config
+ * --worktree` lists it while `extensions.worktreeConfig` is on).
+ */
+export function scopedConfigMaps(z: string): { config: Map<string, string>; worktree: Map<string, string> } {
+	const config = new Map<string, string>();
+	const worktree = new Map<string, string>();
+	const parts = z.split("\0");
+	for (let i = 0; i + 1 < parts.length; i += 2) {
+		const scope = parts[i]!;
+		const entry = parts[i + 1]!;
+		if (!entry) continue;
+		const at = entry.indexOf("\n");
+		const key = configKey(at < 0 ? entry : entry.slice(0, at));
+		const value = at < 0 ? "" : entry.slice(at + 1);
+		config.set(key, value);
+		if (scope === "worktree") worktree.set(key, value);
+	}
+	return { config, worktree };
+}
+
+/**
+ * A checkout's `nosedive.*` config, every scope and its own worktree scope, in one git call that overlapping reads share
+ * (katy:status's worktree list and the agents' assignments both read each worktree's): empty when none is set (git
+ * exits 1), `unread` when git failed otherwise or timed out (configUnread).
+ */
+export function nosediveConfigAsync(dir: string): Promise<{ config: Map<string, string>; worktree: Map<string, string>; unread: boolean }> {
+	return sharedRead(`nosedive-config\0${dir}`, async () => {
+		const r = await gitAsync(dir, "config", "-z", "--show-scope", "--get-regexp", "^nosedive\\.");
+		return { ...(r.ok ? scopedConfigMaps(r.raw) : { config: new Map<string, string>(), worktree: new Map<string, string>() }), unread: configUnread(r) };
+	});
+}
+
+/** `git worktree list --porcelain` in `dir`, without blocking; overlapping reads share one git call. */
+export function worktreeListAsync(dir: string): Promise<GitAsync> {
+	return sharedRead(`worktree-list\0${dir}`, () => gitAsync(dir, "worktree", "list", "--porcelain"));
+}
+
 /** The main checkout of the repo `cwd` is in, so a session in any worktree talks on the one channel. */
 export function mainCheckout(cwd: string): string {
 	const common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
