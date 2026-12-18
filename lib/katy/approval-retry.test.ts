@@ -229,6 +229,17 @@ test("Allow comes back to katy as an approval-retry item until katy replies; Den
 	assert.deepEqual((await wait(later + 10 * RETRY_AGAIN_MS)).inbound, []);
 });
 
+test("an allowed call whose command was kept with secrets redacted is never handed back to run as shown", async () => {
+	const { expire, questions, wait, pick } = await setup();
+	await expire("curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123' https://example.com/api");
+	const [q] = await questions();
+	assert.match(q!.approval!.command, /<redacted>/, "the card keeps no secret");
+	await pick(q!, "Allow");
+	const [item] = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
+	assert.match(String(item!.note), /re-run its own original step \(its command shows secrets as <redacted>: never run the text shown/);
+	assert.doesNotMatch(String(item!.note), /re-run exactly this step/);
+});
+
 test("a deleted thread drops its picks; the inbox hands the pick back in place of its answer and acks it", async () => {
 	const { dir, channel, expire, questions, pick } = await setup();
 	await expire("make release");
