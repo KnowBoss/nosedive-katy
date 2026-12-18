@@ -334,3 +334,83 @@ test("an effort thread deleted stops following; a mine watch an effort follows k
 	assert.deepEqual((await runCommand("watch-pr", { list: true }, { cwd: s.hero })).efforts, []);
 	assert.ok(readWatches(s.channel.dir).every((w) => !w.followers.length));
 });
+
+test("a PR's last reply and its merge in one round are one pointer line, never two PRs in a digest", async () => {
+	const s = await setup({ mine: false });
+	const pr = s.host.add({ number: 7, mine: false });
+	const home = await s.thread("Home");
+	const rollup = await s.thread("Roll-up");
+	await s.watch(PR7, home);
+	await s.watch(PR7, rollup);
+	pr.comments.push({ id: 1, user: "reviewer", body: "Merging.", at: "2026-12-01T10:05:00Z" });
+	pr.state = "closed";
+	pr.merged = true;
+	await s.check();
+	const [pointer] = (await s.inbound())("pr-pointer");
+	assert.deepEqual([pointer!.count, pointer!.digest, pointer!.pointers.map((p: { summary: string }) => p.summary)], [1, false, ["New reply on o/app#7 from reviewer; o/app#7 merged"]]);
+});
+
+test("effort follows: a PR still listed whose watch ended joins again; unfollowing never takes a thread off a watch it asked for itself", async () => {
+	const s = await setup({ mine: false });
+	s.host.add({ owner: "o", repo: "hero", number: 1, mine: false, state: "closed" });
+	s.host.add({ number: 7, mine: false });
+	s.host.add({ number: 9, mine: false });
+	effortRoot(s.hero, [PR7, PR9]);
+	const asker = await s.thread("Asked on 7");
+	const rollup = await s.thread("Iteration 2 PRs");
+	// The roll-up asked for PR 9 itself, for 30 days; the asker asked for PR 7 for 3.
+	await runCommand("watch-pr", { url: PR9, katyThread: rollup, days: 30 }, s.env);
+	await s.watch(PR7, asker);
+	await runCommand("watch-pr", { followEffort: "alpha", katyThread: rollup }, s.env);
+	assert.equal((await s.check()).followed, 1, "PR 7 joined; PR 9 reached already; the closed hero PR passed over");
+	const listed = (await runCommand("watch-pr", { list: true }, { cwd: s.hero })).efforts as { prs: string[]; closed: string[] }[];
+	assert.deepEqual([listed[0]!.prs, listed[0]!.closed], [[PR7], ["https://github.com/o/hero/pull/1"]]);
+	// The asker's 3 days end: the watch goes, and the next look joins the roll-up to a new one, as the effort still lists PR 7.
+	s.tick(4 * 86_400_000);
+	const later = await s.check();
+	assert.ok(later.ended.some((e) => e.pr === PR7 && e.reason === "expired"));
+	s.tick(DISCOVER_EVERY_MS);
+	assert.equal((await s.check({ force: false })).followed, 1);
+	assert.deepEqual(readWatches(s.channel.dir).filter((w) => w.pr === PR7).map((w) => [w.katyThread, w.followers, w.expiresAt]), [[null, [rollup], null]]);
+	// Unfollowing leaves PR 7, whose watch only the effort kept, and keeps the roll-up's own watch on PR 9.
+	await runCommand("watch-pr", { unfollowEffort: "alpha", katyThread: rollup }, s.env);
+	assert.deepEqual(readWatches(s.channel.dir).map((w) => [w.pr, w.katyThread]), [[PR9, rollup]]);
+});
+
+test("a thread asking for an effort's watch gives it an end; the effort letting go keeps it for that thread, never for the home it found itself", async () => {
+	const s = await setup({ mine: false });
+	s.host.add({ owner: "o", repo: "hero", number: 1, mine: false, state: "closed" });
+	const seven = s.host.add({ number: 7, mine: false });
+	const nine = s.host.add({ number: 9, mine: false });
+	effortRoot(s.hero, [PR7, PR9]);
+	const rollup = await s.thread("Iteration 2 PRs");
+	await runCommand("watch-pr", { followEffort: "alpha", katyThread: rollup }, s.env);
+	await s.check();
+	// PR 7's first reply finds it a home of its own; a thread asks for PR 9 and becomes its home, with an end.
+	seven.comments.push({ id: 1, user: "reviewer", body: "Hi.", at: "2026-12-01T10:05:00Z" });
+	await s.check();
+	const asker = await s.thread("Asked on 9");
+	assert.equal((await s.watch(PR9, asker)).joined, "home");
+	assert.notEqual(readWatches(s.channel.dir).find((w) => w.pr === PR9)!.expiresAt, null);
+	void nine;
+	effortRoot(s.hero, []);
+	s.tick(DISCOVER_EVERY_MS);
+	assert.equal((await s.check({ force: false })).unfollowed, 2);
+	assert.deepEqual(readWatches(s.channel.dir).map((w) => [w.pr, w.katyThread, w.followers]), [[PR9, asker, []]]);
+});
+
+test("a store from before followers, with two watches on one PR, is read as one: one home, the other thread a follower, the furthest cursor", async () => {
+	const s = await setup({ mine: false });
+	s.host.add({ number: 7, mine: false });
+	const a = await s.thread("A");
+	const b = await s.thread("B");
+	await s.watch(PR7, a);
+	const store = join(s.channel.dir, "pr-watches.json");
+	const raw = JSON.parse(readFileSync(store, "utf8")) as { watches: Record<string, unknown>[] };
+	const [first] = raw.watches;
+	delete first!.followers;
+	raw.watches.push({ ...first!, id: "01a28800-0000-7000-8000-00000000beef", katyThread: b, lastSeen: { issues: "500", pulls: "0", reviews: "" } });
+	writeFileSync(store, JSON.stringify(raw));
+	const watches = readWatches(s.channel.dir);
+	assert.deepEqual(watches.map((w) => [w.id, w.katyThread, w.followers, w.lastSeen.issues]), [[first!.id, a, [b], "500"]]);
+});

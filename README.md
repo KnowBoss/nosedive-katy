@@ -935,12 +935,14 @@ twice and, with `--mine`, asked each review's Decide twice.
 - **Home and followers.** A watch's `katyThread` is its home; `followers` are the other katy threads that follow it,
   oldest first (at most 20, `too-many`). `watch-pr <url> --katy-thread <id>` on a PR already watched joins that watch:
   as its home when it has none (a mine watch before its first review), else as a follower (`joined: "home"` or
-  `"follower"`); a reply watch's end moves out to the new `--days`. `--list` shows each watch's `followers`
-  (`{ id, title }`).
+  `"follower"`); the watch's end moves out to the new `--days` (a watch only an effort kept gets that end, so it never
+  outlives the ask). `--list` shows each watch's `followers` (`{ id, title }`). A store from before followers that
+  holds two watches on one PR and comment thread is read as one: the first keeps its home, the others' threads become
+  its followers, and each stream's cursor is the furthest any had seen.
 - **Items go home only.** Every `pr-reply`, `pr-review` (so every Decide) and `pr-watch` item goes to the home. A thread
   a watch finds for itself (no home yet) is never one of its followers.
-- **Pointers.** After a round, each follower gets one `pr-pointer` item for every watch it follows that posted to its
-  home or ended (closed, merged) in that round, handed to katy's wait as `{ kind: "pr-pointer", thread, pointers,
+- **Pointers.** After a round, each follower gets one `pr-pointer` item listing every watch it follows that posted to
+  its home or ended (closed, merged) in that round, one line per PR (its last replies and its merge are one line), handed to katy's wait as `{ kind: "pr-pointer", thread, pointers,
   count, digest, note }`: `pointers` one per PR (at most 20, `count` all of them), each `{ watch, pr, ref, summary,
   home }`. `summary` is one line, such as `New review on owner/name#7 from ana (changes requested)`, `2 new replies on
   owner/name#9 from bo, cy` or `owner/name#7 merged`, redacted as any item is; `home` is the home thread's id, for the
@@ -970,14 +972,17 @@ effort lists; `--unfollow-effort <effort> --katy-thread <id>` stops it.
   a GitHub Enterprise host `KATY_GH_HOSTS` names, and Azure DevOps; any other host is never read. An effort katy:efforts
   doesn't know is `missing`; at most 10 efforts are followed (`too-many`) and 50 PRs taken up per effort.
 - **Joining and leaving.** At the poller's next round, then every 5 minutes at most (claimed under the store's lock, as
-  `--mine`'s look is), each follow is brought up to its effort's list with no one asking: a PR listed since joins as a
-  follower of its whole PR's watch (mine or reply), or of a new reply watch, read once as adding one is, which lives
-  while the PR is open and the effort lists it; a PR listed while closed or merged is passed over; a PR the effort no
-  longer lists leaves, and a watch only the effort kept goes. A PR that closes or merges ends its watch, and the
-  roll-up hears it as a pointer. A PR that can't be read, or an effort root that can't, waits for the next look.
+  `--mine`'s look is), each follow is brought up to its effort's list with no one asking: each listed PR whose whole
+  PR's watch doesn't reach the thread joins, as a follower of that watch (mine or reply) or of a new reply watch, read
+  once as adding one is, which lives while the PR is open and an effort lists it. So a PR listed since joins, and so
+  does one still listed whose watch ended (a 3-day watch that expired). A PR found closed or merged is passed over and
+  not read again while listed; a PR the effort no longer lists leaves, if this follow joined it, and a watch only
+  efforts kept goes once no effort's thread is on it, with the home it found itself. A PR that closes or merges ends
+  its watch, and the roll-up hears it as a pointer. A PR that can't be read, or an effort root that can't, waits for
+  the next look. `--unfollow-effort` never takes a thread off a watch it asked for itself or another follow joined.
 - **Always a follower.** The roll-up thread never becomes a PR's home by following: each PR's items find or start the
   PR's own thread. A follow whose thread is deleted goes. `--list` shows `efforts`, each `{ effort, katyThread,
-  katyThreadTitle, since, prs }`.
+  katyThreadTitle, since, prs, closed }` (`prs` the PRs it joined the thread to, `closed` those it passes over).
 
 ### Mine: reviews on the pilot's own PRs
 
