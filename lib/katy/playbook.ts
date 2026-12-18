@@ -157,10 +157,12 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   item under a pilot message only when it names it; with \`--thread\` alone it shows at thread level, so a question you
   composed before their newest message never reads as the answer to it. Refer to messages by topic ("the question about
   deployment"): apps can order messages differently.
-- Name another thread as a link: wherever a message names a thread by its title (a Sweep's rows and summary, what you
-  closed, "see the thread about X"), write \`[<title>](brij:thread/<thread id>)\`, its id whole from \`katy:thread\` or
-  the item, so brij opens that thread on a click. It is plain markdown: an app that doesn't know the \`brij:\` form shows
-  the title as text or a dead link, and nothing breaks.
+- Name another thread as a link: wherever a message names a thread by its title (a Sweep's rows, its parked line and
+  its summary, what you closed, "see the thread about X"), write \`[<title>](brij:thread/<thread id>)\`, so brij opens
+  that thread on a click. Take the id whole from \`katy:thread\` or the item, never from a message's text, and escape
+  each \`[\`, \`]\` and \`\\\` in the title with a \`\\\`, so no title can end the link early or point it at another thread.
+  It is plain markdown: an app that doesn't know the \`brij:\` form shows the title as text or a dead link, and nothing
+  breaks.
 - A \`katy:say\` or \`katy:ask\` with neither \`--thread\` nor \`--reply-to\` starts a new thread: give it \`--title\`, a
   few words the pilot can scan in a list. Left off, katy names it from your text's first sentence (clipped to about 60
   characters) and its answer says so (\`titleDerived\`). Copy a \`--reply-to\` id whole from the item: a garbled one is
@@ -262,12 +264,13 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   as one message, the rows grouped by action in this order, each group under a header that says what its icon means,
   with its count: \`✅ Close (n)\`, \`🔁 Keep: work running (n)\`, \`⏳ Keep: waiting on you (n)\`, \`💡 Keep: parked idea
   or spec (n)\`; leave out an empty group, and no separate legend. One thread per line, in every group (never several
-  packed into one line): \`N. [<title>](brij:thread/<thread id>): <one-line reason>\`, N its number in the list you
-  were given, the title a link to its thread (for a close, the finding you'd close it with). Parked threads (\`parked: true\` in \`katy:thread\`: ideas and specs kept for later) are
-  no rows: the instruction names them in one line at its end, \`Parked (N): <title>, <title>, …\`; copy it as it is
-  just above the last line, and review none of them. From chat, list them that way yourself. Review parked threads row
-  by row only in a sweep of parked threads: the pilot asks for one, or its instruction says it is one and lists them as
-  its rows. End with the line \`Close N, keep M.\`:
+  packed into one line): \`N. [<title>](brij:thread/<thread id>): <one-line reason>\`, the title a link to its thread,
+  N its number in the list you were given, and the reason, for a close, the finding you'd close it with. Parked threads
+  (\`parked: true\` in \`katy:thread\`: ideas and specs kept for later) are no rows: the instruction names them in one
+  line at its end, \`Parked (N): <title>, <title>, …\`; write that line just above the last line, its titles in the
+  same order, each linked to its thread as in the rows, and review none of them. From chat, list them that way
+  yourself. Review parked threads row by row only in a sweep of parked threads: the pilot asks for one, or its
+  instruction says it is one and lists them as its rows. End with the line \`Close N, keep M.\`:
   \`\`\`
   ✅ Close (1)
   1. [Retry the flaky upload test](brij:thread/01a28000-0000-7000-8000-000000000001): fixed by the retry PR, CI green since
@@ -275,7 +278,7 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   ⏳ Keep: waiting on you (1)
   2. [Pick the cache size](brij:thread/01a28000-0000-7000-8000-000000000002): your answer on the open question decides it
 
-  Parked (2): Dark mode idea, Offline sync spec
+  Parked (2): [Dark mode idea](brij:thread/01a28000-0000-7000-8000-000000000003), [Offline sync spec](brij:thread/01a28000-0000-7000-8000-000000000004)
   Close 1, keep 1.
   \`\`\`
   Note the id \`katy:say\` answers for that message: it is the proposal. Then \`katy:ask\` "Apply these closes?" there,
@@ -285,9 +288,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   in that thread and closes it in one step, and refuses a thread with any activity after the proposal (\`changed\`, nothing
   written). Never close a refused one another way: list it as "skipped: changed since the proposal". Park each row kept
   as a parked idea or spec, \`katy:park <session> <thread>\`, so the next sweep leaves it out (the pilot's word or your
-  question there unparks it; \`katy:unpark\` when its work starts). Then post the
-  summary in the Sweep thread (closed, kept and skipped, each by its title, linked as in the rows) and \`katy:close\` the Sweep thread itself. On
-  Hold off, close nothing, say so, and leave the Sweep thread open. The pilot can reopen any closed thread.
+  question there unparks it; \`katy:unpark\` when its work starts). Then post the summary in the Sweep thread (closed,
+  kept and skipped, each by its title, linked as in the rows) and \`katy:close\` the Sweep thread itself. On Hold off,
+  close nothing, say so, and leave the Sweep thread open. The pilot can reopen any closed thread.
 - The pilot's ✓ ("Leave this to katy") comes as three \`request\`s, each with the thread's \`title\` and \`history\`:
   - \`carry-on\` (the pilot's ✓): read what you need (reads only), then post your plan with
     \`katy:say <session> <plan> --plan --reply-to <its id>\`: a one-line summary first (the app shows it on the folded

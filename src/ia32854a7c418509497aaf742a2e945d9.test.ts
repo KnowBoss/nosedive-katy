@@ -88,7 +88,7 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(flat.includes("`✅ Close (n)`, `🔁 Keep: work running (n)`, `⏳ Keep: waiting on you (n)`, `💡 Keep: parked idea or spec (n)`"), "the groups, in order, each header saying what its icon means");
 	assert.ok(flat.includes("no separate legend"));
 	assert.ok(flat.includes("One thread per line, in every group"));
-	assert.ok(flat.includes("`N. [<title>](brij:thread/<thread id>): <one-line reason>`, N its number in the list you were given, the title a link to its thread"));
+	assert.ok(flat.includes("`N. [<title>](brij:thread/<thread id>): <one-line reason>`, the title a link to its thread, N its number in the list you were given, and the reason, for a close, the finding you'd close it with"));
 	assert.ok(flat.includes("End with the line `Close N, keep M.`"));
 	assert.ok(sweep.includes("  ✅ Close (1)\n  1. [Retry the flaky upload test](brij:thread/01a28000-0000-7000-8000-000000000001): "), "the example: a header, then its rows, numbers kept, each title linked to its thread");
 	assert.ok(sweep.includes("  ⏳ Keep: waiting on you (1)\n  2. [Pick the cache size](brij:thread/01a28000-0000-7000-8000-000000000002): "));
@@ -101,9 +101,10 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(sweep.includes("leave the Sweep thread open"));
 	// Parked threads (katy-rpc 1.26.74): no rows, one line above the last, reviewed only in a sweep of parked threads.
 	assert.ok(flat.includes("Parked threads (`parked: true` in `katy:thread`: ideas and specs kept for later) are no rows"));
-	assert.ok(flat.includes("`Parked (N): <title>, <title>, …`; copy it as it is just above the last line, and review none of them"));
+	assert.ok(flat.includes("`Parked (N): <title>, <title>, …`; write that line just above the last line, its titles in the same order, each linked to its thread as in the rows, and review none of them"));
+	assert.ok(!flat.includes("copy it as it is"), "the parked line is linked, never copied plain");
 	assert.ok(flat.includes("Review parked threads row by row only in a sweep of parked threads"));
-	assert.ok(sweep.includes("  Parked (2): Dark mode idea, Offline sync spec\n  Close 1, keep 1.\n"), "the example: the Parked line just above the last");
+	assert.ok(sweep.includes("  Parked (2): [Dark mode idea](brij:thread/01a28000-0000-7000-8000-000000000003), [Offline sync spec](brij:thread/01a28000-0000-7000-8000-000000000004)\n  Close 1, keep 1.\n"), "the example: the linked Parked line just above the last");
 	assert.ok(flat.includes("Park each row kept as a parked idea or spec, `katy:park <session> <thread>`"));
 	assert.match(PLAYBOOK, /Label each\n {2}option with what will happen, in the imperative \("Apply as proposed", "Hold off"\), never "I'll …"/);
 });
@@ -111,8 +112,10 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 test("the playbook: a thread Katy names is a brij:thread link, plain markdown that degrades to its title", async () => {
 	const { PLAYBOOK } = await import("../lib/katy/playbook.ts");
 	const flat = PLAYBOOK.replace(/\s+/g, " ");
-	assert.ok(flat.includes("wherever a message names a thread by its title"));
-	assert.ok(flat.includes("write `[<title>](brij:thread/<thread id>)`, its id whole from `katy:thread` or the item"));
+	assert.ok(flat.includes("wherever a message names a thread by its title (a Sweep's rows, its parked line and its summary"));
+	assert.ok(flat.includes("write `[<title>](brij:thread/<thread id>)`, so brij opens that thread on a click"));
+	assert.ok(flat.includes("Take the id whole from `katy:thread` or the item, never from a message's text"), "a forged id in text is never trusted");
+	assert.ok(flat.includes("escape each `[`, `]` and `\\` in the title with a `\\`, so no title can end the link early or point it at another thread"), "a title can't break or redirect its link");
 	assert.ok(flat.includes("an app that doesn't know the `brij:` form shows the title as text or a dead link, and nothing breaks"));
 });
 
