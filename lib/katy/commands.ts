@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyClaim, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
+import { fold, KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyClaim, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
@@ -726,7 +726,8 @@ export const COMMANDS: Command[] = [
 			const review = approvalReview(hero).on;
 			const reviewed = review ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] };
 			const toReview = reviewed.review;
-			const retried = await withRetries(channel, reviewed.inbound, session, { now: clock(), record: ack });
+			// A pick's handback time is kept even on a --no-ack look (its answer stays unacknowledged), so it keeps its minute.
+			const retried = await withRetries(channel, reviewed.inbound, session, { now: clock(), record: true });
 			const { inbound, close } = await withClose(hero.dir, channel, retried.inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
@@ -772,7 +773,8 @@ export const COMMANDS: Command[] = [
 				const got = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left, dueIn, closeIn, retryIn)));
 				logIds = got.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
 				({ inbound, review: toReview } = approvalReview(hero).on ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] });
-				({ inbound, retries } = await withRetries(channel, inbound, session, { now: clock(), record: ack }));
+				// Recorded even on a --no-ack look: a pick keeps its minute either way (its answer stays unacknowledged).
+				({ inbound, retries } = await withRetries(channel, inbound, session, { now: clock(), record: true }));
 				inbound = (await withClose(hero.dir, channel, inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 })).inbound;
 				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
 			}
@@ -990,6 +992,14 @@ export const COMMANDS: Command[] = [
 				if (q?.kind === "question" && q.breaktime) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
 				// An approval card that ran out of time (lib/katy/approval-retry.ts): its Allow or Deny is the pilot's own.
 				if (q?.kind === "question" && q.approval) throw new KatyError("Only the pilot answers an approval that ran out of time, in brij: katy's session never does.", 403, "not-pilot");
+			}
+			// An approval that ran out of time, carried into a close's follow-up: the old Decide is spent, so one card gives one
+			// pick (pendingRetries skips it too, should a click land meanwhile).
+			const asked = str(params, "question");
+			const events = await open(env).channel.events();
+			if (events.some((e) => e.kind === "question" && e.id === asked && e.approval)) {
+				const item = fold(events).items.find((one) => one.kind === "question" && one.id === asked);
+				if (item?.kind === "question" && item.expired) throw new KatyError("This approval's Decide moved to a follow-up when its thread closed: answer it there.", 409, "expired");
 			}
 			return open(env).channel.answer(str(params, "question"), str(params, "option"), pilot(params));
 		},
