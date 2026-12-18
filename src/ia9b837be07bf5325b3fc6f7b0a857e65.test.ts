@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
-import { i3696c75833f55c1090b3079679426dcc as impl } from "./i3696c75833f55c1090b3079679426dcc.ts";
+import { ia9b837be07bf5325b3fc6f7b0a857e65 as impl } from "./ia9b837be07bf5325b3fc6f7b0a857e65.ts";
 
 // gh and az are off in tests (KATY_PR_WATCH_RUN=off): lib/katy/pr-watch.test.ts adds watches through a fake host.
-test("watch-pr <url> --katy-thread <id> [--thread <comment-thread>] [--asked <user>] [--days <n>]", async () => {
+test("watch-pr <url> [--katy-thread <id>] [--thread <comment-thread>] [--asked <user>] [--days <n>]", async () => {
 	const { hero } = await hookedHero();
 	const said = await runCommand("say", { session: "s1", text: "Asked on the PR.", title: "PR question" }, { cwd: hero });
 	const thread = String(said.thread ?? said.id);
