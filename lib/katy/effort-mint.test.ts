@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { KATY_CAPE_ID, scopeOf } from "./canonical-kind.ts";
-import { coreMint, effortMint, type MintRun } from "./effort-mint.ts";
+import { cmdSafe, coreMint, effortMint, mintEnv, type MintRun } from "./effort-mint.ts";
 import { createEffort, parseEffort } from "./efforts.ts";
 import { effortDoc } from "./test-crud.ts";
 import { sh, team } from "./test-team.ts";
@@ -94,11 +94,30 @@ test("when crud refuses, katy:effort --new says core's words and makes nothing",
 		assert.equal(sh(o.main, "branch", "--list", "alpha"), "", "no local branch");
 		effortMint.mint = coreMint(fakeCrud([], () => ({ code: 0, stdout: "kb/elsewhere.md\n", stderr: "" })));
 		await assert.rejects(createEffort(o, "alpha"), /minted kb\/elsewhere\.md, not in its scratch repo/);
+		// An id that isn't a uuid never names a file in the hero.
+		for (const bad of ["../../x", "a b", "01a28a5a"]) {
+			effortMint.mint = coreMint(fakeCrud([], ({ args, env }) => {
+				const at = args[args.indexOf("--at") + 1]!;
+				const file = join(at, "bad.md");
+				mkdirSync(at, { recursive: true });
+				writeFileSync(file, CRUD_TEXT(bad));
+				return { code: 0, stdout: `${relative(env.NOSEDIVE_HERO!, file)}\n`, stderr: "" };
+			}));
+			await assert.rejects(createEffort(o, "alpha"), /with no uuid id katy can take/, bad);
+		}
+		assert.equal(sh(o.main, "branch", "--list", "alpha"), "", "still no local branch");
 		assert.deepEqual(readdirSync(join(o.main, ".nosedive", "local", "katy")).filter((f) => f.startsWith("mint-")), [], "the scratch repo goes either way");
 	} finally {
 		effortMint.mint = was;
 		t.done();
 	}
+});
+
+test("crud runs with none of git's repository pointers, and on Windows only with arguments cmd.exe passes on as they are", () => {
+	const env = mintEnv({ NOSEDIVE_HERO: "/h" }, { PATH: "/bin", GIT_DIR: "/hero/.git", GIT_WORK_TREE: "/hero", GIT_INDEX_FILE: "/hero/.git/index", GIT_COMMON_DIR: "/hero/.git", GIT_OBJECT_DIRECTORY: "/o", GIT_AUTHOR_NAME: "kept" });
+	assert.deepEqual(env, { PATH: "/bin", GIT_AUTHOR_NAME: "kept", GIT_TERMINAL_PROMPT: "0", NOSEDIVE_HERO: "/h" }, "a hook's GIT_DIR can't point crud's scratch commit at the hero");
+	for (const ok of ["The alpha effort: say what it is for", "C:\\Users\\a b\\hero\\.nosedive\\local\\katy\\mint-x\\repo", "katy:effort", "--meta"]) assert.ok(cmdSafe(ok), ok);
+	for (const bad of ['a"b', "100%", "hi!", "a\nb", "a\rb"]) assert.ok(!cmdSafe(bad), bad);
 });
 
 test("the tests' stand-in for crud writes what the real core's crud writes", { skip: !process.env.KATY_CORE_HERO && "set KATY_CORE_HERO to a hero wearing katy to mint with the real core" }, async () => {
