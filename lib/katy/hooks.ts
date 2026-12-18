@@ -1233,16 +1233,18 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 export const MAX_COMMAND = 8000;
 
 /** What a call does, for the card: its line ("run `git push origin main`") and what runs in full (the command, else the input as JSON). */
-export function describeCall(tool: string, input: Record<string, unknown>, cwd: string): { summary: string; command: string } {
+export function describeCall(tool: string, input: Record<string, unknown>, cwd: string, scrub: (text: string) => string = (text) => text): { summary: string; command: string } {
 	const str = (name: string) => (typeof input[name] === "string" ? input[name] as string : "");
 	const rel = (path: string) => (path && cwd && path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path);
 	const json = JSON.stringify(input, null, 2);
-	if (tool === "Bash" && str("command")) return { summary: `run \`${clip(oneLine(str("command")), 160)}\``, command: str("command") };
+	// Scrubbed before it is clipped: a credential cut in two by the clip would slip past the scrubber into the summary,
+	// which brij shows on the card and in its desktop notification.
+	if (tool === "Bash" && str("command")) return { summary: `run \`${clip(oneLine(scrub(str("command"))), 160)}\``, command: str("command") };
 	if ((tool === "Edit" || tool === "MultiEdit") && str("file_path")) return { summary: `edit ${rel(str("file_path"))}`, command: json };
 	if (tool === "Write" && str("file_path")) return { summary: `write ${rel(str("file_path"))}`, command: json };
 	if (tool === "NotebookEdit" && str("notebook_path")) return { summary: `edit ${rel(str("notebook_path"))}`, command: json };
 	if (tool === "Read" && str("file_path")) return { summary: `read ${rel(str("file_path"))}`, command: json };
-	if (tool === "WebFetch" && str("url")) return { summary: `fetch ${clip(str("url"), 160)}`, command: json };
+	if (tool === "WebFetch" && str("url")) return { summary: `fetch ${clip(scrub(str("url")), 160)}`, command: json };
 	const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
 	if (mcp) return { summary: `use ${mcp[2]} on ${mcp[1]}`, command: json };
 	return { summary: `use ${tool}`, command: json };
@@ -1345,7 +1347,8 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	const tool = input.tool ?? "unknown";
 	const config = opts.config ?? effectiveApproveConfig(hero);
 	const cwd = input.cwd ?? hero.dir;
-	const { summary, command } = describeCall(tool, input.input, cwd);
+	const secrets = secretsOf(hero);
+	const { summary, command } = describeCall(tool, input.input, cwd, (text) => chatText(text, secrets));
 	if (command.length > MAX_COMMAND) throw new KatyError(`This call is over ${MAX_COMMAND} characters: a card wouldn't show all of it, so the harness asks.`, 413, "too-long");
 	const askRule = askRuleFor(tool, input.input, askRules(env.CLAUDE_PROJECT_DIR || hero.dir, env));
 	let grade: Grade | null = null;
@@ -1357,7 +1360,6 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	}
 	const who = asker(hero, await channel.presence(), { cwd, ...(input.session ? { session: input.session } : {}), ...(input.agentId ? { agentId: input.agentId } : {}), ...(input.agentType ? { agentType: input.agentType } : {}) });
 	const trusted = opts.trusted === true;
-	const secrets = secretsOf(hero);
 	const description = typeof input.input.description === "string" ? plain(input.input.description) : "";
 	// The agent's own words on what it is doing are shown as its own, after katy's own note: never above it.
 	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");

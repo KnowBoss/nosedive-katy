@@ -2941,9 +2941,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async answer(question: unknown, option: unknown, pilot: Pilot) {
 			const who = cleanPilot(pilot);
 			return locked(async () => {
-				const asked = foldOf(await events()).items.find((item) => item.kind === "question" && item.id === question);
+				const all = await events();
+				const asked = foldOf(all).items.find((item) => item.kind === "question" && item.id === question);
 				if (!asked || asked.kind !== "question") throw new KatyError("There is no such question.", 404, "missing");
 				if (asked.answer) throw new KatyError("This question is already answered.", 409, "answered");
+				// An approval that ran out of time (lib/katy/approval-retry.ts), carried into a close's follow-up: the old Decide is
+				// spent, checked under the log's lock so a close can't slip in between, and one card gives one pick.
+				if (asked.expired && all.some((e) => e.kind === "question" && e.id === asked.id && e.approval)) throw new KatyError("This approval's Decide moved to a follow-up when its thread closed: answer it there.", 409, "expired");
 				const chosen = asked.options.find(({ id }) => id === option);
 				if (!chosen) throw new KatyError("That is not one of the question's options.", 400, "invalid");
 				const event: KatyEvent = { kind: "answer", id: randomUUID(), at: iso(), question: asked.id, option: chosen.id, ...who };

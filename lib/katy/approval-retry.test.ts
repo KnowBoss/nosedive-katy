@@ -266,6 +266,17 @@ test("an allowed call whose command was kept with secrets redacted is never hand
 	assert.doesNotMatch(String(item!.note), /re-run exactly this step/);
 });
 
+test("a credential the summary's clip would cut in two is scrubbed first: neither the card's summary nor the Decide shows it", async () => {
+	const { expire, questions } = await setup();
+	const command = `echo ${"a".repeat(120)} && git clone https://bob:hunter2hunter2@example.com/repo.git`;
+	const out = await expire(command);
+	const [q] = await questions();
+	assert.ok(out.approval);
+	assert.doesNotMatch(q!.approval!.summary, /hunter2/, "the summary");
+	assert.doesNotMatch(q!.text, /hunter2/, "the Decide");
+	assert.doesNotMatch(q!.approval!.command, /hunter2/, "the kept command");
+});
+
 test("a deleted thread drops its picks; the inbox hands the pick back in place of its answer and acks it", async () => {
 	const { dir, channel, expire, questions, pick } = await setup();
 	await expire("make release");
