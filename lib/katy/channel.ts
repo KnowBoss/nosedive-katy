@@ -534,7 +534,8 @@ export function fold(events: readonly KatyEvent[]): Folded {
 		}
 		if (event.kind === "assign") {
 			const thread = touchThread(event.thread, event.at);
-			if (thread && event.title && thread.state !== "deleted") {
+			// A title the pilot set is theirs (katy-rpc 1.28.2): katy's assign files the messages and leaves it.
+			if (thread && event.title && thread.state !== "deleted" && thread.titledBy !== "pilot") {
 				thread.title = event.title;
 				thread.titledBy = "katy";
 				delete thread.titleDerived;
@@ -2145,7 +2146,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				// A title the pilot set is theirs (katy-rpc 1.28.2): katy never changes it; the pilot may, again.
 				if ("session" in by && found.titledBy === "pilot") throw new KatyError(`The pilot titled this thread "${found.title}": katy keeps their title.`, 409, "pilot-titled");
 				// The same text as a derived title is still a change: it confirms the title, which is no longer derived.
-				if (found.title === named && !found.titleDerived) return { thread: name, title: named, changed: false };
+				// The pilot saving katy's own title's text is still a change: it makes the title theirs (titledBy: pilot).
+				if (found.title === named && !found.titleDerived && ("session" in by || found.titledBy === "pilot")) return { thread: name, title: named, changed: false };
 				const event: KatyEvent = { kind: "title", id: mint(), at: iso(), thread: name, title: named, ...who };
 				await appendNow(event);
 				return { thread: name, title: named, at: event.at, changed: true };
@@ -2440,9 +2442,11 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					if (target.state === "deleted") throw new KatyError("That thread was deleted.", 409, "invalid");
 				}
 				const ids = [id, ...folded.items.flatMap((each) => each.kind === "message" && each.from === "katy" && each.replyTo === id ? [each.id] : [])];
-				const already = ids.every((each) => folded.items.some((one) => "id" in one && one.id === each && "thread" in one && one.thread === thread)) && (!title || folded.threads.get(thread)?.title === title);
+				// A thread the pilot titled keeps its title (katy-rpc 1.28.2): the assign's title doesn't count against it.
+				const pilotTitle = folded.threads.get(thread)?.titledBy === "pilot" ? folded.threads.get(thread)?.title : undefined;
+				const already = ids.every((each) => folded.items.some((one) => "id" in one && one.id === each && "thread" in one && one.thread === thread)) && (!title || pilotTitle !== undefined || folded.threads.get(thread)?.title === title);
 				if (!already) await appendNow({ kind: "assign", id: mint(), at: iso(), ids, thread, session, ...(title ? { title } : {}) });
-				return { message: id, thread, moved: ids, changed: !already, ...(title ? { title } : {}) };
+				return { message: id, thread, moved: ids, changed: !already, ...(title ? { title: pilotTitle ?? title } : {}) };
 			});
 			await setThread(session, result.thread);
 			return result;
