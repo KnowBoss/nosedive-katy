@@ -12,16 +12,23 @@ export type KindPin = { version: string; schema: string };
 
 /**
  * The current pin of each katy kind, by its bare name, as nosedive core recorded it when it built the katy that runs:
- * the kind's `version` and schema `digest` in the cape's `kinds`, which core's crud writes into a canonical scope. Learnt
- * from the capes core hands an action (learnPins); empty until then (a test, a katy not run by core), when no pin is
- * stale.
+ * the kind's `version` and schema `digest` in the cape's `kinds`, which core's crud writes into a canonical scope. Set
+ * only by learnPins, which katy's cli, hook and rpc entry points (cli.ts) call with the capes core hands the action.
+ * Empty until then (a test, a katy not run by core): with no pin to compare, no root is called stale, since katy has no
+ * pin of its own to guess with and a false warning would send the pilot to re-pin a current root.
  */
 export const corePins = new Map<string, KindPin>();
 
-/** Learns katy's kinds' current pins from the capes core runs an action with (its `ctx.capes`): katy's own build. */
+/**
+ * Learns katy's kinds' current pins from the capes core runs an action with (its `ctx.capes`): katy's own build. They
+ * replace whatever was learnt before, so a kind that build records no pin for has none. No katy among the capes (a
+ * test's empty list) changes nothing.
+ */
 export function learnPins(capes: readonly { owner?: string; kinds?: Record<string, unknown> }[] | undefined): void {
 	const katy = capes?.find((cape) => cape?.owner === KATY_CAPE_ID);
-	for (const [name, kind] of Object.entries(katy?.kinds ?? {})) {
+	if (!katy) return;
+	corePins.clear();
+	for (const [name, kind] of Object.entries(katy.kinds ?? {})) {
 		const { version, digest } = (kind ?? {}) as { version?: unknown; digest?: unknown };
 		if (typeof version === "string" && version && typeof digest === "string" && digest) corePins.set(name, { version, schema: digest });
 	}

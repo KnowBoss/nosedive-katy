@@ -35,6 +35,13 @@ test("the effort kind's current pin is core's: learnt from katy's build among th
 	learnPins(undefined);
 	assert.deepEqual(corePins.get("effort"), TEST_PIN, "no katy among the capes: what was learnt stays");
 	assert.ok(!Object.hasOwn(EFFORT, "pin"), "katy keeps no pin of its own");
+	try {
+		learnPins([{ owner: KATY_CAPE_ID, kinds: { effort: { schema: {} } } }]);
+		assert.equal(corePins.has("effort"), false, "a later katy build with no pin for the kind replaces the earlier pin: none, never a stale one");
+		assert.deepEqual(effortForm(CRUD_WRITTEN(ID, "000000000000")), { form: "canonical", stale: null });
+	} finally {
+		learnPins(capesWith(TEST_PIN));
+	}
 });
 
 test("the stale check follows core: a changed schema digest makes the old pin stale, and no pin learnt is never stale", () => {
