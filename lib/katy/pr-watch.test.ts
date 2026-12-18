@@ -108,7 +108,7 @@ test("a review thread: replies come as pr-reply items in the katy thread, the on
 	assert.deepEqual([again.existing, (again.watch as { id: string }).id], [true, watch.id]);
 	// Not due yet: nothing read.
 	const calls = s.host.calls.length;
-	assert.deepEqual(await s.check(), { checked: 0, replies: 0, reviews: 0, discovered: 0, ended: [], failed: 0 });
+	assert.deepEqual(await s.check(), { checked: 0, replies: 0, reviews: 0, discovered: 0, ended: [], failed: 0, pointers: 0, followed: 0, unfollowed: 0 });
 	assert.equal(s.host.calls.length, calls);
 	// Due, and quiet: the wait doubles.
 	s.tick(WATCH_INTERVAL_MS);
@@ -122,7 +122,7 @@ test("a review thread: replies come as pr-reply items in the katy thread, the on
 		{ id: 1005, user: "rev-one", body: "unrelated", reply: 999 },
 	);
 	s.tick(10 * 60_000);
-	assert.deepEqual(await s.check(), { checked: 1, replies: 2, reviews: 0, discovered: 0, ended: [], failed: 0 });
+	assert.deepEqual(await s.check(), { checked: 1, replies: 2, reviews: 0, discovered: 0, ended: [], failed: 0, pointers: 0, followed: 0, unfollowed: 0 });
 	const inbound = await s.wait();
 	const replies = inbound.filter((one) => one.kind === "pr-reply");
 	assert.deepEqual(replies.map((r) => [r.author, r.fromAsked, r.thread, r.commentThread, r.excerpt]), [

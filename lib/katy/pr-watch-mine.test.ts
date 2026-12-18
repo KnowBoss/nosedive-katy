@@ -256,8 +256,10 @@ test("worn repos: github.com, a trusted Enterprise host and Azure DevOps; an unt
 test("discovery looks every 5 minutes at most; --mine off drops the mine watches and stops it; reply watches are kept and capped apart", async () => {
 	const s = await setup();
 	s.host.add({ number: 7 });
+	// A reply watch on someone else's PR: never the pilot's, so never a mine watch.
+	s.host.add({ number: 8, mine: false });
 	const said = await runCommand("say", { session: "s1", text: "Asked on the PR.", title: "PR question" }, s.env);
-	await runCommand("watch-pr", { url: "https://github.com/o/app/pull/7", katyThread: String(said.thread ?? said.id) }, s.env);
+	await runCommand("watch-pr", { url: "https://github.com/o/app/pull/8", katyThread: String(said.thread ?? said.id) }, s.env);
 	const lists = () => s.host.calls.filter((c) => c[1] === "pr" && c[2] === "list").length;
 	assert.equal((await s.check({ force: false })).discovered, 1);
 	assert.equal(lists(), 1);

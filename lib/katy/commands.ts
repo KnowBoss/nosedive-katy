@@ -37,7 +37,7 @@ import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./bre
 import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
-import { addWatch, dropWatch, listWatches, setMine } from "./pr-watch.ts";
+import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, setMine, unfollowEffort } from "./pr-watch.ts";
 import { auditWorktrees } from "./worktrees.ts";
 
 /**
@@ -1498,14 +1498,20 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => prCommand(params, env),
 	},
 	{
-		name: "watch-pr", side: "both", usage: "watch-pr <url> [--katy-thread <id>] [--thread <comment-thread>] [--asked <user>] [--days <n>] | watch-pr --list | watch-pr --drop <watch> | watch-pr --mine <state>",
-		gist: "Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches; with --mine on, watches the pilot's own open PRs for reviews",
+		name: "watch-pr", side: "both", usage: "watch-pr <url> [--katy-thread <id>] [--thread <comment-thread>] [--asked <user>] [--days <n>] | watch-pr --list | watch-pr --drop <watch> | watch-pr --mine <state> | watch-pr --drop <watch> --katy-thread <id> | watch-pr --follow-effort <effort> --katy-thread <id> | watch-pr --unfollow-effort <effort> --katy-thread <id>",
+		gist: "Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in the watch's home thread, with a pointer in each thread that follows it; lists and drops the watches; with --mine on, watches the pilot's own open PRs for reviews; a thread can follow every PR an effort lists",
 		async run(params, env) {
 			// PR watches (lib/katy/pr-watch.ts): a named app's rpc polls them; adding one reads the PR once, through gh or az.
-			const { channel } = open(env);
+			const { hero, channel } = open(env);
 			if (flag(params, "list")) return listWatches(channel);
 			const drop = str(params, "drop", false);
-			if (drop) return dropWatch(channel, drop);
+			// --drop <watch> --katy-thread <id>: that thread leaves the watch (a home passes to the oldest follower).
+			if (drop) return dropWatch(channel, drop, str(params, "katy-thread", false) || undefined);
+			// --follow-effort / --unfollow-effort: a thread follows every PR an effort lists, joined and left by the poller.
+			const follow = str(params, "follow-effort", false);
+			if (follow) return followEffort(channel, { effort: follow, katyThread: str(params, "katy-thread"), effortPrs: effortPrUrls(hero, env.env ?? process.env), ...(env.now ? { now: env.now } : {}) });
+			const unfollow = str(params, "unfollow-effort", false);
+			if (unfollow) return unfollowEffort(channel, { effort: unfollow, katyThread: str(params, "katy-thread") });
 			// --mine on|off: the pilot's own open PRs, found and watched for reviews by the same poller.
 			const mine = str(params, "mine", false);
 			if (mine) return setMine(channel, mine);
