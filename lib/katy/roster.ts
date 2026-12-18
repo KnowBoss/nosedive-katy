@@ -667,7 +667,7 @@ function readAssignments(hero: Pick<Hero, "dir" | "local">, on?: boolean): Promi
 		// two share one git call per worktree (nosediveConfigAsync) rather than racing; it is used only while per-worktree
 		// config is on.
 		const own = Promise.all(heroWorktrees(hero, list).map(async (w) => {
-			const config = existsSync(w.path) ? ownConfigAsync(w.path) : null;
+			const config = on !== false && existsSync(w.path) ? ownConfigAsync(w.path) : null;
 			const mine = (await configOnRead).on ? await config : null;
 			return ownAs(w, mine?.config ?? null, mine?.unread);
 		}));

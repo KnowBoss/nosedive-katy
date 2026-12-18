@@ -1,5 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createKatyChannel } from "./channel.ts";
@@ -123,36 +123,65 @@ export function configKey(key: string): string {
 export const configGet = (map: Map<string, string>, key: string): string | null => map.get(configKey(key))?.trim() || null;
 
 /**
- * A `git config -z --show-scope --get-regexp` listing (`<scope>\0<key>\n<value>\0` per entry) as two configMaps: every
- * scope's (`config`, as configMap gives a plain listing) and the worktree scope's alone (`worktree`, as `git config
- * --worktree` lists it while `extensions.worktreeConfig` is on).
+ * A `git config -z --show-scope --show-origin --get-regexp` listing (`<scope>\0<origin>\0<key>\n<value>\0` per entry) as
+ * two configMaps: every scope's (`config`, as configMap gives a plain listing, includes followed) and the checkout's own
+ * worktree file's alone (`worktree`, as `git config --worktree` lists it while `extensions.worktreeConfig` is on). An
+ * entry counts as the worktree's only when `ownFile(origin)` says it came from that file itself: git reports a file the
+ * worktree config includes under the worktree scope too, and `--worktree` never followed includes.
  */
-export function scopedConfigMaps(z: string): { config: Map<string, string>; worktree: Map<string, string> } {
+export function scopedConfigMaps(z: string, ownFile: (origin: string) => boolean): { config: Map<string, string>; worktree: Map<string, string> } {
 	const config = new Map<string, string>();
 	const worktree = new Map<string, string>();
 	const parts = z.split("\0");
-	for (let i = 0; i + 1 < parts.length; i += 2) {
+	for (let i = 0; i + 2 < parts.length; i += 3) {
 		const scope = parts[i]!;
-		const entry = parts[i + 1]!;
+		const origin = parts[i + 1]!;
+		const entry = parts[i + 2]!;
 		if (!entry) continue;
 		const at = entry.indexOf("\n");
 		const key = configKey(at < 0 ? entry : entry.slice(0, at));
 		const value = at < 0 ? "" : entry.slice(at + 1);
 		config.set(key, value);
-		if (scope === "worktree") worktree.set(key, value);
+		if (scope === "worktree" && ownFile(origin)) worktree.set(key, value);
 	}
 	return { config, worktree };
 }
 
+/** A path with its symlinks resolved, else as given, resolved. */
+const real = (path: string) => {
+	try {
+		return realpathSync(path);
+	} catch {
+		return resolve(path);
+	}
+};
+
 /**
- * A checkout's `nosedive.*` config, every scope and its own worktree scope, in one git call that overlapping reads share
+ * The checkout's own `config.worktree`: in the git dir its `.git` file points at (a linked worktree), else in its `.git`
+ * directory. Null when neither reads.
+ */
+function worktreeConfigFile(dir: string): string | null {
+	const dotGit = join(dir, ".git");
+	try {
+		if (statSync(dotGit).isDirectory()) return real(join(dotGit, "config.worktree"));
+		const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, "utf8"))?.[1];
+		return gitdir ? real(join(resolve(dir, gitdir), "config.worktree")) : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * A checkout's `nosedive.*` config, every scope and its own worktree file's, in one git call that overlapping reads share
  * (katy:status's worktree list and the agents' assignments both read each worktree's): empty when none is set (git
  * exits 1), `unread` when git failed otherwise or timed out (configUnread).
  */
 export function nosediveConfigAsync(dir: string): Promise<{ config: Map<string, string>; worktree: Map<string, string>; unread: boolean }> {
 	return sharedRead(`nosedive-config\0${dir}`, async () => {
-		const r = await gitAsync(dir, "config", "-z", "--show-scope", "--get-regexp", "^nosedive\\.");
-		return { ...(r.ok ? scopedConfigMaps(r.raw) : { config: new Map<string, string>(), worktree: new Map<string, string>() }), unread: configUnread(r) };
+		const r = await gitAsync(dir, "config", "-z", "--show-scope", "--show-origin", "--get-regexp", "^nosedive\\.");
+		const own = worktreeConfigFile(dir);
+		const ownFile = (origin: string) => own !== null && origin.startsWith("file:") && real(origin.slice("file:".length)) === own;
+		return { ...(r.ok ? scopedConfigMaps(r.raw, ownFile) : { config: new Map<string, string>(), worktree: new Map<string, string>() }), unread: configUnread(r) };
 	});
 }
 
