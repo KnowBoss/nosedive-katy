@@ -319,9 +319,15 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 	branch("current", "current work");
 	branch("unmerged", "unmerged work");
 	branch("review", "review work");
+	// reused: its PR merged at its first commit; the name was then pushed again with new work the PR never had.
+	branch("reused", "reused one");
+	const reusedMerged = sh(seed, "rev-parse", "reused");
+	sh(seed, "switch", "-q", "reused");
+	commit(seed, "reused two", { "reused2.txt": "two" });
+	sh(seed, "switch", "-q", "main");
 	// landed's one change reaches main as a squash would: the same patch under a new sha.
 	sh(seed, "-c", "user.name=someone-else", "cherry-pick", "landed");
-	sh(seed, "push", "-q", bare, "main", "pushed", "landed", "moved", "rebased", "current", "unmerged", "review");
+	sh(seed, "push", "-q", bare, "main", "pushed", "landed", "moved", "rebased", "current", "unmerged", "review", "reused");
 
 	const scratch = join(root, "scratch");
 	mkdirSync(scratch);
@@ -339,6 +345,8 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 	const current = clone(join(scratch, "s-current"), "current");
 	clone(join(scratch, "s-unmerged"), "unmerged");
 	writeFileSync(join(scratch, "s-pushed.notes.md"), "notes");
+	writeFileSync(join(scratch, "s-landed.notes.md"), "notes");
+	clone(join(scratch, "s-reused"), "reused");
 	// A reviewer's copy of a PR under a local name with no upstream: its PR is the one of the origin branch holding it.
 	const review = clone(join(scratch, "s-review"), "main");
 	sh(review, "switch", "-q", "--no-track", "-c", "pr34", "origin/review");
@@ -356,6 +364,7 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 		"acme/widgets:current": [{ number: 32, state: "OPEN", head: sh(current, "rev-parse", "HEAD") }],
 		"acme/widgets:unmerged": [{ number: 33, state: "CLOSED" }],
 		"acme/widgets:review": [{ number: 34, state: "MERGED" }],
+		"acme/widgets:reused": [{ number: 35, state: "MERGED", head: reusedMerged }],
 	});
 	const env = { ...process.env, NOSEDIVE_USER_DIR: user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
 	const audit = await runCommand("worktrees", { audit: true, dirs: [scratch, lone] }, { cwd: h.dir, env, run: gh.run, now: () => Date.now() + 2 * 3_600_000 });
@@ -376,6 +385,12 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 	assert.deepEqual([row(rows, "scratch/s-pushed.notes.md").belongsTo, row(rows, "scratch/s-pushed.notes.md").verdict], ["scratch/s-pushed", "CHECK"]);
 	const reviewRow = row(rows, "scratch/s-review");
 	assert.deepEqual([reviewRow.branch, reviewRow.upstream, reviewRow.pr.id, reviewRow.pr.via, reviewRow.landed, reviewRow.verdict, reviewRow.reason], ["pr34", null, "34", "origin/review", "merged", "SAFE", "PR 34 (of origin/review) merged"]);
+	// A merged PR speaks only for the work its head holds: a reused name's newer commits are merely pushed.
+	const reused = row(rows, "scratch/s-reused");
+	assert.deepEqual([reused.pr.id, reused.pr.state, reused.pr.beyond, reused.landed, reused.verdict], ["35", "merged", 1, "pushed", "CHECK"]);
+	assert.match(reused.reason, new RegExp(`^pushed, not merged: 1 commit PR 35's head ${reusedMerged.slice(0, 8)} lacks \\(PR 35 merged\\)`));
+	// A loose file in a folder named here is never removed on its name alone.
+	assert.deepEqual([row(rows, "scratch/s-landed.notes.md").belongsTo, row(rows, "scratch/s-landed.notes.md").verdict], ["scratch/s-landed", "CHECK"]);
 	assert.deepEqual(at("scratch/proof/c1"), ["merged", "SAFE", "on the trunk, nothing unpushed"]);
 	assert.deepEqual([row(rows, "scratch/proof/notes.txt").kind, row(rows, "scratch/proof/notes.txt").verdict], ["file", "CHECK"]);
 	assert.ok(!rows.some((r) => r.entry === "scratch/proof"), "a folder of clones is opened, not one 'not a git work tree' row");
@@ -385,6 +400,20 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 
 	// A directory that isn't there is refused, never read as an empty folder.
 	await assert.rejects(runCommand("worktrees", { audit: true, dirs: [join(root, "nope")] }, { cwd: h.dir, env, run: gh.run }), /No directory .*nope to audit/);
+});
+
+test("byBranch asks for open PRs first, so an older open one is never lost behind newer closed ones", async () => {
+	const states: string[] = [];
+	const gh = ghProvider({ host: "github", owner: "o", repo: "r" }, async (_cmd, args) => {
+		const state = args[args.indexOf("--state") + 1]!;
+		states.push(state);
+		const closed = Array.from({ length: 20 }, (_, i) => ({ number: 100 + i, state: "CLOSED", url: "u", headRefName: "x", baseRefName: "main" }));
+		return { code: 0, stderr: "", stdout: JSON.stringify(state === "open" ? [{ number: 4, state: "OPEN", url: "u", headRefName: "x", baseRefName: "main" }] : closed) };
+	});
+	assert.equal(((await gh.byBranch("x")) as { id: string }).id, "4");
+	assert.deepEqual(states, ["open"]);
+	const none = ghProvider({ host: "github", owner: "o", repo: "r" }, async () => ({ code: 0, stderr: "", stdout: "[]" }));
+	assert.deepEqual(await none.byBranch("x"), { status: "none" });
 });
 
 test("byBranch carries the head the host has for the PR", async () => {

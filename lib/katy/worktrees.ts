@@ -23,7 +23,7 @@ import { katySetting } from "./team.ts";
 export type EntryKind = "hero" | "clone" | "cache" | "worktree" | "other" | "file";
 export type Verdict = "SAFE" | "KEEP" | "CHECK";
 export type UnpushedCommit = { sha: string; subject: string; upstream: boolean; localOnly: boolean };
-export type AuditPr = { state: "open" | "merged" | "closed" | "none" | "unknown" | "n/a"; id?: string; url?: string; target?: string; head?: string; via?: string; hint?: string };
+export type AuditPr = { state: "open" | "merged" | "closed" | "none" | "unknown" | "n/a"; id?: string; url?: string; target?: string; head?: string; via?: string; beyond?: number; hint?: string };
 /**
  * Where an entry's work stands: `merged` (its PR merged, or every commit of it on the trunk as last fetched),
  * `superseded` (its PR closed unmerged, its PR's head moved past this copy, or its upstream moved on past it), `pushed`
@@ -237,10 +237,11 @@ async function inspect(entry: string, path: string, heroCommon: string, heroDir:
 	// Every commit of HEAD's already on the trunk (a merge, or a rebase or squash landing the same patches)? Null when unsure.
 	const beyond = head && trunkRef ? await o1(path, ["rev-list", "--count", "--cherry-pick", "--right-only", "--no-merges", `${trunkRef}...HEAD`]) : null;
 	const inTrunk = beyond === null ? null : Number(beyond) === 0;
-	// A branch with no live upstream (a PR checked out under a local name, `pr32`): the origin branches that hold its HEAD,
-	// as last fetched, whose PR is its own.
+	// A branch with no live upstream (a PR checked out under a local name, `pr32`): the origin branches whose tip is its HEAD,
+	// as last fetched, whose PR is its own. Only the exact tip: a branch that merely contains HEAD is other work, its PR
+	// another's.
 	const carriers = branch && branch !== trunk && (!upstream || upstreamGone) && head
-		? ((await o1(path, ["for-each-ref", "--contains", "HEAD", "--format=%(refname:short)", "refs/remotes/origin/"])) ?? "").split("\n").map((r) => r.trim()).filter((r) => r && r !== "origin/HEAD" && r !== "origin" && r !== `origin/${trunk}`).slice(0, 3)
+		? ((await o1(path, ["for-each-ref", "--points-at", "HEAD", "--format=%(refname:short)", "refs/remotes/origin/"])) ?? "").split("\n").map((r) => r.trim()).filter((r) => r && r !== "origin/HEAD" && r !== "origin" && r !== `origin/${trunk}`).slice(0, 3)
 		: [];
 	const urls = remotesOf(null, path);
 	return { ...base, kind, owner, repo: kind === "hero" ? "hero" : repoName(urls[0] ?? null), branch, head, trunk, upstream, ahead, behind, upstreamGone, dirty, inProgress, rebasing, ignored, stashes, submodules, unreadable, activeAt, unpushed, inTrunk, urls, sha, carriers };
@@ -344,12 +345,24 @@ async function prOf(row: Inspected, provider: () => { provider: PrProvider } | {
 	const got = await lookup(branch);
 	if (got.status === "unknown") return { state: "unknown", hint: got.hint };
 	if (got.status === "found") return found(got);
-	// None by its own name: the PR of an origin branch that holds its HEAD, a copy checked out under another name.
+	// None by its own name: the PR of an origin branch whose tip is its HEAD, a copy checked out under another name. A
+	// lookup that fails leaves it unknown, never none.
+	let failed: string | null = null;
 	for (const carrier of row.carriers) {
 		const other = await lookup(carrier.replace(/^origin\//, ""));
 		if (other.status === "found") return found(other, carrier);
+		if (other.status === "unknown") failed ??= other.hint;
 	}
-	return { state: "none" };
+	return failed ? { state: "unknown", hint: failed } : { state: "none" };
+}
+
+/**
+ * How many of HEAD's commits the PR's head lacks (patch-equivalents counting, so a rebased PR still covers its older
+ * copy): 0 when the PR holds all of this copy's work; null when the PR's head isn't in this repo (fetched before it moved).
+ */
+async function beyondPr(path: string, prHead: string): Promise<number | null> {
+	const n = await o1(path, ["rev-list", "--count", "--cherry-pick", "--right-only", "--no-merges", `${prHead}...HEAD`]);
+	return n === null || !/^\d+$/.test(n) ? null : Number(n);
 }
 
 /**
@@ -363,11 +376,19 @@ export function landingOf(row: Pick<AuditRow, "kind" | "gone" | "unreadable" | "
 	if (real) return { landed: "unpushed", landedBy: `${plural(real, "commit")} no remote has` };
 	let pr = row.pr.id ? `PR ${row.pr.id}` : "its PR";
 	if (row.pr.via) pr = `${pr} (of ${row.pr.via})`;
+	const onTrunk = Boolean(row.inTrunk && row.branch !== row.trunk);
+	// A PR speaks for this copy only when its head holds all of the copy's work: a branch name reused after a merge, or
+	// commits pushed past the PR's head, are work the PR never had.
+	const past = row.pr.beyond && row.pr.head ? `${plural(row.pr.beyond, "commit")} ${pr}'s head ${short(row.pr.head)} lacks` : null;
+	if ((row.pr.state === "merged" || row.pr.state === "closed") && past && !onTrunk) return { landed: "pushed", landedBy: `${past} (${pr} ${row.pr.state})` };
 	if (row.pr.state === "merged") return { landed: "merged", landedBy: `${pr} merged` };
-	if (row.inTrunk && row.branch !== row.trunk) return { landed: "merged", landedBy: `its commits are on origin/${row.trunk}` };
+	if (onTrunk) return { landed: "merged", landedBy: `its commits are on origin/${row.trunk}` };
 	if (row.pr.state === "closed") return { landed: "superseded", landedBy: `${pr} closed unmerged` };
 	const sha = row.sha ?? row.head;
-	if (row.pr.state === "open" && row.pr.head && !row.pr.head.startsWith(sha)) return { landed: "superseded", landedBy: `${pr}'s head is now ${short(row.pr.head)}; this copy is at ${short(sha)}` };
+	if (row.pr.state === "open" && row.pr.head && !row.pr.head.startsWith(sha)) {
+		if (past) return { landed: "pushed", landedBy: `${past}, open` };
+		return { landed: "superseded", landedBy: `${pr}'s head is now ${short(row.pr.head)}; this copy is at ${short(sha)}` };
+	}
 	if (row.upstream && !row.upstreamGone && !row.ahead && row.behind) return { landed: "superseded", landedBy: `${row.upstream} moved on ${plural(row.behind, "commit")} past it` };
 	if (row.branch && row.branch === row.trunk && row.inTrunk !== false) return { landed: "merged", landedBy: "on the trunk" };
 	const on = row.upstream && !row.upstreamGone ? row.upstream : row.carriers?.length ? row.carriers.join(", ") : "a remote ref";
@@ -398,8 +419,8 @@ function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: 
 	const active = row.activeAt ? now - Date.parse(row.activeAt) : Infinity;
 	if (active < RECENT_MS) return { verdict: "CHECK", reason: `recently active (${row.activeAt}): an agent may still work in it` };
 	const already = row.unpushed.length ? `; its ${plural(row.unpushed.length, "local commit")} already upstream` : "";
-	if (row.pr.state === "merged") return { verdict: "SAFE", reason: `${pr} merged${already}` };
-	if (row.pr.state === "closed") return { verdict: "SAFE", reason: `${pr} closed unmerged (abandoned)${already}` };
+	if (row.pr.state === "merged" && row.landed === "merged") return { verdict: "SAFE", reason: `${pr} merged${already}` };
+	if (row.pr.state === "closed" && row.landed === "superseded") return { verdict: "SAFE", reason: `${pr} closed unmerged (abandoned)${already}` };
 	if (row.pr.state === "n/a" && row.branch && row.branch === row.trunk) return { verdict: "SAFE", reason: `on the trunk, nothing unpushed${already}` };
 	if (row.pr.state === "n/a" && !row.branch) return { verdict: "SAFE", reason: `detached at a commit already upstream${already}` };
 	if (row.landed === "merged") return { verdict: "SAFE", reason: `merged: ${row.landedBy}${already}` };
@@ -411,7 +432,7 @@ function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: 
 /** The command that removes a SAFE entry: through its owner for a worktree, plain removal for a clone or a file. */
 function removal(row: Pick<AuditRow, "kind" | "owner" | "path" | "gone">): string {
 	const q = shellQuote;
-	if (row.gone) return `git -C ${q(row.owner ?? "")} worktree prune`;
+	if (row.gone) return `git -C ${q(row.owner ?? "")} worktree prune --verbose`;
 	if (row.kind === "hero" || row.kind === "cache" || row.kind === "worktree") return `git -C ${q(row.owner ?? "")} worktree remove ${q(row.path)}`;
 	if (row.kind === "file") return `rm ${q(row.path)}`;
 	return `rm -rf ${q(row.path)}`;
@@ -510,7 +531,9 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	const agents = new Map(assignments(hero).filter((a) => a.agent).map((a) => [real(a.path), a.agent!] as const));
 	const inspected = await inBatches(places, async ({ entry, path }) => {
 		const row = await inspect(entry, path, heroCommon, hero.dir);
-		const pr = await prOf(row, () => providerOf(hero, row, { env, ...(opts.run ? { run: opts.run } : {}), heroOrigin }), cache);
+		const found = await prOf(row, () => providerOf(hero, row, { env, ...(opts.run ? { run: opts.run } : {}), heroOrigin }), cache);
+		const beyond = found.head && row.sha && !found.head.startsWith(row.sha) ? await beyondPr(path, found.head) : found.head ? 0 : null;
+		const pr: AuditPr = beyond === null ? found : { ...found, beyond };
 		const { sha, carriers, ...rest } = row;
 		return { ...rest, pr, ...landingOf({ ...rest, pr, sha, carriers }), agent: agents.get(real(path)) ?? null };
 	});
@@ -518,7 +541,10 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	// Which of them back others: a clone whose git dir other worktrees use (`git worktree list` there).
 	const backsOf = new Map<string, string[]>();
 	await Promise.all(inspected.filter((r) => r.kind === "clone").map(async (r) => {
-		const list = parseWorktreeList((await o1(r.path, ["worktree", "list", "--porcelain"])) ?? "").filter((w) => !w.prunable && real(w.path) !== real(r.path)).map((w) => w.path);
+		const text = await o1(r.path, ["worktree", "list", "--porcelain"]);
+		// Unread, it may back worktrees nobody sees: never called clean.
+		if (text === null) r.unreadable.push("its worktree list");
+		const list = parseWorktreeList(text ?? "").filter((w) => !w.prunable && real(w.path) !== real(r.path)).map((w) => w.path);
 		backsOf.set(r.path, list);
 	}));
 
@@ -553,6 +579,8 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 			: owner.verdict === "KEEP" ? { verdict: "KEEP", reason: `belongs to ${ownerName}, which is kept` }
 			: owner.verdict === "CHECK" ? { verdict: "CHECK", reason: `belongs to ${ownerName}, which needs a check` }
 			: base.activeAt && now - Date.parse(base.activeAt) < RECENT_MS ? { verdict: "CHECK", reason: `recently active (${base.activeAt})` }
+			// Outside the user's worktrees folder, a name's prefix doesn't make a file the clone's: it may be the only notes.
+			: f.prefix ? { verdict: "CHECK", reason: `named like ${ownerName}, which is safe to remove; a file in a folder named here may be the only copy of its notes` }
 			: { verdict: "SAFE", reason: `belongs to ${ownerName}, which is safe to remove` };
 		return { ...base, ...v, remove: v.verdict === "SAFE" ? removal(base) : null };
 	});
