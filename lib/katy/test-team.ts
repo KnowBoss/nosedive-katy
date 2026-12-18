@@ -80,12 +80,16 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 	const calls: string[][] = [];
 	const flag = (args: string[], f: string) => (args.includes(f) ? args[args.indexOf(f) + 1]! : "");
 	const run: Runner = async (cmd, args, opts) => {
-		// gh takes a PR body on stdin (`--body-file -`), as the real runner passes it: never `--body`, on argv.
-		const bodyOf = (gh: boolean) => (gh ? (opts?.input ?? "") : flag(args, "--description"));
+		// gh takes a PR body on stdin, as the real runner passes it: `--body-file -` to create, JSON for `gh api --input -`
+		// to update. Never `--body`, a field or `gh pr edit` (it fails on GitHub's Projects (classic) deprecation).
+		const patch = cmd === "gh" && args[0] === "api" && flag(args, "-X") === "PATCH";
+		const patched = patch ? (JSON.parse(opts?.input || "{}") as { title?: string; body?: string }) : {};
+		const bodyOf = (gh: boolean) => (gh ? (patch ? (patched.body ?? "") : (opts?.input ?? "")) : flag(args, "--description"));
 		calls.push([cmd, ...args]);
-		if (cmd === "gh" && (args.includes("--body") || ((args[1] === "create" || args[1] === "edit") && flag(args, "--body-file") !== "-")))
-			return { code: 1, stdout: "", stderr: "fake gh: a PR body goes on stdin (--body-file -), never on argv" };
-		const verb = cmd === "az" ? (args[0] === "account" ? "token" : args[2]!) : args[1]!;
+		if (cmd === "gh" && args[0] === "pr" && args[1] === "edit") return { code: 1, stdout: "", stderr: "GraphQL: Projects (classic) is being deprecated in favor of the new Projects experience (repository.pullRequest.projectCards)" };
+		if (cmd === "gh" && (args.includes("--body") || (args[1] === "create" && flag(args, "--body-file") !== "-") || (patch && (flag(args, "--input") !== "-" || args.some((a) => /^(-[fF]|--(raw-)?field)$/.test(a))))))
+			return { code: 1, stdout: "", stderr: "fake gh: a PR body goes on stdin (--body-file -, or --input - to gh api), never on argv" };
+		const verb = cmd === "az" ? (args[0] === "account" ? "token" : args[2]!) : patch ? "patch" : args[1]!;
 		if (fail[verb] === "ENOENT" || fail[cmd] === "ENOENT") return { code: "ENOENT", stdout: "", stderr: "" };
 		if (fail[verb]) return { code: 1, stdout: "", stderr: fail[verb]! };
 		const gh = cmd === "gh";
@@ -110,10 +114,11 @@ export function fakeHost(start: FakePr[] = [], fail: Partial<Record<string, stri
 			prs.push(p);
 			return { code: 0, stderr: "", stdout: gh ? `https://github.com/o/hero/pull/${p.id}\n` : JSON.stringify({ pullRequestId: Number(p.id) }) };
 		}
-		if (verb === "update" || verb === "edit") {
-			const id = gh ? args[2]! : flag(args, "--id");
-			const p = prs.find((x) => x.id === id)!;
-			p.title = flag(args, "--title");
+		if (verb === "update" || verb === "patch") {
+			const id = gh ? (args.find((a) => /^repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(a))?.split("/").pop() ?? "") : flag(args, "--id");
+			const p = prs.find((x) => x.id === id);
+			if (!p) return { code: 1, stdout: "", stderr: gh ? "gh: Not Found (HTTP 404)" : "TF401180: The requested pull request was not found." };
+			p.title = gh ? (patched.title ?? p.title) : flag(args, "--title");
 			p.body = bodyOf(gh);
 			return { code: 0, stdout: "{}", stderr: "" };
 		}

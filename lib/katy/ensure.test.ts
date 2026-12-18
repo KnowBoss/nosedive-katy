@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
 import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs, summariseEffort } from "./ensure.ts";
-import { docLink, providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
+import { docLink, ghProvider, providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --ensure-pr tests. Every remote here is a temp bare repo, and az and gh
@@ -124,8 +124,9 @@ test("katy:pr --ensure refreshes the title and description after a push, on GitH
 		const r = await ensurePr({ main: a.main, branch: BRANCH, provider: prov(GH, host.run) });
 		assert.equal(r.action, "updated");
 		assert.deepEqual([r.id, r.draft, r.url], ["7", false, "https://github.com/o/hero/pull/7"]);
-		const edit = host.calls.find((c) => c[2] === "edit")!;
-		assert.deepEqual(edit.slice(0, 5), ["gh", "pr", "edit", "7", "--repo"]);
+		const edit = host.calls.find((c) => c.includes("PATCH"))!;
+		assert.deepEqual(edit, ["gh", "api", "-X", "PATCH", "repos/o/hero/pulls/7", "--input", "-", "--silent"]);
+		assert.ok(!host.calls.some((c) => c[1] === "pr" && c[2] === "edit"), "never gh pr edit");
 		assert.equal(host.prs[0]!.title, `${BRANCH}: chat, state, approvals`);
 		assert.match(host.prs[0]!.body, /#### approvals\n- approve on the page\n/);
 		assert.ok(!host.calls.some((c) => c.includes("create")), "never a second PR");
@@ -615,25 +616,39 @@ test("katy:pr --ensure on GitHub hands gh the body on stdin (--body-file -), nev
 		assert.deepEqual(create.slice(-3), ["--body-file", "-", "--draft"]);
 		assert.ok(!create.includes(host.prs[0]!.body), "the body is not an argument");
 		assert.ok(inputs.includes(host.prs[0]!.body) && host.prs[0]!.body.length > 0, "it went to stdin");
-		// The edit of an open PR goes the same way.
+		// The update of an open PR goes the same way, as JSON to gh api's --input -.
 		const u = await ensurePr({ main: a.main, branch: BRANCH, overview: "Read me first.", provider: prov(GH, run) });
 		assert.equal(u.action, "updated");
-		const edit = host.calls.find((c) => c[2] === "edit")!;
-		assert.deepEqual(edit.slice(-2), ["--body-file", "-"]);
+		const edit = host.calls.find((c) => c.includes("PATCH"))!;
+		assert.deepEqual(edit.slice(-2), ["-", "--silent"]);
 		assert.ok(!edit.includes(host.prs[0]!.body) && host.prs[0]!.body.includes("Read me first."), "the new body is not an argument");
-		assert.equal(inputs.at(-1), host.prs[0]!.body, "it went to stdin");
+		assert.deepEqual(JSON.parse(inputs.at(-1)!), { title: host.prs[0]!.title, body: host.prs[0]!.body }, "it went to stdin");
 	} finally {
 		t.done();
 	}
 });
 
-test("the fake gh refuses a PR body on argv, as katy must never pass one", async () => {
+test("the fake gh refuses a PR body on argv, as katy must never pass one, and gh pr edit, as GitHub now does", async () => {
 	const host = fakeHost([{ id: "41", title: "t", body: "old", draft: true, branch: "b", target: "main", state: "open" }]);
-	const argv = await host.run("gh", ["pr", "edit", "41", "--repo", "o/hero", "--title", "t", "--body", "new"]);
+	const argv = await host.run("gh", ["api", "-X", "PATCH", "repos/o/hero/pulls/41", "-f", "title=t", "-f", "body=new"]);
 	assert.notEqual(argv.code, 0);
+	const edit = await host.run("gh", ["pr", "edit", "41", "--repo", "o/hero", "--title", "t", "--body-file", "-"], { input: "new" });
+	assert.match(edit.stderr, /Projects \(classic\)/);
 	assert.equal(host.prs[0]!.body, "old");
-	const stdin = await host.run("gh", ["pr", "edit", "41", "--repo", "o/hero", "--title", "t", "--body-file", "-"], { input: "new" });
-	assert.deepEqual([stdin.code, host.prs[0]!.body], [0, "new"]);
+	const stdin = await host.run("gh", ["api", "-X", "PATCH", "repos/o/hero/pulls/41", "--input", "-"], { input: JSON.stringify({ title: "t2", body: "new" }) });
+	assert.deepEqual([stdin.code, host.prs[0]!.title, host.prs[0]!.body], [0, "t2", "new"]);
+});
+
+test("ghProvider updates a PR through the REST API, with --hostname for a GitHub Enterprise origin, and keeps gh's hint on failure", async () => {
+	const seen: { args: string[]; input?: string }[] = [];
+	const ok: Runner = async (_cmd, args, opts) => (seen.push({ args, ...(opts?.input !== undefined ? { input: opts.input } : {}) }), { code: 0, stdout: "", stderr: "" });
+	const ghe = ghProvider({ host: "github", owner: "o", repo: "hero", hostname: "git.example.test" }, ok);
+	assert.deepEqual(await ghe.update("9", "a title", "a body"), { ok: true, id: "9" });
+	assert.deepEqual(seen[0]!.args, ["api", "--hostname", "git.example.test", "-X", "PATCH", "repos/o/hero/pulls/9", "--input", "-", "--silent"]);
+	assert.deepEqual(JSON.parse(seen[0]!.input!), { title: "a title", body: "a body" });
+	const no: Runner = async () => ({ code: 1, stdout: "", stderr: "gh: Validation Failed (HTTP 422)" });
+	const r = await ghProvider({ host: "github", owner: "o", repo: "hero" }, no).update("9", "t", "b");
+	assert.deepEqual(r, { ok: false, hint: "gh couldn't update PR 9: gh: Validation Failed (HTTP 422)" });
 });
 
 test("runCmd writes input to the CLI's stdin", async () => {
