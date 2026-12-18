@@ -1205,7 +1205,8 @@ not katy: katy's cue to carry on with low-risk work for the pilot to see on thei
   on (a cloud dev box is often in UTC). katy takes the pilot's zone in this order:
   1. their own setting, `meta.timezone` on their `kind: pilot` doc (the pilot katy's state resolves: by
      `meta.git-email`, `KATY_STATE_PILOT` or `katy: state-pilot`), for example `timezone: America/Toronto`; read on
-     every clock tick, so an edit counts at once;
+     every clock tick, so an edit counts at once (the doc itself is looked up again on every tick while there is none,
+     and every minute once found, so a new doc or another pilot's counts without a restart);
   2. else the zone an app sends as `timeZone` with its presence and typing pings
      (`presence ... --time-zone America/Toronto`), the latest valid one counting. katy keeps it in its conversation log,
      on the `presence` or `activity` signal it writes, or on a `timezone` signal (no pilot action, nothing katy hears)

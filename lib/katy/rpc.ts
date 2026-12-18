@@ -12,7 +12,7 @@ import { hashToken, mintToken, slotHolder, writerFromEnv } from "./guard.ts";
 import { withGitDetached, withGitTimeout } from "./gitx.ts";
 import { takeoverConfig, takeoverTick } from "./takeover.ts";
 import { breakConfig, breakTick } from "./breaktime.ts";
-import { currentPilotDoc, readPilotDocTimeZone } from "./pilots.ts";
+import { currentPilotDoc, pilotDocLookup, readPilotDocTimeZone } from "./pilots.ts";
 import { withPilotZone } from "./timezone.ts";
 import { wrapUpCompact, windDownStep } from "./winddown.ts";
 import { approvalReview, rosterView } from "./roster.ts";
@@ -27,6 +27,8 @@ const docName = (dir: string, id: string): string | null => (/^[0-9a-f-]{36}$/.t
 
 /** How often an app's rpc runs the idle takeover's clock (KATY_TAKEOVER_TICK_MS overrides it, for tests). */
 export const TAKEOVER_TICK_MS = 15_000;
+/** How often the clock finds the pilot's doc again once it has one (lib/katy/timezone.ts): another pilot's counts within it. */
+export const PILOT_DOC_RECHECK_MS = 60_000;
 
 /**
  * katy:rpc's public contract, versioned semver-style: a new command, param or field is a minor; anything an app built for
@@ -259,17 +261,17 @@ export async function serveRpc(input: Readable, output: Writable, env: Env, opti
 		let ticking = false;
 		let breakSeen = -1;
 		let breakAt = 0;
-		// The pilot's doc is found once (who the pilot is takes a git read); its meta.timezone is read on every tick, so an
-		// edit counts at once (lib/katy/timezone.ts).
-		let pilotDoc: Promise<string | null> | undefined;
+		// The pilot's doc (who the pilot is takes a git read) is found again on every tick while there is none, so a doc made
+		// while katy runs counts at once, and at least every minute, so another pilot's doc does too; its meta.timezone is
+		// read on every tick, so an edit counts at once (lib/katy/timezone.ts).
+		const pilotDoc = pilotDocLookup(() => currentPilotDoc(hero, env.env ?? process.env), Date.now, PILOT_DOC_RECHECK_MS);
 		clock = setInterval(() => {
 			if (ticking) return;
 			ticking = true;
 			void channel.claim()
 				.then(async (claim) => {
 					const session = claim?.session ?? "katy-clock";
-					pilotDoc ??= currentPilotDoc(hero, env.env ?? process.env).catch(() => null);
-					const docFile = await pilotDoc;
+					const docFile = await pilotDoc();
 					const zone = docFile ? readPilotDocTimeZone(docFile) : null;
 					await takeoverTick(channel, withPilotZone(takeoverConfig(hero.local), zone), session).catch(() => undefined);
 					// Stop's wind-down (lib/katy/winddown.ts): Safe to switch once a hold expired or a SubagentStop never came.

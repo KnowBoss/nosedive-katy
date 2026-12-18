@@ -82,6 +82,22 @@ export async function currentPilotDoc(hero: Hero, env: NodeJS.ProcessEnv = proce
 	return pilot ? pilotDocFile(hero.dir, pilot) : null;
 }
 
+/**
+ * A clock's way to the pilot's doc: `find` runs again on every call while it found none (a doc made while katy runs
+ * counts at once), and once `recheckMs` has passed since it last ran (another pilot's doc counts within it); a failed
+ * `find` is none.
+ */
+export function pilotDocLookup(find: () => Promise<string | null>, now: () => number = Date.now, recheckMs = 60_000): () => Promise<string | null> {
+	let found: string | null = null;
+	let at = -Infinity;
+	return async () => {
+		if (found && now() - at < recheckMs) return found;
+		at = now();
+		found = await find().catch(() => null);
+		return found;
+	};
+}
+
 /** The pilot doc's `meta.timezone` from its file, or null when the file can't be read or gives none. */
 export function readPilotDocTimeZone(file: string): string | null {
 	try {
