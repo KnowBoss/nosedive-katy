@@ -190,7 +190,8 @@ export function parsePrUrl(input: string, env: NodeJS.ProcessEnv = process.env):
 	if (ado) {
 		const [project, git, repo, kind, n] = ado.rest;
 		const number = positive(n);
-		if (!ado.org || !project || git !== "_git" || !repo || kind?.toLowerCase() !== "pullrequest" || !number) throw new KatyError(`An Azure DevOps PR's URL is https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id>, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+		// An org is one plain name (letters, digits, dashes): a dotted `<a.b>.visualstudio.com` subdomain names none.
+		if (!ado.org || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ado.org) || !project || git !== "_git" || !repo || kind?.toLowerCase() !== "pullrequest" || !number) throw new KatyError(`An Azure DevOps PR's URL is https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id>, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
 		const pr = `https://dev.azure.com/${encodeURIComponent(ado.org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${number}`;
 		return { pr, ref: { host: "ado", org: ado.org, project, repo, number }, url };
 	}
