@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runCommand } from "./commands.ts";
+import { findHero, heroChannel } from "./hero.ts";
+import { makeHero } from "./test-hero.ts";
+import { latestTimeZone, midnightAfter, parseTimeZone, pilotTimeZone, validTimeZone, wallClock } from "./timezone.ts";
+
+// Issue #194: katy's wall-clock times and midnight are the pilot's, not the machine's. These use zones other than the
+// machine's whatever it is (a UTC box in CI), so each expectation is in absolute time.
+
+test("a timezone is valid when Intl.DateTimeFormat takes it; KATY.md's Timezone line names one", () => {
+	assert.equal(validTimeZone("America/Toronto"), "America/Toronto");
+	assert.equal(validTimeZone(" UTC "), "UTC");
+	assert.equal(validTimeZone("Mars/Olympus"), undefined);
+	assert.equal(validTimeZone(""), undefined);
+	assert.equal(validTimeZone(42), undefined);
+	assert.equal(parseTimeZone("# Me\n\n- **Timezone**: America/Toronto\n"), "America/Toronto");
+	assert.equal(parseTimeZone("* time zone = Asia/Kolkata"), "Asia/Kolkata");
+	assert.equal(parseTimeZone("- **Timezone**: Nowhere/Land"), undefined, "an invalid zone is ignored");
+	assert.equal(parseTimeZone("- **Take over after**: 30m"), undefined, "no line");
+});
+
+test("the pilot's clock: HH:MM and the next midnight in their zone, DST included; the machine's with none", () => {
+	const at = Date.parse("2026-12-10T14:28:00Z");
+	assert.equal(wallClock(at, "America/Toronto"), "09:28", "UTC-5 in December");
+	assert.equal(wallClock(at, "Asia/Kolkata"), "19:58");
+	assert.equal(wallClock(Date.parse("2026-12-10T05:00:00Z"), "America/Toronto"), "00:00", "midnight is 00, never 24");
+	assert.equal(midnightAfter(at, "America/Toronto"), Date.parse("2026-12-11T05:00:00Z"));
+	assert.equal(midnightAfter(Date.parse("2026-12-11T04:30:00Z"), "America/Toronto"), Date.parse("2026-12-11T05:00:00Z"), "23:30 their time: in half an hour");
+	assert.equal(midnightAfter(Date.parse("2026-12-11T05:00:00Z"), "America/Toronto"), Date.parse("2026-12-12T05:00:00Z"), "at midnight: the next one");
+	assert.equal(midnightAfter(at, "Asia/Kolkata"), Date.parse("2026-12-10T18:30:00Z"));
+	// Toronto springs forward on 2026-03-08 and falls back on 2026-11-01.
+	assert.equal(midnightAfter(Date.parse("2026-03-07T17:00:00Z"), "America/Toronto"), Date.parse("2026-03-08T05:00:00Z"));
+	assert.equal(midnightAfter(Date.parse("2026-03-08T17:00:00Z"), "America/Toronto"), Date.parse("2026-03-09T04:00:00Z"));
+	assert.equal(midnightAfter(Date.parse("2026-11-01T17:00:00Z"), "America/Toronto"), Date.parse("2026-11-02T05:00:00Z"));
+	const local = new Date(at);
+	local.setHours(24, 0, 0, 0);
+	assert.equal(midnightAfter(at), local.getTime(), "no zone: the machine's, as before");
+	assert.equal(wallClock(at), `${String(new Date(at).getHours()).padStart(2, "0")}:${String(new Date(at).getMinutes()).padStart(2, "0")}`);
+});
+
+test("an app's zone rides on its presence and typing pings: the latest valid one counts, KATY.md's overrides, an invalid one is ignored", async () => {
+	const hero = makeHero();
+	let t = Date.parse("2026-12-10T14:00:00Z");
+	const channel = heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), () => t);
+	const run = (params: Record<string, unknown>) => runCommand("presence", { pilot: "test-pilot", via: "brij", ...params }, { cwd: hero, now: () => t });
+	assert.equal(latestTimeZone(await channel.events()), undefined, "none sent: the machine's");
+	await run({ presence: "away", timeZone: "America/Toronto" });
+	assert.equal(latestTimeZone(await channel.events()), "America/Toronto");
+	t += 1_000;
+	// A typing ping with a new zone is logged even within the 5 s; one with the same zone is dropped as before.
+	assert.equal(((await run({ active: true, timeZone: "Europe/Paris" })) as { logged: boolean }).logged, true);
+	t += 1_000;
+	assert.equal(((await run({ active: true, timeZone: "Europe/Paris" })) as { logged: boolean }).logged, false);
+	assert.equal(latestTimeZone(await channel.events()), "Europe/Paris");
+	t += 10_000;
+	const bad = (await run({ active: true, timeZone: "Mars/Olympus" })) as { logged: boolean };
+	assert.equal(bad.logged, true, "an invalid zone is never refused");
+	const events = await channel.events();
+	const last = events.at(-1) as { type?: string; data?: Record<string, string> };
+	assert.deepEqual([last.type, last.data?.timeZone], ["activity", undefined], "nor kept");
+	assert.equal(latestTimeZone(events), "Europe/Paris", "the latest valid one still counts");
+	assert.equal(pilotTimeZone(events, "Asia/Kolkata"), "Asia/Kolkata", "KATY.md's overrides it");
+	assert.equal(pilotTimeZone(events, "Nowhere/Land"), "Europe/Paris", "an invalid override is ignored");
+});

@@ -813,12 +813,15 @@ export const COMMANDS: Command[] = [
 			}
 			// --active: the pilot is active in an app (typing a draft, katy-rpc 1.12.0). The idle clock counts it; while away
 			// it brings them back as any action does (by auto, never out of stop).
+			// The pilot's IANA zone an app sends with its pings (katy-rpc 1.28.13, lib/katy/timezone.ts): kept, the latest
+			// counting; an invalid one is ignored, never refused.
+			const timeZone = str(params, "time-zone", false) || undefined;
 			if (active) {
 				const via = str(params, "via", false);
-				const logged = await channel.activity({ user: str(params, "pilot", false) || "pilot", ...(via ? { via } : {}) });
+				const logged = await channel.activity({ user: str(params, "pilot", false) || "pilot", ...(via ? { via } : {}) }, { timeZone });
 				// A wrap-up's away stays until the pilot's own Here or their next working day (lib/katy/breaktime.ts).
 				if (await keepWrapUp(channel, env)) return { active: true, logged: logged.logged, presence: presenceView(await channel.pilotPresence()), changed: false };
-				const back = await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" });
+				const back = await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away", timeZone });
 				return { active: true, logged: logged.logged, presence: presenceView(back), changed: Boolean((back as { changed?: boolean }).changed) };
 			}
 			// An app's automatic return (the pilot acted in it while away): only away to here, never out of stop; by `auto`.
@@ -830,8 +833,8 @@ export const COMMANDS: Command[] = [
 				return { presence: presenceView(kept), changed: false, kept: "wrap-up" };
 			}
 			const result = auto
-				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away" })
-				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined);
+				? await channel.setPresence("here", { user: BY_AUTO, ...(via ? { via } : {}) }, { onlyFrom: "away", timeZone })
+				: await channel.setPresence(cleanPresence(value), str(params, "pilot", false) ? pilot(params) : undefined, { timeZone });
 			const { presence: _p, since: _s, by: _b, from: _f, ...rest } = result;
 			// Stop winds down (lib/katy/winddown.ts): Stop opens the Winding down thread and writes the braindump; leaving
 			// it closes the thread. The switch itself is written first, so a wind-down that fails never undoes it.

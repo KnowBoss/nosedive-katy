@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { isPilotAction, parseDuration, setting } from "./takeover.ts";
+import { parseTimeZone, pilotTimeZone, wallClock } from "./timezone.ts";
 
 /**
  * Katy's end-of-day reminder (goal katy-break-reminder): when any pilot has been active for more than 8 hours, remind
@@ -13,7 +14,8 @@ import { isPilotAction, parseDuration, setting } from "./takeover.ts";
  *   actions but seen, requests, typing pings.
  * - **Past Break after** (default 8 h) of that span, while here and active (an action within the last Remind every), katy
  *   opens one thread per working day, "End of day", an FYI: how long, what's in flight, and a question with Wrap up for
- *   me, Snooze 1 h, Not today and I'm done.
+ *   me, Snooze 1 h, Not today and I'm done, each with a hint saying what it does. Its times ("since 09:28") are on the
+ *   pilot's clock, in their timezone (lib/katy/timezone.ts).
  * - **Every Remind every** (default 30 min) after the last reminder, if the pilot acted since and hasn't said done (Not
  *   today, I'm done, Wrap up) or snoozed past it, one more reminder in the same thread, never a new one.
  * - **Wrap up for me**: katy's clock says so, marks the pilot away with `by: wrap-up` (katy's cue to wind down and
@@ -24,16 +26,24 @@ import { isPilotAction, parseDuration, setting } from "./takeover.ts";
  *
  *     - **Break after**: 8h
  *     - **Remind every**: 30m
+ *     - **Timezone**: America/Toronto
  *
- * `off` (or never, none, 0) on Break after turns it off.
+ * Timezone (optional, any IANA zone) overrides the one an app sends; with neither, the machine's. `off` (or never, none, 0) on Break after turns it off.
  */
-export type BreakConfig = { afterMs: number; everyMs: number };
+export type BreakConfig = { afterMs: number; everyMs: number; timeZone?: string };
 
 export const DEFAULT_BREAK_MS = 8 * 3_600_000;
 export const DEFAULT_REMIND_MS = 30 * 60_000;
 export const DAY_GAP_MS = 4 * 3_600_000;
 export const SNOOZE_MS = 60 * 60_000;
 export const BREAK_OPTIONS = ["Wrap up for me", "Snooze 1 h", "Not today", "I'm done"] as const;
+/** What each End of day button does, the option's hint an app shows with it ("Not today" and "I'm done" read alike). */
+export const BREAK_HINTS: Record<(typeof BREAK_OPTIONS)[number], string> = {
+	"Wrap up for me": "I pack dives, push, save state and write closing turns; no carrying on while you're idle until your next day starts.",
+	"Snooze 1 h": "Remind me again in an hour.",
+	"Not today": "No more reminders today; with your idle timer on, I still carry on with the work when you step away.",
+	"I'm done": "No more reminders, and no carrying on while you're idle until your next day starts; running work isn't stopped.",
+};
 export { BY_WRAP_UP } from "./takeover.ts";
 import { BY_WRAP_UP } from "./takeover.ts";
 export const BREAK_TITLE = "End of day";
@@ -45,7 +55,8 @@ export function parseBreak(text: string): BreakConfig | null {
 	if (afterMs === null) return null;
 	const every = setting(text, /remind every/);
 	const everyMs = every === undefined ? DEFAULT_REMIND_MS : parseDuration(every);
-	return { afterMs: afterMs ?? DEFAULT_BREAK_MS, everyMs: everyMs || DEFAULT_REMIND_MS };
+	const timeZone = parseTimeZone(text);
+	return { afterMs: afterMs ?? DEFAULT_BREAK_MS, everyMs: everyMs || DEFAULT_REMIND_MS, ...(timeZone ? { timeZone } : {}) };
 }
 
 /** The reminder in the pilot's own `.nosedive/local/KATY.md` (no file: the defaults), or null when off. */
@@ -147,10 +158,6 @@ const hm = (ms: number) => {
 	const m = minutes % 60;
 	return h ? `${h} h${m ? ` ${m} min` : ""}` : `${m} min`;
 };
-function clock(at: number): string {
-	const date = new Date(at);
-	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
 
 /** Open Decides in the log: katy's questions of kind decide (or none) not answered, expired or settled. */
 function openDecides(events: readonly KatyEvent[]): number {
@@ -177,6 +184,9 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 	return channel.transact<BreakStep>(async (events, { mint, iso, now }) => {
 		const at = now();
 		const s = breakState(events, at);
+		// Wall-clock times on the pilot's clock (lib/katy/timezone.ts), not the machine's.
+		const zone = pilotTimeZone(events, config.timeZone);
+		const clock = (ms: number) => wallClock(ms, zone);
 		// A pick on an earlier day's End of day question: it was that day's; say so once, change nothing.
 		const old = staleBreakPick(events, s.day?.day ?? null);
 		if (old) {
@@ -187,7 +197,7 @@ export async function breakTick(channel: KatyChannel, config: BreakConfig | null
 		const mark = (m: Omit<Mark, "day">) => ({ ...m, day: s.day!.day });
 		const say = (text: string, thread: string, m: Omit<Mark, "day">): KatyEvent => ({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session, attention: "fyi", breaktime: mark(m) });
 		const ask = (text: string, thread: string, step: "open" | "remind"): KatyEvent =>
-			({ kind: "question", id: mint(), at: iso(), session, thread, attention: "fyi", text, options: BREAK_OPTIONS.map((label) => ({ id: mint(), label })), breaktime: mark({ step }) });
+			({ kind: "question", id: mint(), at: iso(), session, thread, attention: "fyi", text, options: BREAK_OPTIONS.map((label) => ({ id: mint(), label, hint: BREAK_HINTS[label] })), breaktime: mark({ step }) });
 		const active = hm(s.day.active);
 		// The pilot's pick on the latest question, once.
 		if (s.pending?.label && s.thread) {

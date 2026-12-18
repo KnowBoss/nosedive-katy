@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DEFAULT_APP, processAlive, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
 import { isHeroMode } from "./hero-mode.ts";
+import { latestTimeZone, validTimeZone } from "./timezone.ts";
 import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
 import { archivedThread, forgetArchived, readSegment } from "./log-archive.ts";
 import { redactCredentials } from "./secrets.ts";
@@ -3084,15 +3085,17 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * The pilot is active in an app without writing anything katy would hear (typing a draft): an `activity` signal the
-		 * idle clock counts as their last action. One per 5 s at most (an app pings every 10 s while typing): a newer one within that is dropped.
+		 * idle clock counts as their last action. One per 5 s at most (an app pings every 10 s while typing): a newer one within that is dropped,
+		 * unless it brings a timezone other than the latest (`timeZone`, katy-rpc 1.28.13, lib/katy/timezone.ts), which it carries.
 		 */
-		async activity(pilot: Pilot) {
+		async activity(pilot: Pilot, opts: { timeZone?: string } = {}) {
 			const who = cleanPilot(pilot);
+			const timeZone = validTimeZone(opts.timeZone);
 			return locked(async () => {
 				const list = await events();
 				const last = [...list].reverse().find((event) => event.kind === "signal" && event.type === "activity");
-				if (last && now() - Date.parse(last.at) < 5_000) return { logged: false, at: last.at };
-				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: {}, ...who };
+				if (last && now() - Date.parse(last.at) < 5_000 && (!timeZone || timeZone === latestTimeZone(list))) return { logged: false, at: last.at };
+				const event: KatyEvent = { kind: "signal", id: mint(), at: iso(), type: "activity", data: timeZone ? { timeZone } : {}, ...who };
 				await appendNow(event);
 				return { logged: true, at: event.at };
 			});
@@ -3105,17 +3108,19 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 
 		/**
 		 * The pilot sets their presence through an app: a presence signal katy hears on its next wait (and sees in status),
-		 * written only when it changes (`changed: false` otherwise).
+		 * written only when it changes (`changed: false` otherwise). A valid `timeZone` (the pilot's IANA zone, katy-rpc
+		 * 1.28.4) rides on the signal it writes; an invalid one is ignored.
 		 */
-		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue } = {}) {
+		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue; timeZone?: string } = {}) {
 			const wanted = cleanPresence(value);
+			const timeZone = validTimeZone(opts.timeZone);
 			return locked(async () => {
 				const was = presenceOf(await events());
 				// An automatic switch (the pilot's action while away) moves only from the presence it names: never out of stop.
 				if (opts.onlyFrom && was.presence !== opts.onlyFrom) return { ...was, changed: false };
 				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
 				if (was.since && was.presence === wanted) return { ...was, changed: false };
-				const result = await signal("presence", { presence: wanted, from: was.presence }, pilot?.user ? pilot : undefined);
+				const result = await signal("presence", { presence: wanted, from: was.presence, ...(timeZone ? { timeZone } : {}) }, pilot?.user ? pilot : undefined);
 				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
 			});
 		},

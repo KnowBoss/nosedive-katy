@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PRESENCE_LABELS, presenceOf, type KatyChannel, type KatyEvent } from "./channel.ts";
 import { wrappedUp } from "./breaktime.ts";
+import { midnightAfter, parseTimeZone, pilotTimeZone, wallClock } from "./timezone.ts";
 
 /**
  * Katy's idle takeover: each pilot can set a timer in their KATY.md for how long katy waits before taking over; katy
@@ -19,16 +20,23 @@ import { wrappedUp } from "./breaktime.ts";
  * message, chat-mode turns included, an answer, a thread action but seen, any request or switch they made) and:
  * - at the deadline minus the lead, opens one thread "You look away: in <n> min I'll carry on with the work" with a
  *   Decide: +15 min, +1 h, Not today;
- * - a pick defers the deadline by that chunk (Not today: to the next local midnight); any other action cancels it;
+ * - a pick defers the deadline by that chunk (Not today: to the pilot's next midnight, in their timezone, see
+ *   lib/katy/timezone.ts); any other action cancels it; each button carries a hint saying what it does;
  * - at the deadline, with neither, marks the pilot away from the keyboard (`by: timeout`) and says so in that thread:
  *   "You're in Tidy; I'm carrying on with the work". Tidy is the pilot's, never katy's: it is katy's cue to find work and
  *   line up draft PRs for the pilot to approve on their return. Nothing reaches production while the pilot is away,
  *   so the wording never says shipping (after a moot, the pilot chose "carry on").
  * Away or stop: no clock. Every step is an event in katy's log, under its lock, so two clocks never act twice.
  */
-export type TakeoverConfig = { afterMs: number; warnMs: number };
+export type TakeoverConfig = { afterMs: number; warnMs: number; timeZone?: string };
 
 export const DEFER_OPTIONS = ["+15 min", "+1 h", "Not today"] as const;
+/** What each of the warning's buttons does, the option's hint an app shows with it. */
+export const DEFER_HINTS: Record<(typeof DEFER_OPTIONS)[number], string> = {
+	"+15 min": "Give it 15 minutes from now before I carry on with the work.",
+	"+1 h": "Give it an hour from now before I carry on with the work.",
+	"Not today": "I won't carry on with the work before your midnight; once you act again, the usual idle timer starts over.",
+};
 const DEFER_MS: Record<string, number> = { "+15 min": 15 * 60_000, "+1 h": 60 * 60_000 };
 export const DEFAULT_WARN_MS = 5 * 60_000;
 /** Who an automatic presence switch names: the clock's takeover, or the pilot's action in an app while away. */
@@ -77,7 +85,8 @@ export function parseTakeover(text: string): TakeoverConfig | null {
 	// A lead as long as the timer or longer would warn at once: warn at half the timer instead.
 	const lead = parsed ?? 0;
 	const warnMs = lead >= afterMs ? Math.round(afterMs / 2) : lead;
-	return { afterMs, warnMs };
+	const timeZone = parseTimeZone(text);
+	return { afterMs, warnMs, ...(timeZone ? { timeZone } : {}) };
 }
 
 /** The takeover in the pilot's own `.nosedive/local/KATY.md`, or null. */
@@ -104,20 +113,9 @@ export function isPilotAction(event: KatyEvent): boolean {
 
 type Question = Extract<KatyEvent, { kind: "question" }>;
 
-/** The next local midnight after `at`. */
-function midnightAfter(at: number): number {
-	const date = new Date(at);
-	date.setHours(24, 0, 0, 0);
-	return date.getTime();
-}
-
-function clock(at: number): string {
-	const date = new Date(at);
-	return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-}
-
 /** What the clock sees: the last action, the deadline, and the latest warning and where it stands. */
 export function takeoverState(events: readonly KatyEvent[], config: TakeoverConfig) {
+	const zone = pilotTimeZone(events, config.timeZone);
 	const presence = presenceOf(events);
 	let last = 0;
 	for (const event of events) if (isPilotAction(event)) last = Math.max(last, Date.parse(event.at));
@@ -139,12 +137,12 @@ export function takeoverState(events: readonly KatyEvent[], config: TakeoverConf
 		label = warning.options.find((option) => option.id === answer!.option)?.label;
 		const at = Date.parse(answer.at);
 		// The pick is the latest action: the deferral sets the deadline, unless the pilot acted again since.
-		if (label && at >= last) deadline = label === "Not today" ? midnightAfter(at) : at + (DEFER_MS[label] ?? config.afterMs);
+		if (label && at >= last) deadline = label === "Not today" ? midnightAfter(at, zone) : at + (DEFER_MS[label] ?? config.afterMs);
 	}
 	// Acted since the warning: any pilot action logged after it but the pick that answers it.
 	const after = warning ? events.slice(events.indexOf(warning) + 1) : [];
 	const actedSince = after.some((event) => isPilotAction(event) && !(event.kind === "answer" && event.question === warning!.id));
-	return { presence, last: last || null, deadline, warning, outcome, answer, label, actedSince };
+	return { presence, last: last || null, deadline, warning, outcome, answer, label, actedSince, zone };
 }
 
 /**
@@ -157,6 +155,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 	return channel.transact<TakeoverStep>(async (events, { mint, iso, now }) => {
 		const state = takeoverState(events, config);
 		const at = now();
+		const clock = (ms: number) => wallClock(ms, state.zone);
 		const say = (text: string, thread: string, takeover: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }): KatyEvent =>
 			({ kind: "message", id: mint(), at: iso(), from: "katy", text, thread, session, attention: "fyi", takeover });
 		const open = state.warning && !state.outcome ? state.warning : undefined;
@@ -196,7 +195,7 @@ export async function takeoverTick(channel: KatyChannel, config: TakeoverConfig 
 		const question: KatyEvent = {
 			kind: "question", id: mint(), at: iso(), session, thread: head.id, attention: "decide", takeover: { deadline: new Date(deadline).toISOString() },
 			text: `At ${clock(deadline)} I'll switch to **${PRESENCE_LABELS.away.name}** (you look away) and carry on with low-risk work only: reviews and checks, rebases, tests, docs and cleanup, nothing that needs your word. Defer it, or stay in ${PRESENCE_LABELS.here.name} with any of these in brij: send a message, answer a question, click any button, or type.`,
-			options: DEFER_OPTIONS.map((label) => ({ id: mint(), label })),
+			options: DEFER_OPTIONS.map((label) => ({ id: mint(), label, hint: DEFER_HINTS[label] })),
 		};
 		return { append: [head, question], result: { step: "warned", deadline: new Date(deadline).toISOString(), thread: head.id } };
 	});
