@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { expireApproval } from "./approvals.ts";
-import { REVIEW_AGAIN_MS, recommendCommand, reviewDue } from "./approval-review.ts";
+import { nextReviewIn, REVIEW_AGAIN_MS, recommendCommand, reviewDue } from "./approval-review.ts";
 import { APPROVAL_REQUEST_NOTE } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
@@ -35,28 +36,53 @@ test("approval review on: each card is marked to review, and handed back on late
 	const req = first.inbound[0]!;
 	assert.deepEqual([req.kind, req.approval, req.review, req.recommend, req.redelivered, req.note], ["approval-request", card.id, true, `katy:approval-recommend s1 ${card.id} <approve|deny|ask> "<reason>"`, undefined, APPROVAL_REQUEST_NOTE]);
 	assert.match(first.hint, /^First recommend on each item with review: true \(an approval card with no recommendation of yours\)/);
-	// Missed (a compaction): the next wait hands it back, one item for the card, with what katy needs to recommend.
-	const again = (await wait()).inbound;
+	// Handed over just now: not due for a minute, so a wait with nothing else runs its course and returns nothing.
+	assert.deepEqual(reviewDue(channel.dir).map((one) => one.id), []);
+	const quiet = Date.now();
+	assert.deepEqual((await wait(undefined, 1)).inbound, []);
+	assert.ok(Date.now() - quiet >= 900, "a card handed over within the minute doesn't end the wait");
+	// Missed (a compaction): a minute on, it is due, and the next wait hands it back at once, one item for the card, with
+	// what katy needs to recommend.
+	const later = Date.now() + REVIEW_AGAIN_MS + 1_000;
+	assert.deepEqual(reviewDue(channel.dir, later).map((one) => one.id), [card.id]);
+	const started = Date.now();
+	const again = (await wait(later, 30)).inbound;
+	assert.ok(Date.now() - started < 10_000, "a due card ends the wait at once");
 	assert.equal(again.length, 1, JSON.stringify(again));
 	assert.deepEqual([again[0]!.kind, again[0]!.id, again[0]!.approval, again[0]!.command, again[0]!.askerShort, again[0]!.expiresAt, again[0]!.review, again[0]!.redelivered, again[0]!.recommend], ["approval-request", card.id, card.id, "git push origin main", "an unverified caller", card.expiresAt, true, true, recommendCommand("s1", card.id)]);
 	// In the inbox's flat line, the command to fill in comes last.
 	assert.ok(String(inboxItem(again[0] as never, new Map()).text).endsWith(` To review: ${recommendCommand("s1", card.id)}`));
-	// Handed over just now: not due for a minute, so a wait with nothing else waits; then due again, at once.
-	assert.deepEqual(reviewDue(channel.dir).map((one) => one.id), []);
-	const later = Date.now() + REVIEW_AGAIN_MS + 1_000;
-	assert.deepEqual(reviewDue(channel.dir, later).map((one) => one.id), [card.id]);
-	const started = Date.now();
-	const due = (await wait(later, 30)).inbound;
-	assert.ok(Date.now() - started < 10_000, "a due card ends the wait at once");
-	assert.deepEqual(due.map((one) => one.approval), [card.id]);
-	// Not due: a wait runs its course, and the card rides along on what it returns.
-	const quiet = Date.now();
-	assert.deepEqual((await wait(undefined, 1)).inbound.map((one) => one.approval), [card.id]);
-	assert.ok(Date.now() - quiet >= 900, "a card handed over within the minute doesn't end the wait");
+	// Handed back at `later`: not again until a minute after that, a --no-ack look's hand-back counted too.
+	assert.deepEqual(reviewDue(channel.dir, later + 1_000), []);
+	const look = (await runCommand("wait", { session: "s1", timeout: 0, "no-ack": true }, { cwd: dir, now: () => later + REVIEW_AGAIN_MS + 2_000 })) as { inbound: Item[] };
+	assert.deepEqual(look.inbound.map((one) => one.approval), [card.id]);
+	assert.deepEqual(reviewDue(channel.dir, later + REVIEW_AGAIN_MS + 3_000), [], "a look's hand-back is recorded too");
 	// Recommended: it stops coming.
 	await runCommand("approval-recommend", { session: "s1", approval: card.id, recommendation: "deny", reason: "Pushes to main." }, { cwd: dir });
-	assert.deepEqual((await wait()).inbound, []);
-	assert.deepEqual(reviewDue(channel.dir, later), []);
+	assert.deepEqual((await wait(later + 10 * REVIEW_AGAIN_MS)).inbound, []);
+	assert.deepEqual(reviewDue(channel.dir, later + 10 * REVIEW_AGAIN_MS), []);
+});
+
+test("approval review on: a long wait ends when a card falls due, and a switch to off meanwhile asks nothing", async () => {
+	const { hero, channel, ask, wait } = await setup();
+	const card = await ask("git push origin main");
+	await wait();
+	// Handed over almost a minute ago: due in about a second, so a 30 s wait ends then, with the card.
+	const handed = join(channel.dir, "approval-review.json");
+	writeFileSync(handed, JSON.stringify({ [card.id]: new Date(Date.now() - REVIEW_AGAIN_MS + 1_000).toISOString() }));
+	assert.ok(nextReviewIn(channel.dir) > 0 && nextReviewIn(channel.dir) <= 1_000);
+	const started = Date.now();
+	assert.deepEqual((await wait(undefined, 30)).inbound.map((one) => one.approval), [card.id]);
+	assert.ok(Date.now() - started < 10_000, "the wait ended when the card fell due");
+	// Due again in about two seconds, but the pilot turns review off meanwhile: the wait ends then, and asks nothing.
+	writeFileSync(handed, JSON.stringify({ [card.id]: new Date(Date.now() - REVIEW_AGAIN_MS + 2_000).toISOString() }));
+	const again = Date.now();
+	const pending = wait(undefined, 30);
+	await new Promise((ok) => setTimeout(ok, 300));
+	setApprovalReview(hero, false);
+	const off = await pending;
+	assert.deepEqual([off.approvalReview, off.inbound], [false, []]);
+	assert.ok(Date.now() - again < 10_000, "the wait still ended when the card fell due");
 });
 
 test("approval review on: a card the pilot decided, or one that expired, drops out", async () => {
@@ -64,12 +90,12 @@ test("approval review on: a card the pilot decided, or one that expired, drops o
 	const decided = await ask("git fetch origin");
 	const expired = await ask("npm ci");
 	assert.deepEqual((await wait()).inbound.map((one) => one.approval).sort(), [decided.id, expired.id].sort());
-	assert.deepEqual((await wait()).inbound.map((one) => one.approval).sort(), [decided.id, expired.id].sort(), "both handed back");
+	assert.deepEqual((await wait(Date.now() + REVIEW_AGAIN_MS + 1_000)).inbound.map((one) => one.approval).sort(), [decided.id, expired.id].sort(), "both handed back");
 	await runCommand("approval-decide", { approval: decided.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, { cwd: dir, writer: { rpc: { app: "brij" } }, approvalSigner: app });
 	// The pilot's decision comes as an `approval` notice, as before; the decided card is no longer handed back.
-	assert.deepEqual((await wait()).inbound.map((one) => [one.kind, one.approval]), [["approval", decided.id], ["approval-request", expired.id]]);
+	assert.deepEqual((await wait(Date.now() + 2 * (REVIEW_AGAIN_MS + 1_000))).inbound.map((one) => [one.kind, one.approval]), [["approval", decided.id], ["approval-request", expired.id]]);
 	expireApproval(channel.dir, expired.id);
-	assert.deepEqual((await wait()).inbound, []);
+	assert.deepEqual((await wait(Date.now() + 3 * (REVIEW_AGAIN_MS + 1_000))).inbound, []);
 	// Past its expiry with no hook to end it: dropped too.
 	const late = await ask("git status");
 	await wait();
@@ -104,7 +130,7 @@ test("the compaction reminder lists the cards waiting with no recommendation, wi
 	await runCommand("approval-recommend", { session: "s1", approval: two.id, recommendation: "ask", reason: "Deletes the build folder." }, { cwd: dir });
 	const printed = String((await sessionStart(hero, channel, process.env, { session: "s1", source: "compact" })).printed);
 	assert.match(printed, /Approval review is on, and an approval card waits in brij with no recommendation of yours\. Recommend on it now/);
-	assert.ok(printed.includes(`- ${one.id} (an unverified caller, expires ${one.expiresAt}), asking agent's own text: "run \`git push origin main\`": \`${recommendCommand("s1", one.id)}\``), printed);
+	assert.ok(printed.includes(`- ${one.id} (expires ${one.expiresAt}), asker "an unverified caller", asking agent's own text "run \`git push origin main\`": \`${recommendCommand("s1", one.id)}\``), printed);
 	assert.ok(!printed.includes(two.id), "a card katy recommended on isn't listed");
 	// It comes before BRAIN.md, right after the onboard line.
 	assert.ok(printed.indexOf(one.id) < printed.indexOf("There is no BRAIN.md"), printed);
