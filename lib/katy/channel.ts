@@ -235,7 +235,9 @@ export type KatyEvent =
 	/** Katy filed these items (a chat message and the replies that answer it) into `thread`; a `title` names a thread it starts. */
 	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string }
 	/** The pilot (through an app) or katy parked a thread (an idea or spec kept for later), or unparked it (katy-rpc 1.26.74). */
-	| ({ kind: "park"; id: string; at: string; thread: string; parked: boolean; by: "pilot" | "katy"; session?: string } & Who);
+	| ({ kind: "park"; id: string; at: string; thread: string; parked: boolean; by: "pilot" | "katy"; session?: string } & Who)
+	/** The pilot (through an app) or katy retitled a thread (katy-rpc 1.27.6): its title from here on, never a derived one. */
+	| ({ kind: "title"; id: string; at: string; thread: string; title: string; by: "pilot" | "katy"; session?: string } & Who);
 
 /** Where an item for katy stands: queued, delivered (a wait handed it over), heard (katy acked it). */
 export type Delivery = "queued" | "delivered" | "heard";
@@ -496,6 +498,15 @@ export function fold(events: readonly KatyEvent[]): Folded {
 			const thread = threads.get(event.thread);
 			if (thread && event.parked && thread.state === "open") Object.assign(thread, { parked: true as const, parkedAt: event.at, parkedBy: event.by });
 			else if (thread && !event.parked) unpark(thread);
+			continue;
+		}
+		if (event.kind === "title") {
+			// Not activity either: a retitle names the thread anew, and leaves its place in the feed (updatedAt) as it was.
+			const thread = threads.get(event.thread);
+			if (thread && thread.state !== "deleted") {
+				thread.title = event.title;
+				delete thread.titleDerived;
+			}
 			continue;
 		}
 		if (event.kind === "assign") {
@@ -1215,7 +1226,7 @@ const UNOWNED_SIGNALS = new Set<SignalType>(["activity", "handoff", "approval", 
  * by it; lib/katy/rotate.ts moves whole threads by it). `owner` gives an event's thread, `byId` an item's by its id (a
  * message's, question's, signal's, thread action's, answer's or retract's), which is how a `read` or `ack` is placed. An
  * item is in the thread katy last filed it in (`assign`), else the one it names, else its own (it started one); a thread
- * action, tag, feat, assign or park is in the thread it names. Connects, reads, acks, imports and sign-offs have none;
+ * action, tag, feat, assign, park or title is in the thread it names. Connects, reads, acks, imports and sign-offs have none;
  * nor do the signals in UNOWNED_SIGNALS, unless `allSignals`.
  */
 export function threadOwners(events: readonly KatyEvent[], o: { allSignals?: boolean } = {}): { owner: (event: KatyEvent) => string | undefined; byId: Map<string, string> } {
@@ -1238,7 +1249,7 @@ export function threadOwners(events: readonly KatyEvent[], o: { allSignals?: boo
 		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return byId.get(event.id);
 		if (event.kind === "answer") return byId.get(event.question);
 		if (event.kind === "withdraw") return byId.get(event.id);
-		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "assign" || event.kind === "park") return event.thread;
+		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "assign" || event.kind === "park" || event.kind === "title") return event.thread;
 		return undefined;
 	};
 	return { owner, byId };
@@ -1856,7 +1867,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		const window = opts.plan ? await holdWindow() : undefined;
 		return locked(async () => {
 			const { thread, replyTo } = await anchor(opts.thread, opts.replyTo, opts.proposal ? "katy:propose" : "katy:say");
-			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
+			if (title && (thread || replyTo)) throw new KatyError("A title starts a thread: give it without --thread or --reply-to (katy:thread-title <session> <thread> <title> retitles one).", 400, "invalid");
 			if (opts.proposal && !thread) throw new KatyError("A proposal goes in the find-work thread it answers (--thread <id> or --reply-to <id>).", 400, "invalid");
 			// Only a find-work thread has Approve and Decline that work (proposal()): a proposal elsewhere would show buttons that fail.
 			if (opts.proposal && !findWorkStart(foldOf(await events()), thread!)) {
@@ -2066,6 +2077,27 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const event: KatyEvent = { kind: "park", id: mint(), at: iso(), thread: name, parked, ...who };
 				await appendNow(event);
 				return { thread: name, parked, ...(parked ? { at: event.at } : {}), changed: true };
+			});
+		},
+		/**
+		 * Retitles a thread (katy-rpc 1.27.6), as the pilot through an app or as katy's `session`: idempotent, a `title` event
+		 * only when the title changes, which `katy:thread` lists as the thread's `title` (no longer `titleDerived`). Open and
+		 * closed threads alike; a deleted one, and the Unsorted thread, are refused. Not activity, and not handed to katy.
+		 */
+		async retitle(thread: unknown, title: unknown, by: { pilot: Pilot } | { session: string }) {
+			const name = cleanId(thread, "A thread");
+			if (name === UNSORTED_THREAD) throw new KatyError(`The ${UNSORTED_TITLE} thread keeps its title.`, 409, "invalid");
+			// One line: a pasted line break or tab is a space in a thread list.
+			const named = cleanShort(typeof title === "string" ? title.replace(/\s+/g, " ") : title, "a title", 120);
+			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
+			if ("session" in by) await holder(by.session);
+			return locked(async () => {
+				const { thread: found } = await threadOf(name);
+				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				if (found.title === named && !found.titleDerived) return { thread: name, title: named, changed: false };
+				const event: KatyEvent = { kind: "title", id: mint(), at: iso(), thread: name, title: named, ...who };
+				await appendNow(event);
+				return { thread: name, title: named, at: event.at, changed: true };
 			});
 		},
 		/**
@@ -2382,7 +2414,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			await touch(session);
 			const question = cleanText(text, "a question");
 			const title = given(opts.title) ? cleanTitle(opts.title) : undefined;
-			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to.", 400, "invalid");
+			if (title && (given(opts.thread) || given(opts.replyTo))) throw new KatyError("A title starts a thread: give it without --thread or --reply-to (katy:thread-title <session> <thread> <title> retitles one).", 400, "invalid");
 			const attention = cleanAttention(opts.attention);
 			const { labels: clean, hints, recommended } = checkOptions(labels, opts.hints ?? [], opts.recommended);
 			const options = clean.map((label) => ({ id: mint(), label, ...(hints.has(label) ? { hint: hints.get(label)! } : {}) }));

@@ -131,6 +131,8 @@ links:
       rel: actions.feat
   - kb/01a2861c-2f43-703d-bb32-29466aabfc6d.md:
       rel: actions.feat
+  - kb/01a28530-bc96-7518-9c54-efeb5a0167cc.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -190,6 +192,7 @@ links:
 - [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
 - [Thread feat](01a266e1-e59d-7e46-b72c-772838c44260.md): Katy sets a thread's feat (a kb doc id), or clears it with none; idempotent
 - [Thread request](01a26098-aa58-75e8-9b20-86a05c90d1e1.md): The pilot's quick action on a thread: where it's at, explain it, go with katy's recommendation, snooze it, close it, drop it, leave it to katy (carry-on) or hold that; katy hears the request
+- [Thread title](01a28530-bc96-7518-9c54-efeb5a0167cc.md): Retitles a thread, katy's or the pilot's word, when its first message made a poor title; idempotent
 - [Unpark](01a28208-dfa2-7a31-9122-3a2fa7fc26a1.md): Unparks a parked thread: a Sweep reviews it again
 - [Unsettle](01a2608c-c56e-7dc4-8bdd-e17baf32e6ee.md): The pilot undoes an answer katy settled from their message: the question's buttons are live again; katy hears it
 - [Wait](01a25325-c9ec-7f2d-80e6-6d47d7179fcf.md): Waits for the pilot and returns their messages and answers
