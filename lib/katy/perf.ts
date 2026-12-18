@@ -191,6 +191,40 @@ export async function atOnceAll(n: number, fn: () => Promise<unknown>): Promise<
 	return settled.map((s) => (s as PromiseFulfilledResult<unknown>).value);
 }
 
+/** Whether this process was started as katy:perf's worker (read before the worker branch at the end clears the marker). */
+const startedAsWorker = process.env.KATY_PERF_WORKER === "1";
+
+/** A worker never starts another worker: whatever re-enters perfReport or timeInWorker in one is refused. */
+function refuseInWorker() {
+	if (startedAsWorker) throw new KatyError("katy:perf's worker may not start another worker.", 500, "perf-nested");
+}
+
+/** node flags that run code of their own instead of the script, each taking the next argument as its value unless given with `=`. */
+const EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-pe", "-ep", "--input-type"]);
+/** node flags with no value that would keep the worker from running its script: a REPL or a syntax check. */
+const NO_SCRIPT_FLAGS = new Set(["-i", "--interactive", "-c", "--check"]);
+
+/**
+ * The node flags a worker is forked with: its parent's, less those that would run something other than the worker:
+ * `-e`/`--eval`, `-p`/`--print` and `--input-type` (each with its value), `-i` and `-c`, and a test runner's `--test*`
+ * (node --test must not make the worker a test file). A parent started with `node -e <code>` would otherwise fork a
+ * worker that runs <code> again, and so forks again, in a chain.
+ */
+export function workerExecArgv(execArgv: readonly string[]): string[] {
+	const kept: string[] = [];
+	for (let i = 0; i < execArgv.length; i++) {
+		const arg = execArgv[i]!;
+		if (EVAL_FLAGS.has(arg)) {
+			i++;
+			continue;
+		}
+		const name = arg.split("=")[0]!;
+		if ((name !== arg && EVAL_FLAGS.has(name)) || NO_SCRIPT_FLAGS.has(arg) || arg.startsWith("--test")) continue;
+		kept.push(arg);
+	}
+	return kept;
+}
+
 /** How long one command's worker may take, cold and warm runs together, before it is killed (KATY_PERF_TIMEOUT_MS overrides). */
 const workerTimeout = (env: NodeJS.ProcessEnv) => Number(env.KATY_PERF_TIMEOUT_MS) > 0 ? Number(env.KATY_PERF_TIMEOUT_MS) : 300_000;
 
@@ -216,6 +250,7 @@ export function timeInWorker(heroDir: string, command: string, warm: number, env
 	const { KATY_SESSION: _s, KATY_TOKEN: _t, KATY_APP_PID: _a, ...rest } = env;
 	let concurrent: number;
 	try {
+		refuseInWorker();
 		concurrent = perfConcurrent(env);
 	} catch (error) {
 		return Promise.reject(error);
@@ -224,8 +259,7 @@ export function timeInWorker(heroDir: string, command: string, warm: number, env
 		const child = fork(script, [command, String(warm), String(concurrent)], {
 			cwd: heroDir,
 			env: { ...rest, NOSEDIVE_HERO: heroDir, KATY_PERF_WORKER: "1" },
-			// A test runner's own flags (node --test) must not make the worker a test file.
-			execArgv: process.execArgv.filter((arg) => !arg.startsWith("--test")),
+			execArgv: workerExecArgv(process.execArgv),
 			stdio: ["ignore", "ignore", "pipe", "ipc"],
 			detached: process.platform !== "win32",
 		});
@@ -264,6 +298,7 @@ export const perfProgress = (command: string, index: number, count: number, warm
  * `progress` hears one line per command as it starts (the CLI writes it on stderr).
  */
 export async function perfReport(cwd: string, params: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env, progress: (line: string) => void = () => undefined) {
+	refuseInWorker();
 	const commands = perfCommands(params.commands);
 	const warm = perfWarm(params.warm);
 	const concurrent = perfConcurrent(env);
