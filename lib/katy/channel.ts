@@ -2645,6 +2645,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
+		/**
+		 * Katy's scripted reopen of a closed thread (the standing PR watches thread, lib/katy/pr-watch.ts), no session's word:
+		 * nothing for katy to hear. A thread that isn't closed is left as it is.
+		 */
+		async reopenByKaty(thread: unknown) {
+			const name = cleanId(thread, "A thread");
+			return locked(async () => {
+				const { thread: found } = await threadOf(name);
+				if (found.state !== "resolved") return { thread: name, action: "reopened", already: true };
+				const event: KatyEvent = { kind: "thread", id: mint(), at: iso(), thread: name, action: "reopened", by: "katy", session: SCRIPTED };
+				await appendNow(event);
+				return { id: event.id, thread: name, action: "reopened", at: event.at };
+			});
+		},
+
 		/** The pilot's Close anyway, Reopen and Seen, through an app. */
 		closeByPilot: (thread: unknown, pilot: Pilot) => pilotThread(thread, "closed", pilot),
 		reopen: (thread: unknown, pilot: Pilot) => pilotThread(thread, "reopened", pilot, (found) => {
