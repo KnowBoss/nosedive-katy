@@ -88,10 +88,11 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(flat.includes("`✅ Close (n)`, `🔁 Keep: work running (n)`, `⏳ Keep: waiting on you (n)`, `💡 Keep: parked idea or spec (n)`"), "the groups, in order, each header saying what its icon means");
 	assert.ok(flat.includes("no separate legend"));
 	assert.ok(flat.includes("One thread per line, in every group"));
-	assert.ok(flat.includes("`N. <title>: <one-line reason>`, N its number in the list you were given"));
+	assert.ok(flat.includes("`N. [<title>](brij:thread/<thread id>): <one-line reason>`, N its number in the list you were given, the title a link to its thread"));
 	assert.ok(flat.includes("End with the line `Close N, keep M.`"));
-	assert.ok(sweep.includes("  ✅ Close (1)\n  1. Retry the flaky upload test: "), "the example: a header, then its rows, numbers kept");
-	assert.ok(sweep.includes("  ⏳ Keep: waiting on you (1)\n  2. Pick the cache size: "));
+	assert.ok(sweep.includes("  ✅ Close (1)\n  1. [Retry the flaky upload test](brij:thread/01a28000-0000-7000-8000-000000000001): "), "the example: a header, then its rows, numbers kept, each title linked to its thread");
+	assert.ok(sweep.includes("  ⏳ Keep: waiting on you (1)\n  2. [Pick the cache size](brij:thread/01a28000-0000-7000-8000-000000000002): "));
+	assert.ok(flat.includes("closed, kept and skipped, each by its title, linked as in the rows"), "the summary links its titles too");
 	assert.ok(sweep.includes("  Close 1, keep 1.\n"));
 	assert.ok(sweep.includes('"Apply as proposed" (recommended) and "Hold off"'));
 	assert.ok(sweep.includes("katy:close <session> <thread> --since <proposal id> --finding <its finding>"));
@@ -105,6 +106,14 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(sweep.includes("  Parked (2): Dark mode idea, Offline sync spec\n  Close 1, keep 1.\n"), "the example: the Parked line just above the last");
 	assert.ok(flat.includes("Park each row kept as a parked idea or spec, `katy:park <session> <thread>`"));
 	assert.match(PLAYBOOK, /Label each\n {2}option with what will happen, in the imperative \("Apply as proposed", "Hold off"\), never "I'll …"/);
+});
+
+test("the playbook: a thread Katy names is a brij:thread link, plain markdown that degrades to its title", async () => {
+	const { PLAYBOOK } = await import("../lib/katy/playbook.ts");
+	const flat = PLAYBOOK.replace(/\s+/g, " ");
+	assert.ok(flat.includes("wherever a message names a thread by its title"));
+	assert.ok(flat.includes("write `[<title>](brij:thread/<thread id>)`, its id whole from `katy:thread` or the item"));
+	assert.ok(flat.includes("an app that doesn't know the `brij:` form shows the title as text or a dead link, and nothing breaks"));
 });
 
 test("close --follow-up:<n> <json> (the pilot's Wrap up): one Decide, one conversation, in order of n, listed in the finding", async () => {
