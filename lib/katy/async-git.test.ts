@@ -99,12 +99,31 @@ test("configMap: each key's last value, section and name lowercased, a subsectio
 	assert.deepEqual([...configMap("")], []);
 });
 
-test("scopedConfigMaps: every scope's keys as configMap reads them, and the worktree scope's alone", () => {
-	const z = "global\0nosedive.agent\none\0local\0nosedive.Helm.feat\nx\0worktree\0nosedive.agent\ntwo\0worktree\0nosedive.dive\0";
-	const { config, worktree } = scopedConfigMaps(z);
-	assert.deepEqual([...config], [["nosedive.agent", "two"], ["nosedive.Helm.feat", "x"], ["nosedive.dive", ""]]);
-	assert.deepEqual([...worktree], [["nosedive.agent", "two"], ["nosedive.dive", ""]]);
-	assert.deepEqual(scopedConfigMaps(""), { config: new Map(), worktree: new Map() });
+test("scopedConfigMaps: every scope's keys as configMap reads them, and the worktree file's own alone", () => {
+	const own = (origin: string) => origin === "file:/wt/config.worktree";
+	const z = "global\0file:/home/.gitconfig\0nosedive.agent\none\0local\0file:/repo/config\0nosedive.Helm.feat\nx\0worktree\0file:/wt/config.worktree\0nosedive.agent\ntwo\0worktree\0file:/wt/config.worktree\0nosedive.dive\0worktree\0file:/elsewhere/included\0nosedive.pr\nhttps://example.com/1\0";
+	const { config, worktree } = scopedConfigMaps(z, own);
+	assert.deepEqual([...config], [["nosedive.agent", "two"], ["nosedive.Helm.feat", "x"], ["nosedive.dive", ""], ["nosedive.pr", "https://example.com/1"]]);
+	assert.deepEqual([...worktree], [["nosedive.agent", "two"], ["nosedive.dive", ""]], "a file the worktree config includes isn't the worktree's own, as --worktree never followed includes");
+	assert.deepEqual(scopedConfigMaps("", own), { config: new Map(), worktree: new Map() });
+});
+
+test("an agent named only in a file the worktree's config includes is not taken as the worktree's: --worktree never followed includes", async () => {
+	const { dir, a } = rosterHero();
+	const hero = findHero(dir, { ...process.env, NOSEDIVE_HERO: "" });
+	assign(hero, "ada-stone", a);
+	assert.equal((await assignmentsAsync(hero)).find((w) => w.path === a)?.agent, "ada-stone");
+	// A second worktree whose own config only includes a file naming an agent.
+	const b = tempDir("katy-wt-included-");
+	rmSync(b, { recursive: true, force: true });
+	sh(dir, "worktree", "add", "-q", "--detach", b);
+	const included = join(tempDir("katy-included-"), "agent.cfg");
+	writeFileSync(included, "[nosedive]\n\tagent = milo-hart\n");
+	sh(b, "config", "--worktree", "include.path", included);
+	assert.equal(sh(b, "config", "--worktree", "--get", "nosedive.agent").stdout.trim(), "", "git's own --worktree read doesn't follow the include");
+	const listed = await assignmentsAsync(hero);
+	assert.equal(listed.find((w) => w.path === b)?.agent ?? null, null, JSON.stringify(listed));
+	assert.equal(listed.find((w) => w.path === a)?.agent, "ada-stone", "its own file still counts");
 });
 
 test("gitBin: the first git on PATH, looked up again when PATH changes", () => {
