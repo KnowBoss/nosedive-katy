@@ -132,6 +132,9 @@ test("core's parser binds watch-pr's args as the command reads them", async () =
 	assert.deepEqual(at(["watch-pr", "--drop", "0123abcd"]), { usage: "watch-pr --drop <watch>", args: { drop: "0123abcd" } });
 	assert.deepEqual(at(["watch-pr", "https://github.com/acme/widgets/pull/42"]), { usage: usages[0], args: { url: "https://github.com/acme/widgets/pull/42" } });
 	assert.deepEqual(at(["watch-pr", "--mine", "on"]), { usage: "watch-pr --mine <state>", args: { mine: "on" } });
+	assert.deepEqual(at(["watch-pr", "--drop", "0123abcd", "--katy-thread", "t1"]), { usage: "watch-pr --drop <watch> --katy-thread <id>", args: { drop: "0123abcd", katyThread: "t1" } });
+	assert.deepEqual(at(["watch-pr", "--follow-effort", "alpha", "--katy-thread", "t1"]), { usage: "watch-pr --follow-effort <effort> --katy-thread <id>", args: { followEffort: "alpha", katyThread: "t1" } });
+	assert.deepEqual(at(["watch-pr", "--unfollow-effort", "alpha", "--katy-thread", "t1"]), { usage: "watch-pr --unfollow-effort <effort> --katy-thread <id>", args: { unfollowEffort: "alpha", katyThread: "t1" } });
 });
 
 test("core's parser sends agent --waiting to its own usage, with what the agent waits on", async () => {

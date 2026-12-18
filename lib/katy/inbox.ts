@@ -36,8 +36,8 @@ function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | und
 	if (kind === "pr-reply") return "pr";
 	// Reviews on the pilot's own PR (katy-rpc 1.28.0): the reviewers', on the PR, never the pilot's.
 	if (kind === "pr-review") return "pr";
-	// A PR watch's own news (ended, failing): katy's poller's.
-	if (kind === "pr-watch") return "katy";
+	// A PR watch's own news (ended, failing), and a follower's pointers to it (katy-rpc 1.28.3): katy's poller's.
+	if (kind === "pr-watch" || kind === "pr-pointer") return "katy";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -99,6 +99,15 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			const reviewers = Array.isArray(raw.reviewers) ? raw.reviewers.map(String) : [];
 			const options = Array.isArray(raw.options) ? raw.options.map((o) => text((o as Item).label)) : [];
 			out.text = `PR review on ${text(raw.pr)} ${JSON.stringify(text(raw.title))} (head ${text(raw.head).slice(0, 7) || "unknown"}) by ${reviewers.join(", ") || "someone"}${raw.changesRequested ? ", changes requested" : ""}: ${JSON.stringify(points.join("\n"))}. Options: ${options.join(" / ")}${raw.recommended ? ` (recommended: ${text(raw.recommended)})` : ""}. ${text(raw.note)}`;
+			break;
+		}
+		case "pr-pointer": {
+			// A follower's FYI: each PR's summary quoted (its names are the PR's data), then where its items are.
+			const list = Array.isArray(raw.pointers) ? (raw.pointers as Item[]) : [];
+			const where = (p: Item) => (typeof p.home === "string" ? `see ${JSON.stringify(titles.get(p.home) ?? p.home)} (thread ${p.home})` : "see the PR");
+			const lines = list.map((p) => `${JSON.stringify(text(p.summary))}: ${where(p)}`);
+			const more = typeof raw.count === "number" && raw.count > list.length ? `; and ${raw.count - list.length} more` : "";
+			out.text = `${list.length === 1 && !more ? "PR pointer" : `${typeof raw.count === "number" ? raw.count : list.length} PRs moved`}: ${lines.join("; ")}${more}. ${text(raw.note)}`;
 			break;
 		}
 		case "pr-watch":
