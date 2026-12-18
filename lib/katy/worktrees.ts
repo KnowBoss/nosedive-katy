@@ -366,6 +366,44 @@ async function beyondPr(path: string, prHead: string): Promise<number | null> {
 }
 
 /**
+ * A second look where the branch comparison is inconclusive (issue 282): a clean copy whose work reads as merely pushed
+ * or unpushed, with no open PR, may sit exactly at a merged PR's head, pushed under another branch name (or under its
+ * own, since deleted). Its PR by name says so when that PR's head is HEAD; otherwise one lookup by HEAD's sha on its
+ * origin (gh only, cached per run, a short timeout). Found, the PR is its PR and HEAD's own commits are on the remote, so
+ * they count as upstream. Not found, offline or without gh: null, and the row stays as it was. Never when another
+ * branch of a clone holds commits HEAD lacks, which the PR doesn't cover.
+ */
+async function mergedAtHead(row: Inspected, pr: AuditPr, landed: Landed, provider: () => { provider: PrProvider } | { provider: null; hint: string }, cache: Map<string, Promise<BranchPr>>): Promise<{ pr: AuditPr; unpushed: UnpushedCommit[] } | null> {
+	const sha = row.sha;
+	if (!sha || (landed !== "pushed" && landed !== "unpushed")) return null;
+	if (!["none", "merged", "closed", "n/a"].includes(pr.state) || (row.branch && row.branch === row.trunk)) return null;
+	// What would keep it CHECK anyway: no lookup.
+	if (row.dirty || row.stashes || row.ignored.length || row.inProgress || row.submodules) return null;
+	let inHead = new Set<string>();
+	if (row.unpushed.some((c) => !c.upstream)) {
+		const own = await o1(row.path, ["rev-list", "HEAD", "--not", "--remotes"]);
+		if (own === null) return null;
+		inHead = new Set(own.split("\n").filter(Boolean).map((s) => s.slice(0, 12)));
+		if (row.unpushed.some((c) => !c.upstream && !inHead.has(c.sha))) return null;
+	}
+	let found: AuditPr | null = pr.state === "merged" && pr.head === sha ? pr : null;
+	if (!found) {
+		const chosen = provider();
+		const p = chosen.provider;
+		if (!p?.mergedByHead) return null;
+		const key = `${p.name}:${JSON.stringify(p.origin)}:head:${sha}`;
+		if (!cache.has(key)) cache.set(key, p.mergedByHead(sha));
+		const got = await cache.get(key)!;
+		if (got.status !== "found") return null;
+		found = { state: "merged", id: got.id, url: got.url, target: got.target, head: got.head, beyond: 0 };
+	}
+	return { pr: found, unpushed: row.unpushed.map((c) => (inHead.has(c.sha) ? { ...c, upstream: true } : c)) };
+}
+
+/** Whether its PR's head, as the host has it, is exactly its HEAD. */
+const atHead = (row: Pick<AuditRow, "head" | "pr">) => Boolean(row.head && row.pr.head && row.pr.head.startsWith(row.head));
+
+/**
  * Where an entry's work stands (see Landed), with its evidence: a copy merely pushed is the one copy of unmerged work
  * a remote also has; a merged or superseded one is a copy nobody needs.
  */
@@ -381,7 +419,7 @@ export function landingOf(row: Pick<AuditRow, "kind" | "gone" | "unreadable" | "
 	// commits pushed past the PR's head, are work the PR never had.
 	const past = row.pr.beyond && row.pr.head ? `${plural(row.pr.beyond, "commit")} ${pr}'s head ${short(row.pr.head)} lacks` : null;
 	if ((row.pr.state === "merged" || row.pr.state === "closed") && past && !onTrunk) return { landed: "pushed", landedBy: `${past} (${pr} ${row.pr.state})` };
-	if (row.pr.state === "merged") return { landed: "merged", landedBy: `${pr} merged` };
+	if (row.pr.state === "merged") return { landed: "merged", landedBy: `${pr} merged${atHead(row) ? " at this HEAD" : ""}` };
 	if (onTrunk) return { landed: "merged", landedBy: `its commits are on origin/${row.trunk}` };
 	if (row.pr.state === "closed") return { landed: "superseded", landedBy: `${pr} closed unmerged` };
 	const sha = row.sha ?? row.head;
@@ -419,7 +457,7 @@ function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: 
 	const active = row.activeAt ? now - Date.parse(row.activeAt) : Infinity;
 	if (active < RECENT_MS) return { verdict: "CHECK", reason: `recently active (${row.activeAt}): an agent may still work in it` };
 	const already = row.unpushed.length ? `; its ${plural(row.unpushed.length, "local commit")} already upstream` : "";
-	if (row.pr.state === "merged" && row.landed === "merged") return { verdict: "SAFE", reason: `${pr} merged${already}` };
+	if (row.pr.state === "merged" && row.landed === "merged") return { verdict: "SAFE", reason: `${pr} merged${atHead(row) ? " at this HEAD" : ""}${already}` };
 	if (row.pr.state === "closed" && row.landed === "superseded") return { verdict: "SAFE", reason: `${pr} closed unmerged (abandoned)${already}` };
 	if (row.pr.state === "n/a" && row.branch && row.branch === row.trunk) return { verdict: "SAFE", reason: `on the trunk, nothing unpushed${already}` };
 	if (row.pr.state === "n/a" && !row.branch) return { verdict: "SAFE", reason: `detached at a commit already upstream${already}` };
@@ -531,11 +569,20 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	const agents = new Map(assignments(hero).filter((a) => a.agent).map((a) => [real(a.path), a.agent!] as const));
 	const inspected = await inBatches(places, async ({ entry, path }) => {
 		const row = await inspect(entry, path, heroCommon, hero.dir);
-		const found = await prOf(row, () => providerOf(hero, row, { env, ...(opts.run ? { run: opts.run } : {}), heroOrigin }), cache);
+		const provider = () => providerOf(hero, row, { env, ...(opts.run ? { run: opts.run } : {}), heroOrigin });
+		const found = await prOf(row, provider, cache);
 		const beyond = found.head && row.sha && !found.head.startsWith(row.sha) ? await beyondPr(path, found.head) : found.head ? 0 : null;
-		const pr: AuditPr = beyond === null ? found : { ...found, beyond };
+		let pr: AuditPr = beyond === null ? found : { ...found, beyond };
 		const { sha, carriers, ...rest } = row;
-		return { ...rest, pr, ...landingOf({ ...rest, pr, sha, carriers }), agent: agents.get(real(path)) ?? null };
+		const agent = agents.get(real(path)) ?? null;
+		let landing = landingOf({ ...rest, pr, sha, carriers });
+		const atHead = agent ? null : await mergedAtHead(row, pr, landing.landed, provider, cache);
+		if (atHead) {
+			pr = atHead.pr;
+			rest.unpushed = atHead.unpushed;
+			landing = landingOf({ ...rest, pr, sha, carriers });
+		}
+		return { ...rest, pr, ...landing, agent };
 	});
 
 	// Which of them back others: a clone whose git dir other worktrees use (`git worktree list` there).

@@ -130,6 +130,11 @@ export interface PrProvider {
 	abandoned(branch: string, target: string): Promise<boolean | null>;
 	/** The PR from `branch` into any target, in any state: an open one first, else the newest; `unknown` when the CLI can't say. */
 	byBranch(branch: string): Promise<BranchPr>;
+	/**
+	 * The merged PR whose head is exactly the commit `sha`, under any branch name: `none` when there's none, `unknown` when
+	 * the CLI can't say (offline, logged out, timed out after HEAD_LOOKUP_MS). gh only: az has no such lookup.
+	 */
+	mergedByHead?(sha: string): Promise<BranchPr>;
 	/** A PR's state, head, checks, mergeability and how far it is behind its target, read only (the ready check). */
 	facts(id: string): Promise<{ ok: true; facts: Facts } | { ok: false; hint: string }>;
 	/** Opens a draft PR. */
@@ -157,7 +162,7 @@ const said = (name: "gh" | "az", r: { code: number | string; stderr: string }) =
 	return h.startsWith(`${name} failed: `) ? why(r).slice(0, 200) : h;
 };
 
-async function call(run: Runner, cmd: string, args: string[], opts?: { input?: string }) {
+async function call(run: Runner, cmd: string, args: string[], opts?: { input?: string; timeoutMs?: number }) {
 	try {
 		return await (opts ? run(cmd, args, opts) : run(cmd, args));
 	} catch (e) {
@@ -185,6 +190,9 @@ function branchPr(list: (PrInfo & { head: string })[]): BranchPr {
 	const p = byId.find((each) => each.state === "open") ?? byId[0];
 	return p ? { status: "found", id: p.id, state: p.state, url: p.url, target: p.target, head: p.head } : { status: "none" };
 }
+
+/** How long a merged-PR-by-head lookup may take (an audit row's second look): past it, the row stays as it was. */
+export const HEAD_LOOKUP_MS = 10_000;
 
 /** Azure DevOps's resource id, for an az access token to its REST API. */
 export const ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
@@ -287,6 +295,14 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 				if (got.status === "found" || state === "all") return got;
 			}
 			return { status: "none" };
+		},
+		async mergedByHead(sha) {
+			// The search matches any PR holding the commit: only one whose head it is counts.
+			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--state", "merged", "--search", sha, "--json", "number,state,url,headRefName,baseRefName,headRefOid", "--limit", "10"], { timeoutMs: HEAD_LOOKUP_MS });
+			if (r.code !== 0) return { status: "unknown", hint: cliHint("gh", r) };
+			const list = parseJson<Record<string, unknown>[]>(r.stdout);
+			if (!Array.isArray(list)) return { status: "unknown", hint: "gh printed something that isn't JSON" };
+			return branchPr(list.filter((p) => p.state === "MERGED" && p.headRefOid === sha).map((p) => ({ ...info(p), head: sha })));
 		},
 		async create(branch, target, title, body) {
 			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });
