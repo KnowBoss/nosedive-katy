@@ -12,7 +12,7 @@ import { lastSignature, recordSignature, verifySignature } from "./signatures.ts
 import { installAutoMode } from "./automode.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, katyOnly, observeModel, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
 import { APPROVER, approvalsDir, decideApproval, keyId, pendingApprovals, qualifiedApp, recommendApproval, type Signer, waitApproval } from "./approvals.ts";
-import { reviewDue, withReview } from "./approval-review.ts";
+import { nextReviewIn, withReview } from "./approval-review.ts";
 import { findHero, heroChannel, heroStart, type Hero } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { headBranch, out1 } from "./gitx.ts";
@@ -696,13 +696,14 @@ export const COMMANDS: Command[] = [
 			const session = str(params, "session");
 			// What a wait returns is marked heard in the same step (a reader that only looks passes --no-ack).
 			const ack = !(flag(params, "no-ack") || params.ack === false || params.ack === "false");
-			// Approval review (katy-rpc 1.28.12): a card katy hasn't recommended on, not handed over in the last minute,
-			// makes this wait return at once; every unreviewed card rides along once on whatever the wait returns.
-			const review = approvalReview(hero).on;
+			// Approval review (katy-rpc 1.28.12): the wait ends when the next card katy hasn't recommended on falls due (at
+			// once for one never handed over, else a minute after the last time), and hands back the cards due. The pilot's
+			// setting is read again once the wait ends: a switch to off meanwhile asks nothing.
 			const clock = () => env.now?.() ?? Date.now();
-			const due = review && reviewDue(channel.dir, clock()).length > 0;
-			const got = await channel.wait(session, due ? 0 : seconds * 1000, undefined, { ack });
-			const { inbound, review: toReview } = review ? withReview(channel.dir, got, session, { now: clock(), record: ack }) : { inbound: got, review: [] };
+			const dueIn = approvalReview(hero).on ? nextReviewIn(channel.dir, clock()) : Infinity;
+			const got = await channel.wait(session, Math.min(seconds * 1000, dueIn), undefined, { ack });
+			const review = approvalReview(hero).on;
+			const { inbound, review: toReview } = review ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] };
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
 			const first = toReview.length ? `First recommend on each item with review: true (${toReview.length === 1 ? "an approval card" : `${toReview.length} approval cards`} with no recommendation of yours): fill in its recommend command and run it. ` : "";
@@ -731,20 +732,20 @@ export const COMMANDS: Command[] = [
 			const clock = () => env.now?.() ?? Date.now();
 			const started = clock();
 			let inbound: Awaited<ReturnType<typeof channel.wait>> = [];
-			// Approval review (katy-rpc 1.28.12), as katy:wait has it: a card katy hasn't recommended on, not handed over in
-			// the last minute, ends the wait at once; every unreviewed card rides along once on what it returns.
-			const review = approvalReview(hero).on;
-			// Each round is one `wait`, cut to what --max-wait leaves; empty means nothing came, so go round again until something
-			// does or --max-wait passes. --timeout 0 only checks, once.
-			for (;;) {
-				const due = review && reviewDue(channel.dir, clock()).length > 0;
-				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
-				inbound = await channel.wait(session, due ? 0 : Math.max(0, Math.min(seconds * 1000, left)));
-				if (inbound.length || due || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
-			}
 			// The log's items only are acked below: a card handed back for review is no log item.
-			const logIds = inbound.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
-			if (review) inbound = withReview(channel.dir, inbound, session, { now: clock(), record: ack }).inbound;
+			let logIds: string[] = [];
+			let toReview: string[] = [];
+			// Each round is one `wait`, cut to what --max-wait leaves and, with approval review on (katy-rpc 1.28.12, as
+			// the wait command has it), to when the next unreviewed card falls due; empty means nothing came, so go round
+			// again until something does or --max-wait passes. --timeout 0 only checks, once.
+			for (;;) {
+				const dueIn = approvalReview(hero).on ? nextReviewIn(channel.dir, clock()) : Infinity;
+				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
+				const got = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left, dueIn)));
+				logIds = got.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
+				({ inbound, review: toReview } = approvalReview(hero).on ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] });
+				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
+			}
 			const waited = Math.round((clock() - started) / 1000);
 			const presence = presenceView(await channel.pilotPresence());
 			const quiet = "then run the next katy:inbox on its own in the background and end your turn with no text: the pilot reads only the app.";
@@ -767,7 +768,8 @@ export const COMMANDS: Command[] = [
 			if (ack && logIds.length) {
 				try { acked = (await channel.ack(session, logIds)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
 			}
-			return { ...out, acked, waited, presence, hint: `${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
+			const first = toReview.length ? `First recommend on each approval card with no recommendation of yours (its line ends "To review: ..."): fill in that command and run it. ` : "";
+			return { ...out, acked, waited, presence, hint: `${first}${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
 		},
 	},
 	{
@@ -1388,7 +1390,7 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "approval-review", side: "both", usage: "approval-review | approval-review <setting>",
-		gist: "The pilot's approval review, on by default: while on, katy's wait hands back each approval card until katy recommends on it, and the compaction reminder lists the ones waiting; reading is open, only the pilot sets it, at a shell or through an app such as brij",
+		gist: "The pilot's approval review, on by default: while on, katy's wait hands back each approval card until katy recommends on it, and the compaction reminder lists the ones waiting; reading is open; only the pilot sets it, through an app such as brij (or at a shell while no katy is connected)",
 		async run(params, env) {
 			const { hero, channel } = open(env);
 			const now = env.now?.() ?? Date.now();
@@ -1397,7 +1399,7 @@ export const COMMANDS: Command[] = [
 			const wanted = String(value).trim().toLowerCase();
 			if (wanted !== "on" && wanted !== "off") throw new KatyError(`Approval review is on or off, not ${JSON.stringify(value)}.`, 400, "invalid");
 			// The pilot's own switch on katy's work: never katy's session, so katy can't turn off what checks it.
-			if (katySession(env.writer)) throw new KatyError("Only the pilot sets approval review, at a shell or through an app such as brij: katy's session never does.", 403, "not-pilot");
+			if (katySession(env.writer)) throw new KatyError("Only the pilot sets approval review, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
 			const { changed } = setApprovalReview(hero, wanted === "on");
 			return { approvalReview: approvalReviewView(hero, channel.dir, now), changed };
 		},

@@ -803,8 +803,9 @@ server-side branch protection on the trunk, which no local process can get aroun
   `katy:approval-review on|off` (never katy's own session). While on, katy's wait marks each card's `approval-request`
   `review: true`, with `recommend`, the `katy:approval-recommend` command for that card to fill in; a card still
   pending with no recommendation comes back on later waits (`redelivered: true`, one item per card per wait) until katy
-  recommends, the pilot decides or it expires. A wait with nothing else due returns such a card at once, each card at
-  most once a minute, so an ignored card can't flood katy. After a compaction, `katy:hook session-start` lists the
+  recommends, the pilot decides or it expires. Each card comes back at most once a minute: a wait ends when the next
+  such card falls due and returns only the cards due, so an ignored card can't flood katy and a long wait never sleeps
+  past one. After a compaction, `katy:hook session-start` lists the
   pending cards with no recommendation and their commands. While off, cards reach katy's wait as before and nothing
   asks. `katy:status` and `katy:approval-review` carry `approvalReview` (`on`, and each pending card's `reviewed`), and
   brij's `approvals` event carries `approvalReview` and each card's `reviewed`, sent again when the setting changes.
