@@ -166,7 +166,7 @@ export type KatyCommand = { name: string; instruction?: string };
  * 1.28.0), a round of new reviews on the pilot's own PR, and `pr-pointer` (katy-rpc 1.28.3), a follower thread's word
  * that PRs it follows moved, each in its home thread: none of those five is written by an app or the pilot.
  */
-export type SignalType = "request" | "roster" | "effort" | "approval" | "approval-request" | "presence" | "activity" | "handoff" | "pr-reply" | "pr-watch" | "pr-review" | "pr-pointer";
+export type SignalType = "request" | "roster" | "effort" | "approval" | "approval-request" | "presence" | "activity" | "handoff" | "pr-reply" | "pr-watch" | "pr-review" | "pr-pointer" | "timezone";
 /**
  * The pilot's presence, held by katy and set by the pilot through an app, named for what katy's team does (katy-rpc
  * 1.26.57): Ship (stored `here`: the pilot is watching; the team builds and lands, and approvals go to them), Tidy
@@ -749,8 +749,9 @@ export function fold(events: readonly KatyEvent[]): Folded {
 			items.push(item);
 			if (heard) forKaty(item);
 			else byId.set(event.id, item);
-		} else if (event.kind === "signal" && event.type === "activity") {
-			// The pilot's activity in an app (typing, katy-rpc 1.12.0): only the idle clock reads it; no item, nothing for katy.
+		} else if (event.kind === "signal" && (event.type === "activity" || event.type === "timezone")) {
+			// The pilot's activity in an app (typing, katy-rpc 1.12.0), or the zone an app sent (katy-rpc 1.28.13): only the
+			// clocks read them; no item, nothing for katy.
 			continue;
 		} else if (event.kind === "signal" && event.type === "handoff") {
 			// Another session's notes: in no thread (whatever the event says), touching none, asking nothing of any. A newer
@@ -1283,7 +1284,7 @@ export function inThread(events: readonly KatyEvent[], thread: string): (event: 
 }
 
 /** Signals that belong to no thread, whatever they say: they never move out of the live log with one. */
-const UNOWNED_SIGNALS = new Set<SignalType>(["activity", "handoff", "approval", "approval-request", "presence"]);
+const UNOWNED_SIGNALS = new Set<SignalType>(["activity", "handoff", "approval", "approval-request", "presence", "timezone"]);
 
 /**
  * Every event's thread in one pass: katy's one definition of which thread an event is in (`inThread` reads one thread's
@@ -1913,6 +1914,16 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	/** Something an app asks of katy besides a message, queued for katy's next hook-mode wait. A title starts its own thread. */
+	/**
+	 * Keeps the pilot's zone when it is valid and other than the latest an app sent (lib/katy/timezone.ts): a `timezone`
+	 * signal with no user, so it is no pilot action, no switch and nothing katy hears. Call it under the log's lock.
+	 */
+	async function keepTimeZone(list: readonly KatyEvent[], timeZone: string | undefined): Promise<boolean> {
+		if (!timeZone || timeZone === latestTimeZone(list)) return false;
+		await signal("timezone", { timeZone }, undefined);
+		return true;
+	}
+
 	async function signal(type: SignalType, data: Record<string, string>, pilot: Pilot | undefined, where: { thread?: string; title?: string } = {}) {
 		const who = pilot ? cleanPilot(pilot) : {};
 		const id = mint();
@@ -3101,6 +3112,16 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			});
 		},
 
+		/**
+		 * The pilot's zone from an app's request that writes no presence or activity signal (a wrap-up's kept Tidy): kept as a
+		 * `timezone` signal when valid and other than the latest (katy-rpc 1.28.13, lib/katy/timezone.ts); never an action.
+		 */
+		async noteTimeZone(value: unknown) {
+			const timeZone = validTimeZone(value);
+			if (!timeZone) return { logged: false };
+			return locked(async () => ({ logged: await keepTimeZone(await events(), timeZone) }));
+		},
+
 		/** The pilot's presence: here, away or stop (the last presence signal; here when none). */
 		async pilotPresence(): Promise<PilotPresence> {
 			return presenceWithWindDown(await events());
@@ -3109,17 +3130,25 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/**
 		 * The pilot sets their presence through an app: a presence signal katy hears on its next wait (and sees in status),
 		 * written only when it changes (`changed: false` otherwise). A valid `timeZone` (the pilot's IANA zone, katy-rpc
-		 * 1.28.4) rides on the signal it writes; an invalid one is ignored.
+		 * 1.28.13) rides on the signal it writes; an invalid one is ignored.
 		 */
 		async setPresence(value: unknown, pilot?: Pilot, opts: { onlyFrom?: PilotPresenceValue; timeZone?: string } = {}) {
 			const wanted = cleanPresence(value);
 			const timeZone = validTimeZone(opts.timeZone);
 			return locked(async () => {
-				const was = presenceOf(await events());
+				const list = await events();
+				const was = presenceOf(list);
 				// An automatic switch (the pilot's action while away) moves only from the presence it names: never out of stop.
-				if (opts.onlyFrom && was.presence !== opts.onlyFrom) return { ...was, changed: false };
+				// No switch still keeps a new zone, as a `timezone` signal that is neither a switch nor an action.
+				if (opts.onlyFrom && was.presence !== opts.onlyFrom) {
+					await keepTimeZone(list, timeZone);
+					return { ...was, changed: false };
+				}
 				// No signal yet writes one, here included: it overrides a stop the state ref may still hold (fail closed).
-				if (was.since && was.presence === wanted) return { ...was, changed: false };
+				if (was.since && was.presence === wanted) {
+					await keepTimeZone(list, timeZone);
+					return { ...was, changed: false };
+				}
 				const result = await signal("presence", { presence: wanted, from: was.presence, ...(timeZone ? { timeZone } : {}) }, pilot?.user ? pilot : undefined);
 				return { presence: wanted, since: result.at, by: pilot?.user ?? null, from: was.presence, id: result.id, changed: true };
 			});

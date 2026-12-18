@@ -1,7 +1,7 @@
 import type { KatyEvent } from "./channel.ts";
 
 /**
- * The pilot's timezone (katy-rpc 1.28.4), so katy's wall-clock times ("since 09:28", "before 14:15") and "midnight" are
+ * The pilot's timezone (katy-rpc 1.28.13), so katy's wall-clock times ("since 09:28", "before 14:15") and "midnight" are
  * the pilot's, not the machine's katy runs on (a cloud dev box is often in UTC):
  *
  * - an app sends the pilot's IANA zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`) as `timeZone` with its
@@ -27,21 +27,23 @@ export function validTimeZone(value: unknown): string | undefined {
 	}
 }
 
-/** The zone a KATY.md's `- **Timezone**: <zone>` line names, when valid. */
+/**
+ * The zone a KATY.md's `- **Timezone**: <zone>` line names, when valid. Markdown is stripped from the label and from
+ * around the value, never inside it: `America/New_York` keeps its underscore. A trailing period is dropped.
+ */
 export function parseTimeZone(text: string): string | undefined {
 	for (const line of text.split(/\r?\n/)) {
-		const body = line.replace(/^\s*(?:[-*+]\s+)?/, "").replace(/[*_`]/g, "").trim();
-		const named = /^time\s*-?\s*zone\s*[:=-]?\s*(.+)$/i.exec(body);
-		if (named) return validTimeZone(named[1]);
+		const named = /^\s*(?:[-*+]\s+)?[*_`]*\s*time\s*-?\s*zone\s*[*_`]*\s*[:=-]?\s*[*_`]*\s*(.+)$/i.exec(line);
+		if (named) return validTimeZone(named[1]!.trim().replace(/^[*_`]+|[*_`]+$/g, "").replace(/\.$/, ""));
 	}
 	return undefined;
 }
 
-/** The latest valid zone an app sent with the pilot's presence or activity signals, or undefined. */
+/** The latest valid zone an app sent, on the pilot's presence, activity or timezone signals, or undefined. */
 export function latestTimeZone(events: readonly KatyEvent[]): string | undefined {
 	for (let i = events.length - 1; i >= 0; i--) {
 		const event = events[i]!;
-		if (event.kind !== "signal" || (event.type !== "presence" && event.type !== "activity")) continue;
+		if (event.kind !== "signal" || (event.type !== "presence" && event.type !== "activity" && event.type !== "timezone")) continue;
 		const zone = validTimeZone(event.data.timeZone);
 		if (zone) return zone;
 	}

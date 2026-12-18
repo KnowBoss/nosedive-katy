@@ -829,6 +829,7 @@ export const COMMANDS: Command[] = [
 			if (auto && cleanPresence(value) !== "here") throw new KatyError("--auto only brings the pilot back to here.", 400, "invalid");
 			const via = str(params, "via", false);
 			if (auto && (await keepWrapUp(channel, env))) {
+				await channel.noteTimeZone(timeZone);
 				const kept = await channel.pilotPresence();
 				return { presence: presenceView(kept), changed: false, kept: "wrap-up" };
 			}
