@@ -6,7 +6,7 @@ import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type E
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero, heroChannel } from "./hero.ts";
-import { armCloseWatch } from "./close-continue.ts";
+import { armCloseWatch, CONTINUES_ENV } from "./close-continue.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 import { docRef } from "./asker.ts";
 import { azProvider, ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
@@ -567,6 +567,13 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 	const pending = readPending(o.main);
 	const mine = pending && pending.iteration && pending.branch === effort.branch && pending.iteration.n === iteration.n ? pending : null;
 	refuseClobber(pending, mine);
+	// A close-continue item's command names its watch (katy-rpc 1.28.15): it carries on only the close still waiting on it,
+	// never starts closing the next iteration when the item was acted on late.
+	const continues = (t.env ?? process.env)[CONTINUES_ENV];
+	if (continues && !(mine?.phase === "merge" && mine.watch?.id === continues)) {
+		const why = `no close of ${iteration.branch} waits on watch ${continues} any more: the close-continue item that named it is stale; nothing run`;
+		throw new KatyRefusal(`close refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "stale");
+	}
 	// --done (the pilot's "the effort is done"): once merged, no next iteration is cut. Kept in push.json, so a later run
 	// without it (a resumed session) still cuts nothing.
 	const done = Boolean(c.done || mine?.done);

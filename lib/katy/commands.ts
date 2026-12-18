@@ -40,7 +40,7 @@ import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
 import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, setMine, unfollowEffort } from "./pr-watch.ts";
-import { closeDue, closeHint, withClose } from "./close-continue.ts";
+import { closeDueIn, closeHint, withClose } from "./close-continue.ts";
 import { auditWorktrees } from "./worktrees.ts";
 
 /**
@@ -703,14 +703,14 @@ export const COMMANDS: Command[] = [
 			// setting is read again once the wait ends: a switch to off meanwhile asks nothing.
 			const clock = () => env.now?.() ?? Date.now();
 			const dueIn = approvalReview(hero).on ? nextReviewIn(channel.dir, clock()) : Infinity;
-			// A close to carry on (katy-rpc 1.28.15): not handed over in the last minute, it makes this wait return at once; it
-			// rides along on whatever the wait returns until the close moves past waiting.
-			const closeIn = (await closeDue(hero.dir, channel, clock())) ? 0 : Infinity;
+			// A close to carry on (katy-rpc 1.28.15): the wait ends when it falls due (at once the first time, else a minute
+			// after the last, a closed one never again), and it rides along on whatever else the wait returns.
+			const closeIn = await closeDueIn(hero.dir, channel, clock());
 			const got = await channel.wait(session, Math.min(seconds * 1000, dueIn, closeIn), undefined, { ack });
 			const review = approvalReview(hero).on;
 			const reviewed = review ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] };
 			const toReview = reviewed.review;
-			const { inbound, close } = await withClose(hero.dir, channel, reviewed.inbound, { now: clock(), record: ack });
+			const { inbound, close } = await withClose(hero.dir, channel, reviewed.inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
 			const first = toReview.length ? `First recommend on each item with review: true (${toReview.length === 1 ? "an approval card" : `${toReview.length} approval cards`} with no recommendation of yours): fill in its recommend command and run it. ` : "";
@@ -745,15 +745,15 @@ export const COMMANDS: Command[] = [
 			// Each round is one `wait`, cut to what --max-wait leaves and, with approval review on (katy-rpc 1.28.12, as
 			// the wait command has it), to when the next unreviewed card falls due; empty means nothing came, so go round
 			// again until something does or --max-wait passes. --timeout 0 only checks, once. A close to carry on (katy-rpc
-			// 1.28.15) ends it at once, as katy:wait has it, and rides along.
+			// 1.28.15) ends it when it falls due, as katy:wait has it, and rides along.
 			for (;;) {
 				const dueIn = approvalReview(hero).on ? nextReviewIn(channel.dir, clock()) : Infinity;
-				const closeIn = (await closeDue(hero.dir, channel, clock())) ? 0 : Infinity;
+				const closeIn = await closeDueIn(hero.dir, channel, clock());
 				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
 				const got = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left, dueIn, closeIn)));
 				logIds = got.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
 				({ inbound, review: toReview } = approvalReview(hero).on ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] });
-				inbound = (await withClose(hero.dir, channel, inbound, { now: clock(), record: ack })).inbound;
+				inbound = (await withClose(hero.dir, channel, inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 })).inbound;
 				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
 			}
 			const waited = Math.round((clock() - started) / 1000);
