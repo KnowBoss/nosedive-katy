@@ -9,7 +9,7 @@ import { findHero, heroChannel } from "./hero.ts";
 import { isPilotAction } from "./takeover.ts";
 import { makeHero } from "./test-hero.ts";
 import { latestTimeZone, machineTimeZone, midnightAfter, pilotTimeZone, timeZoneView, validTimeZone, wallClock, withPilotZone } from "./timezone.ts";
-import { pilotDocTimeZone } from "./pilots.ts";
+import { pilotDocLookup, pilotDocTimeZone } from "./pilots.ts";
 
 // Issue #194: katy's wall-clock times and midnight are the pilot's, not the machine's. These use zones other than the
 // machine's whatever it is (a UTC box in CI), so each expectation is in absolute time.
@@ -42,6 +42,25 @@ test("the pilot's zone, in order: their pilot doc's, else the app's, else the ma
 	assert.match(ignored.ignored!.why, /isn't an IANA zone/);
 	assert.deepEqual(withPilotZone<{ afterMs: number; warnMs: number; timeZone?: string }>({ afterMs: 1, warnMs: 1 }, "Asia/Kolkata"), { afterMs: 1, warnMs: 1, timeZone: "Asia/Kolkata" });
 	assert.equal(withPilotZone(null, "Asia/Kolkata"), null, "an off clock stays off");
+});
+
+test("the clock finds the pilot's doc again while it has none, and every minute once it has one", async () => {
+	let t = 0;
+	let calls = 0;
+	let doc: string | null = null;
+	const lookup = pilotDocLookup(async () => (calls++, doc), () => t, 60_000);
+	assert.equal(await lookup(), null);
+	t += 15_000;
+	doc = "kb/ada.md";
+	assert.equal(await lookup(), "kb/ada.md", "a doc made while katy runs counts on the next tick");
+	t += 15_000;
+	doc = "kb/bo.md";
+	assert.equal(await lookup(), "kb/ada.md", "found: not looked up again within the minute");
+	assert.equal(calls, 2);
+	t += 45_000;
+	assert.equal(await lookup(), "kb/bo.md", "another pilot's doc counts within a minute");
+	const failing = pilotDocLookup(async () => { throw new Error("git failed"); }, () => t);
+	assert.equal(await failing(), null, "a failed lookup is none");
 });
 
 test("katy:status shows the zone in use and its source, from the pilot doc katy resolves by git email; an invalid one is named as ignored", async () => {
