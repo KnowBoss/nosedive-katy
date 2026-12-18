@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fencedLines, findSection } from "./assess-config.ts";
+import { MAX_TEXT } from "./channel.ts";
 
 /**
  * Katy's own rules, from two KATY.md files: the hero root's (committed, hero-level, for every pilot) and the pilot's
@@ -478,8 +479,32 @@ export function screenText(line: string): string {
 	return line.replace(/</g, "‹").replace(/>/g, "›").replace(/\[/g, "［").replace(/\]/g, "］").replace(/&/g, "＆");
 }
 
-/** A screen's budget: past it, the review splits between sections (never inside one). */
+/** A screen's soft budget, for reading: past it, the review splits between sections. */
 const SCREEN_BUDGET = 8000;
+
+/** A run of a review screen's body: a title, then its items one per line, each item's id (if any) with its last part. */
+type ReviewBlock = { section?: string | null; title: string; cont: string; sep: string; items: { text: string; id?: string }[] };
+
+/** Text cut into parts of at most `max` characters: between lines where it can, inside a line only when one is longer. */
+function cutText(text: string, max: number): string[] {
+	const parts: string[] = [];
+	let part = "";
+	for (let line of text.split("\n")) {
+		while (line.length > max) {
+			if (part) { parts.push(part); part = ""; }
+			// After a space where there is one late enough, and never between the halves of a surrogate pair.
+			const space = line.lastIndexOf(" ", max - 1);
+			const at = space > max / 2 ? space + 1 : /[\uD800-\uDBFF]/.test(line[max - 1]!) ? max - 1 : max;
+			parts.push(line.slice(0, at));
+			// The rest goes on behind …, so it opens no markdown block where it starts a line.
+			line = `… ${line.slice(at)}`;
+		}
+		if (part && part.length + 1 + line.length > max) { parts.push(part); part = ""; }
+		part = part ? `${part}\n${line}` : line;
+	}
+	if (part || !parts.length) parts.push(part);
+	return parts;
+}
 
 function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: Map<KatyRule, KatyRule[]>, coreRules: KatyRule[], heroRules: KatyRule[], previous: PreviousSignoff | null, diff: RuleDiff[], withTouches: (d: RuleDiff) => string): RuleReview {
 	const since = previous ? { digest: previous.digest, at: previous.at, session: previous.session } : null;
@@ -509,45 +534,74 @@ function buildReview(pilotRules: KatyRule[], conflicts: RuleConflict[], cites: M
 		holds.length ? holds.join("; ") : "(no core rules or hero guards)",
 		"Shown as written, each line behind │; ‹ › ［ ］ ＆ stand for < > [ ] & so nothing in a rule can render away.",
 		!since ? "No earlier sign-off to compare with: every rule is shown." : "",
-		removed.length ? `Removed from your rules (they stop applying):\n${removed.map(diffLine).join("\n")}` : "",
-		moved.length ? `Moved in your rules (the same rules, so nothing else changes; signing records the new order):\n${moved.map(diffLine).join("\n")}` : "",
-		others.length ? `Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign):\n${others.map(withTouches).join("\n")}` : "",
 	].filter(Boolean);
+	// The diff is shown once, first, and the changes entry is confirmed with its last part: every screen fits a katy:ask.
+	const blocks: ReviewBlock[] = [
+		{ title: "Removed from your rules (they stop applying):", cont: "Removed from your rules (cont.):", sep: "\n", items: removed.map((d) => ({ text: diffLine(d) })) },
+		{ title: "Moved in your rules (the same rules, so nothing else changes; signing records the new order):", cont: "Moved in your rules (cont.):", sep: "\n", items: moved.map((d) => ({ text: diffLine(d) })) },
+		{ title: "Changed in the hero's rules, katy's core rules or the zerostars (they hold for every pilot; signing says you've seen them, with your unchanged rules each touches, named under it: those carry over as signed and hold again once you sign):", cont: "Changed in the hero's rules, katy's core rules or the zerostars (cont.):", sep: "\n", items: others.map((d) => ({ text: withTouches(d) })) },
+	].filter((block) => block.items.length);
+	const lastChange = blocks.at(-1)?.items.at(-1);
+	if (change && lastChange) lastChange.id = change.id;
 	// The rules to sign: every one with no earlier sign-off, else only those added or edited.
 	const shown = pilotRules.map((rule, i) => ({ rule, conflict: conflicts[i]! })).filter(({ conflict }) => !conflict.carried);
-	// Group the shown rules by section, in file order; pack sections into screens within the budget.
-	const groups: { section: string | null; items: typeof shown }[] = [];
-	for (const item of shown) {
-		const last = groups.at(-1);
-		if (last && last.section === item.rule.section) last.items.push(item);
-		else groups.push({ section: item.rule.section, items: [item] });
+	// Group the shown rules by section, in file order.
+	let n = 0;
+	for (const { rule, conflict } of shown) {
+		const last = blocks.at(-1);
+		const item = { text: entry(rule, ++n), id: conflict.id };
+		if (last && "section" in last && last.section === rule.section) last.items.push(item);
+		else {
+			const heading = screenText(rule.section ?? "(no heading)");
+			blocks.push({ section: rule.section, title: `## ${heading}`, cont: `## ${heading} (cont.)`, sep: "\n\n", items: [item] });
+		}
 	}
 	const tail = since
 		? `${REVIEW_OPTIONS[0]}: what's shown holds for you from now on, with the rest of your rules. ${REVIEW_OPTIONS[1]}: I ask about each. ${REVIEW_OPTIONS[2]}: nothing is signed; I ask you per act.`
 		: `${REVIEW_OPTIONS[0]}: each rule shown holds for you from now on, across sessions, until it changes. ${REVIEW_OPTIONS[1]}: I ask about each. ${REVIEW_OPTIONS[2]}: none holds; I ask you per act.`;
 	const screens: ReviewScreen[] = [];
-	let n = 0;
-	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: change ? [change.id] : [], body: [] };
-	const close = (force = false) => {
-		if (!current.ids.length && !force) return;
+	// A screen's body has what MAX_TEXT leaves once the head and tail every screen repeats are counted.
+	const room = MAX_TEXT - [...head, "", tail].join("\n\n").length;
+	let current: { sections: (string | null)[]; ids: string[]; body: string[] } = { sections: [], ids: change && !lastChange ? [change.id] : [], body: [] };
+	const close = () => {
+		if (!current.body.length && !current.ids.length) return;
 		const question = [...head, ...current.body, tail].join("\n\n");
 		const id = createHash("sha256").update(JSON.stringify({ question, ids: current.ids })).digest("hex").slice(0, 16);
 		screens.push({ id, sections: current.sections, ids: current.ids, question, options: [...REVIEW_OPTIONS] });
 		current = { sections: [], ids: [], body: [] };
 	};
-	for (const group of groups) {
-		const text = `## ${screenText(group.section ?? "(no heading)")}\n\n${group.items.map(({ rule }) => entry(rule, ++n)).join("\n")}`;
-		if (current.body.join("\n\n").length + text.length > SCREEN_BUDGET) close();
-		current.sections.push(group.section);
-		current.ids.push(...group.items.map(({ conflict }) => conflict.id));
-		current.body.push(text);
+	for (const block of blocks) {
+		const whole = `${block.title}${block.sep}${block.items.map((item) => item.text).join("\n")}`;
+		// A section that would take the screen past its soft budget starts the next one, as it always did.
+		if (block.section !== undefined && current.body.length && current.body.join("\n\n").length + 2 + whole.length > SCREEN_BUDGET) close();
+		let title = block.title;
+		let lines: string[] = [];
+		const put = () => {
+			if (!lines.length) return;
+			current.body.push(`${title}${block.sep}${lines.join("\n")}`);
+			if (block.section !== undefined) current.sections.push(block.section);
+			[title, lines] = [block.cont, []];
+		};
+		const fits = (piece: string) => [...current.body, `${title}${block.sep}${[...lines, piece].join("\n")}`].join("\n\n").length <= room;
+		// Past the cap, a block goes on under its (cont.) title, between its items; an item longer than a screen alone, between its lines.
+		const most = Math.max(1000, room - Math.max(block.title.length, block.cont.length) - block.sep.length);
+		for (const item of block.items) {
+			const pieces = cutText(item.text, most);
+			pieces.forEach((piece, i) => {
+				if (!fits(piece)) { put(); close(); }
+				lines.push(piece);
+				// Its id goes with its last part: confirming a screen confirms only what it showed whole.
+				if (item.id && i === pieces.length - 1) current.ids.push(item.id);
+			});
+		}
+		put();
 	}
 	close();
 	return {
 		since,
 		diff,
 		screens,
-		how: "Ask each screen with katy:ask <session> <question> <options>... as given. Confirm all shown: katy:rules <session> --review <screen>. Review one by one: ask each open conflict marked ask own on its own (the changes-since-your-sign-off entry among them) and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their unsigned rules and ask per act. Rules carried from the last sign-off are never asked again: they hold once the changes-since-your-sign-off entry (if any) is confirmed.",
+		how: "Ask each screen, in order, with katy:ask <session> <question> <options>... as given (a long question with --text-file); each fits one ask. Confirm all shown: katy:rules <session> --review <screen>. Review one by one: ask each open conflict marked ask own on its own (the changes-since-your-sign-off entry among them) and the rest together, recording each yes with katy:rules <session> <ids>.... Not now: record nothing; act on none of their unsigned rules and ask per act. Rules carried from the last sign-off are never asked again: they hold once the changes-since-your-sign-off entry (if any) is confirmed.",
 	};
 }
 

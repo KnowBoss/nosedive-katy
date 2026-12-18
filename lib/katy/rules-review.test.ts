@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
+import { MAX_TEXT } from "./channel.ts";
 import { CORE_RULES } from "./core-rules.ts";
 import { CHANGES_TOPIC, foldRules, REVIEW_OPTIONS, screenText, type PreviousSignoff } from "./pilot-rules.ts";
 import { PLAYBOOK } from "./playbook.ts";
@@ -364,6 +365,36 @@ test("a long file splits between sections, never inside one; the screens' ids to
 	assert.ok(screens.length > 1 && screens.length < 6, String(screens.length));
 	assert.deepEqual(screens.flatMap((s) => s.ids), folded.conflicts.map((c) => c.id));
 	for (const s of screens) assert.equal(new Set(s.sections).size, s.sections.length, "a section on one screen only");
+});
+
+test("every screen fits one katy:ask: the diff shown once and split, a long section split between its rules, a rule longer than a screen split too", () => {
+	const words = (n: number) => "words ".repeat(n).trim();
+	const heroNow = `# KATY\n\n## Always\n\n${Array.from({ length: 60 }, (_, r) => `- **Hero ${r}**: ${words(70)}`).join("\n")}\n`;
+	const pilotNow = `## Big\n\n${Array.from({ length: 50 }, (_, r) => `- **Big ${r}**: ${words(80)}`).join("\n")}\n\n## Huge\n\n- **Huge**: ${words(4000)}\n`;
+	const previous: PreviousSignoff = {
+		digest: "f".repeat(16), at: "2026-01-01T00:00:00Z", session: "old",
+		rules: { core: [], hero: Array.from({ length: 40 }, (_, r) => `**Old hero ${r}**: ${words(60)}`), pilot: Array.from({ length: 40 }, (_, r) => `Gone\n**Gone ${r}**: ${words(60)}`) },
+	};
+	const folded = foldRules(heroNow, pilotNow, undefined, [], null, previous);
+	const screens = folded.review!.screens;
+	for (const s of screens) assert.ok(s.question.length <= MAX_TEXT, `${s.question.length} > ${MAX_TEXT}`);
+	// The screens together confirm every rule shown and the changes entry, each once.
+	const ids = screens.flatMap((s) => s.ids);
+	assert.equal(new Set(ids).size, ids.length);
+	assert.deepEqual([...ids].sort(), folded.conflicts.filter((c) => !c.carried).map((c) => c.id).sort());
+	// The diff is shown once, its changes entry confirmed with its last part, before any rule's screen.
+	const changes = folded.conflicts.find((c) => c.topic === CHANGES_TOPIC)!;
+	const diffScreens = screens.filter((s) => s.question.includes("- pilot: (Gone)") || /hero: \*\*(Old hero|Hero) /.test(s.question));
+	assert.ok(diffScreens.length > 1, "the diff alone is longer than a screen");
+	assert.deepEqual(diffScreens.map((s) => s.ids.includes(changes.id)), diffScreens.map((_, i) => i === diffScreens.length - 1));
+	assert.equal(screens.filter((s) => s.question.includes("Changed in the hero's rules, katy's core rules or the zerostars (they hold")).length, 1);
+	// A section over the cap goes on under its (cont.) heading; the rule longer than a screen too, its id with its last part.
+	assert.ok(screens.some((s) => s.question.includes("## Big (cont.)")));
+	const huge = folded.conflicts.find((c) => c.pilot.startsWith("**Huge**"))!;
+	const hugeScreens = screens.filter((s) => s.question.includes("## Huge"));
+	assert.ok(hugeScreens.length > 1);
+	assert.deepEqual(hugeScreens.map((s) => s.ids.includes(huge.id)), hugeScreens.map((_, i) => i === hugeScreens.length - 1));
+	assert.equal(hugeScreens.map((s) => s.question).join("").split("words").length - 1, 4000, "every word of it shown");
 });
 
 test("the playbook and the skill: the review screen first, one by one on request, not now acts on none", () => {
