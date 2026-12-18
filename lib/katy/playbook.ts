@@ -931,7 +931,7 @@ a watch (a home passes to its oldest follower); \`--unfollow-effort\` stops a ro
 
 A watch never stays homed on a closed thread. When its home closes (your \`katy:close\`, the pilot's Close, a Sweep), its
 oldest open follower becomes its home; with none, it moves to the standing \`PR watches\` thread, which is kept open for
-this (made when first needed), and a note in the thread it moved to tells the pilot. \`katy:close\` answers \`moved\`
+this (made when first needed, reopened if closed), and a note in the thread it moved to tells the pilot. \`katy:close\` answers \`moved\`
 (each watch, its PR, and the thread it went to). Before you close a thread, \`katy:watch-pr --list\` shows each watch's
 \`onClose\`: where it would go; say so in your finding.
 

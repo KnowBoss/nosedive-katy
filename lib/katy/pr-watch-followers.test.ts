@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { PR_REVIEW_OPTIONS } from "./channel.ts";
@@ -445,7 +445,8 @@ test("closing a watch's home makes its oldest open follower the home, with a not
 	assert.deepEqual(closed.moved, [{ watch: id, pr: PR7, ref: "o/app#7", from: home, to: rollup, via: "follower" }]);
 	assert.deepEqual([readWatches(s.channel.dir)[0]!.katyThread, readWatches(s.channel.dir)[0]!.followers], [rollup, [old, home]]);
 	const note = (await notesIn(s.channel, rollup)).at(-1);
-	assert.match(String(note),/^The home thread of this PR watch closed, so its replies and reviews come here now:\n- o\/app#7 \(https:\/\/github\.com\/o\/app\/pull\/7\), from “Ship the widget”$/);
+	// The old home by its id, never its title (a title may be a PR's words); no drop hint in a follower.
+	assert.equal(String(note), `The home thread of this PR watch closed, so its replies and reviews come here now:\n- o/app#7 (https://github.com/o/app/pull/7), watch ${id.slice(0, 8)}, from thread ${home}`);
 	// The next reply goes to the new home; the closed threads hear nothing.
 	pr.comments.push({ id: 1, user: "reviewer", body: "Done?", at: "2026-12-01T10:05:00Z" });
 	await s.check();
@@ -458,7 +459,7 @@ test("closing a watch's home makes its oldest open follower the home, with a not
 	assert.deepEqual((await s.inbound())("pr-pointer").map((p) => p.thread), [home]);
 });
 
-test("with no open follower, a closed home's watch moves to the standing PR watches thread: made once, reused, made again once the pilot closes it", async () => {
+test("with no open follower, a closed home's watch moves to the standing PR watches thread: made once, reused, reopened when closed, made anew only once deleted", async () => {
 	const s = await setup({ mine: false });
 	const seven = s.host.add({ number: 7, mine: false });
 	s.host.add({ number: 9, mine: false });
@@ -476,8 +477,9 @@ test("with no open follower, a closed home's watch moves to the standing PR watc
 	assert.deepEqual([made.title, made.state], ["PR watches", "open"]);
 	const notes = await notesIn(s.channel, standing);
 	assert.equal(notes.length, 2);
-	assert.match(notes[0]!, /^I keep this thread open for PR watches/);
-	assert.match(notes[1]!, /o\/app#7 .*from “Seven”/);
+	assert.match(notes[0]!, /^I keep this thread open for PR watches.*To stop one, drop it: katy:watch-pr --drop <watch>, or Drop on \/katy\.$/);
+	assert.equal(notes[1]!, `The home thread of this PR watch closed, so its replies and reviews come here now:\n- o/app#7 (${PR7}), watch ${w7.slice(0, 8)}, from thread ${a}\nTo stop one, drop it: katy:watch-pr --drop <watch>, or Drop on /katy.`);
+	assert.doesNotMatch(notes[1]!, /Seven/, "the old home by id, not by its title");
 	assert.deepEqual(readWatches(s.channel.dir).map((w) => [w.katyThread, w.followers]), [[standing, [a]], [b, []]]);
 	const listed = await runCommand("watch-pr", { list: true }, s.env) as { watches: { onClose: unknown }[]; standing: unknown };
 	assert.deepEqual([listed.standing, listed.watches[1]!.onClose], [standing, { to: standing, title: STANDING_TITLE, via: "standing" }]);
@@ -489,13 +491,23 @@ test("with no open follower, a closed home's watch moves to the standing PR watc
 	const second = await runCommand("close", { thread: b, pilot: "test-pilot", via: "brij" }, s.env);
 	assert.deepEqual(second.moved, [{ watch: w9, pr: PR9, ref: "o/app#9", from: b, to: standing, via: "standing" }]);
 	assert.equal((await notesIn(s.channel, standing)).length, 3);
-	// The pilot closes the standing thread: its watches move to a new one, never left on the closed one.
+	// The pilot closes the standing thread: katy reopens it (one thread keeps the history), and says how to stop a watch.
 	const again = await runCommand("close", { thread: standing, pilot: "test-pilot", via: "brij" }, s.env);
-	const fresh = (again.moved as { to: string }[])[0]!.to;
-	assert.notEqual(fresh, standing);
-	assert.deepEqual((again.moved as { watch: string; to: string; via: string }[]).map((m) => [m.watch, m.to, m.via]), [[w7, fresh, "standing"], [w9, fresh, "standing"]]);
-	assert.match((await notesIn(s.channel, fresh))[1]!, /^The home thread of these 2 PR watches closed, so their replies and reviews come here now:\n- o\/app#7 .*\n- o\/app#9 /);
-	assert.deepEqual(readWatches(s.channel.dir).map((w) => w.followers), [[a, standing], [b, standing]]);
+	assert.deepEqual((again.moved as { watch: string; to: string; via: string }[]).map((m) => [m.watch, m.to, m.via]), [[w7, standing, "standing"], [w9, standing, "standing"]]);
+	assert.equal((await s.channel.threads()).find((t) => t.id === standing)!.state, "open");
+	const reopened = (await notesIn(s.channel, standing)).at(-1)!;
+	assert.match(reopened, /^This thread was closed, so I reopened it: it is where these 2 PR watches report while no other open thread follows them\.\n- o\/app#7 .*\n- o\/app#9 .*\nTo stop one, drop it/);
+	assert.deepEqual(readWatches(s.channel.dir).map((w) => [w.katyThread, w.followers]), [[standing, [a]], [standing, [b]]], "a watch stays on it, never its own follower");
+	// Closed by another path (no katy:close), it is reopened at the next round, and only a deleted one is made anew.
+	await s.channel.closeByPilot(standing, { user: "test-pilot", via: "brij" });
+	await s.check();
+	assert.equal((await s.channel.threads()).find((t) => t.id === standing)!.state, "open");
+	await s.channel.closeByPilot(standing, { user: "test-pilot", via: "brij" });
+	await runCommand("delete", { thread: standing, pilot: "test-pilot", via: "brij" }, { cwd: s.hero });
+	const third = await runCommand("close", { thread: (await s.thread("Ten")), pilot: "test-pilot", via: "brij" }, s.env);
+	assert.deepEqual(third.moved, [], "nothing homed there");
+	const listedAfter = await runCommand("watch-pr", { list: true }, s.env) as { standing: unknown };
+	assert.equal(listedAfter.standing, null, "a deleted standing thread is none: the next move makes a new one");
 });
 
 test("a home closed with no katy:close (an older app, a wind-down) moves at the poller's next round, before any item goes there", async () => {
@@ -512,6 +524,27 @@ test("a home closed with no katy:close (an older app, a wind-down) moves at the 
 	assert.deepEqual([standing.title, standing.state, w!.followers], ["PR watches", "open", [home]]);
 	assert.deepEqual((await s.inbound())("pr-reply").map((r) => r.thread), [standing.id], "the reply in the standing thread, never the closed home");
 	assert.equal((await s.channel.threads()).find((t) => t.id === home)!.state, "resolved", "the closed home stays closed");
+});
+
+test("a move that can't be made is said: katy:close answers moveError and the close stands; the poller posts nothing that round", async () => {
+	const s = await setup({ mine: false });
+	const pr = s.host.add({ number: 7, mine: false });
+	const home = await s.thread("Ship the widget");
+	await s.watch(PR7, home);
+	// The store's lock held by another process: the move can't be made now.
+	mkdirSync(join(s.channel.dir, "pr-watches.lock"));
+	const closed = await runCommand("close", { thread: home, pilot: "test-pilot", via: "brij" }, s.env);
+	assert.deepEqual([closed.action, closed.moved], ["closed", []]);
+	assert.match(String(closed.moveError), /being changed by another process/);
+	pr.comments.push({ id: 1, user: "reviewer", body: "Done?", at: "2026-12-01T10:05:00Z" });
+	assert.equal((await s.check()).replies, 0, "nothing posted while the watch can't move off its closed home");
+	assert.deepEqual((await s.inbound())("pr-reply"), []);
+	// The lock freed, the next round moves it, then posts the reply in its new home.
+	rmdirSync(join(s.channel.dir, "pr-watches.lock"));
+	await s.check();
+	const to = readWatches(s.channel.dir)[0]!.katyThread;
+	assert.notEqual(to, home);
+	assert.deepEqual((await s.inbound())("pr-reply").map((r) => r.thread), [to]);
 });
 
 test("katy's playbook: a close says where its watches went, and a Sweep's Close row names the watch it moves", () => {

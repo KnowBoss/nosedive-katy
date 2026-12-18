@@ -1085,9 +1085,13 @@ export const COMMANDS: Command[] = [
 				? await channel.closeByPilot(str(params, "thread"), pilot(params))
 				: await channel.closeByKaty(str(params, "session"), str(params, "thread"), { since: param(params, "since"), finding: param(params, "finding"), followUps: followUps(params) });
 			// A PR watch never stays homed on a closed thread (katy-rpc 1.28.18, nosedive-katy#300): `moved` says where each went.
-			// A move that fails here (the store busy or broken) is the poller's next round's: the close stands.
-			const moved = await moveClosedHomes(channel, { only: String(closed.thread) }).catch(() => []);
-			return { ...closed, moved };
+			// A move that fails here (the store busy or broken) is said (`moveError`) and is the poller's next round's: the
+			// close stands, and that round posts nothing until the move is made.
+			try {
+				return { ...closed, moved: await moveClosedHomes(channel, { only: String(closed.thread) }) };
+			} catch (error) {
+				return { ...closed, moved: [], moveError: (error as Error).message };
+			}
 		},
 	},
 	...(["park", "unpark"] as const).map((name): Command => ({
