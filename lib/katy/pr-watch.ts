@@ -11,7 +11,8 @@ import { secretsOf } from "./state.ts";
 // PR watches (katy-rpc 1.27.0, nosedive-katy#247): katy asks someone a question on a PR (a reviewer, its owner) and hears
 // the answer. A watch names a PR comment thread (or a whole PR) on GitHub or Azure DevOps and the katy thread it belongs
 // to; a named app's katy:rpc (the long-lived process: brij) polls each watch through gh or az, as katy's other PR reads
-// do, and turns each new reply into a `pr-reply` item in that katy thread for katy's next wait. Pure code: no model reads
+// do, and turns each new reply into a `pr-reply` item in that katy thread for katy's next wait. A whole GitHub PR's watch
+// hears its reviews too (approved, changes requested, commented, dismissed; nosedive-katy#193). Pure code: no model reads
 // or writes anything here. The store keeps no comment text, only where each watch stands.
 
 /** How often a watch is checked while replies come: every 5 minutes. */
@@ -61,8 +62,11 @@ export type PrWatch = {
 	quiet: number;
 	/**
 	 * The newest comment seen, per stream: GitHub's conversation (`issues`) and review comments (`pulls`) each by id (each
-	 * stream's ids only grow, but the two are numbered apart), Azure DevOps's (`ado`) by published time. A stream with no
-	 * entry has had no comment seen yet.
+	 * stream's ids only grow, but the two are numbered apart), a whole GitHub PR's reviews (`reviews`) by when each was
+	 * submitted, then id (a review's id is given when it is started, so a review left pending a while would sort before
+	 * one submitted meanwhile), Azure DevOps's (`ado`) by published time. A stream with no entry has had no comment seen
+	 * yet; a whole GitHub PR's watch stored before reviews were read has no `reviews` entry, and its next check takes every
+	 * review there as seen, so it never replays old ones.
 	 */
 	lastSeen: Record<string, string>;
 	/** How many replies the watch has turned into items. */
@@ -71,13 +75,17 @@ export type PrWatch = {
 	lastError?: string;
 };
 /** Which of a host's comment lists a comment comes from: its order is compared only within it. */
-export type Stream = "issues" | "pulls" | "ado";
+export type Stream = "issues" | "pulls" | "reviews" | "ado";
+/** A GitHub review's state as a reply item names it. */
+export type ReviewState = "approved" | "changes requested" | "commented" | "dismissed";
+const REVIEW_STATES: Record<string, ReviewState> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", COMMENTED: "commented", DISMISSED: "dismissed" };
 /** One comment as a host reports it, reduced to what a reply item needs. */
 /**
  * `author` is the name a reply shows; `who` is the account it is matched by (the person asked, the opener): a GitHub login,
- * or an Azure DevOps unique name, never a display name, which two accounts may share.
+ * or an Azure DevOps unique name, never a display name, which two accounts may share. `id` is the host's id when `order`
+ * is not it (a review's). A review carries its `review` state; a diff comment its file `path` and `line`.
  */
-export type Comment = { stream: Stream; order: string; author: string; who: string; body: string; url: string; at: string; thread: string | null };
+export type Comment = { stream: Stream; order: string; id?: string; author: string; who: string; body: string; url: string; at: string; thread: string | null; review?: ReviewState; path?: string; line?: number };
 
 const store = (dir: string) => join(dir, "pr-watches.json");
 const lockDir = (dir: string) => join(dir, "pr-watches.lock");
@@ -263,8 +271,11 @@ function lines<T>(text: string): T[] | undefined {
 	return out;
 }
 
-type Ghc = { id: number; user: string | null; body: string | null; url: string | null; at: string | null; reply: number | null };
-const GH_COMMENT = "{id: .id, user: .user.login, body: .body, url: .html_url, at: .created_at, reply: .in_reply_to_id}";
+type Ghc = { id: number; user: string | null; body: string | null; url: string | null; at: string | null; reply: number | null; path?: string | null; line?: number | null };
+// A diff comment's line is where it stands now, else (the diff moved on) where it was written; a conversation comment has neither.
+const GH_COMMENT = "{id: .id, user: .user.login, body: .body, url: .html_url, at: .created_at, reply: .in_reply_to_id, path: .path, line: (.line // .original_line)}";
+type Ghr = { id: number; user: string | null; state: string | null; body: string | null; url: string | null; at: string | null };
+const GH_REVIEW = "{id: .id, user: .user.login, state: .state, body: .body, url: .html_url, at: .submitted_at}";
 
 /** What one check reads: the PR's state, and its comments in the watch's scope, oldest first. */
 export type Read = { ok: true; state: "open" | "closed" | "merged"; comments: Comment[] } | { ok: false; hint: string };
@@ -285,16 +296,16 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 	const facts = json<{ state?: string; merged?: boolean }>(pr.stdout.trim());
 	if (!facts) return { ok: false, hint: "gh printed something that isn't JSON" };
 	const state = facts.merged ? "merged" : facts.state === "closed" ? "closed" : "open";
-	const read = async (path: string) => {
-		const r = await call(run, "gh", ["api", ...host, "--paginate", `${base}/${path}?per_page=100`, "--jq", `.[] | ${GH_COMMENT}`]);
+	const read = async <T>(path: string, shape: string): Promise<{ all: T[] } | { hint: string }> => {
+		const r = await call(run, "gh", ["api", ...host, "--paginate", `${base}/${path}?per_page=100`, "--jq", `.[] | ${shape}`]);
 		if (r.code !== 0) return { hint: cliHint("gh", r) };
-		const all = lines<Ghc>(r.stdout);
+		const all = lines<T>(r.stdout);
 		return all ? { all } : { hint: "gh printed something that isn't JSON" };
 	};
 	const scopes = !thread ? ["issues", "pulls"] : thread.kind === "review" ? ["pulls"] : ["issues"];
 	const comments: Comment[] = [];
 	for (const scope of scopes) {
-		const got = await read(`${scope === "issues" ? "issues" : "pulls"}/${ref.number}/comments`);
+		const got = await read<Ghc>(`${scope === "issues" ? "issues" : "pulls"}/${ref.number}/comments`, GH_COMMENT);
 		if ("hint" in got) return { ok: false, hint: got.hint ?? "gh failed" };
 		for (const c of got.all) {
 			if (!Number.isSafeInteger(c.id)) continue;
@@ -303,11 +314,29 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 			if (thread?.kind === "issue-comment" && c.id < Number(thread.id)) continue;
 			const author = c.user ?? "";
 			const own = scope === "pulls" ? `discussion_r${c.reply ?? c.id}` : null;
-			comments.push({ stream: scope === "issues" ? "issues" : "pulls", order: String(c.id), author, who: author, body: c.body ?? "", url: c.url ?? "", at: c.at ?? "", thread: thread ? threadName(thread) : own });
+			const where = scope === "pulls" && typeof c.path === "string" && c.path ? { path: c.path, ...(Number.isSafeInteger(c.line) && c.line! > 0 ? { line: c.line! } : {}) } : {};
+			comments.push({ stream: scope === "issues" ? "issues" : "pulls", order: String(c.id), author, who: author, body: c.body ?? "", url: c.url ?? "", at: c.at ?? "", thread: thread ? threadName(thread) : own, ...where });
+		}
+	}
+	// A whole PR's reviews too (an approval, changes requested), as their own stream: a review comment's thread or the
+	// conversation after one comment has none.
+	if (!thread) {
+		const got = await read<Ghr>(`pulls/${ref.number}/reviews`, GH_REVIEW);
+		if ("hint" in got) return { ok: false, hint: got.hint ?? "gh failed" };
+		for (const r of got.all) {
+			const review = REVIEW_STATES[r.state ?? ""];
+			// A pending review is its author's draft, not yet said; it comes once submitted.
+			if (!Number.isSafeInteger(r.id) || !review || !r.at || Number.isNaN(Date.parse(r.at))) continue;
+			// A "commented" review with no words of its own is the wrapper GitHub makes for diff comments and their replies:
+			// those come as review comments, with their file and line. Changes requested, approved or dismissed counts bare.
+			if (review === "commented" && !(r.body ?? "").trim()) continue;
+			const at = new Date(r.at).toISOString();
+			const author = r.user ?? "";
+			comments.push({ stream: "reviews", order: `${at} ${String(r.id).padStart(20, "0")}`, id: String(r.id), author, who: author, body: r.body ?? "", url: r.url ?? "", at: r.at, thread: null, review });
 		}
 	}
 	// Oldest first by when each was written; ids order only within one stream (conversation and review comments are numbered apart).
-	comments.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.stream === b.stream ? Number(a.order) - Number(b.order) : 0));
+	comments.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.stream === b.stream ? (a.stream === "reviews" ? (a.order < b.order ? -1 : a.order > b.order ? 1 : 0) : Number(a.order) - Number(b.order)) : 0));
 	return { ok: true, state, comments };
 }
 
@@ -351,11 +380,14 @@ export function wroteBy(comment: Pick<Comment, "who">, who: string | null): bool
 	return Boolean(want) && comment.who.trim().replace(/^@/, "").toLowerCase() === want;
 }
 
-/** Whether `c` comes after the newest comment seen in its stream: a larger GitHub id, a later Azure DevOps time. */
+/** Whether `c` comes after the newest comment seen in its stream: a larger GitHub id, a later review or Azure DevOps time. */
 const unseen = (c: Comment, seen: Record<string, string>) => {
 	const last = seen[c.stream];
-	return last === undefined || (c.stream === "ado" ? c.order > last : Number(c.order) > Number(last));
+	return last === undefined || (c.stream === "ado" || c.stream === "reviews" ? c.order > last : Number(c.order) > Number(last));
 };
+
+/** Whether `w` reads a whole GitHub PR's reviews: its `reviews` cursor starts empty ("" comes before every review), seen as of when it was made. */
+const readsReviews = (w: Pick<PrWatch, "ref" | "thread">) => w.ref.host === "github" && !w.thread;
 
 /** `seen` moved past each of `comments`, per stream. */
 function seenPast(seen: Record<string, string>, comments: readonly Comment[]): Record<string, string> {
@@ -438,7 +470,7 @@ export async function addWatch(channel: KatyChannel, o: { url: string; thread?: 
 		id: randomUUID(), pr: parsed.pr, ref: parsed.ref, thread: parsed.thread, katyThread: o.katyThread, asked,
 		opener: !parsed.thread ? null : (anchor ?? read.comments[0])?.who || null,
 		createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 86_400_000).toISOString(), lastCheckedAt: new Date(now).toISOString(),
-		nextCheckAt: new Date(now + nextWait(0)).toISOString(), quiet: 0, lastSeen: seenPast({}, read.comments), replies: 0,
+		nextCheckAt: new Date(now + nextWait(0)).toISOString(), quiet: 0, lastSeen: seenPast(readsReviews(parsed) ? { reviews: "" } : {}, read.comments), replies: 0,
 	};
 	return withWatchLock(channel.dir, () => {
 		const all = readWatches(channel.dir);
@@ -476,7 +508,8 @@ export type CheckReport = { checked: number; replies: number; ended: Ended[]; fa
  * One round of the poller: each watch past its expiry, or whose katy thread was deleted, is dropped; each due watch
  * (`nextCheckAt` passed, or every one with `force`) has its PR read through gh or az outside any lock. A reply is a
  * comment after the newest one seen, not written by the thread's opener: each becomes a `pr-reply` item in the watch's
- * katy thread naming the PR, the comment thread, the author and an excerpt, and whether the author is the person asked.
+ * katy thread naming the PR, the comment thread, the author and an excerpt, and whether the author is the person asked;
+ * a review its state, a diff comment its file and line.
  * Under the store's lock the watch is written only if no other poller moved it meanwhile (its `lastSeen` is still the one
  * this round read from), so two apps' pollers never post a reply twice. A quiet check doubles the wait to the next one
  * (5, 10, 20, then 30 minutes); a reply sets it back to 5. A PR that closed or merged ends its watch after its last replies.
@@ -538,20 +571,24 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 				kept.push({ ...w, lastCheckedAt: checkedAt, quiet, nextCheckAt: new Date(out.at + nextWait(quiet)).toISOString(), lastError: hint });
 				continue;
 			}
-			const fresh = out.read.comments.filter((c) => unseen(c, w.lastSeen));
+			// A whole GitHub PR's watch stored before reviews were read starts its reviews from now: every review there is seen.
+			const seeding = readsReviews(w) && w.lastSeen.reviews === undefined;
+			const fresh = out.read.comments.filter((c) => unseen(c, w.lastSeen) && !(seeding && c.stream === "reviews"));
 			const answers = fresh.filter((c) => !wroteBy(c, w.opener));
 			const replies = answers.slice(0, MAX_REPLIES);
 			// The newest seen moves past every comment read (the opener's own too), except replies past the cap and what
 			// follows them: they come next round.
 			const capped = answers.length > MAX_REPLIES;
-			const seen = seenPast(w.lastSeen, capped ? fresh.slice(0, fresh.indexOf(replies[replies.length - 1]!) + 1) : fresh);
+			let seen = seenPast(w.lastSeen, capped ? fresh.slice(0, fresh.indexOf(replies[replies.length - 1]!) + 1) : fresh);
+			if (seeding) seen = seenPast({ ...seen, reviews: "" }, out.read.comments.filter((c) => c.stream === "reviews"));
 			for (const c of replies) {
-				const comment = `${c.stream}:${c.order}`;
+				const comment = `${c.stream}:${c.id ?? c.order}`;
 				const done = replies.length ? await delivered() : new Set<string>();
 				if (done.has(`${w.id} ${comment}`)) continue;
 				await channel.prReply(w.katyThread, {
 					watch: w.id, comment, pr: w.pr, commentThread: c.thread ?? "", author: c.author || "someone", excerpt: excerpt(c.body, secrets) || "(no text)",
 					url: c.url, asked: w.asked ?? "", fromAsked: wroteBy(c, w.asked) ? "true" : "false",
+					...(c.review ? { review: c.review } : {}), ...(c.path ? { path: excerpt(c.path, secrets) } : {}), ...(c.path && c.line ? { line: String(c.line) } : {}),
 				});
 				done.add(`${w.id} ${comment}`);
 				report.replies++;

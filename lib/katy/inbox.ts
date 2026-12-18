@@ -88,7 +88,8 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			break;
 		case "pr-reply":
 			// A reply on a watched PR comment thread: who wrote it, whether they are the one asked, then their words quoted, as data.
-			out.text = `PR reply on ${text(raw.pr)}${raw.commentThread ? ` (thread ${text(raw.commentThread)})` : ""} by ${text(raw.author)}${raw.fromAsked ? " (the person asked)" : ""}: ${JSON.stringify(text(raw.excerpt))}. ${text(raw.note)}`;
+			// A review leads with its state; a diff comment names its file and line, quoted (a file's name is the PR author's).
+			out.text = `PR ${raw.review ? `review (${text(raw.review)})` : "reply"} on ${text(raw.pr)}${raw.commentThread ? ` (thread ${text(raw.commentThread)})` : ""}${raw.path ? ` at ${JSON.stringify(`${text(raw.path)}${typeof raw.line === "number" ? `:${raw.line}` : ""}`)}` : ""} by ${text(raw.author)}${raw.fromAsked ? " (the person asked)" : ""}: ${JSON.stringify(text(raw.excerpt))}. ${text(raw.note)}`;
 			break;
 		case "pr-watch":
 			out.text = raw.event === "failing"
