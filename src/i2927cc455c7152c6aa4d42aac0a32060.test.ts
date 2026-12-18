@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { draftsDir } from "../lib/katy/cli.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
+import { hookedHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { i2927cc455c7152c6aa4d42aac0a32060 as proposeFile } from "./i2927cc455c7152c6aa4d42aac0a32060.ts";
 import { i46ef5f981c2b5f1e82f2c88ba4739227 as thread } from "./i46ef5f981c2b5f1e82f2c88ba4739227.ts";
 
@@ -46,7 +45,7 @@ test("propose --text-file reads only a regular file in katy's drafts dir: outsid
 	const asked = await findWork(hero);
 	const drafts = draftsOf(hero);
 	const before = (await itemsOf(hero)).length;
-	const outside = mkdtempSync(join(tmpdir(), "katy-propose-file-"));
+	const outside = tempDir("katy-propose-file-");
 	writeFileSync(join(outside, "secret.txt"), "a secret\n");
 	symlinkSync(join(outside, "secret.txt"), join(drafts, "link.md"));
 	writeFileSync(join(drafts, "blank.md"), "\n");

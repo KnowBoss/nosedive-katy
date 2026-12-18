@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { draftsDir } from "../lib/katy/cli.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
+import { hookedHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { i5e894f4e92615c7180768c08cba59f27 as sayFile } from "./i5e894f4e92615c7180768c08cba59f27.ts";
 import { i46ef5f981c2b5f1e82f2c88ba4739227 as thread } from "./i46ef5f981c2b5f1e82f2c88ba4739227.ts";
 
@@ -48,7 +47,7 @@ test("say --text-file reads only a regular file in katy's drafts dir: outside it
 	const { hero } = await hookedHero();
 	const drafts = draftsOf(hero);
 	const before = ((await runImpl(thread, hero)).json.items as unknown[]).length;
-	const outside = mkdtempSync(join(tmpdir(), "katy-say-file-"));
+	const outside = tempDir("katy-say-file-");
 	writeFileSync(join(outside, "secret.txt"), "a secret\n");
 	writeFileSync(join(hero, "inside-hero.md"), "not a draft\n");
 	symlinkSync(join(outside, "secret.txt"), join(drafts, "link.md"));
