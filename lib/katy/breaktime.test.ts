@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BREAK_OPTIONS, BREAK_TITLE, breakConfig, breakTick, BY_WRAP_UP, DEFAULT_BREAK_MS, DEFAULT_REMIND_MS, parseBreak, workingDay } from "./breaktime.ts";
+import { wallClock } from "./timezone.ts";
+import { BREAK_HINTS, BREAK_OPTIONS, BREAK_TITLE, breakConfig, breakTick, BY_WRAP_UP, DEFAULT_BREAK_MS, DEFAULT_REMIND_MS, parseBreak, workingDay } from "./breaktime.ts";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { makeHero } from "./test-hero.ts";
@@ -259,4 +260,36 @@ test("I'm done quiets the idle takeover all night, not for 4 h; the next morning
 	await c.channel.tell("morning", { user: "test-pilot" });
 	c.at(start + 61 * MIN + 14 * H + 3 * MIN);
 	assert.equal((await takeover()).step, "warned", "the next morning: the idle timer as usual");
+});
+
+test("the End of day's times are on the pilot's clock (the zone their app sends, KATY.md's overriding), and each button has a hint", async () => {
+	// The pilot is at UTC-5 (Toronto in December) and starts at 09:28 their time: "since 09:28", whatever the machine's zone.
+	const day = async (katyMd: string, ...zones: string[]) => {
+		const c = await clockHero(katyMd);
+		const start = Date.parse("2026-12-10T14:28:00Z");
+		c.at(start);
+		await c.channel.tell("start my day", { user: "test-pilot" });
+		for (const timeZone of zones) await c.channel.activity({ user: "test-pilot" }, { timeZone });
+		c.at(start + 61 * MIN);
+		await c.channel.tell("still going", { user: "test-pilot" });
+		assert.equal((await c.tick()).step, "opened");
+		const head = (await c.channel.items()).find((i) => i.kind === "message" && (i as { title?: string }).title === BREAK_TITLE) as { text: string };
+		return { c, head };
+	};
+	const toronto = await day("- **Break after**: 1h\n", "America/Toronto");
+	assert.match(toronto.head.text, /since 09:28\./);
+	const q = (await toronto.c.questions()).pop()! as { options: { label: string; hint?: string }[] };
+	assert.deepEqual(q.options.map((o) => [o.label, o.hint]), BREAK_OPTIONS.map((label) => [label, BREAK_HINTS[label]]));
+	assert.ok(q.options.every((o) => o.hint), "every button carries a hint");
+	assert.match(BREAK_HINTS["I'm done"], /no carrying on while you're idle/);
+	assert.doesNotMatch(BREAK_HINTS["Not today"], /no carrying on/, "Not today and I'm done differ");
+	// Snooze 1 h answers on the pilot's clock too.
+	await toronto.c.pick("Snooze 1 h");
+	await toronto.c.tick();
+	const snoozed = (await toronto.c.channel.items()).filter((i) => i.kind === "message" && i.from === "katy").pop() as { text: string };
+	assert.match(snoozed.text, /after 11:29 /, "an hour after the 10:29 pick, Toronto time");
+	assert.match((await day("- **Break after**: 1h\n- **Timezone**: Asia/Kolkata\n", "America/Toronto")).head.text, /since 19:58\./, "KATY.md's zone wins");
+	assert.match((await day("- **Break after**: 1h\n", "America/Toronto", "Mars/Olympus")).head.text, /since 09:28\./, "an invalid zone is ignored: the latest valid one counts");
+	assert.match((await day("- **Break after**: 1h\n- **Timezone**: Nowhere/Land\n")).head.text, new RegExp(`since ${wallClock(Date.parse("2026-12-10T14:28:00Z"))}\\.`), "neither: the machine's, as before");
+	assert.equal(parseBreak("- **Timezone**: America/Toronto")?.timeZone, "America/Toronto");
 });

@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { makeHero } from "./test-hero.ts";
-import { DEFAULT_WARN_MS, parseDuration, parseTakeover, takeoverConfig, takeoverTick } from "./takeover.ts";
+import { DEFAULT_WARN_MS, DEFER_HINTS, DEFER_OPTIONS, parseDuration, parseTakeover, takeoverConfig, takeoverTick } from "./takeover.ts";
+import { wallClock } from "./timezone.ts";
 
 const PILOT = "# A pilot's rules for katy\n\n- Always ask before a land.\n\n## Working in my absence\n\n- **Take over after**: 5m\n- **Warn before**: 1m\n";
 
@@ -203,4 +204,34 @@ test("a chat-mode terminal turn counts as activity; choosing away during a warni
 	assert.equal(note.text, "You chose Tidy: no warning needed.");
 	const q = (await c.channel.items(100)).find((item) => item.kind === "question") as { text: string };
 	assert.match(q.text, /send a message, answer a question, click any button, or type/);
+});
+
+test("the pilot's clock: the warning's times are theirs, Not today lasts to their midnight, KATY.md's zone wins; each button has a hint", async () => {
+	// The pilot is at UTC-5 (Toronto in December): last action 10:00 their time, 15:00 UTC.
+	const warned = async (katyMd: string, timeZone?: string) => {
+		const c = await clockHero(`- **Take over after**: 30m\n${katyMd}`);
+		const start = Date.parse("2026-12-10T15:00:00Z");
+		c.at(start);
+		await runCommand("presence", { active: true, pilot: "test-pilot", via: "brij", ...(timeZone ? { timeZone } : {}) }, { cwd: c.hero, now: c.now });
+		c.at(start + 25 * MIN);
+		assert.equal((await c.tick()).step, "warned");
+		const items = await c.channel.items();
+		const head = items.find((item) => item.kind === "message" && item.from === "katy" && item.title) as { text: string };
+		const q = items.find((item) => item.kind === "question") as { id: string; text: string; options: { id: string; label: string; hint?: string }[] };
+		return { c, head, q };
+	};
+	const { c, head, q } = await warned("", "America/Toronto");
+	assert.equal(head.text, "Nothing from you since 10:00.");
+	assert.match(q.text, /^At 10:30 I'll switch to/);
+	assert.deepEqual(q.options.map((o) => [o.label, o.hint]), DEFER_OPTIONS.map((label) => [label, DEFER_HINTS[label]]));
+	assert.ok(q.options.every((o) => o.hint), "every button carries a hint");
+	await c.channel.answer(q.id, q.options.find((o) => o.label === "Not today")!.id, { user: "test-pilot" });
+	const deferred = await c.tick();
+	assert.equal(deferred.deadline, "2026-12-11T05:00:00.000Z", "Not today: to midnight in Toronto, not on the machine");
+	c.at(Date.parse("2026-12-11T04:50:00Z"));
+	assert.equal((await c.tick()).step, "idle", "23:50 their time: still no warning (it comes 5 min before their midnight)");
+	assert.equal((await warned("- **Timezone**: Asia/Kolkata\n", "America/Toronto")).head.text, "Nothing from you since 20:30.", "KATY.md's zone wins");
+	assert.equal((await warned("", "Mars/Olympus")).head.text, `Nothing from you since ${wallClock(Date.parse("2026-12-10T15:00:00Z"))}.`, "an invalid zone is ignored: the machine's");
+	assert.equal(parseTakeover("- **Take over after**: 30m\n- **Timezone**: America/Toronto")?.timeZone, "America/Toronto");
+	assert.deepEqual(parseTakeover("- **Take over after**: 30m\n- **Timezone**: Nowhere/Land"), { afterMs: 30 * MIN, warnMs: DEFAULT_WARN_MS });
 });
