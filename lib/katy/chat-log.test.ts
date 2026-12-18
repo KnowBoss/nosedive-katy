@@ -217,6 +217,16 @@ test("the playbook tells chat-mode katy to file each turn before its answer, and
 	}
 });
 
+test("the playbook tells katy to title a pilot's new thread with a short summary, refine it once at most, and never retitle one the pilot titled; onboard serves it", async () => {
+	for (const text of [PLAYBOOK, String((await runCommand("onboard", { session: "s1", harness: "codex" }, { cwd: makeHero() })).playbook)]) {
+		assert.match(text, /Title the pilot's new threads\. A pilot's message in `inbound` with no `thread` starts a thread of its own/);
+		assert.match(text, /`katy:thread-title <session> <thread> <title>`: a few words \(about 2 to 6\), Sentence case, saying what the\s+thread is about/);
+		assert.match(text, /You may refine your title once later, when the thread's topic changes/);
+		assert.match(text, /Never\s+retitle a thread the pilot titled \(`katy:thread` lists it `titledBy: pilot`\)/);
+		assert.match(text, /refuses it \(`pilot-titled`\)/);
+	}
+});
+
 test("hook user-prompt skips a prompt that is only the harness's blocks (a task notification, a reminder); any text of the pilot's is logged whole, a pasted block included", async () => {
 	const h = await chatHero();
 	const notification = "<task-notification>\n<task-id>b1x2</task-id>\n<status>completed</status>\n<summary>Background command \"npm test\" completed (exit code 0)</summary>\n</task-notification>";
