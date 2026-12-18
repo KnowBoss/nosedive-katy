@@ -502,6 +502,11 @@ in both modes, **your own session never runs a command that can prompt**:
   for one, or ask the pilot to hire (with \`katy: { subagents-limit: soft }\` it runs unnamed instead). \`katy:agents\` and
   \`katy:status\` flag a name busy over 5 minutes with no worktree (\`unplaced\`, \`unplacedAgents\`): have that
   subagent register, or register it yourself.
+- A subagent that ends its turn while background work of its own runs (a VM booting, CI it watches) is waiting, not
+  done: its stop keeps the name and worktree, \`katy:agents\` shows \`waiting: { what, since }\`, and Claude Code wakes it
+  when that work ends. Count it busy: never offer its slot to find work or another task. An agent says what it waits on
+  with \`katy:agent <name> --waiting "<what>"\` (in any harness). A wait past the timeout (30 minutes, or KATY.md's
+  \`Waiting timeout\`) turns it idle with \`staleWait\`: check on that work before you give the name anything new.
 - Without the hooks (another harness): before you start one, pick an idle name and its own worktree (one agent per
   worktree; a feat may have several), then \`katy:agent <name> --worktree <path> --feat <id> [--dive <id>] [--pr <url>]\`.
   On its final report: \`katy:agent <name> --done\`. Work outside the hero (a cape clone, a dock) is assigned the same

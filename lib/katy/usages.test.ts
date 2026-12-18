@@ -132,6 +132,18 @@ test("core's parser binds watch-pr's args as the command reads them", async () =
 	assert.deepEqual(at(["watch-pr", "--drop", "0123abcd"]), { usage: "watch-pr --drop <watch>", args: { drop: "0123abcd" } });
 });
 
+test("core's parser sends agent --waiting to its own usage, with what the agent waits on", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "agent")!.usage.split(" | ");
+	const at = (argv: string[]) => {
+		const { index, args } = match(usages, argv);
+		return { usage: usages[index], args: Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)) };
+	};
+	assert.deepEqual(at(["agent", "ada-voss", "--waiting", "CI on 1c4dcf6"]), { usage: "agent <name> --waiting <what>", args: { name: "ada-voss", waiting: "CI on 1c4dcf6" } });
+	assert.deepEqual(at(["agent", "ada-voss", "--done"]), { usage: "agent <name> --done", args: { name: "ada-voss", done: true } });
+	assert.equal(at(["agent", "ada-voss", "--worktree", "/w"]).usage, usages[0]);
+});
+
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
 		for (const usage of [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])]) {

@@ -21,7 +21,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { assign, assignments, busyNames, ensureRoster, fire, hire, release, rosterViewAsync, started, unplacedAsync } from "./roster.ts";
+import { assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, waitingNow } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -478,7 +478,8 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || given(param(params, "name")));
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
-		case "agent": return !flag(params, "done");
+		// --done and --waiting only say how a name's work stands.
+		case "agent": return !flag(params, "done") && (param(params, "waiting") === undefined || param(params, "waiting") === false);
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
@@ -1036,8 +1037,13 @@ export const COMMANDS: Command[] = [
 			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: the hero mode there).
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			// The roster's word: each agent is on it and idle; the category is one of the effort's (the hero mode: tidy only).
+			// An agent waiting on background work of its own is busy (katy-rpc 1.27.2): its job still runs. A wait gone stale
+			// turns its agent idle first.
+			sweepWaits(hero);
 			const idle = (agent: string) => {
 				if (!ensureRoster(hero).names.includes(agent)) throw new KatyError(`${agent} isn't on katy's roster (katy:agents).`, 404, "missing");
+				const wait = waitingNow(hero).get(agent);
+				if (wait) throw new KatyError(`${agent} is waiting on ${wait.what} (since ${wait.since}) until that work ends.`, 409, "busy");
 				const busy = assignments(hero).find((each) => each.agent === agent);
 				if (busy) throw new KatyError(`${agent} is busy in ${busy.path} until its work ends.`, 409, "busy");
 				if (busyNames(hero).has(agent)) throw new KatyError(`${agent} is busy until its subagent stops.`, 409, "busy");
@@ -1132,14 +1138,14 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "agents", side: "both", usage: "agents",
-		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced, and one whose approval card has waited over 2 minutes blocked",
+		gist: "Katy's subagent roster: each name idle or busy (in a worktree, or held by katy's agent hooks), with its feat, dive, subagent and last activity; one busy over 5 minutes with no worktree is flagged unplaced, one whose approval card has waited over 2 minutes blocked, and one with background work of its own still running waiting",
 		async run(_params, env) {
 			return rosterViewAsync(open(env).hero, env.now?.() ?? Date.now());
 		},
 	},
 	{
-		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done",
-		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, or releases it on the subagent's final report",
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done | agent <name> --waiting <what>",
+		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, releases it on the subagent's final report, or marks it waiting on background work of its own",
 		async run(params, env) {
 			const { hero } = open(env);
 			const name = str(params, "name").trim().toLowerCase();
@@ -1147,6 +1153,12 @@ export const COMMANDS: Command[] = [
 				const held = started(hero).some((r) => r.agent === name);
 				const released = release(hero, name);
 				return { agent: name, released: released?.path ?? null, ...(held ? { held: true } : {}) };
+			}
+			// --waiting <what> (katy-rpc 1.27.2): the agent waits on background work of its own; given bare, it is refused.
+			const waiting = param(params, "waiting");
+			if (waiting !== undefined && waiting !== null && waiting !== false) {
+				const wait = markWaiting(hero, name, waiting === true ? "" : str(params, "waiting", false));
+				return { agent: name, waiting: { what: wait.what, since: wait.since } };
 			}
 			const worktree = str(params, "worktree", false) || str(params, "path", false);
 			if (!worktree) throw new KatyError("Give --worktree <path>, or --done.", 400, "invalid");

@@ -12,7 +12,7 @@ import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, pastNameOf, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -348,7 +348,22 @@ async function channelEvents(channel: KatyChannel): Promise<KatyEvent[]> {
 // ---- the roster, kept by hooks (goal katy-agent-hooks: mechanical, not left to the model)
 
 /** What an agent hook reads from Claude Code's JSON: PreToolUse's call, SubagentStart's and SubagentStop's subagent. */
-export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; model?: string | null; agentId: string | null; agentTranscript: string | null; transcript: string | null; lastReply?: string | null };
+export type AgentHookInput = { session: string | null; tool: string | null; callerAgent: string | null; description: string; prompt: string; type: string; model?: string | null; agentId: string | null; agentTranscript: string | null; transcript: string | null; lastReply?: string | null; backgroundTasks?: BackgroundTask[] };
+
+/** A background task a stop hook's `background_tasks` lists (Claude Code 2.1.321): its id, type, status and description. */
+export type BackgroundTask = { id: string; type: string; status: string; description: string };
+
+/** A stop hook's `background_tasks`, each with an id; anything else in it is skipped. */
+function backgroundTasksOf(value: unknown): BackgroundTask[] {
+	if (!Array.isArray(value)) return [];
+	const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+	return value.flatMap((t) => {
+		if (!t || typeof t !== "object") return [];
+		const task = t as Record<string, unknown>;
+		const id = s(task.id);
+		return id ? [{ id, type: s(task.type), status: s(task.status), description: s(task.description) || s(task.command) }] : [];
+	});
+}
 
 /**
  * An agent hook's input. On PreToolUse `agent_id` is the caller's (a subagent's own Agent call) and a missing
@@ -375,6 +390,8 @@ export function agentHookInput(text: string): AgentHookInput {
 			transcript: s(value.transcript_path),
 			// SubagentStop's last words (Claude Code's `last_assistant_message`), the subagent's report.
 			lastReply: s(value.last_assistant_message) ?? s(value.lastAssistantMessage),
+			// SubagentStop's background work still running (Claude Code's `background_tasks`).
+			backgroundTasks: backgroundTasksOf(value.background_tasks),
 		};
 	} catch {
 		return { session: null, tool: null, callerAgent: null, description: "", prompt: "", type: "", agentId: null, agentTranscript: null, transcript: null };
@@ -484,6 +501,26 @@ function transcriptTail(transcript: string | null): string | null {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * The background work a stopping subagent started itself and that still runs (katy-rpc 1.27.2): the stop's
+ * `background_tasks` still running or pending whose id the subagent's own transcript (its last TRANSCRIPT_TAIL bytes)
+ * names, as its launch result does ("running in background with ID: <id>", an agent's `agentId`). Claude Code's list
+ * may hold work the session's other agents started; an id of fewer than 6 characters, or no transcript to read, counts
+ * none.
+ */
+export function ownBackgroundWork(input: Pick<AgentHookInput, "backgroundTasks" | "agentTranscript">): BackgroundTask[] {
+	const tasks = (input.backgroundTasks ?? []).filter((t) => (t.status === "running" || t.status === "pending") && t.id.length >= 6);
+	if (!tasks.length) return [];
+	const text = transcriptTail(input.agentTranscript);
+	return text === null ? [] : tasks.filter((t) => text.includes(t.id));
+}
+
+/** What a wait on background work says: its tasks' descriptions, one line, at most WAIT_WHAT_MAX characters. */
+export function waitWhat(tasks: readonly BackgroundTask[]): string {
+	const text = tasks.map((t) => t.description || t.type || t.id).join("; ").replace(/\s+/g, " ").trim() || "background work";
+	return text.length > WAIT_WHAT_MAX ? `${text.slice(0, WAIT_WHAT_MAX - 1)}…` : text;
 }
 
 // ---- the model the session runs on (katy-model-drift)
@@ -666,7 +703,7 @@ export const TIDY_BRIEF = "The pilot's presence is Tidy (they aren't watching): 
 export const fillBrief = (blocked: string) => `You fill the slot of ${blocked}, blocked on an approval card: never take its PR, branch or worktree; pick other Tidy work.`;
 
 function agentBriefBase(name: string, session: string, description: string): string {
-	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule. Write no ad-hoc scripts (a helper file in /tmp, an inline parser, a retry loop): use an existing action, or propose a canonical action in the cape that owns the data and ask. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command (not a saved script), say so in your report, and carry on. Your name is released when you stop.`;
+	return `You are ${name}, a katy subagent${description ? ` (${description})` : ""}, on the pilot's roster (katy's agent hook says so; your brief should name you too). When your clone or worktree exists, run \`KATY_SESSION=${session} npx -y nosedive@dev katy:agent ${name} --worktree <its absolute path> [--pr <url>]\` (and again with --pr once its pull request exists), so the pilot's agent pool shows where you work. In a public tool repo (a KnowBoss nosedive-* repo public on GitHub), nothing from the pilot's hero goes into PRs, commits, code, docs, tests or proof: your brief carries the full rule. Write no ad-hoc scripts (a helper file in /tmp, an inline parser, a retry loop): use an existing action, or propose a canonical action in the cape that owns the data and ask. Proposing never blocks the work: until the action exists, do the step by hand with a one-off command (not a saved script), say so in your report, and carry on. Your name is released when you stop; stopping while background work of yours still runs (a VM booting, CI you watch) shows you waiting instead, and \`katy:agent ${name} --waiting "<what>"\` says what you wait on.`;
 }
 
 /** Where Claude Code keeps a subagent's transcript: `<session transcript without .jsonl>/subagents/agent-<id>.jsonl`. */
@@ -806,9 +843,11 @@ export function placeFromBrief(hero: Hero, agentId: string, name: string, worktr
  * Claude Code's SubagentStop: releases the name bound to the subagent's `agent_id` (else to its Agent call, read from
  * Claude Code's meta file): its hold and any worktree `katy:agent` gave it. Whatever session katy's claim names now:
  * only katy's session ever made a hold, and one left after a takeover would stay busy. Prints nothing: a SubagentStop's
- * output would keep the subagent running. `opts.beforeRelease` runs between its two locks (a test's seam).
+ * output would keep the subagent running. `opts.beforeRelease` runs between its two locks (a test's seam). A subagent
+ * that stops with background work of its own still running (ownBackgroundWork) is waiting, not done: its hold and
+ * worktree stay, and `waiting` says on what (katy-rpc 1.27.2); one that stops with none has any wait dropped.
  */
-export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean; beforeRelease?: () => unknown } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string }> {
+export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean; beforeRelease?: () => unknown } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string; waiting?: { what: string; since: string } }> {
 	if (!input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-agent" };
 	const tool = subagentMeta(input.agentTranscript)?.toolUseId ?? null;
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
@@ -837,6 +876,13 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 		return left.length === value.tidyFills.length ? { result: null } : { value: { ...value, tidyFills: left }, result: null };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
+	// Background work of its own still runs (katy-rpc 1.27.2): its name stays held, waiting, not released; it resumes
+	// when that work ends. In Stop its report waits too: the wind-down sees it still running.
+	const own = ownBackgroundWork(input);
+	if (own.length) {
+		const wait = waitAtStop(hero, { ...held, transcript: held.transcript ?? input.agentTranscript }, waitWhat(own));
+		if (wait) return { event: "agent-stop", agent: held.agent, printed: null, waiting: { what: wait.what, since: wait.since } };
+	} else dropWaits(hero, (w) => w.agent === held.agent && (w.agentId === null || w.agentId === input.agentId));
 	// A hold this call's prune freed has no name left to release (see above): it winds down all the same.
 	const gone = { event: "agent-stop" as const, agent: held.agent, printed: null, released: null, why: "pruned" };
 	// Released by this agent's id, in a second lock: if Claude Code marked the meta file finished meanwhile, that lock's
