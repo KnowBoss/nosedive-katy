@@ -837,6 +837,9 @@ nosedive katy:watch-pr --drop <watch>
   watch stored before reviews were read takes every review there as seen on its next check, so none is replayed. A
   review is heard once, as it stood when first seen: GitHub keeps a review's id and submitted time when it is
   dismissed later, so `dismissed` comes only for one dismissed before the watch first saw it.
+- **Katy's own words** never come back. A thread's watch leaves out its opener. A whole GitHub PR's watch has no
+  opener, so it leaves out every comment and review by gh's own account there (the pilot's, which posts katy's
+  comments), read once per host with `gh api user`; a check that can't read it fails, as any gh failure does.
 - **It ends** when its PR closes or merges (after its last replies are delivered), after `--days` (3 by default, at most
   30), when its katy thread is deleted, or on `--drop` (by id, or its first 8 characters). Katy is told: a `pr-watch`
   item in its thread (`{ kind: "pr-watch", thread, watch, pr, commentThread, event: "ended", reason }`, reason expired,
