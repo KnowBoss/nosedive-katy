@@ -135,6 +135,8 @@ links:
       rel: actions.feat
   - kb/01a2816f-7892-7372-98a3-cd35cd3fcdcf.md:
       rel: actions.feat
+  - .nosedive/kinds/01a289cd-a98a-7659-900a-a683d3b76f6a.md:
+      rel: kinds.feat
 ---
 
 # katy
@@ -207,3 +209,4 @@ links:
 
 - [Assessment](../.nosedive/kinds/01a25c92-9a77-7e73-aa22-1b724cc74858.md): A quality assessment of the hero's implementation repos: counts, rates and trends against a pre-katy baseline, with katy's findings and headline numbers, committed to the branch the hero's KATY.md section names, every cadence
 - [Effort](../.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md): One line of the team's work, with one accountable lead: a root bound to the branch its hero PR comes from, the goals it drives, its stage and its own Find work list
+- [Pilot](../.nosedive/kinds/01a289cd-a98a-7659-900a-a683d3b76f6a.md): A person who works with katy in a hero: their git identity, pronouns, time zone, cloud dev environment and katy commands, by which katy finds the current pilot
