@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
 import { autoModeDrift } from "./automode.ts";
+import { rekindFix } from "./canonical-kind.ts";
 import { modeOf, readEfforts, rekindReason } from "./efforts.ts";
 import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
@@ -451,7 +452,7 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 		const efforts = await readEfforts({ main: hero.dir, pilot });
 		const rekind = efforts.flatMap((e) => {
 			const why = rekindReason(e.form);
-			return why ? [{ id: `effort-kind:${e.name}`, what: `${e.name}'s root`, detail: `${e.path} is of ${why.detail}: re-kind it to katy's canonical form (the bare kind effort and katy's scope)`, fix: `nosedive crud ${e.id || e.path} --kind katy:effort` }] : [];
+			return why ? [{ id: `effort-kind:${e.name}`, what: `${e.name}'s root`, detail: `${e.path} is of ${why.detail}: re-kind it to katy's canonical form (the bare kind effort and katy's scope)`, fix: rekindFix(e.id || e.path, "effort") }] : [];
 		});
 		return efforts
 			.filter((e) => e.deprecated.length)

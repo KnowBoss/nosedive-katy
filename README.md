@@ -347,8 +347,8 @@ for 30 minutes).
 
 An effort is a root of the hero of katy's effort kind, in the canonical form `nosedive crud <id> --kind katy:effort` writes
 and `katy:effort --new` mints: the bare `kind: effort` and katy's scope, pinned to the kind's schema. The literal `katy:effort`
-and an earlier bridge cape's `bridge:effort` still read with no warning; a bare `kind: effort` with no katy scope, or a stale
-schema pin, reads with a warning on stderr; `katy:doctor` names every root to re-kind (`effort-kind:<name>`), fixed by that
+and an earlier bridge cape's `bridge:effort` still read with no warning; a bare `kind: effort` with no canonical scope, or a stale
+schema pin, reads with a warning on stderr (one another cape owns canonically reads, never warned of or re-kinded); `katy:doctor` names every root to re-kind (`effort-kind:<name>`), fixed by that
 crud command. Its `meta.hero-branch` is the branch its hero PR comes from, and `meta.hero-pr` that PR's URL, which `katy:pr --ensure` and `--attach` record. Their deprecated forms, `meta.branch` and a bare `hero-pr` number, are still read; katy rewrites both the next time it records the PR, and `katy:doctor` warns of each (`effort-meta:<name>`). The current effort is
 the one the main checkout's branch records to; on the trunk there is none: the hero mode ("Focus on the hero": no effort, no PR, kb cleanup only; `katy:effort hero`, and `main`, its name before katy-rpc 1.26.22, still works), unless
 the pilot has an effort of their own whose branch is the trunk, or switched to another pilot's such effort as its helper (the marker names it on the trunk, and it wins over their own): otherwise another pilot's such effort never makes the trunk theirs. Threads
