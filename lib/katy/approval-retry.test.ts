@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type ApprovalCard, pendingApprovals } from "./approvals.ts";
@@ -80,6 +81,53 @@ test("a card that runs out of time denies with a message, never the terminal, an
 	assert.equal(third.approval!.standing, true);
 });
 
+test("at its deadline the hook denies and keeps the ask from the card it holds, even when the card file is gone; a recommendation made meanwhile reaches the Decide", async () => {
+	const { dir, hero, channel, app, questions } = await setup();
+	// `during` runs once while the hook waits: at its first sleep, or (atDeadline) as that sleep reaches the card's expiry.
+	const run = async (command: string, during: (card: ApprovalCard) => Promise<void>, atDeadline = false) => {
+		let t = Date.now();
+		let made: ApprovalCard | null = null;
+		let once = false;
+		return permission(hero, channel, { ...process.env, CLAUDE_CONFIG_DIR: dir }, { event: "PermissionRequest", session: "s1", tool: "Bash", input: { command }, cwd: dir, agentId: null, agentType: null, mode: null }, {
+			app: { app: "brij", pub: app.publicKey }, config: { waitMs: 5_000, grade: false, grader: null }, now: () => t,
+			onCard: (card) => { made = card; },
+			sleep: async (ms) => {
+				const card = made as ApprovalCard | null;
+				if (!once && card && (!atDeadline || t + ms >= Date.parse(card.expiresAt))) { once = true; await during(card); }
+				t += ms;
+			},
+		});
+	};
+	// Katy recommends while the hook waits: the Decide carries it, the call stays the hook's own.
+	const out = await run("git push --force", async (card) => { await runCommand("approval-recommend", { session: "s1", approval: card.id, recommendation: "deny", reason: "Force-pushes." }, { cwd: dir }); });
+	assert.deepEqual([out.decision, out.why], ["deny", "timeout"]);
+	const [q] = await questions();
+	assert.match(q!.text, / deny.*: Force-pushes\./);
+	assert.equal(q!.approval!.command, "git push --force");
+	// The card file unreadable as the deadline comes: still a deny with the ask kept, never the terminal.
+	const gone = await run("make deploy", async (card) => { rmSync(join(channel.dir, "approvals", `${card.id}.json`), { force: true }); }, true);
+	assert.equal(gone.decision, "deny");
+	assert.match(JSON.parse(gone.printed!).hookSpecificOutput.decision.message, /Katy has kept your ask/);
+	assert.equal((await questions()).length, 2);
+});
+
+test("a close that follows up an expired ask's Decide keeps it the pilot's: its call, Allow and Deny, the guards and the pick back to katy", async () => {
+	const { dir, channel, expire, questions, wait, pick } = await setup();
+	await expire("npm publish");
+	const [q] = await questions();
+	await channel.closeByKaty("s1", q!.thread!, { finding: "Moving it on.", followUps: [{ from: q!.id, text: "Publish it?", options: ["Yes", "No"] }] });
+	const all = await questions();
+	assert.equal(all.length, 2, "the follow-up is an approval Decide too");
+	const carried = all[1]!;
+	assert.notEqual(carried.thread, q!.thread);
+	assert.deepEqual([carried.options.map((o) => o.label), carried.text, carried.approval!.command, carried.approval!.standing], [["Allow", "Deny"], q!.text, "npm publish", undefined]);
+	const allowId = carried.options.find((o) => o.label === "Allow")!.id;
+	await assert.rejects(runCommand("answer", { question: carried.id, option: allowId, pilot: "test-pilot" }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
+	await pick(carried, "Allow");
+	const back = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
+	assert.deepEqual(back.map((i) => [i.decision, i.question]), [["allow", carried.id]]);
+});
+
 test("an expired ask goes in the open thread on its feat", async () => {
 	const { dir, channel, questions } = await setup();
 	const feat = "01a28b1b-2bcf-7da2-a9d3-58898915d3ff";
@@ -104,9 +152,13 @@ test("an expired ask goes in the open thread on its feat", async () => {
 	assert.equal((await questions()).find((x) => x.id === next.question)!.approval!.standing, true);
 	// The Decide shows the whole command (a card holds at most 8000 characters), and Katy's recommendation on the card.
 	const long = `echo ${"a".repeat(7_000)} && rm -rf /`;
-	const text = decideText({ ...card, command: long, recommendation: "deny", reason: "Deletes the root.", rule: "no rm -rf" });
+	const text = decideText({ ...card, command: long, recommendation: "deny", reason: "Deletes the root.", rule: "no rm -rf", recommendedBy: "katy" });
 	assert.ok(text.includes(long), "nothing cut");
 	assert.match(text, /Katy recommended deny on the card: Deletes the root\. \(no rm -rf\)/);
+	// One katy's session didn't make is never called Katy's.
+	const other = decideText({ ...card, recommendation: "approve", reason: "Looks fine.", rule: null, recommendedBy: "unverified" });
+	assert.match(other, /An unverified recommendation on the card: approve: Looks fine\./);
+	assert.doesNotMatch(other, /Katy recommended/);
 });
 
 test("Allow comes back to katy as an approval-retry item until katy replies; Deny says drop it", async () => {
@@ -120,6 +172,12 @@ test("Allow comes back to katy as an approval-retry item until katy replies; Den
 	// Only the pilot answers it: katy's own session can neither answer nor settle it.
 	const allowId = allow!.options.find((o) => o.label === "Allow")!.id;
 	await assert.rejects(runCommand("answer", { question: allow!.id, option: allowId, pilot: "test-pilot" }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
+	// A stray token beside katy's session (no running app's) changes nothing.
+	await assert.rejects(runCommand("answer", { question: allow!.id, option: allowId, pilot: "test-pilot" }, { cwd: dir, writer: { session: "s1", token: "not-an-apps-token" } }), (e: { code?: string }) => e.code === "not-pilot");
+	await assert.rejects(runCommand("approve-wait", { seconds: "500" }, { cwd: dir, writer: { session: "s1", token: "not-an-apps-token" } }), (e: { code?: string }) => e.code === "not-pilot");
+	// Nor does an import stand in for the pilot's pick.
+	const forged = { kind: "answer", id: randomUUID(), at: new Date().toISOString(), question: allow!.id, option: allowId, user: "test-pilot" };
+	await assert.rejects(runCommand("import", { source: "old-store", events: [forged] }, { cwd: dir, writer: { rpc: { app: "brij" } } }), (e: { code?: string }) => e.code === "not-pilot");
 	const said = (await runCommand("say", { session: "s1", text: "allow it" }, { cwd: dir })) as { id: string };
 	await assert.rejects(runCommand("settle", { session: "s1", question: allow!.id, option: allowId, from: said.id }, { cwd: dir, writer: { session: "s1" } }), (e: { code?: string }) => e.code === "not-pilot");
 	assert.deepEqual(pendingRetries(await channel.events(), "s1"), []);

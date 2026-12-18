@@ -1319,9 +1319,13 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	// katy-rpc 1.28.19: a card that ran out of time unanswered never falls back to the terminal, which no one watches
 	// while the pilot is away: the agent is denied, told to stop at a safe point and report, and the ask is kept as a
 	// Decide for the pilot (lib/katy/approval-retry.ts). Any other end (the harness answered, brij went) is as before.
-	// Ran out by the hook's own clock too: a card file that says something else then (edited, say) is no answer either.
-	if (done?.state === "expired" && (done.by === "timeout" || (opts.now?.() ?? Date.now()) >= Date.parse(card.expiresAt))) {
-		const kept = await keepExpiredAsk(channel, { ...card, state: "expired", decidedAt: done.decidedAt, by: "timeout" }).catch(() => null);
+	// Ran out by the hook's own clock too, whatever the card file says then (edited, gone, unreadable): no verified
+	// decision came by the deadline, so it is a timeout, kept from the card the hook holds.
+	const pastDeadline = (opts.now?.() ?? Date.now()) >= Date.parse(card.expiresAt);
+	if ((done?.state === "expired" && done.by === "timeout") || pastDeadline) {
+		// The call is the hook's own (`card`); the recommendation is the last the card file carried, made while it waited.
+		const advice = done && done.id === card.id && done.recommendation ? { recommendation: done.recommendation, reason: done.reason ?? null, rule: done.rule ?? null, recommendedAt: done.recommendedAt ?? null, recommendedBy: done.recommendedBy ?? null } : {};
+		const kept = await keepExpiredAsk(channel, { ...card, ...advice, state: "expired", decidedAt: done?.decidedAt ?? card.expiresAt, by: "timeout" }).catch(() => null);
 		const waited = Date.parse(card.expiresAt) - Date.parse(card.at);
 		return { event: "permission", decision: "deny", printed: permissionAnswer("deny", expiredMessage(app.app, waited, Boolean(kept))), ...base, why: "timeout", ...(kept ? { kept: kept.question } : {}) };
 	}

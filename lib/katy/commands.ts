@@ -30,7 +30,7 @@ import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow,
 import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
-import { GUARDED, guardWrite, holdsRpc, type Writer } from "./guard.ts";
+import { GUARDED, guardWrite, holdsRpc, tokenApp, type Writer } from "./guard.ts";
 import { checkSetup, confirms, modelUnknown, modelView, ranBefore, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
 import { APPROVED_MODELS, APPROVED_MODELS_FILE, approvedModel, knowBossReached, unapprovedModel, type WorkTarget } from "./approved-models.ts";
 import { doctor } from "./doctor.ts";
@@ -503,6 +503,18 @@ function katySession(writer: Writer | undefined): boolean {
 }
 
 /**
+ * For the pilot-only guards (`not-pilot`): katy's session as guardWrite lets it through, a session id with no app's rpc,
+ * whose token, if any, counts only when it is a running app's (guard.ts's tokenApp). A stray KATY_TOKEN beside katy's
+ * session never makes it the pilot.
+ */
+function notPilot(channel: KatyChannel, writer: Writer | undefined): boolean {
+	if (!writer?.session || writer.rpc?.app) return false;
+	if (!writer.token) return true;
+	const app = tokenApp(channel.dir, writer.token);
+	return !(app && channel.apps().some((running) => running.name === app));
+}
+
+/**
  * The commands that publish or start work, each refused with code `stopped` while the pilot's presence is stop, whatever
  * turn katy is in: `params` tells a dry run or a read form, which stays allowed. Hire and fire are the pilot's word from
  * an app, so only katy's own session is refused them. `state save` stays allowed: it persists the stop itself. A plain
@@ -972,7 +984,7 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			// The End of day question (lib/katy/breaktime.ts) moves the pilot's presence: the pilot's word only. katy's own
 			// session settles a pick from the pilot's message (katy:settle) instead of answering it.
-			if (katySession(env.writer)) {
+			if (notPilot(open(env).channel, env.writer)) {
 				const id = str(params, "question");
 				const q = (await open(env).channel.events()).find((e) => e.kind === "question" && e.id === id);
 				if (q?.kind === "question" && q.breaktime) throw new KatyError("Only the pilot answers the End of day question, through an app such as brij: katy's session settles a pick from the pilot's own words (katy:settle).", 403, "not-pilot");
@@ -1438,7 +1450,7 @@ export const COMMANDS: Command[] = [
 			const wanted = String(value).trim().toLowerCase();
 			if (wanted !== "on" && wanted !== "off") throw new KatyError(`Approval review is on or off, not ${JSON.stringify(value)}.`, 400, "invalid");
 			// The pilot's own switch on katy's work: never katy's session, so katy can't turn off what checks it.
-			if (katySession(env.writer)) throw new KatyError("Only the pilot sets approval review, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
+			if (notPilot(channel, env.writer)) throw new KatyError("Only the pilot sets approval review, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
 			const { changed } = setApprovalReview(hero, wanted === "on");
 			return { approvalReview: approvalReviewView(hero, channel.dir, now), changed };
 		},
@@ -1457,7 +1469,7 @@ export const COMMANDS: Command[] = [
 			// Outside the bounds, the nearest bound: the answer's approveWait says what was set.
 			const seconds = Math.min(maxSeconds, Math.max(minSeconds, asked));
 			// The pilot's own setting: katy's session never changes how long the pilot has to answer.
-			if (katySession(env.writer)) throw new KatyError("Only the pilot sets the approve wait, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
+			if (notPilot(open(env).channel, env.writer)) throw new KatyError("Only the pilot sets the approve wait, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
 			const { changed } = setApproveWait(hero, seconds);
 			return { approveWait: approveWaitView(hero), changed };
 		},

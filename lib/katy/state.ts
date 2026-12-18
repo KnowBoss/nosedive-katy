@@ -772,6 +772,11 @@ export async function importEvents(channel: KatyChannel, source: unknown, raw: u
 		if (local.broken) throw new KatyError(`${join(channel.dir, "log.jsonl")} has a line that isn't JSON: run katy:restore-state first, which keeps it aside.`, 409, "broken");
 		const have = new Set(local.events.map(identity));
 		const fresh = events.filter((event) => !have.has(identity(event)));
+		// An approval card that ran out of time (lib/katy/approval-retry.ts) is answered by the pilot's click only, never
+		// by an imported answer.
+		const asks = new Set(local.events.flatMap((event) => (event.kind === "question" && event.approval ? [event.id] : [])));
+		const forged = fresh.find((event) => event.kind === "answer" && asks.has(event.question));
+		if (forged) throw new KatyError("An import never answers an approval that ran out of time: only the pilot's own click in an app does. Nothing was imported.", 403, "not-pilot");
 		const dropNew = drop.filter((path) => !dropsOf(local.events).includes(path));
 		if (fresh.length === 0 && dropNew.length === 0) {
 			result = { ...result, kept: events.length };
