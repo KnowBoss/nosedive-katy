@@ -292,8 +292,8 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:close-iteration-request --next iteration\|done --pilot <user> [--effort] [--branch]` | app | Asks katy to close the effort's iteration (`push --close-iteration`), then cut the next one or, done, retire the effort |
 | `katy:effort-switch <to> --pilot <user> [--from] [--branch]` | app | Asks katy to switch effort (or to the hero, `hero`; an older app's `main` still works): a "Switching to <to>" thread, a stand-by message, then katy prepares the git environment and says ready or what failed ([the switchover](#the-effort-switchover)) |
 | `katy:hire --pilot <user> [--name <first-last>]` / `katy:fire <name> --pilot <user>` | both | The pilot's roster changes: written to the roster, and katy hears them (fire: idle only, never the last) |
-| `katy:agents` | both | The roster: each name idle or busy (in a worktree, or held by the agent hooks for a running subagent), with its feat, dive, subagent and last activity; busy over 5 minutes with no worktree is `unplaced`; `unread` lists the work trees whose git reads failed or timed out (the main checkout when its worktree list or `extensions.worktreeConfig` did): who works there, or when, is unknown, not idle, and no name is flagged `unplaced` meanwhile. Overlapping agents and status calls share their git reads (katy-rpc 1.26.83). A busy agent with background work of its own still running shows `waiting: { what, since }`, never idle, and an idle one whose wait timed out `staleWait` (katy-rpc 1.27.2) |
-| `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>]` / `katy:agent <name> --done` / `katy:agent <name> --waiting <what>` | agent | Gives a name a worktree (the hero's, or any git work tree, recorded with its repo, branch and PR) before katy starts that subagent; releases it on its final report; marks it waiting on background work of its own ("Subagents: the roster", katy-rpc 1.27.2) |
+| `katy:agents` | both | The roster: each name idle or busy (in a worktree, or held by the agent hooks for a running subagent), with its feat, dive, subagent and last activity; busy over 5 minutes with no worktree is `unplaced`; `unread` lists the work trees whose git reads failed or timed out (the main checkout when its worktree list or `extensions.worktreeConfig` did): who works there, or when, is unknown, not idle, and no name is flagged `unplaced` meanwhile. Overlapping agents and status calls share their git reads (katy-rpc 1.26.83). A busy agent with background work of its own still running shows `waiting: { what, since }`, never idle, and an idle one whose wait timed out `staleWait` (katy-rpc 1.27.5) |
+| `katy:agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>]` / `katy:agent <name> --done` / `katy:agent <name> --waiting <what>` | agent | Gives a name a worktree (the hero's, or any git work tree, recorded with its repo, branch and PR) before katy starts that subagent; releases it on its final report; marks it waiting on background work of its own ("Subagents: the roster", katy-rpc 1.27.5) |
 | `katy:approval <approval> <outcome> --command <command>` | app | An approval card's outcome (allow, deny, ask, timeout), so katy can follow up a deny |
 | `katy:approval-request <tool> --cwd <dir> [--input <json>] [--session <id>] [--agent-id <id>] [--agent-type <type>]` | both | Records an approval card for a call the harness would prompt for: an unverified caller, what (secrets redacted), the ask rule it looks like, its grade; answers `expect` for the wait (katy-rpc 1.26.34; below) |
 | `katy:approval-wait <approval> --digest <digest> --expires-at <time> [--key-id <key>] [--timeout <seconds>]` | both | Waits for the pilot's Allow or Deny on a card, checked against what `approval-request` answered, up to its expiry; answers the card as it ended |
@@ -590,11 +590,14 @@ running (it finished) it is the name's next work, so its time is now.
   its own prune just freed that hold (the meta file was marked `finished` first), the prune has done the release, and
   nothing more is released by name, so a hold another subagent took of the name meanwhile stays its; in Stop, its
   report is still recorded and the wind-down still steps. A subagent that stops with background work of its own
-  still running is waiting, not done (katy-rpc 1.27.2): SubagentStop's `background_tasks` lists the running and
-  pending background work (checked on Claude Code 2.1.321), and a task is the subagent's own when its id is in the
-  subagent's own transcript, as its launch result names it (the list may hold work other agents of the session
-  started). Its hold and worktree stay, waiting on the tasks' descriptions, even once the meta file says `finished`;
-  in Stop its report waits too. Claude Code resumes it when that work ends. Prints
+  still running is waiting, not done (katy-rpc 1.27.5): SubagentStop's `background_tasks` lists the running and
+  pending background work (checked on Claude Code 2.1.321), and a task is the subagent's own only when one of its own
+  tool calls launched it: the result of a tool call in its own transcript says "running in background with ID: <id>"
+  or "moved to the background (ID: <id>", or its `toolUseResult` names the id (the list may hold work other agents of
+  the session started, and a mere mention of an id never counts). That is decided first, under started.json's lock
+  and before any prune, so a meta file marked `finished` before the stop never frees the name or its worktree. Its
+  hold and worktree stay, waiting on the tasks' descriptions (never their command lines), even once the meta file
+  says `finished`; in Stop its report waits too. Claude Code resumes it when that work ends. Prints
   nothing: SubagentStop output would keep the subagent running.
 - `katy:agents` shows each held name's `started` (description, type, `agentId`, since), `full` when every name is busy
   (an app says the roster is full rather than show nothing), and flags one busy over 5 minutes
@@ -602,7 +605,7 @@ running (it finished) it is the name's next work, so its time is now.
   held name when its `agent_id` is given. Without these hooks (another harness), `katy:agent` and `--done` work as
   before.
 
-**Waiting (katy-rpc 1.27.2).** An agent with background work of its own (a VM or dev environment booting, a CI run it
+**Waiting (katy-rpc 1.27.5).** An agent with background work of its own (a VM or dev environment booting, a CI run it
 watches, a long test) that ends its turn to be woken when the work is done is waiting, a third state beside busy and
 idle: `katy:agents` shows `waiting: { what, since }` on it, and it stays busy, so find work (`busy`, "<name> is waiting
 on <what> ...") and the agent hooks never hand its slot to anyone else. Katy's agent-stop hook sets it (above), and an

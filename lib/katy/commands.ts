@@ -1037,7 +1037,7 @@ export const COMMANDS: Command[] = [
 			// Who asks, for where the checkout is: another pilot's effort on the trunk isn't theirs (none known: the hero mode there).
 			const me = await pilotOf(hero, env.env ?? process.env).catch(() => "");
 			// The roster's word: each agent is on it and idle; the category is one of the effort's (the hero mode: tidy only).
-			// An agent waiting on background work of its own is busy (katy-rpc 1.27.2): its job still runs. A wait gone stale
+			// An agent waiting on background work of its own is busy (katy-rpc 1.27.5): its job still runs. A wait gone stale
 			// turns its agent idle first.
 			sweepWaits(hero);
 			const idle = (agent: string) => {
@@ -1154,7 +1154,7 @@ export const COMMANDS: Command[] = [
 				const released = release(hero, name);
 				return { agent: name, released: released?.path ?? null, ...(held ? { held: true } : {}) };
 			}
-			// --waiting <what> (katy-rpc 1.27.2): the agent waits on background work of its own; given bare, it is refused.
+			// --waiting <what> (katy-rpc 1.27.5): the agent waits on background work of its own; given bare, it is refused.
 			const waiting = param(params, "waiting");
 			if (waiting !== undefined && waiting !== null && waiting !== false) {
 				const wait = markWaiting(hero, name, waiting === true ? "" : str(params, "waiting", false));

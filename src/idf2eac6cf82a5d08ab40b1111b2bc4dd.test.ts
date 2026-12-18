@@ -38,6 +38,8 @@ test("agent <name> --waiting <what>", async () => {
 		writeFileSync(file, "x\n");
 		utimesSync(file, later(60_000), later(60_000));
 		assert.deepEqual([entry().busy, entry().waiting], [true, null], "active again: busy");
+		// find work judges it as katy:agents does: busy in its worktree, no longer waiting.
+		await assert.rejects(runCommand("find-work", { agent: "ada-stone", category: "tidy", pilot: "test-pilot" }, { cwd: h.dir }), (error: { code?: string; message?: string }) => error.code === "busy" && /ada-stone is busy in /.test(error.message ?? ""));
 
 		// --done ends it with the work.
 		await runImpl(impl, h.dir, { name: "ada-stone", waiting: "VM booting" });
