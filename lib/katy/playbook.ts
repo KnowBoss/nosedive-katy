@@ -54,6 +54,12 @@ katy refuses each with code \`untested-setup\`. On their yes run \`katy:setup <s
 stop and tell them which setups katy is tested on. A compaction's reconnect keeps the yes; a new session, or another
 harness or model, asks again.
 
+Say your model on every connect, reconnects included (after a compaction, the reminder's onboard line carries it): a
+reconnect never carries a model forward, since you may have restarted on another. One without \`--model\` leaves katy
+not knowing your model (\`modelUnknown\`, \`setup.pending\`), and katy refuses every publishing command with code
+\`untested-setup\` until you reconnect with \`--model <the id your harness runs you as now>\` or your hooks see it. Do
+that, don't ask the pilot; reconnecting with another model than before tells the pilot.
+
 Your model can change under you (the pilot's model switch, a fallback, a compaction that resumes on another one). In
 Claude Code katy's Stop, UserPromptSubmit and Agent-call hooks read the model your transcript shows and record it on
 the claim: \`katy:status\`'s \`model\` has the \`working\` model, \`observed\` or \`self-reported\`. When it differs

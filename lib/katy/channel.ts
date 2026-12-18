@@ -1,7 +1,7 @@
 import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
-import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
+import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ModelUnknown, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
@@ -109,9 +109,11 @@ export const MODES: readonly KatyMode[] = ["chat", "hook"];
 /**
  * `model` is the model the session says it runs on (`--model`, self-reported); `observed`, the model katy's hooks last
  * saw it run on (katy-model-drift), which wins when there is one; `setup`, the pilot's yes to running katy on a setup it
- * hasn't been tested on, for this session only (tested-setups.ts).
+ * hasn't been tested on, for this session only (tested-setups.ts); `modelUnknown`, set while a same-session reconnect
+ * that left out `--model` left katy not knowing the model (`was`, the working model before it), until a connect says one
+ * or katy's hooks observe one.
  */
-export type KatyClaim = { session: string; harness: string; model?: string; observed?: ObservedModel; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
+export type KatyClaim = { session: string; harness: string; model?: string; observed?: ObservedModel; modelUnknown?: ModelUnknown; host: string; connectedAt: string; seenAt: string; listeningUntil?: number; mode?: KatyMode; link?: string; rules?: string[]; signoff?: KatySignoff; setup?: SetupConfirm; thread?: string };
 
 /**
  * The pilot's sign-off for a katy session (their sign-off on every resolved KATY rule set is their signature for that
@@ -2251,23 +2253,43 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const up = wanted === "hook" ? needApp() : apps();
 				const host = options.host ?? "unknown";
 				const same = current?.session === session;
-				// A reconnect of the same session that leaves out its harness or model keeps what it said before.
+				// A reconnect of the same session that leaves out its harness keeps the one it said before. It never carries a model
+				// forward (katy issue #138): the session may have restarted on another, so one that leaves out --model leaves katy
+				// not knowing its model (`modelUnknown`, with the working model before it), until a connect says one or the hooks
+				// observe one; the untested-setup gate refuses publishing meanwhile.
 				const clean = given || (same && current.harness) || "unknown";
-				const said = saidModel || (same ? (current.model ?? "") : "");
+				const said = saidModel;
+				const before = same ? workingModel(current) : "";
+				const unknown: ModelUnknown | undefined = !same || said ? undefined : current.modelUnknown ?? (before ? { at: iso(), was: before } : undefined);
 				const was = current?.mode ?? "chat";
 				const link = mint();
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
 				// A reconnect of the same session (after a compaction) keeps its current thread and the pilot's confirmed rules and
 				// sign-off; any other session starts with none.
-				// The pilot's yes to an untested setup is the session's too, kept while the setup stays the one they said yes to.
 				// What katy's hooks observed stays with the same session; a reconnect that now says the observed model ends a drift.
-				// A reconnect that says a model keeps only a drift's warning; the models already told stay told.
+				// A reconnect that says a model keeps only a drift's warning; the models already told stay told. One that says none
+				// keeps it too, judged by nothing while the model is unknown, so a later --model can't talk past it.
 				const observed = same && current.observed ? (drifted(said, current.observed.model) || !modelKey(said) ? current.observed : (({ warning: _w, ...rest }) => rest)(current.observed)) : undefined;
-				const setup = same && confirms(current.setup, clean, workingModel({ model: said, observed })) ? current.setup : undefined;
-				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), ...(observed ? { observed } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
+				// The pilot's yes to an untested setup is the session's too, kept while the setup stays the one they said yes to; a
+				// reconnect that says no model keeps it, to hold only if the model said or observed next is the one it was for.
+				const setup = same && (said ? confirms(current.setup, clean, workingModel({ model: said, observed })) : current.setup) ? current.setup : undefined;
+				await saveClaim({ session, harness: clean, ...(said ? { model: said } : {}), ...(observed ? { observed } : {}), ...(unknown ? { modelUnknown: unknown } : {}), host, connectedAt: same ? current.connectedAt : iso(), seenAt: iso(), mode: wanted, link, ...(same && current.thread ? { thread: current.thread } : {}), ...(same && current.rules?.length ? { rules: current.rules } : {}), ...(same && current.signoff ? { signoff: current.signoff } : {}), ...(setup ? { setup } : {}) });
 				if (!same) await append({ kind: "connect", at: iso(), session, harness: clean, ...(said ? { model: said } : {}), host, mode: wanted, link, ...(current ? { tookOver: current.session } : {}) });
 				else if (was !== wanted) await append({ kind: "mode", at: iso(), session, mode: wanted, from: was });
-				return { session, harness: clean, model: said || null, host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
+				// A same-session reconnect saying another model than the claim's (else, unknown since a reconnect, than the one before
+				// it; else than the observed one) tells the pilot: the session may have restarted on it. Not when it says the
+				// observed model, which the hooks' own notice covers.
+				const prior = same ? (current.model || current.modelUnknown?.was || current.observed?.model || "") : "";
+				if (same && drifted(prior, said) && modelKey(said) !== modelKey(current.observed?.model)) {
+					const working = workingModel({ model: said, observed });
+					const check = checkSetup(clean, working);
+					const gate = check.status === "untested" && !setup
+						? ` Katy hasn't been tested on ${describeSetup(check.harness, working)}, so it publishes or starts nothing (no pushes, merges, PRs or new subagents) until you say to continue.`
+						: check.status === "tested" ? ` Katy has been tested on ${describeSetup(check.harness, working)}, so it carries on.` : "";
+					const judged = modelKey(working) === modelKey(said) ? "" : ` Katy still judges its setup by ${working}, the model its hooks saw it run on.`;
+					await appendNow({ kind: "message", id: mint(), at: iso(), from: "katy", text: `This session reconnected saying it runs on ${said}, not ${prior}, the model katy knew it by before.${judged}${gate}`, session, title: "Model changed", attention: "look" });
+				}
+				return { session, harness: clean, model: said || null, ...(unknown ? { modelUnknown: unknown } : {}), host, mode: wanted, apps: up, tookOver: current && !same ? current.session : null, reconnected: same };
 			});
 		},
 
@@ -2376,12 +2398,15 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * per session (`observed.warned`, keyed by `modelKey`), so a session switching back and forth posts one message per
 		 * model, never one per switch; the claim's model seen again clears the warning, with no new message.
 		 */
-		async observeModel(session: string, model: string): Promise<{ observed: ObservedModel; claimed: string | null; drift: boolean; warned: string | null } | null> {
+		async observeModel(session: string, model: string, turnBefore = false): Promise<{ observed: ObservedModel; claimed: string | null; drift: boolean; warned: string | null } | null> {
 			const seen = model.trim().slice(0, 80);
 			if (!seen) return null;
 			return locked(async () => {
 				const current = await claim();
 				if (!current || current.session !== session) return null;
+				// A model unknown since a reconnect ends only with a look at this turn (Stop, the Agent call): the turn before a
+				// prompt may predate the reconnect, and a restart's model with it.
+				if (turnBefore && current.modelUnknown) return null;
 				const told = { ...(current.observed?.warned ?? {}) };
 				const drift = drifted(current.model, seen);
 				const check = checkSetup(current.harness, seen);
@@ -2400,7 +2425,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 							: check.status === "tested" ? ` Katy has been tested on ${describeSetup(check.harness, seen)}, so it carries on.` : "";
 						const text = drift
 							? `This session now runs on ${seen}, not ${current.model}, the model katy connected with (seen in the session's transcript). Katy treats its setup as changed and judges it by ${seen}.${gate} Switching back to ${current.model} clears this.`
-							: `This session runs on ${seen} (seen in the session's transcript); it connected without saying its model, so katy judges its setup by ${seen}.${gate}`;
+							: current.modelUnknown
+								? `This session runs on ${seen} (seen in the session's transcript); it reconnected without saying its model (it ran on ${current.modelUnknown.was} before), so katy judges its setup by ${seen}.${gate}`
+								: `This session runs on ${seen} (seen in the session's transcript); it connected without saying its model, so katy judges its setup by ${seen}.${gate}`;
 						const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, session, title: "Model changed", attention: "look" };
 						await appendNow(event);
 						told[key] = event.id;
@@ -2409,7 +2436,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					}
 				}
 				const observed: ObservedModel = { model: seen, at: iso(), ...(warning ? { warning } : {}), ...(Object.keys(told).length ? { warned: told } : {}) };
-				await saveClaim({ ...current, observed });
+				// An observed model is a known one: a reconnect's unknown model ends here.
+				const { modelUnknown: _unknown, ...rest } = current;
+				await saveClaim({ ...rest, observed });
 				return { observed, claimed: current.model ?? null, drift, warned };
 			});
 		},

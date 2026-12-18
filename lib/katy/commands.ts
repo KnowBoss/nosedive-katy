@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
+import { KatyError, PRESENCE_LABELS, cleanPresence, type KatyChannel, type KatyClaim, type KatyEvent, type KatySignoff, type KatyThread, type PilotPresence } from "./channel.ts";
 import { START_HINT } from "./apps.ts";
 import { harnessNotes } from "./harness.ts";
 import { compactState, importEvents, oldContexts, readStateClaim, readStateFile, readStatePresence, restoreState, saveState, secretsOf, stateConfig, type StateConfig } from "./state.ts";
@@ -29,7 +29,7 @@ import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, holdsRpc, type Writer } from "./guard.ts";
-import { checkSetup, confirms, modelView, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
+import { checkSetup, confirms, modelUnknown, modelView, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
 import { APPROVED_MODELS, APPROVED_MODELS_FILE, approvedModel, knowBossReached, unapprovedModel, type WorkTarget } from "./approved-models.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
@@ -338,10 +338,19 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 	const held = session && claim?.session === session ? claim : null;
 	// A connected session's own claim wins, by its working model (observed, else said): it is what the gate checks.
 	const check = checkSetup(held ? held.harness : harness, held ? workingModel(held) : model);
-	const confirmed = check.status === "untested" && held && confirms(held.setup, held.harness, workingModel(held)) ? held.setup! : null;
+	// A model unknown since a reconnect (katy issue #138) stays `unknown`, but is gated as untested: pending until a connect
+	// says the model or the pilot says yes; its `hint` names --model, its `ask` is what to put to the pilot instead.
+	const unknown = Boolean(held && modelUnknown(held));
+	const confirmed = (check.status === "untested" || unknown) && held && confirms(held.setup, held.harness, workingModel(held)) ? held.setup! : null;
 	// Whether the working model may do work in KnowBoss repos (approved-models.ts): shown beside the setup, never asked.
 	const approval = { approved: approvedModel(held ? workingModel(held) : model), approvedModels: [...APPROVED_MODELS], approvedFile: APPROVED_MODELS_FILE };
-	return { ...check, file: TESTED_SETUPS_FILE, confirmed, pending: check.status === "untested" && !confirmed, ...approval };
+	const reconnected = unknown ? { hint: `This session reconnected without --model, so katy doesn't know its model (it ran on ${held!.modelUnknown!.was} before) and publishes or starts nothing: reconnect with \`katy:connect ${held!.session} --harness ${held!.harness} --model <id>\`, the id your harness runs you as now.`, ask: unknownModelAsk(held!) } : {};
+	return { ...check, ...reconnected, file: TESTED_SETUPS_FILE, confirmed, pending: (check.status === "untested" || unknown) && !confirmed, ...approval };
+}
+
+/** What katy asks the pilot when it doesn't know the session's model since a reconnect, word for word. */
+function unknownModelAsk(claim: KatyClaim): string {
+	return `katy doesn't know which model this session runs on now (it reconnected without saying; it ran on ${claim.modelUnknown?.was ?? "an unknown model"} before); things may break. Continue?`;
 }
 
 /**
@@ -354,6 +363,11 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 	// Judged by the working model: the one katy's hooks observed the session run on, else the one it said (katy-model-drift).
 	const model = workingModel(claim);
 	const check = checkSetup(claim.harness, model);
+	// A model unknown since a reconnect that left out --model (katy issue #138) is treated as untested: katy can't tell what
+	// the session runs on now, so a model said before is never carried forward.
+	if (modelUnknown(claim) && !confirms(claim.setup, claim.harness, model)) {
+		return `katy doesn't know which model this session runs on: it reconnected without --model (it ran on ${claim.modelUnknown!.was} before), so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Reconnect saying the model your harness runs you as now: \`katy:connect ${claim.session} --harness ${claim.harness} --model <id>\`. Or ask the pilot first ("${unknownModelAsk(claim)}"); on their yes run katy:setup ${claim.session} --confirm.`;
+	}
 	// Only a setup the session named and katy hasn't been tested on: an unknown one (no harness or model said) refuses nothing.
 	if (check.status !== "untested" || confirms(claim.setup, claim.harness, model)) return null;
 	return `katy hasn't been tested on this session's setup (${check.harness} with ${check.model ?? "no model given"}) and the pilot hasn't said to continue, so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Ask them first ("${check.ask}"); on their yes run katy:setup ${claim.session} --confirm. ${claim.observed?.model ? `${claim.observed.model} is the model katy's hooks saw this session run on${claim.model && claim.model !== claim.observed.model ? ` (it said ${claim.model})` : ""}; switching back to a tested model clears this.` : `On a tested setup? reconnect with \`katy:connect ${claim.session} --harness <harness> --model <id>\`.`}`;
@@ -369,7 +383,7 @@ async function unapprovedWork(channel: KatyChannel, what: string, target: WorkTa
 	const claim = await channel.claim();
 	if (!claim) return null;
 	const model = workingModel(claim);
-	const ask = !approvedModel(model) ? { model, source: claim.observed?.model ? ("observed" as const) : ("self-reported" as const) } : agentModel && !approvedModel(agentModel) ? { model: agentModel, source: "agent-call" as const } : null;
+	const ask = !approvedModel(model) ? { model, source: modelUnknown(claim) ? ("reconnect" as const) : claim.observed?.model ? ("observed" as const) : ("self-reported" as const) } : agentModel && !approvedModel(agentModel) ? { model: agentModel, source: "agent-call" as const } : null;
 	return ask ? unapprovedModel(what, ask.model, ask.source, knowBossReached(target)) : null;
 }
 
@@ -612,7 +626,8 @@ export const COMMANDS: Command[] = [
 			const session = str(params, "session");
 			const claim = await channel.claim();
 			if (!claim || claim.session !== session) throw new KatyError(`Session ${session} is not katy: run katy:connect (with --model) first.`, 409, "not-connected");
-			if (!flag(params, "confirm") || checkSetup(claim.harness, workingModel(claim)).status !== "untested") return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
+			// The pilot's yes goes to an untested setup, or a model unknown since a reconnect (gated as untested).
+			if (!flag(params, "confirm") || (checkSetup(claim.harness, workingModel(claim)).status !== "untested" && !modelUnknown(claim))) return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded: false };
 			// Running on the pilot's carried sign-off: it is made again for this session with the yes, so the yes reaches the ref.
 			const inForce = claim.signoff ? null : await currentSignoff(hero, channel, session, env);
 			const { recorded, signoff } = await channel.confirmSetup(session, inForce?.carried ? inForce : null);
@@ -1388,7 +1403,7 @@ export const COMMANDS: Command[] = [
 			if (step === "session-start") return sessionStart(hero, channel, env.env ?? process.env, input);
 			const chat = chatHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			// Both chat hooks, in either mode, also note the model the session's transcript shows (katy-model-drift), best effort.
-			if (step === "user-prompt") return { ...await userPrompt(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
+			if (step === "user-prompt") return { ...await userPrompt(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat, true) };
 			if (step === "stop") return { ...await stop(hero, channel, env.env ?? process.env, chat), ...await observeModel(channel, chat) };
 			const agent = agentHookInput(typeof raw === "string" ? raw : JSON.stringify(raw ?? {}));
 			// The Agent call's own turn is in the transcript by now: a model switched this turn is judged before the subagent starts.

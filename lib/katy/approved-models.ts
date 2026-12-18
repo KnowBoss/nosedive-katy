@@ -156,11 +156,12 @@ export function knowBossReached(target: WorkTarget): string[] {
  * reaches none, or the model is approved. No yes lifts it. The fix it names is a switch of the model the work runs on,
  * never a claim to katy: what katy is told doesn't change what runs.
  */
-export function unapprovedModel(what: string, model: string | null | undefined, source: "observed" | "self-reported" | "agent-call", reached: readonly string[]): string | null {
+export function unapprovedModel(what: string, model: string | null | undefined, source: "observed" | "self-reported" | "agent-call" | "reconnect", reached: readonly string[]): string | null {
 	if (!reached.length || approvedModel(model)) return null;
 	const head = `only an approved model may do work in KnowBoss repos, and ${what} reaches ${reached.join(", ")}.`;
 	const list = `the approved models are ${APPROVED_MODELS.join(", ")} (${APPROVED_MODELS_FILE}). The pilot's yes to an untested setup (katy:setup --confirm) doesn't lift this.`;
 	if (source === "agent-call") return `${head} The Agent call asks for ${model ?? "no model"} for it, which isn't approved (a model alias such as opus names no exact model, so is none); ${list} Leave out the call's model, so the subagent runs on this session's, or name an approved one.`;
-	const said = model ? `${model} (${source})` : "unknown (the session gave no --model and katy's hooks have seen none)";
+	// `reconnect`: unknown since a reconnect that left out --model (katy issue #138), whatever was said or seen before it.
+	const said = model ? `${model} (${source})` : source === "reconnect" ? "unknown (the session reconnected without --model, and katy's hooks have seen none since)" : "unknown (the session gave no --model and katy's hooks have seen none)";
 	return `${head} This session's working model is ${said}; ${list} Switch the session to an approved model in the harness itself (in Claude Code, /model), or leave this work to a session on one; work outside KnowBoss repos goes on as before.`;
 }
