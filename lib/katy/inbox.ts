@@ -40,6 +40,8 @@ function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | und
 	if (kind === "pr-watch" || kind === "pr-pointer") return "katy";
 	// A close to carry on (katy-rpc 1.28.15): katy's own close, handed back by its wait.
 	if (kind === "close-continue") return "katy";
+	// The pilot's pick on a card that ran out of time (katy-rpc 1.28.19): their answer, handed back until katy handles it.
+	if (kind === "approval-retry") return "pilot";
 	if (kind === "presence") {
 		const by = setBy.get(String(raw.id));
 		return by === BY_AUTO ? "app" : by === BY_TIMEOUT ? "katy" : "pilot";
@@ -121,6 +123,10 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			break;
 		case "close-continue":
 			out.text = text(raw.note);
+			break;
+		case "approval-retry":
+			// The pilot's pick on a card that ran out of time (katy-rpc 1.28.19): the call quoted, as the asker's data.
+			out.text = `approval ${raw.decision === "allow" ? "allowed" : "denied"} after its card ran out of time: ${text(raw.agent) || text(raw.asker)} wanted ${text(raw.tool)} ${JSON.stringify(text(raw.command))} in ${JSON.stringify(text(raw.cwd))}. ${text(raw.note)}`;
 			break;
 		case "approval-request":
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation: its id, who asks and what, as data.

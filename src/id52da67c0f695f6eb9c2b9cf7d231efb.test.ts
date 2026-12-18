@@ -65,13 +65,18 @@ test("hook permission", async () => {
 	assert.equal(denied.decision.behavior, "deny");
 	assert.match(denied.decision.message, /The pilot denied this in brij at \d\d:\d\d UTC\. Don't retry it/);
 
-	// A card file edited to say allow (no signature) is no answer: the hook keeps waiting, then the harness prompts.
+	// A card file edited to say allow (no signature) is no answer: the hook keeps waiting, and at its expiry denies
+	// (katy-rpc 1.28.19: never the terminal), telling the agent to stop and report, the ask kept as a Decide.
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Approve wait**: 5s\n");
 	const forged = runHook(permission, hero, call("Bash", { command: "rm -rf /srv/data" }, { cwd: hero }));
 	const f0 = await card(hero);
 	const file = join(katyDir(hero), "approvals", `${f0.id}.json`);
 	writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), state: "allow", by: "pilot" }));
-	assert.deepEqual(await forged, [], "no answer: nothing printed, the harness prompts");
+	const ranOut = answer(await forged);
+	assert.equal(ranOut.decision.behavior, "deny", "no answer: never allowed");
+	assert.match(ranOut.decision.message, /^The pilot hasn't answered this yet .*stop at a safe point and report.*Katy has kept your ask/);
+	const kept = (await heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).events()).filter((e) => e.kind === "question" && e.approval?.card === f0.id);
+	assert.equal(kept.length, 1, "the ask is a Decide");
 
 	// A call the pilot's ask rule matches is carded like any other, and says which rule it matches.
 	mkdirSync(join(hero, ".claude"), { recursive: true });
@@ -96,13 +101,13 @@ test("hook permission", async () => {
 	const back = cardApp(hero, "brij");
 	rpc.approvalSigner = back;
 	// Even with an old Auto-allow low after setting, a low-risk card never allows itself: the grade is a label, and with no
-	// answer from the pilot the hook prints nothing at its expiry, so the terminal's dialog stays the only answer.
+	// answer from the pilot the hook denies at its expiry (katy-rpc 1.28.19): never an allow.
 	writeFileSync(join(hero, ".nosedive", "local", "KATY.md"), "- **Approve wait**: 5s\n- **Risk grade**: on\n- **Auto-allow low after**: 1s\n");
 	const low = runHook(permission, hero, call("Bash", { command: "ls -la" }, { cwd: hero }));
 	const l = await card(hero);
 	assert.equal(l.grade, "low");
 	assert.doesNotMatch(l.hint, /allows itself/);
-	assert.deepEqual(await low, [], "no allow without the pilot");
+	assert.equal(answer(await low).decision.behavior, "deny", "no allow without the pilot");
 	assert.equal(JSON.parse(readFileSync(join(katyDir(hero), "approvals", `${l.id}.json`), "utf8")).by, "timeout");
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as Record<string, unknown>[];
 	assert.ok(!inbound.some((item) => item.kind === "approval" && item.approval === l.id && item.outcome === "allow"), "no allow recorded for katy");

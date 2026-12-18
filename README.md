@@ -268,7 +268,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:doctor [--harness <name>]` | either | A read-only preflight of the pilot's machine: each item ok, missing, outdated or unknown, with its fix; `warnings` (never failing) for the hero, such as an effort root too long for its PR |
 | `katy:mode <session> <mode>` | agent | Switches between chat and hook mode without reconnecting |
 | `katy:disconnect <session>` | agent | Ends the connection |
-| `katy:wait <session> [--timeout <seconds>] [--no-ack]` | agent | Hook mode: waits (110 s by default), returns the pilot's messages and answers, and marks what it returns heard in the same locked step (katy-rpc 1.26.8); `--no-ack` only looks, leaving them delivered. A close whose effort PR merged rides along as a `close-continue` item until it is carried on (katy-rpc 1.28.15; [iterations](#efforts-the-hero-pr-and-push)) |
+| `katy:wait <session> [--timeout <seconds>] [--no-ack]` | agent | Hook mode: waits (110 s by default), returns the pilot's messages and answers, and marks what it returns heard in the same locked step (katy-rpc 1.26.8); `--no-ack` only looks, leaving them delivered. A close whose effort PR merged rides along as a `close-continue` item until it is carried on (katy-rpc 1.28.15; [iterations](#efforts-the-hero-pr-and-push)), and the pilot's pick on an approval card that ran out of time as an `approval-retry` item until katy replies to it (katy-rpc 1.28.19) |
 | `katy:inbox <session> [--timeout <seconds>] [--max-wait <seconds>] [--fields <names>] [--format json\|text] [--no-ack]` | agent | Hook mode: waits (rounds of 110 s, up to an hour) until the pilot has said something, then shows it flat (`id`, `kind`, `from`, `thread`, `title`, `at`, `text`, `replyTo`, `answer`, ...; `--fields` picks, `--format text` adds one line per item) and marks what it showed heard; `--no-ack` hands them over without marking them heard (they come again only after a reconnect). `katy:wait` stays the raw call |
 | `katy:say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [--effort <name>] [--kind <kind>] [--plan] [--feat <id>]` | agent | Katy tells the pilot something: in a thread, as a reply to a message, an answer or a request (acking it, in its thread), or as a new titled thread (with no `--title`, titled by its first sentence, clipped to 60 code points; the answer, the thread and the item carry `title` and `titleDerived`, so an app can show the text instead); `--plan` posts its plan for the pilot's ✓ (`--reply-to` the carry-on), which starts the hold window; `--feat <id>` sets the thread's feat (a kb doc's id, in the hero's `kb/` or an effort root's own folder, where `--at` mints, in the checkout or on an effort's branch; any other is refused, `no-feat`, and nothing is said; with no `--effort`, a thread it starts takes the feat's effort, main for a trunk feat) |
 | `katy:say <session> --text-file <path> [--thread <id>] ...` | agent | `katy:say` with its text read from a file, or from stdin with `-`, so a long, multi-line text with quotes stays one plain command line a harness doesn't stop to ask the pilot about; the other options are `say`'s. The file must be a regular file of at most 64 KiB in katy's drafts dir, `.nosedive/local/katy/drafts/` (a relative path is taken from there; symlinks are resolved first), so an allowed say can't post a file the harness's read rules guard. Trailing line breaks are dropped, the path reaches neither the thread nor the answer, and the file is only read. Anything else is refused (`invalid`) and nothing is said. CLI only: the rpc lists and takes the text form |
@@ -324,6 +324,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:approval-decide <approval> <outcome> [--pilot <user>]` | app | The pilot's Allow or Deny on a card, signed by brij's own named rpc, which holds the key (`not-app` otherwise; `changed` for a card that no longer shows its call); recorded as `approval` is |
 | `katy:approval-recommend <session> <approval> <recommendation> <reason> [--rule <rule>]` | katy | katy's recommendation on a pending card, `approve`, `deny` or `ask` with a one-line reason (and the `ask` rule that applies), shown on brij's card; advisory only, it never decides the card (`not-katy` from any other session; the card's `recommendedBy` is `katy` or `unverified`; the first stands, a later one `already-recommended` with the card's own in `details`; `already`, `expired`) (katy-rpc 1.26.48; below) |
 | `katy:approval-review` / `katy:approval-review <setting>` | both | The pilot's approval review, on by default (`katy: { approval-review: on\|off }` in the local config): while on, katy's wait hands back each card brij shows until katy recommends on it, and the compaction reminder lists the ones waiting. Reading answers the setting and each pending card's `reviewed`; `on` or `off` sets it, from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.12; below) |
+| `katy:approve-wait` / `katy:approve-wait <seconds>` | both | How long an approval card waits for the pilot, 5 to 500 s (`katy: { approve-wait: <seconds> }` in the local config, else KATY.md's `Approve wait`, else 300 s): when it runs out the agent is denied, told to stop and report, and the ask becomes a Decide whose pick comes back as an `approval-retry` item. Reading answers `approveWait` with its `source`; a whole number of seconds sets it, from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.19; below) |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
 | `katy:retag <session> <thread> <effort>` / `--feat <feat>` | agent | Moves a thread to an effort (or the hero, `hero` or `main`), or to its feat's effort |
@@ -755,9 +756,19 @@ server-side branch protection on the trunk, which no local process can get aroun
   where, its feat and dive, the pilot's `ask` rule it looks like, and its grade when the pilot grades), brij shows it (the
   rpc's `approvals` event), and the hook waits for the pilot's Allow or Deny there, then answers
   `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`, or `deny` with a
-  `message` telling the agent not to retry. No brij, any failure, a call over 8000 characters (a card wouldn't show all
-  of it) or no answer in time: it prints nothing, and the terminal's dialog stays the only place to answer. When the harness or the terminal
+  `message` telling the agent not to retry. No brij, any failure, or a call over 8000 characters (a card wouldn't show all
+  of it): it prints nothing, and the terminal's dialog stays the only place to answer. When the harness or the terminal
   answers first (the hook is stopped), the CLI entry expires the card at once.
+- **No answer in time never strands an agent** (katy-rpc 1.28.19). When a card's wait runs out unanswered, the hook
+  answers `deny`, its `message` telling the agent the pilot hasn't answered yet, to stop at a safe point and report, and
+  that Katy has kept its ask: never a fallback to a terminal prompt no one is watching. Katy keeps the ask as an
+  Allow/Deny Decide ("`<agent>` wants to run `` `<command>` ``", with the tool, cwd and the call in full; the question
+  carries them and the card's digest) in the newest open thread on the card's feat, else in a standing "Approvals that
+  ran out of time" thread. The pilot's pick comes back on katy's wait as an `approval-retry` item in place of the plain
+  answer: `allow`, have the agent re-run exactly that call (it raises a fresh card); `deny`, drop it. It comes back on
+  later waits (at once the first time, then at most once a minute when nothing else is due) and in the compaction
+  reminder until katy replies to the pilot's answer (`katy:say --reply-to <answer>`), or the thread is deleted. Nothing
+  here allows a call: only a card's own signed decision does.
 - Who asks: `katy:asker`, from the hook's `session_id`, `agent_id`, `agent_type` and `cwd`, so a subagent's call names
   the subagent. A card made by `katy:approval-request` (a plain command) says "an unverified caller", names no agent,
   feat or dive, and never allows itself; the agent's own `description` is shown after katy's note, as "The agent says: ...".
@@ -780,9 +791,13 @@ server-side branch protection on the trunk, which no local process can get aroun
   to the terminal"), which shows it. Either way the terminal's dialog, open alongside the card all along, is then the only place to answer.
 - **Settings**, in the pilot's `.nosedive/local/KATY.md`, each optional:
 
-      - **Approve wait**: 5m          how long a card waits on brij before only the terminal answers (5 s to 500 s; default 5 min)
+      - **Approve wait**: 5m          how long a card waits on brij before its agent is told to stop (5 s to 500 s; default 5 min)
       - **Risk grade**: on            katy grades each card low, mid or high, shown on it (default off)
       - **Risk grader**: <command>    an independent grader too: reads the call's JSON on stdin, prints low, mid or high
+
+  The approve wait is settable from brij too (katy-rpc 1.28.19, `katy:approve-wait <seconds>`, the pilot's only, as
+  `katy:approval-review` is): it is kept in `.nosedive/local/config.yaml` as `katy: { approve-wait: <seconds> }` and,
+  when there, wins over KATY.md's line. `katy:approve-wait` reads it, with its `source` (`setting`, `katy-md` or `default`).
 
   The grade is an advisory label on the card and nothing more: no grade ever allows a card, so the pilot always answers
   it. (Auto-allowing low-risk cards is deferred to a later change; an older `Auto-allow low after` setting is ignored.)
