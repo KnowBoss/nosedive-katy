@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { blockedAgents, pendingApprovals } from "./approvals.ts";
+import { type ApproveConfig, approveConfig, blockedAgents, clampWait, DEFAULT_WAIT_MS, katyMdApproveWait, MAX_WAIT_MS, MIN_WAIT_MS, pendingApprovals } from "./approvals.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { KATY_DIR, KatyError } from "./channel.ts";
 import { gitMissing } from "./gitx.ts";
@@ -549,6 +549,58 @@ export function setApprovalReview(hero: Pick<Hero, "local">, on: boolean): { on:
 		if (parseApprovalReview(after, file) !== on) throw new KatyError(`Katy couldn't write ${APPROVAL_REVIEW_KEY}: ${on ? "on" : "off"} into ${file} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
 		return { result: { on, changed: true }, write: keptElse(text, after, [APPROVAL_REVIEW_KEY], "approval review", file) };
 	});
+}
+
+// ---- the pilot's approve wait (katy-rpc 1.28.19), beside the roster: `katy: { approve-wait: <seconds> }`
+
+/** The local config's entry for how long an approval card waits, in seconds; it wins over KATY.md's `Approve wait` line. */
+export const APPROVE_WAIT_KEY = "approve-wait";
+
+/** The approve wait a config text sets, in ms (null: none, or not a whole number of seconds), unclamped. */
+export function parseApproveWait(text: string | null, where = "the local config"): number | null {
+	const e = entryIn(text, ROSTER_KEY, APPROVE_WAIT_KEY, where);
+	const value = e ? unquote(uncomment(e.value)).trim() : "";
+	return /^\d{1,6}$/.test(value) ? Number(value) * 1000 : null;
+}
+
+/** The approve wait the hero's local config sets, in ms, else null (none, or a config katy can't read: `error` says why). */
+export function approveWaitSetting(hero: Pick<Hero, "local">): { ms: number | null; error?: string } {
+	const file = configFile(hero);
+	try {
+		return { ms: parseApproveWait(readConfig(configTarget(file), file), file) };
+	} catch (error) {
+		return { ms: null, error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/**
+ * Sets the approve wait in the hero's local config to `seconds` (a whole number, clamped by the caller), the rest of
+ * the file kept (checked as a roster write is), under the config's lock. Answers it and whether it changed.
+ */
+export function setApproveWait(hero: Pick<Hero, "local">, seconds: number): { seconds: number; changed: boolean } {
+	return withConfig<{ seconds: number; changed: boolean }>(hero, (text, file) => {
+		if (parseApproveWait(text, file) === seconds * 1000) return { result: { seconds, changed: false } };
+		const after = withEntry(text, ROSTER_KEY, APPROVE_WAIT_KEY, String(seconds), file);
+		if (parseApproveWait(after, file) !== seconds * 1000) throw new KatyError(`Katy couldn't write ${APPROVE_WAIT_KEY}: ${seconds} into ${file} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
+		return { result: { seconds, changed: true }, write: keptElse(text, after, [APPROVE_WAIT_KEY], "approve wait", file) };
+	});
+}
+
+/**
+ * How long an approval card waits, and where that comes from: the local config's `approve-wait` (`setting`, what an
+ * app such as brij sets over katy-rpc), else KATY.md's `Approve wait` line (`katy-md`), else the default; always within
+ * MIN_WAIT_MS and MAX_WAIT_MS. `error` when katy couldn't read the local config (then the rest decide).
+ */
+export function approveWaitView(hero: Pick<Hero, "local">): { waitMs: number; seconds: number; source: "setting" | "katy-md" | "default"; minSeconds: number; maxSeconds: number; error?: string } {
+	const { ms, error } = approveWaitSetting(hero);
+	const md = ms === null ? katyMdApproveWait(hero.local) : null;
+	const waitMs = ms !== null ? clampWait(ms) : md ?? DEFAULT_WAIT_MS;
+	return { waitMs, seconds: Math.round(waitMs / 1000), source: ms !== null ? "setting" : md !== null ? "katy-md" : "default", minSeconds: MIN_WAIT_MS / 1000, maxSeconds: MAX_WAIT_MS / 1000, ...(error ? { error } : {}) };
+}
+
+/** The pilot's approval settings as the permission hook uses them: KATY.md's, with the wait from approveWaitView. */
+export function effectiveApproveConfig(hero: Pick<Hero, "local">): ApproveConfig {
+	return { ...approveConfig(hero.local), waitMs: approveWaitView(hero).waitMs };
 }
 
 const WORKTREE_CONFIG_ON = ["config", "--bool", "--get", "extensions.worktreeConfig"];

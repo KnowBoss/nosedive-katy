@@ -23,7 +23,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { approvalReview, assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, setApprovalReview, waitingNow } from "./roster.ts";
+import { approvalReview, assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, setApprovalReview, setApproveWait, approveWaitView, waitingNow } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -41,6 +41,7 @@ import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.t
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
 import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, moveClosedHomes, setMine, unfollowEffort } from "./pr-watch.ts";
 import { closeDueIn, closeHint, withClose } from "./close-continue.ts";
+import { type ApprovalRetry, retryDueIn, retryHint, withRetries } from "./approval-retry.ts";
 import { auditWorktrees } from "./worktrees.ts";
 
 /**
@@ -706,15 +707,19 @@ export const COMMANDS: Command[] = [
 			// A close to carry on (katy-rpc 1.28.15): the wait ends when it falls due (at once the first time, else a minute
 			// after the last, a closed one never again), and it rides along on whatever else the wait returns.
 			const closeIn = await closeDueIn(hero.dir, channel, clock());
-			const got = await channel.wait(session, Math.min(seconds * 1000, dueIn, closeIn), undefined, { ack });
+			// The pilot's pick on a card that ran out of time (katy-rpc 1.28.19): the wait ends when one falls due (at once
+			// the first time, else a minute after the last), and each rides along until katy replies to it.
+			const retryIn = await retryDueIn(channel, session, clock());
+			const got = await channel.wait(session, Math.min(seconds * 1000, dueIn, closeIn, retryIn), undefined, { ack });
 			const review = approvalReview(hero).on;
 			const reviewed = review ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] };
 			const toReview = reviewed.review;
-			const { inbound, close } = await withClose(hero.dir, channel, reviewed.inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 });
+			const retried = await withRetries(channel, reviewed.inbound, session, { now: clock(), record: ack });
+			const { inbound, close } = await withClose(hero.dir, channel, retried.inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 });
 			// Read at every wake-up, so it carries the hook-mode rules a session drifts from (the hand checks of #25 and #32).
 			const quiet = "then run the next katy:wait on its own in the background and end your turn with no text: the pilot reads only the app.";
 			const first = toReview.length ? `First recommend on each item with review: true (${toReview.length === 1 ? "an approval card" : `${toReview.length} approval cards`} with no recommendation of yours): fill in its recommend command and run it. ` : "";
-			return { inbound, presence: presenceView(await channel.pilotPresence()), approvalReview: review, ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${first}${closeHint(close)}${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
+			return { inbound, presence: presenceView(await channel.pilotPresence()), approvalReview: review, ...(inbound.length ? { acked: ack } : {}), hint: inbound.length ? `${first}${closeHint(close)}${retryHint(retried.retries)}${ack ? "Each item is already marked heard: no katy:ack needed. " : "Nothing is marked heard (--no-ack): ack each item once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` : `Nothing from the pilot: ${quiet}` };
 		},
 	},
 	{
@@ -742,6 +747,7 @@ export const COMMANDS: Command[] = [
 			// The log's items only are acked below: a card handed back for review, or a close to carry on, is no log item.
 			let logIds: string[] = [];
 			let toReview: string[] = [];
+			let retries: ApprovalRetry[] = [];
 			// Each round is one `wait`, cut to what --max-wait leaves and, with approval review on (katy-rpc 1.28.12, as
 			// the wait command has it), to when the next unreviewed card falls due; empty means nothing came, so go round
 			// again until something does or --max-wait passes. --timeout 0 only checks, once. A close to carry on (katy-rpc
@@ -749,10 +755,12 @@ export const COMMANDS: Command[] = [
 			for (;;) {
 				const dueIn = approvalReview(hero).on ? nextReviewIn(channel.dir, clock()) : Infinity;
 				const closeIn = await closeDueIn(hero.dir, channel, clock());
+				const retryIn = await retryDueIn(channel, session, clock());
 				const left = maxWait === 0 ? Infinity : maxWait * 1000 - (clock() - started);
-				const got = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left, dueIn, closeIn)));
+				const got = await channel.wait(session, Math.max(0, Math.min(seconds * 1000, left, dueIn, closeIn, retryIn)));
 				logIds = got.map((one) => (one as { id?: string }).id).filter((id): id is string => typeof id === "string");
 				({ inbound, review: toReview } = approvalReview(hero).on ? withReview(channel.dir, got, session, { now: clock() }) : { inbound: got, review: [] });
+				({ inbound, retries } = await withRetries(channel, inbound, session, { now: clock(), record: ack }));
 				inbound = (await withClose(hero.dir, channel, inbound, { now: clock(), record: ack, due: (await closeDueIn(hero.dir, channel, clock())) === 0 })).inbound;
 				if (inbound.length || seconds === 0 || (maxWait !== 0 && clock() - started >= maxWait * 1000)) break;
 			}
@@ -779,7 +787,7 @@ export const COMMANDS: Command[] = [
 				try { acked = (await channel.ack(session, logIds)).heard; } catch (error) { out.ackError = error instanceof Error ? error.message : String(error); }
 			}
 			const first = toReview.length ? `First recommend on each approval card with no recommendation of yours (its line ends "To review: ..."): fill in that command and run it. ` : "";
-			return { ...out, acked, waited, presence, hint: `${first}${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
+			return { ...out, acked, waited, presence, hint: `${first}${retryHint(retries)}${ack && !out.ackError ? "Marked heard. " : "Not marked heard: katy:ack them once taken in. "}Answer each item in its own thread (katy:say --reply-to <id>, katy:ask), one foreground command at a time, reading each answer; ${quiet}` };
 		},
 	},
 	{
@@ -1427,6 +1435,23 @@ export const COMMANDS: Command[] = [
 			if (katySession(env.writer)) throw new KatyError("Only the pilot sets approval review, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
 			const { changed } = setApprovalReview(hero, wanted === "on");
 			return { approvalReview: approvalReviewView(hero, channel.dir, now), changed };
+		},
+	},
+	{
+		name: "approve-wait", side: "both", usage: "approve-wait | approve-wait <seconds>",
+		gist: "How long an approval card waits for the pilot (5 to 500 seconds; default 300) before its agent is told to stop and the ask becomes a Decide: reading is open; only the pilot sets it, through an app such as brij (or at a shell while no katy is connected); it wins over KATY.md's Approve wait line",
+		async run(params, env) {
+			const { hero } = open(env);
+			const value = param(params, "seconds");
+			if (!given(value)) return { approveWait: approveWaitView(hero) };
+			const text = String(value).trim();
+			const seconds = /^\d{1,6}$/.test(text) ? Number(text) : NaN;
+			const { minSeconds, maxSeconds } = approveWaitView(hero);
+			if (!Number.isInteger(seconds) || seconds < minSeconds || seconds > maxSeconds) throw new KatyError(`The approve wait is a whole number of seconds from ${minSeconds} to ${maxSeconds}, not ${JSON.stringify(value)}.`, 400, "invalid");
+			// The pilot's own setting: katy's session never changes how long the pilot has to answer.
+			if (katySession(env.writer)) throw new KatyError("Only the pilot sets the approve wait, through an app such as brij (or at a shell while no katy is connected): katy's session never does.", 403, "not-pilot");
+			const { changed } = setApproveWait(hero, seconds);
+			return { approveWait: approveWaitView(hero), changed };
 		},
 	},
 	{

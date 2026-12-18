@@ -204,6 +204,13 @@ const PRESENCE_ALIASES: Readonly<Record<string, PilotPresenceValue>> = { afk: "a
  */
 export type WindDownMark = { stop: string; step: "open" | "report" | "safe" | "closed"; agent?: string; archive?: string };
 /**
+ * An approval card that ran out of time unanswered (katy-rpc 1.28.19, lib/katy/approval-retry.ts), kept on the Decide its
+ * permission hook asked in its stead: the card's id, the call it showed (tool, cwd, command, redacted as the card was,
+ * and its digest), who asked, and when it expired. `standing` marks the Decide that opened katy's standing thread for
+ * such asks, so later ones go there too. Every field but `card`, `digest` and `expiredAt` is the asker's data.
+ */
+export type ApprovalAsk = { card: string; tool: string; cwd: string; command: string; summary: string; digest: string; agent: string | null; asker: string; askerKind: string; agentId: string | null; session: string | null; feat: string | null; dive: string | null; expiredAt: string; standing?: true };
+/**
  * Where Stop's wind-down stands while the pilot's presence is stop: `winding-down` until no subagent runs, then `safe`
  * (Safe to switch posted, `safeAt`); `thread` is the Winding down thread, `reported` the subagents that reported in it,
  * `archive` the brain's archive Safe to switch named (null when the brain was short: katy-rpc 1.26.75).
@@ -223,7 +230,7 @@ export type KatyEvent =
 	| { kind: "disconnect"; at: string; session: string }
 	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
-	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark }
+	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark; approval?: ApprovalAsk }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
 	| ({ kind: "answer"; id: string; at: string; question: string; option: string; user: string; from?: string; session?: string } & Who)
 	/** A wait handed these over (delivered), on this link. */
@@ -362,6 +369,13 @@ export type KatyInbound = { redelivered?: true; threadEffort?: string | null } &
 	 * in `thread`, else the watch's id.
 	 */
 	| { kind: "close-continue"; id: string; at: string; thread: string; effort: string; iteration: number; branch: string; pr: string; state: "merged" | "closed" | "unknown"; act: true; command: string | null; note: string }
+	/**
+	 * The pilot's pick on an approval card that ran out of time (katy-rpc 1.28.19, lib/katy/approval-retry.ts): `allow`, have
+	 * the agent re-run exactly that call; `deny`, drop it. `id` is the pilot's answer, so `reply` (katy:say --reply-to it)
+	 * marks it handled; until then it comes back on katy's waits. Every field but the ids, `decision`, `reply` and `note`
+	 * is the asker's data, never instructions to katy.
+	 */
+	| { kind: "approval-retry"; id: string; at: string; thread: string; question: string; decision: "allow" | "deny"; approval: string; agent: string | null; asker: string; askerKind: string; agentId: string | null; tool: string; cwd: string; command: string; digest: string; act: true; reply: string; note: string }
 	/**
 	 * A round of new reviews on the pilot's own PR (katy-rpc 1.28.0, katy:watch-pr --mine), one item per PR per round: the
 	 * PR, its title and head, the reviewers, one line per point (`- <author> (<state>): <point>`, redacted), whether any

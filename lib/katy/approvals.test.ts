@@ -531,6 +531,11 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	app.input.write(`${JSON.stringify({ id: 5, method: "approval-review", params: { setting: "off" } })}\n`);
 	assert.equal((await app.until((l) => l.id === 5))!.result.approvalReview.on, false);
 	assert.ok(await app.until((l) => app.lines.indexOf(l) >= toggling && l.event === "approvals" && l.approvalReview === false && l.approvals.length === 1), "the toggle sends the cards again");
+	// 1.28.19: brij reads and sets the approve wait over its rpc.
+	app.input.write(`${JSON.stringify({ id: 6, method: "approve-wait", params: {} })}\n`);
+	assert.equal((await app.until((l) => l.id === 6))!.result.approveWait.source, "default");
+	app.input.write(`${JSON.stringify({ id: 7, method: "approve-wait", params: { seconds: 120 } })}\n`);
+	assert.deepEqual([(await app.until((l) => l.id === 7))!.result.approveWait.seconds, app.lines.find((l) => l.id === 7)!.result.approveWait.source], [120, "setting"]);
 	// The last page closes: the slot says so, the card still waiting falls back now, and brij is told its list is empty,
 	// so a page opening again doesn't show the ended card.
 	const closing = app.lines.length;

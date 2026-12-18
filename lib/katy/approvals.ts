@@ -128,6 +128,21 @@ export function parseApproveConfig(text: string): ApproveConfig {
 	return { waitMs: Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, waitMs)), grade: grade || Boolean(grader), grader };
 }
 
+/** The wait KATY.md's `Approve wait` line gives, clamped, else null (no line, or one katy can't read as a duration). */
+export function katyMdApproveWait(local: string): number | null {
+	try {
+		const file = join(local, "KATY.md");
+		const wait = existsSync(file) ? setting(readFileSync(file, "utf8"), /approve wait/) : undefined;
+		const ms = wait === undefined ? null : parseDuration(wait) ?? null;
+		return ms === null ? null : clampWait(ms);
+	} catch {
+		return null;
+	}
+}
+
+/** A wait within MIN_WAIT_MS and MAX_WAIT_MS. */
+export const clampWait = (ms: number) => Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, ms));
+
 export function approveConfig(local: string): ApproveConfig {
 	try {
 		const file = join(local, "KATY.md");

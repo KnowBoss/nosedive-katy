@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type ApprovalCard, type ApproveConfig, type Grade, approveConfig, blockedAgents, pendingApprovals, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
+import { type ApprovalCard, type ApproveConfig, type Grade, blockedAgents, pendingApprovals, askRuleFor, askRules, expireApproval, gradeCall, HOOK_TIMEOUT_S, markRecommend, qualifiedApp, requestApproval, runGrader, waitApproval } from "./approvals.ts";
 import { approvalRequestOf, reviewReminder, unreviewedApprovals } from "./approval-review.ts";
 import { KATY_DIR, KatyError, trimEndOf } from "./channel.ts";
 import { closeContinue, closeReminder } from "./close-continue.ts";
+import { expiredMessage, keepExpiredAsk, pendingRetries, retryReminder } from "./approval-retry.ts";
 import { asker } from "./asker.ts";
 import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
@@ -14,7 +15,7 @@ import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, approvalReview, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, restedFirst, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, approvalReview, assign, effectiveApproveConfig, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, restedFirst, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -162,7 +163,9 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const review = approvalReview(hero).on ? unreviewedApprovals(channel.dir) : [];
 	// A close to carry on (katy-rpc 1.28.15): what katy:wait hands back, so a compaction can't drop it.
 	const close = closeReminder(await closeContinue(hero.dir, channel).catch(() => null));
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review, close) };
+	// The pilot's picks on cards that ran out of time (katy-rpc 1.28.19), not handled yet: what katy:wait hands back.
+	const retries = retryReminder(await channel.events().then((events) => pendingRetries(events, input.session!)).catch(() => []));
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review, [...close, ...(close.length && retries.length ? [""] : []), ...retries]) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
@@ -1248,7 +1251,7 @@ export function describeCall(tool: string, input: Record<string, unknown>, cwd: 
 const permissionAnswer = (behavior: "allow" | "deny", message?: string) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior, ...(message ? { message } : {}) } } });
 const clock = (iso: string) => iso.slice(11, 16);
 
-export type PermissionResult = { event: "permission"; decision: "allow" | "deny" | null; printed: string | null; approval?: string; askRule?: string | null; grade?: Grade | null; why?: string };
+export type PermissionResult = { event: "permission"; decision: "allow" | "deny" | null; printed: string | null; approval?: string; askRule?: string | null; grade?: Grade | null; why?: string; kept?: string };
 
 /** Text safe on one card line: no control characters or newlines (a line a caller wrote can't pose as another). */
 const plain = (text: string) => text.replace(/[\u0000-\u001f\u007f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim();
@@ -1275,8 +1278,11 @@ export function abandonWaitingCard(): void {
  * (who asks by `asker`, what, the ask rule it looks like, its grade), brij shows it, and the hook waits for the pilot's
  * Allow or Deny there (up to the pilot's `Approve wait`, default 5 min, at most 500 s) and answers it. Only a decision
  * signed by the brij rpc whose key the hook read when it made the card, over this card's own id, expiry and digest (from
- * this hook's stdin), counts: a grade is an advisory label and never allows a card. No brij, no presence, brij gone meanwhile, any failure or no answer in time: it prints
- * nothing, and the harness's own prompt, open alongside the card all along, is the only place to answer. A router, not a boundary (README, "Approvals").
+ * this hook's stdin), counts: a grade is an advisory label and never allows a card. No answer in time (katy-rpc
+ * 1.28.19): it answers deny, telling the agent to stop at a safe point and report, and keeps the ask as a Decide for the
+ * pilot (lib/katy/approval-retry.ts), never leaving it on a terminal prompt no one watches. No brij, no presence, brij
+ * gone meanwhile or any failure: it prints nothing, and the harness's own prompt, open alongside the card all along, is
+ * the only place to answer. A router, not a boundary (README, "Approvals").
  */
 export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; app?: { app: string; pub: string } | null; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void>; onCard?: (card: ApprovalCard) => void } = {}): Promise<PermissionResult> {
 	const silent = (why: string, extra: Partial<PermissionResult> = {}): PermissionResult => ({ event: "permission", decision: null, printed: null, why, ...extra });
@@ -1310,6 +1316,15 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	// Only the pilot's own decision allows (recorded by brij's approval-decide); a grade never does.
 	if (done?.state === "allow") return { event: "permission", decision: "allow", printed: permissionAnswer("allow"), ...base };
 	if (done?.state === "deny") return { event: "permission", decision: "deny", printed: permissionAnswer("deny", `The pilot denied this in ${app.app}${done.decidedAt ? ` at ${clock(done.decidedAt)} UTC` : ""}. Don't retry it: stop that work and ask them what they want instead.`), ...base };
+	// katy-rpc 1.28.19: a card that ran out of time unanswered never falls back to the terminal, which no one watches
+	// while the pilot is away: the agent is denied, told to stop at a safe point and report, and the ask is kept as a
+	// Decide for the pilot (lib/katy/approval-retry.ts). Any other end (the harness answered, brij went) is as before.
+	// Ran out by the hook's own clock too: a card file that says something else then (edited, say) is no answer either.
+	if (done?.state === "expired" && (done.by === "timeout" || (opts.now?.() ?? Date.now()) >= Date.parse(card.expiresAt))) {
+		const kept = await keepExpiredAsk(channel, { ...card, state: "expired", decidedAt: done.decidedAt, by: "timeout" }).catch(() => null);
+		const waited = Date.parse(card.expiresAt) - Date.parse(card.at);
+		return { event: "permission", decision: "deny", printed: permissionAnswer("deny", expiredMessage(app.app, waited, Boolean(kept))), ...base, why: "timeout", ...(kept ? { kept: kept.question } : {}) };
+	}
 	return silent(done ? (done.by && done.by !== "timeout" ? done.by : "timeout") : "card-gone", base);
 }
 
@@ -1324,7 +1339,7 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
  */
 export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: PermissionHookInput, opts: { config?: ApproveConfig; now?: number; trusted?: boolean; appKey?: string | null } = {}): Promise<ApprovalCard> {
 	const tool = input.tool ?? "unknown";
-	const config = opts.config ?? approveConfig(hero.local);
+	const config = opts.config ?? effectiveApproveConfig(hero);
 	const cwd = input.cwd ?? hero.dir;
 	const { summary, command } = describeCall(tool, input.input, cwd);
 	if (command.length > MAX_COMMAND) throw new KatyError(`This call is over ${MAX_COMMAND} characters: a card wouldn't show all of it, so the harness asks.`, 413, "too-long");

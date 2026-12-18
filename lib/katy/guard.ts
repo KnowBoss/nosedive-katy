@@ -23,6 +23,8 @@ export const GUARDED = new Set([
 	"proposal-approve", "proposal-decline", "push-request", "close-iteration-request", "effort-switch", "hire", "fire", "approval", "approval-decide", "import", "presence",
 	// `approval-review <setting>`, the pilot's switch on katy's reviews of approval cards (katy-rpc 1.28.12); with none it reads it.
 	"approval-review",
+	// `approve-wait <seconds>`, how long the pilot's approval cards wait (katy-rpc 1.28.19); with none it reads it.
+	"approve-wait",
 	// `thread-title <thread> <title> --pilot`, the pilot's rename (katy-rpc 1.27.6); katy's own form names its session.
 	"thread-title",
 	// `park <thread> --pilot` and `unpark <thread> --pilot`, the pilot's park; katy's own form names its session.
@@ -126,6 +128,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
 	// approval-review with no setting reads it: open to all.
 	if (name === "approval-review" && none(params.setting)) return;
+	// approve-wait with no seconds reads it: open to all.
+	if (name === "approve-wait" && none(params.seconds)) return;
 	// log with no --rotate reads it: open to all.
 	if (name === "log" && none(params.rotate)) return;
 	// watch-pr --list reads the watches: open to all.
