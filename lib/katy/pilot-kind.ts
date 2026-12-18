@@ -48,18 +48,28 @@ export function frontMatter(text: string): string | null {
 
 /** The fields of the `scopes:` entry front matter `head` has for `owner`, or null when it has none. */
 export function scopeOf(head: string, owner: string): Record<string, string> | null {
+	const pairs = (flow: string) => {
+		const fields: Record<string, string> = {};
+		for (const pair of flow.split(",")) {
+			const m = /^\s*["']?([\w-]+)["']?\s*:\s*["']?([^"']*?)["']?\s*$/.exec(pair);
+			if (m) fields[m[1]!] = m[2]!;
+		}
+		return fields;
+	};
+	// The flow sequence, `scopes: [{<owner>: {canonical: true, version: …, schema: …}}]`, on the `scopes:` line.
+	const inline = /^scopes:[ \t]*(\[.*\])[ \t]*$/m.exec(head)?.[1];
+	if (inline) {
+		const entry = new RegExp(`["']?${owner}["']?\\s*:\\s*\\{([^{}]*)\\}`).exec(inline)?.[1];
+		return entry === undefined ? null : pairs(entry);
+	}
 	const block = /^scopes:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(head)?.[1];
 	if (!block) return null;
 	const lines = block.split(/\r?\n/);
 	const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+["']?${owner}["']?:\\s*(\\{.*\\})?\\s*$`).test(line));
 	if (start < 0) return null;
-	const fields: Record<string, string> = {};
-	// The flow form, `- <owner>: {canonical: true, version: …, schema: …}`.
+	// The flow mapping, `- <owner>: {canonical: true, version: …, schema: …}`.
 	const flow = /\{(.*)\}/.exec(lines[start]!)?.[1];
-	if (flow) for (const pair of flow.split(",")) {
-		const m = /^\s*([\w-]+)\s*:\s*["']?([^"']*?)["']?\s*$/.exec(pair);
-		if (m) fields[m[1]!] = m[2]!;
-	}
+	const fields: Record<string, string> = flow ? pairs(flow) : {};
 	const indent = /^(\s*)/.exec(lines[start]!)![1]!.length;
 	for (const line of lines.slice(start + 1)) {
 		if (!line.trim()) continue;
