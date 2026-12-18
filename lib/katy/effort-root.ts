@@ -2,7 +2,7 @@
 // (meta.lead, else the deprecated meta.pilot, warned of once per doc), the deprecated meta names still read, and meta
 // read from the `meta:` block alone. A line parser: katy has no YAML library.
 
-import { canonicalScope, idOf, type KatyKind, kindForm, type KindForm, plain, rekindFix } from "./canonical-kind.ts";
+import { corePins, idOf, type KatyKind, kindForm, type KindForm, plain, rekindFix } from "./canonical-kind.ts";
 
 export type Category = { key: string; label: string; hint: string };
 
@@ -16,12 +16,14 @@ export type Stage = (typeof STAGES)[number];
 export const stageOf = (v: string | null | undefined): Stage => ((STAGES as readonly string[]).includes(v ?? "") ? (v as Stage) : "design");
 
 /**
- * Katy's effort kind (.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md) as a canonical scope pins it: `version`,
- * the katy commit that last changed its schema, and `schema`, that schema's digest (a test keeps the digest the kind
- * doc's). Change the schema and both move: the digest at once, the version to the commit that lands the change.
- * Literal kinds read as katy's: `katy:effort`, as katy first wrote roots, and the bridge cape's `bridge:effort`.
+ * Katy's effort kind (.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md). Its current pin is core's, never katy's
+ * own: corePins.get("effort"), the version and schema digest core recorded for the katy that runs, which its crud
+ * writes. Literal kinds read as katy's: `katy:effort`, as katy first wrote roots, and the bridge cape's `bridge:effort`.
  */
-export const EFFORT: KatyKind = { name: "effort", pin: { version: "43f3d82673395e183237dc36dbd04dacc806cafb", schema: "af9d30edd980" }, literal: ["katy:effort", "bridge:effort"] };
+export const EFFORT: KatyKind = { name: "effort", literal: ["katy:effort", "bridge:effort"] };
+
+/** The effort kind's current schema digest as core says it, for a message: only a learnt pin makes a root stale. */
+const currentSchema = () => corePins.get(EFFORT.name)?.schema ?? "unknown";
 
 /**
  * How an effort root's front matter is of katy's effort kind: canonical (maybe stale), literal, foreign, bare, or none.
@@ -30,9 +32,6 @@ export const EFFORT: KatyKind = { name: "effort", pin: { version: "43f3d82673395
  */
 export const effortForm = (fm: string | null | undefined): KindForm => kindForm(fm, EFFORT);
 
-/** The front matter lines that make a bare `kind: effort` katy's, pinned to the effort kind's current schema. */
-export const EFFORT_SCOPE = canonicalScope(EFFORT.pin);
-
 /** What katy says of an effort root of the bare `kind: effort` with no canonical scope, and how to fix it. */
 export function bareEffortMessage(path: string, id?: string): string {
 	return `katy: effort root ${plain(path)} is of a bare kind effort with no owner's scope: make it katy's (${rekindFix(id || path, "effort")})`;
@@ -40,7 +39,7 @@ export function bareEffortMessage(path: string, id?: string): string {
 
 /** What katy says of an effort root pinning a schema other than the effort kind's current one, and how to re-pin it. */
 export function staleEffortMessage(path: string, pinned: string, id?: string): string {
-	return `katy: effort root ${plain(path)} pins katy's effort schema ${plain(pinned)}, not the current ${EFFORT.pin.schema}: re-pin it (${rekindFix(id || path, "effort")})`;
+	return `katy: effort root ${plain(path)} pins katy's effort schema ${plain(pinned)}, not the current ${currentSchema()}: re-pin it (${rekindFix(id || path, "effort")})`;
 }
 
 /**
@@ -69,7 +68,7 @@ export function warnEffortKind(fm: string, path: string, form: KindForm = effort
 export function rekindReason(form: EffortRoot["form"]): { why: "bare" | "stale" | "literal"; detail: string } | null {
 	if (form.form === "bare") return { why: "bare", detail: "a bare kind: effort with no owner's scope" };
 	if (form.form === "literal") return { why: "literal", detail: `the literal kind: ${form.kind}, the legacy form, still read` };
-	if (form.form === "canonical" && form.stale) return { why: "stale", detail: `katy's effort kind pinning schema ${form.stale}, not the current ${EFFORT.pin.schema}` };
+	if (form.form === "canonical" && form.stale) return { why: "stale", detail: `katy's effort kind pinning schema ${form.stale}, not the current ${currentSchema()}` };
 	return null;
 }
 

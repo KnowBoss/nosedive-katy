@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { spawnSync } from "node:child_process";
-import { addRootsLine, BRAIN_MIGRATION, createEffort, effortDoc, effortName, markerFile, readMarker, switchingFile, takeSwitching } from "./efforts.ts";
+import { addRootsLine, BRAIN_MIGRATION, createEffort, effortName, markerFile, readMarker, switchingFile, takeSwitching } from "./efforts.ts";
 import { reapSwitch } from "./switchover.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { HERO_MODE, heroModeName, isHeroMode, OLD_HERO_MODE } from "./hero-mode.ts";
 import { brainRef, currentBrainEffort, HERO_BRAIN_KEY, listBrains, migrateBrainPaths, migrateBrains, migrateHeroBrain } from "./live-state.ts";
 import { newByEffort } from "./team.ts";
+import { effortDoc } from "./test-crud.ts";
 import { makeHero, tempDir } from "./test-hero.ts";
 import { commit, PILOT, sh, team } from "./test-team.ts";
 

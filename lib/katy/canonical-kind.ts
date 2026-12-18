@@ -1,22 +1,30 @@
-import { createHash } from "node:crypto";
-
 // A cape's kind as nosedive core writes it canonically (`nosedive crud <id> --kind katy:<kind>`): the kind string stays
 // bare (`kind: effort`) and a scope pins the owner, `- <katy's cape id>: {canonical: true, version, schema}`, where
-// `version` is the katy commit that last changed the kind's schema and `schema` that schema's digest. One reader and
-// one writer for every katy kind (effort roots here; the pilot kind can take the same), so each kind module keeps only
-// its own name, pin and messages. A line parser: katy has no YAML library.
+// `version` is the katy commit that last changed the kind's schema and `schema` that schema's digest. Core writes it
+// (katy mints through core's crud) and core says what the current pin is (corePins); katy only reads the form, so each
+// kind module keeps only its own name and messages. A line parser: katy has no YAML library.
 
 /** Katy's cape id, the owner a canonical katy kind's scope names (`.nosedive/config.yaml`'s `id`). */
 export const KATY_CAPE_ID = "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1";
 
-/** A schema's digest as nosedive core pins it in a canonical scope: sha256 of its key-sorted JSON, first 12 hex. */
-export function schemaDigest(schema: unknown): string {
-	const canonical = (value: unknown): string => {
-		if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-		if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, each]) => `${JSON.stringify(key)}:${canonical(each)}`).join(",")}}`;
-		return JSON.stringify(value);
-	};
-	return createHash("sha256").update(canonical(schema ?? null)).digest("hex").slice(0, 12);
+/** What a katy kind is pinned to: the katy commit that last changed its schema, and that schema's digest. */
+export type KindPin = { version: string; schema: string };
+
+/**
+ * The current pin of each katy kind, by its bare name, as nosedive core recorded it when it built the katy that runs:
+ * the kind's `version` and schema `digest` in the cape's `kinds`, which core's crud writes into a canonical scope. Learnt
+ * from the capes core hands an action (learnPins); empty until then (a test, a katy not run by core), when no pin is
+ * stale.
+ */
+export const corePins = new Map<string, KindPin>();
+
+/** Learns katy's kinds' current pins from the capes core runs an action with (its `ctx.capes`): katy's own build. */
+export function learnPins(capes: readonly { owner?: string; kinds?: Record<string, unknown> }[] | undefined): void {
+	const katy = capes?.find((cape) => cape?.owner === KATY_CAPE_ID);
+	for (const [name, kind] of Object.entries(katy?.kinds ?? {})) {
+		const { version, digest } = (kind ?? {}) as { version?: unknown; digest?: unknown };
+		if (typeof version === "string" && version && typeof digest === "string" && digest) corePins.set(name, { version, schema: digest });
+	}
 }
 
 /** `text` as a regex source matching it literally. */
@@ -66,16 +74,13 @@ export function scopeOf(head: string, owner: string): Record<string, string> | n
 	return fields;
 }
 
-/** What a katy kind is pinned to: the katy commit that last changed its schema, and that schema's digest. */
-export type KindPin = { version: string; schema: string };
-
-/** A katy kind: its bare name, its current pin, and the literal kind strings read as katy's too (`katy:<name>` when not given). */
-export type KatyKind = { name: string; pin: KindPin; literal?: readonly string[] };
+/** A katy kind: its bare name, and the literal kind strings read as katy's too (`katy:<name>` when not given). */
+export type KatyKind = { name: string; literal?: readonly string[] };
 
 /**
  * How a doc's front matter `head` is of katy kind `kind`, or `none`:
  * - `canonical`: the bare `kind: <name>` with katy's canonical scope (`stale`: the schema digest it pins, when that isn't
- *   the kind's current one; a scope with no digest isn't stale);
+ *   the kind's current one as core says it, corePins; a scope with no digest, or no pin learnt, isn't stale);
  * - `literal`: one of the kind's literal strings (`kind: katy:<name>`), the older way it was written;
  * - `foreign`: the bare `kind: <name>` with another owner's canonical scope (`owner`): that cape's kind, never katy's to
  *   re-kind;
@@ -89,17 +94,12 @@ export function kindForm(head: string | null | undefined, kind: KatyKind): KindF
 	if ((kind.literal ?? [`katy:${kind.name}`]).includes(named)) return { form: "literal", kind: named };
 	if (named !== kind.name) return { form: "none" };
 	const scope = scopeOf(head, KATY_CAPE_ID);
-	if (scope?.canonical === "true") return { form: "canonical", stale: scope.schema && scope.schema !== kind.pin.schema ? scope.schema : null };
+	if (scope?.canonical === "true") {
+		const current = corePins.get(kind.name)?.schema;
+		return { form: "canonical", stale: scope.schema && current && scope.schema !== current ? scope.schema : null };
+	}
 	const owner = scopeKeys(head).find((key) => key !== KATY_CAPE_ID && scopeOf(head, key)?.canonical === "true");
 	return owner ? { form: "foreign", owner } : { form: "bare" };
-}
-
-/**
- * The front matter lines (after `gist:`, before `meta:`, as crud writes them) that make a doc of the bare `kind: <name>`
- * katy's, pinned to `pin`.
- */
-export function canonicalScope(pin: KindPin): string {
-	return `scopes:\n  - ${KATY_CAPE_ID}:\n      canonical: true\n      version: ${pin.version}\n      schema: ${pin.schema}\n`;
 }
 
 /** A doc id as core mints it (a uuid), safe to print bare in a command. */
