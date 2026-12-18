@@ -12,7 +12,7 @@ import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, dropWaits, ensureRoster, pastNameOf, prunedOff, restedFirst, rosterLimit, subagentMeta, unhold, unplace, WAIT_WHAT_MAX, waitAtStop, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -659,8 +659,9 @@ export async function agentStart(hero: Hero, channel: KatyChannel, input: AgentH
 			if (again) return { ...(changed ? { value } : {}), result: { agent: again.agent, names, holds: value.started } };
 			const held = new Map(value.started.map((r) => [r.agent, r]));
 			const mine = asked && names.includes(asked) ? asked : lead && names.includes(lead) ? lead : null;
-			// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
-			const name = mine && !held.has(mine) ? mine : mine ? null : names.find((n) => !held.has(n) && !placed.has(n)) ?? null;
+			// A name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's. Else an idle
+			// one, a name released only just now last (restedFirst: its old subagent's report may still be arriving).
+			const name = mine && !held.has(mine) ? mine : mine ? null : restedFirst(names, value.past, now).find((n) => !held.has(n) && !placed.has(n)) ?? null;
 			if (!name) return { ...(changed ? { value } : {}), result: { agent: null, names, running: mine ? held.get(mine) : undefined, holds: value.started } };
 			const worktree = worktreeIn(input.prompt);
 			const record: StartedRecord = { agent: name, session: input.session!, tool: input.tool, agentId: null, description: input.description, type: input.type, since: new Date(now).toISOString(), ...(worktree ? { worktree } : {}) };
@@ -713,9 +714,15 @@ const read = (file: string) => {
  * rule and the command rules (`COMMAND_RULES`); while an effort is current, the `--at` it mints new docs with (nothing
  * in the hero mode).
  */
-export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null, tidy = false): string {
-	return `${agentBriefBase(name, session, description)} ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}${tidy ? ` ${TIDY_BRIEF}` : ""}`;
+export function agentBriefText(name: string, session: string, description: string, effort: Pick<Effort, "name" | "id" | "path" | "branch"> | null = null, tidy = false, alike: readonly string[] = []): string {
+	return `${agentBriefBase(name, session, description)}${alike.length ? ` ${guessBrief(name, alike)}` : ""} ${COMMAND_RULES}${effort ? ` ${effortAtText(effort)}` : ""}${tidy ? ` ${TIDY_BRIEF}` : ""}`;
 }
+
+/**
+ * What a subagent bound by a guess is told (#179): katy started others with it that the hook can't tell apart yet, so
+ * the name its brief gives it, if one of theirs, is its own; katy's hooks set the roster right once Claude Code says.
+ */
+export const guessBrief = (name: string, alike: readonly string[]) => `Katy started other subagents with you at once (${alike.join(", ")}), and this hook can't yet tell which is which: if your brief names you as one of them ("You are <name>"), that name and its task are yours, so run katy:agent under it, not ${name}; katy's hooks set the roster right on their own.`;
 
 /**
  * What a subagent of katy's session with no roster name (a subagent's own subagent, or one running unnamed under a soft
@@ -766,7 +773,9 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
  * name; and katy's own subagent no hold names (agent-start wasn't loaded, or ran for another type) takes the name its
  * description opens with, else the first idle one, so the roster never shows a running subagent idle. Parallel starts
  * reach SubagentStart in any order, so call order is only the fallback, and never takes a hold whose call the
- * transcript shows launched another subagent, nor, when its own Agent call is known, another call's hold. A worktree its
+ * transcript shows launched another subagent, nor, when its own Agent call is known, another call's hold. A binding by
+ * call order is a guess (#179): the subagent is told which other names it could be, one whose own call turns out known
+ * takes its hold back, and the meta files, once written, set the roster right (reconciled). A worktree its
  * brief gave it (`Your worktree: <absolute path>`, see worktreeIn) is given to its name, when it is a work tree no other
  * agent has.
  */
@@ -784,6 +793,8 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	// The Agent calls another subagent was launched from: their holds are never this one's.
 	const othersCalls = new Set([...launches].filter(([id]) => id !== input.agentId).map(([, l]) => l.tool));
 	const refused = refusedCalls(input.transcript);
+	// The names of the other holds a guessed binding could have been (parallel starts katy's hooks can't tell apart yet).
+	let alike: string[] = [];
 	const record = withStarted<StartedRecord | { elsewhere: string } | null>(hero, (found, now, freed) => {
 		const bound = found.started.find((r) => r.agentId === input.agentId);
 		if (bound) return { result: bound };
@@ -798,15 +809,26 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
 			if (pastNameOf(value, input.agentId!, isPlaced(past.agent) ? placed.get(past.agent) ?? null : undefined) !== past.agent) return { value, result: { elsewhere: past.agent } };
-			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
+			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: past.tool ?? null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
-		const take = (hold: StartedRecord) => {
-			const taken = { ...hold, agentId: input.agentId, transcript };
+		const take = (hold: StartedRecord, guess = false) => {
+			const { guess: _, ...rest } = hold;
+			const taken: StartedRecord = { ...rest, agentId: input.agentId, transcript, ...(guess ? { guess: true as const } : {}) };
 			return { value: { ...value, started: value.started.map((r) => (r === hold ? taken : r)) }, result: taken };
 		};
-		// The hold of this subagent's own Agent call, whatever type it was held as.
-		const own = meta?.toolUseId ? value.started.find((r) => !r.agentId && r.tool === meta.toolUseId) : undefined;
+		// The hold of this subagent's own Agent call, whatever type it was held as: free, or taken by a guess (#179) of a
+		// subagent started at the same time, which moves to another hold it could be (still a guess), else holds none.
+		const own = meta?.toolUseId ? value.started.find((r) => r.tool === meta.toolUseId && (!r.agentId || (r.guess && r.agentId !== input.agentId))) : undefined;
+		if (own?.agentId) {
+			const { guess: _, ...rest } = own;
+			const mine: StartedRecord = { ...rest, agentId: input.agentId, transcript };
+			// Its own Agent call's hold when the transcript shows its launch by now, else the first it could be.
+			const theirs = launches.get(own.agentId)?.tool;
+			const other = theirs ? value.started.find((r) => !r.agentId && r.tool === theirs) : value.started.find((r) => r !== own && !r.agentId && r.session === own.session && r.type === own.type && !(r.tool && othersCalls.has(r.tool)));
+			const moved: StartedRecord | undefined = other ? { ...other, agentId: own.agentId, transcript: own.transcript ?? null, ...(theirs ? {} : { guess: true as const }) } : undefined;
+			return { value: { ...value, started: value.started.map((r) => (r === own ? mine : r === other ? moved! : r)) }, result: mine };
+		}
 		if (own) return take(own);
 		// Started by a subagent (Claude Code says how deep): it takes the call noted for that, never a name.
 		if (meta?.spawnDepth && meta.spawnDepth > 1) {
@@ -816,10 +838,16 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		// The oldest pending call of this type, katy's hold or (depth unknown) a subagent's own call, takes this subagent.
 		// Never one whose Agent call the transcript shows launched another subagent, and, when this subagent's own Agent call
 		// is known (it held nothing: no hold has it), never one held for another call (a foreground call not launched yet).
-		const hold = value.started.find((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && (othersCalls.has(r.tool) || (meta?.toolUseId && r.tool !== meta.toolUseId))));
+		// With its own Agent call unknown this is a guess (`guess`): its meta file, once written, sets it right (reconciled),
+		// and a subagent whose own call is known takes its hold back. With other holds it could be, it is told so.
+		const could = value.started.filter((r) => !r.agentId && r.session === input.session && r.type === input.type && !(r.tool && (othersCalls.has(r.tool) || (meta?.toolUseId && r.tool !== meta.toolUseId))));
+		const hold = could[0];
 		const nested = meta?.spawnDepth === 1 ? undefined : value.nested.find((n) => n.type === input.type);
 		if (nested && (!hold || Date.parse(nested.since) <= Date.parse(hold.since))) return { value: { ...value, nested: value.nested.filter((n) => n !== nested) }, result: null };
-		if (hold) return take(hold);
+		if (hold) {
+			if (!meta?.toolUseId) alike = could.slice(1).map((r) => r.agent);
+			return take(hold, !meta?.toolUseId);
+		}
 		// Katy's own subagent (Claude Code says so) that no hold names: its Agent call held none (agent-start wasn't loaded,
 		// or the roster was full then). It takes the name its description opens with, else the first idle one.
 		if (meta?.spawnDepth !== 1) return { value, result: null };
@@ -832,7 +860,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		const held = (n: string) => value.started.some((r) => r.agent === n);
 		const lead = leadName(meta.description);
 		// As agent-start: a name katy gave a worktree before starting its subagent (`katy:agent` first) is that subagent's.
-		const name = lead && names.includes(lead) && !held(lead) ? lead : names.find((n) => !held(n) && !isPlaced(n));
+		const name = lead && names.includes(lead) && !held(lead) ? lead : restedFirst(names, value.past, now).find((n) => !held(n) && !isPlaced(n));
 		if (!name) return { value, result: null };
 		const fresh: StartedRecord = { agent: name, session: input.session!, tool: meta.toolUseId, agentId: input.agentId, description: meta.description ?? "", type: input.type, since: new Date(now).toISOString(), transcript };
 		return { value: { ...value, started: [...value.started, fresh] }, result: fresh };
@@ -852,7 +880,7 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 	// A resumed subagent whose earlier name another holds or works under: no name, and told not to use or free that one.
 	if ("elsewhere" in record) return { event: "agent-brief", agent: null, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: elsewhereBriefText(record.elsewhere, effort, tidy) } }), why: "name-elsewhere" };
 	if (record.worktree) placeFromBrief(hero, input.agentId, record.agent, record.worktree);
-	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort, tidy) } }) };
+	return { event: "agent-brief", agent: record.agent, printed: JSON.stringify({ hookSpecificOutput: { hookEventName: "SubagentStart", additionalContext: agentBriefText(record.agent, input.session, record.description, effort, tidy, alike) } }) };
 }
 
 /**

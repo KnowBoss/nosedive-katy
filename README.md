@@ -580,7 +580,13 @@ running (it finished) it is the name's next work, so its time is now.
   is idle or katy placed it again since its release (`katy:agent <name> --worktree` before the resume); its cards name it by the same rule. Internal agents (an empty
   `agent_type`) get nothing. SubagentStart carries no `tool_use_id`; where Claude Code's `agent-<id>.meta.json` beside
   the subagent's transcript names its Agent call (`toolUseId`), that call's hold is its own whatever type it was held
-  as, else two parallel subagents of one type may swap names, never share one. Where it says the subagent was spawned
+  as; with no meta file yet (Claude Code writes it after the hook), a background call's launch result in katy's
+  transcript names it. With neither, parallel subagents of one type are bound in call order as a guess, never sharing
+  a name: each is told the other names it could be, so the name its brief gives it wins; a subagent whose own call is
+  known takes its hold back from a guess; and once the meta files are written, every agent hook moves each guessed
+  subagent to its own call's hold, name and task, so its stop releases, and its resume gets back, the right name.
+  A new call takes a name released in the last 3 minutes (its old subagent's report may still be arriving) only when no
+  other is idle, the one released longest ago first; a brief that asks for it gets it at once. Where it says the subagent was spawned
   by katy's session itself (`spawnDepth: 1`) and no hold names it (agent-start wasn't loaded yet, or ran for another
   type), it takes the roster name its description opens with (one `katy:agent` gave a worktree first too, as
   agent-start does), else the first idle one, so a running subagent never
