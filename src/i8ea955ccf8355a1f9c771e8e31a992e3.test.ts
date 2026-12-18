@@ -5,6 +5,7 @@ import { APPROVAL_REQUEST_NOTE } from "../lib/katy/channel.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import { inboxItem } from "../lib/katy/inbox.ts";
+import { setApprovalReview } from "../lib/katy/roster.ts";
 import { appToken, cardApp, makeHero, runHook, runImpl } from "../lib/katy/test-hero.ts";
 import { i1637f2cc25a05681a93035eb5b4320fb as katyOnly } from "./i1637f2cc25a05681a93035eb5b4320fb.ts";
 import { i8ea955ccf8355a1f9c771e8e31a992e3 as recommend } from "./i8ea955ccf8355a1f9c771e8e31a992e3.ts";
@@ -16,6 +17,8 @@ test("approval-recommend <session> <approval> <recommendation> <reason> [--rule 
 	const token = appToken(hero, "tokened");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: hero });
 	const ask = async (command: string) => (await runCommand("approval-request", { tool: "Bash", cwd: hero, input: { command }, session: "s1" }, { cwd: hero })).approval as { id: string; expiresAt: string };
+	// With approval review off, as before it: each card comes to the wait once (lib/katy/approval-review.test.ts has it on).
+	setApprovalReview(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), false);
 
 	// A card brij can show is handed to katy's next wait as an approval-request, with what katy needs to recommend.
 	const card = await ask("git push origin main");

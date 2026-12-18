@@ -523,6 +523,14 @@ test("only brij's named rpc is sent cards and signs; a restart ends the old key'
 	recommendApproval(dir, second.id, "deny", "Pushes to main; you asked for a PR.", "Bash(git push:*)");
 	const live = await app.until((l) => app.lines.indexOf(l) >= before && l.event === "approvals" && l.approvals[0]?.recommendation === "deny");
 	assert.deepEqual([live!.approvals[0].reason, live!.approvals[0].rule], ["Pushes to main; you asked for a PR.", "Bash(git push:*)"]);
+	// Approval review (1.28.12): each card says whether katy reviewed it, and the setting rides along; brij's toggle
+	// over its rpc sends the cards again with the new setting.
+	assert.deepEqual([shown!.approvalReview, shown!.approvals.map((card: { reviewed: boolean }) => card.reviewed)], [true, [false, false]]);
+	assert.deepEqual([live!.approvalReview, live!.approvals[0].reviewed], [true, true]);
+	const toggling = app.lines.length;
+	app.input.write(`${JSON.stringify({ id: 5, method: "approval-review", params: { setting: "off" } })}\n`);
+	assert.equal((await app.until((l) => l.id === 5))!.result.approvalReview.on, false);
+	assert.ok(await app.until((l) => app.lines.indexOf(l) >= toggling && l.event === "approvals" && l.approvalReview === false && l.approvals.length === 1), "the toggle sends the cards again");
 	// The last page closes: the slot says so, the card still waiting falls back now, and brij is told its list is empty,
 	// so a page opening again doesn't show the ended card.
 	const closing = app.lines.length;

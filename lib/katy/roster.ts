@@ -348,11 +348,19 @@ const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, 
  * they were, and has no entry twice; so a write never loses the roster or anything else, or has it migrated again.
  */
 function checked(before: string | null, after: string, names: string[], edited: string[], where: string): string {
+	const back = entriesOf(parsed(after, ROSTER_KEY, where).mapping).find((e) => e.key === "subagents");
+	if (!back || !same(namesOf(back, ROSTER_KEY, where), names)) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${where} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
+	return keptElse(before, after, edited, "its roster", where);
+}
+
+/**
+ * `after`, when it keeps `before`'s line ending and byte order mark, every line outside `katy:` and every entry under it
+ * but the `edited` ones as they were; else refused (bad-config, katy changed nothing). `what` names the edit.
+ */
+function keptElse(before: string | null, after: string, edited: string[], what: string, where: string): string {
 	const was = parsed(before, ROSTER_KEY, where);
 	const now = parsed(after, ROSTER_KEY, where);
-	const back = entriesOf(now.mapping).find((e) => e.key === "subagents");
-	if (!back || !same(namesOf(back, ROSTER_KEY, where), names)) throw new KatyError(`Katy couldn't write the roster (${names.join(", ")}) into ${where} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
-	const refuse = (why: string) => badConfig(where, `katy's edit of its roster would also change ${why}`);
+	const refuse = (why: string) => badConfig(where, `katy's edit of ${what} would also change ${why}`);
 	if (before?.includes("\n") && was.eol !== now.eol) throw refuse("its line endings");
 	if (was.bom !== now.bom) throw refuse("its byte order mark");
 	const outside = (p: typeof was) => {
@@ -503,6 +511,43 @@ export function fire(hero: Hero, name: string): void {
 		if (held) throw new KatyError(`${name} is busy (${held.description}) until its subagent stops (katy:agent ${name} --done).`, 409, "busy");
 		if (names.length === 1) throw new KatyError("The roster keeps at least one subagent.", 409, "last");
 		return { result: undefined, write: rosterText(write ?? text, names.filter((n) => n !== name), file) };
+	});
+}
+
+// ---- the pilot's approval review (katy-rpc 1.28.12), beside the roster: `katy: { approval-review: on|off }`
+
+/** The local config's entry for approval review: on (the default) has katy's wait bring each approval card back until katy recommends on it. */
+export const APPROVAL_REVIEW_KEY = "approval-review";
+
+/** Approval review as a config text sets it: on unless `katy: { approval-review: off }` (or `false`, `no`). */
+export function parseApprovalReview(text: string | null, where = "the local config"): boolean {
+	const e = entryIn(text, ROSTER_KEY, APPROVAL_REVIEW_KEY, where);
+	return !(e && /^(off|false|no)$/i.test(unquote(uncomment(e.value))));
+}
+
+/**
+ * Whether approval review is on, from the hero's local config, with no lock: on when the entry is missing, and on when
+ * katy can't read the config (fail toward reviewing: a card is never silently dropped), `error` saying why.
+ */
+export function approvalReview(hero: Pick<Hero, "local">): { on: boolean; error?: string } {
+	const file = configFile(hero);
+	try {
+		return { on: parseApprovalReview(readConfig(configTarget(file), file), file) };
+	} catch (error) {
+		return { on: true, error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/**
+ * Sets approval review on or off in the hero's local config, the rest of the file kept (checked as a roster write is),
+ * under the config's lock. Answers the setting and whether it changed; one already so writes nothing.
+ */
+export function setApprovalReview(hero: Pick<Hero, "local">, on: boolean): { on: boolean; changed: boolean } {
+	return withConfig<{ on: boolean; changed: boolean }>(hero, (text, file) => {
+		if (parseApprovalReview(text, file) === on && (on || entryIn(text, ROSTER_KEY, APPROVAL_REVIEW_KEY, file))) return { result: { on, changed: false } };
+		const after = withEntry(text, ROSTER_KEY, APPROVAL_REVIEW_KEY, on ? "on" : "off", file);
+		if (parseApprovalReview(after, file) !== on) throw new KatyError(`Katy couldn't write ${APPROVAL_REVIEW_KEY}: ${on ? "on" : "off"} into ${file} so it reads back the same; fix its katy: entry by hand. Katy changed nothing.`, 409, "bad-config");
+		return { result: { on, changed: true }, write: keptElse(text, after, [APPROVAL_REVIEW_KEY], "approval review", file) };
 	});
 }
 

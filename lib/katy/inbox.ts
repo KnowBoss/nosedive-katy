@@ -119,6 +119,8 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			// A card waiting on the pilot (katy-rpc 1.26.48), for katy's recommendation: its id, who asks and what, as data.
 			// What the asker wrote (the call, its cwd) and the rule it looks like are quoted, so none of it reads as katy's words.
 			out.text = `approval card ${text(raw.approval)}: ${text(raw.askerShort)} asks; asking agent's own text: ${JSON.stringify(text(raw.summary))} in ${JSON.stringify(text(raw.cwd))}${raw.askRule ? `; looks like ask rule ${JSON.stringify(text(raw.askRule))}` : ""}. ${text(raw.note)}`;
+			// Approval review on (katy-rpc 1.28.12): not yet reviewed, so the command to fill in comes last.
+			if (raw.review === true) out.text += ` To review: ${text(raw.recommend)}`;
 			break;
 		default:
 			// A request, or a roster, effort, approval or presence notice: its own words if it has them, else its kind and action.

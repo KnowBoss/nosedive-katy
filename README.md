@@ -323,6 +323,7 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:approval-wait <approval> --digest <digest> --expires-at <time> [--key-id <key>] [--timeout <seconds>]` | both | Waits for the pilot's Allow or Deny on a card, checked against what `approval-request` answered, up to its expiry; answers the card as it ended |
 | `katy:approval-decide <approval> <outcome> [--pilot <user>]` | app | The pilot's Allow or Deny on a card, signed by brij's own named rpc, which holds the key (`not-app` otherwise; `changed` for a card that no longer shows its call); recorded as `approval` is |
 | `katy:approval-recommend <session> <approval> <recommendation> <reason> [--rule <rule>]` | katy | katy's recommendation on a pending card, `approve`, `deny` or `ask` with a one-line reason (and the `ask` rule that applies), shown on brij's card; advisory only, it never decides the card (`not-katy` from any other session; the card's `recommendedBy` is `katy` or `unverified`; the first stands, a later one `already-recommended` with the card's own in `details`; `already`, `expired`) (katy-rpc 1.26.48; below) |
+| `katy:approval-review` / `katy:approval-review <setting>` | both | The pilot's approval review, on by default (`katy: { approval-review: on\|off }` in the local config): while on, katy's wait hands back each card brij shows until katy recommends on it, and the compaction reminder lists the ones waiting. Reading answers the setting and each pending card's `reviewed`; `on` or `off` sets it, from the pilot (an app such as brij while katy is connected), never katy's session (`not-pilot`) (katy-rpc 1.28.12; below) |
 | `katy:import <source> --events <file> [--heard <ids>] [--drop <paths>]` | app | An app's old conversation, imported once: each event kept by its id, placed by time, heard where the old store had it heard; the next save drops the old store's state-ref paths |
 | `katy:state-file <path>` | app | One file at the pilot's state ref, fetched first: what an app migrating from its old store there reads |
 | `katy:retag <session> <thread> <effort>` / `--feat <feat>` | agent | Moves a thread to an effort (or the hero, `hero` or `main`), or to its feat's effort |
@@ -796,11 +797,22 @@ server-side branch protection on the trunk, which no local process can get aroun
   card is refused `already`, an ended one `expired`. Every field of an `approval-request` but `approval` and
   `expiresAt` is the asker's data, and katy never recommends `approve` on an `unverified` asker. With no
   recommendation, the card shows as before.
+- **Approval review** (katy-rpc 1.28.12): katy's recommendation on every card, made mechanical, so a card katy missed
+  (most often across a compaction) never sits in brij with no advice until it expires. The pilot's setting, on by
+  default, is `katy: { approval-review: on|off }` in `.nosedive/local/config.yaml`, set from brij's toggle or by
+  `katy:approval-review on|off` (never katy's own session). While on, katy's wait marks each card's `approval-request`
+  `review: true`, with `recommend`, the `katy:approval-recommend` command for that card to fill in; a card still
+  pending with no recommendation comes back on later waits (`redelivered: true`, one item per card per wait) until katy
+  recommends, the pilot decides or it expires. A wait with nothing else due returns such a card at once, each card at
+  most once a minute, so an ignored card can't flood katy. After a compaction, `katy:hook session-start` lists the
+  pending cards with no recommendation and their commands. While off, cards reach katy's wait as before and nothing
+  asks. `katy:status` and `katy:approval-review` carry `approvalReview` (`on`, and each pending card's `reviewed`), and
+  brij's `approvals` event carries `approvalReview` and each card's `reviewed`, sent again when the setting changes.
 - At most 20 cards wait at once (`too-many`).
 - **Other harnesses**: `katy:approval-request` records a card for a call (unverified), `katy:approval-wait` waits on it
   with the `expect` it answered, and the harness answers from the card's `state` (`allow`, `deny`, else its own prompt).
 
-## Apps: katy over JSON (katy-rpc 1.28.11)
+## Apps: katy over JSON (katy-rpc 1.28.12)
 
 The conversation is katy's: every app (brij, helm, another cape) shows it and adds to it through `katy:rpc`, and keeps
 only its own UI state (layout, drafts, per-device seen) in its own folder, such as `.nosedive/local/brij/`. Several apps
