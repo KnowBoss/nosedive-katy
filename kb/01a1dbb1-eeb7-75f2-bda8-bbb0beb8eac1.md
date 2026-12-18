@@ -133,6 +133,8 @@ links:
       rel: actions.feat
   - kb/01a28530-bc96-7518-9c54-efeb5a0167cc.md:
       rel: actions.feat
+  - kb/01a2816f-7892-7372-98a3-cd35cd3fcdcf.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -154,7 +156,7 @@ links:
 - [Doctor](01a26093-3581-7b7f-89ff-82c76957de10.md): A read-only preflight of the pilot's local setup for katy: each item ok, missing, outdated or unknown, with the exact fix; it changes nothing
 - [Effort](01a25bfc-360f-7a94-95fc-473c8d7c37e1.md): Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage
 - [Effort switch](01a25ba2-046f-764f-8874-15db5616b99b.md): The pilot asks katy to switch to another effort, or the hero (no effort; an older app's main still works): katy opens a Switching thread, says stand by, prepares the git environment and says ready or what failed
-- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its pilot, branch, PR, stage and local branch, the hero mode, the current one and its Find work; with --match, the roots that match what the pilot wants to focus on
+- [Efforts](01a25bfc-35bf-71b7-bfb4-ee8cd210c840.md): The efforts: each effort root with its lead, branch, PR, stage and local branch, the hero mode, the current one and its Find work; with --match, the roots that match what the pilot wants to focus on
 - [Find work](01a25ba1-f8f4-7a1d-a609-db3976ea2cb0.md): The pilot asks katy to find work of a category for an idle agent, or for the idle slots, in a thread of its own; in Tidy only low-risk categories, and katy starts them itself (auto)
 - [Fire](01a25ba2-0a6a-7aa9-91ad-e768316fa194.md): The pilot fires an idle agent from katy's roster, never the last
 - [Help request](01a26084-34cb-7eac-b50a-7137ec7f54ed.md): The pilot asks katy to explain a message, a question or a thread and recommend a safe way on; katy hears the request
@@ -171,7 +173,7 @@ links:
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
 - [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread
 - [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline
-- [Push](01a25bfc-36ba-77e7-b35a-ea29685b67af.md): Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees
+- [Push](01a25bfc-36ba-77e7-b35a-ea29685b67af.md): Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow
 - [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
 - [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
 - [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Same as katy:state restore, kept for apps that call it
@@ -199,8 +201,9 @@ links:
 - [Watch PR](01a2861c-2f43-703d-bb32-29466aabfc6d.md): Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches
 - [Withdraw](01a25325-d58b-7346-b960-20857928a38b.md): Takes back a message of the pilot's that katy has not heard yet; once delivered, katy hears it as a retract
 - [Word](01a25325-ce4f-7a59-a466-e22fb090da0c.md): Confirms the pilot chose an option on their own device, failing if they did not
+- [Worktrees](01a2816f-7892-7372-98a3-cd35cd3fcdcf.md): A read-only audit of the worktrees and clones agents leave behind, and of any folder of clones named: each one's repo and branch, changes, unpushed commits, PR, whether its work is merged, superseded or merely pushed, and agent, and whether it is safe to delete, with the command that removes it
 
 ## Kinds
 
 - [Assessment](../.nosedive/kinds/01a25c92-9a77-7e73-aa22-1b724cc74858.md): A quality assessment of the hero's implementation repos: counts, rates and trends against a pre-katy baseline, with katy's findings and headline numbers, committed to the branch the hero's KATY.md section names, every cadence
-- [Effort](../.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md): One line of the team's work a pilot focuses on: a root bound to the branch its hero PR comes from, the goals it drives, its stage and its own Find work list
+- [Effort](../.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md): One line of the team's work, with one accountable lead: a root bound to the branch its hero PR comes from, the goals it drives, its stage and its own Find work list

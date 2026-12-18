@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { remotesOf } from "./approved-models.ts";
+import { KatyError } from "./channel.ts";
 import { git as gitRun, parseWorktreeList, trunkOf, why } from "./gitx.ts";
 import { nosediveHome, type Hero } from "./hero.ts";
 import { shellQuote } from "./hooks.ts";
@@ -22,7 +23,14 @@ import { katySetting } from "./team.ts";
 export type EntryKind = "hero" | "clone" | "cache" | "worktree" | "other" | "file";
 export type Verdict = "SAFE" | "KEEP" | "CHECK";
 export type UnpushedCommit = { sha: string; subject: string; upstream: boolean; localOnly: boolean };
-export type AuditPr = { state: "open" | "merged" | "closed" | "none" | "unknown" | "n/a"; id?: string; url?: string; target?: string; hint?: string };
+export type AuditPr = { state: "open" | "merged" | "closed" | "none" | "unknown" | "n/a"; id?: string; url?: string; target?: string; head?: string; via?: string; hint?: string };
+/**
+ * Where an entry's work stands: `merged` (its PR merged, or every commit of it on the trunk as last fetched),
+ * `superseded` (its PR closed unmerged, its PR's head moved past this copy, or its upstream moved on past it), `pushed`
+ * (all of it on a remote, but neither of those: this copy may be the work's latest), `unpushed` (commits no remote has),
+ * or null (no git work tree, a loose file, a gone worktree, or a read that failed).
+ */
+export type Landed = "merged" | "superseded" | "pushed" | "unpushed" | null;
 export type AuditRow = {
 	entry: string; path: string; kind: EntryKind; owner: string | null; gone: boolean;
 	repo: string | null; branch: string | null; head: string | null; trunk: string | null;
@@ -42,7 +50,12 @@ export type AuditRow = {
 	/** Its last activity (ISO): HEAD's commit, HEAD, index and reflog changes, and changed, untracked or ignored files. */
 	activeAt: string | null;
 	unpushed: UnpushedCommit[];
+	/** Whether every commit of HEAD is on the trunk's remote ref as last fetched (patch-equivalents count); null with no such ref. */
+	inTrunk: boolean | null;
 	pr: AuditPr;
+	/** Where its work stands, and the evidence: `landedBy`. */
+	landed: Landed;
+	landedBy: string | null;
 	agent: string | null;
 	backs: string[];
 	belongsTo: string | null;
@@ -148,12 +161,12 @@ function repoName(url: string | null): string | null {
 	return basename(url.replace(/\/+$/, "")).replace(/\.git$/, "") || url;
 }
 
-type Inspected = Omit<AuditRow, "pr" | "agent" | "backs" | "belongsTo" | "verdict" | "reason" | "remove"> & { urls: string[] };
+type Inspected = Omit<AuditRow, "pr" | "landed" | "landedBy" | "agent" | "backs" | "belongsTo" | "verdict" | "reason" | "remove"> & { urls: string[]; sha: string | null; carriers: string[] };
 type Draft = Omit<AuditRow, "verdict" | "reason" | "remove">;
 
 /** One directory, read from git: what kind of checkout it is, its branch, changes and unpushed commits. */
 async function inspect(entry: string, path: string, heroCommon: string, heroDir: string): Promise<Inspected> {
-	const base: Inspected = { entry, path, kind: "other", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: null, unpushed: [], urls: [] };
+	const base: Inspected = { entry, path, kind: "other", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: null, unpushed: [], inTrunk: null, urls: [], sha: null, carriers: [] };
 	if (!existsSync(path)) return { ...base, kind: "hero", owner: heroDir, gone: true, repo: "hero" };
 	const top = await o1(path, ["rev-parse", "--show-toplevel"]);
 	if (!top || real(top) !== real(path)) return { ...base, activeAt: newestUnder(path) };
@@ -218,9 +231,19 @@ async function inspect(entry: string, path: string, heroCommon: string, heroDir:
 		const file = join(gitDir, dir, "head-name");
 		if (!rebasing && existsSync(file)) rebasing = readFileSync(file, "utf8").trim().replace(/^refs\/heads\//, "") || null;
 	}
-	const unpushed = head ? await unpushedOf(path, kind, branch, upstream && !upstreamGone ? upstream : null, trunk, must) : [];
+	const trunkRef = (await o1(path, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${trunk}`])) ? `refs/remotes/origin/${trunk}` : null;
+	const unpushed = head ? await unpushedOf(path, kind, branch, upstream && !upstreamGone ? upstream : null, trunkRef, must) : [];
+	const sha = head ? await o1(path, ["rev-parse", "-q", "--verify", "HEAD"]) : null;
+	// Every commit of HEAD's already on the trunk (a merge, or a rebase or squash landing the same patches)? Null when unsure.
+	const beyond = head && trunkRef ? await o1(path, ["rev-list", "--count", "--cherry-pick", "--right-only", "--no-merges", `${trunkRef}...HEAD`]) : null;
+	const inTrunk = beyond === null ? null : Number(beyond) === 0;
+	// A branch with no live upstream (a PR checked out under a local name, `pr32`): the origin branches that hold its HEAD,
+	// as last fetched, whose PR is its own.
+	const carriers = branch && branch !== trunk && (!upstream || upstreamGone) && head
+		? ((await o1(path, ["for-each-ref", "--contains", "HEAD", "--format=%(refname:short)", "refs/remotes/origin/"])) ?? "").split("\n").map((r) => r.trim()).filter((r) => r && r !== "origin/HEAD" && r !== "origin" && r !== `origin/${trunk}`).slice(0, 3)
+		: [];
 	const urls = remotesOf(null, path);
-	return { ...base, kind, owner, repo: kind === "hero" ? "hero" : repoName(urls[0] ?? null), branch, head, trunk, upstream, ahead, behind, upstreamGone, dirty, inProgress, rebasing, ignored, stashes, submodules, unreadable, activeAt, unpushed, urls };
+	return { ...base, kind, owner, repo: kind === "hero" ? "hero" : repoName(urls[0] ?? null), branch, head, trunk, upstream, ahead, behind, upstreamGone, dirty, inProgress, rebasing, ignored, stashes, submodules, unreadable, activeAt, unpushed, inTrunk, urls, sha, carriers };
 }
 
 /** At most this many changed files' mtimes are read for an entry's activity. */
@@ -263,7 +286,7 @@ function newestUnder(path: string): string | null {
  * patch-equivalent commit is on its branch's upstream or the trunk (`--cherry-mark`, as `git cherry`), and `localOnly`
  * when it is nosedive's bookkeeping, which is never pushed.
  */
-async function unpushedOf(path: string, kind: EntryKind, branch: string | null, upstream: string | null, trunk: string, must: (what: string, args: string[]) => Promise<string | null>): Promise<UnpushedCommit[]> {
+async function unpushedOf(path: string, kind: EntryKind, branch: string | null, upstream: string | null, trunkRef: string | null, must: (what: string, args: string[]) => Promise<string | null>): Promise<UnpushedCommit[]> {
 	const revs = kind === "clone" ? ["HEAD", "--branches"] : ["HEAD"];
 	const log = (await must("its unpushed commits", ["log", "--format=%H%x00%s", ...revs, "--not", "--remotes"]))?.trim();
 	if (!log) return [];
@@ -282,7 +305,6 @@ async function unpushedOf(path: string, kind: EntryKind, branch: string | null, 
 			if (n > 0) tips.push({ tip: `refs/heads/${name}`, upstream: up && !/\[gone\]/.test(track ?? "") ? up : null });
 		}
 	}
-	const trunkRef = (await o1(path, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${trunk}`])) ? `refs/remotes/origin/${trunk}` : null;
 	const equivalent = new Set<string>();
 	for (const { tip, upstream: up } of tips) {
 		for (const against of new Set([up, trunkRef].filter((each): each is string => Boolean(each)))) {
@@ -313,19 +335,51 @@ async function prOf(row: Inspected, provider: () => { provider: PrProvider } | {
 	const chosen = provider();
 	if (!chosen.provider) return { state: "unknown", hint: chosen.hint };
 	const p = chosen.provider;
-	const key = `${p.name}:${JSON.stringify(p.origin)}:${branch}`;
-	if (!cache.has(key)) cache.set(key, p.byBranch(branch));
-	const got = await cache.get(key)!;
-	if (got.status === "none") return { state: "none" };
+	const lookup = (name: string) => {
+		const key = `${p.name}:${JSON.stringify(p.origin)}:${name}`;
+		if (!cache.has(key)) cache.set(key, p.byBranch(name));
+		return cache.get(key)!;
+	};
+	const found = (got: Extract<BranchPr, { status: "found" }>, via?: string): AuditPr => ({ state: got.state, id: got.id, url: got.url, target: got.target, ...(got.head ? { head: got.head } : {}), ...(via ? { via } : {}) });
+	const got = await lookup(branch);
 	if (got.status === "unknown") return { state: "unknown", hint: got.hint };
-	return { state: got.state, id: got.id, url: got.url, target: got.target };
+	if (got.status === "found") return found(got);
+	// None by its own name: the PR of an origin branch that holds its HEAD, a copy checked out under another name.
+	for (const carrier of row.carriers) {
+		const other = await lookup(carrier.replace(/^origin\//, ""));
+		if (other.status === "found") return found(other, carrier);
+	}
+	return { state: "none" };
+}
+
+/**
+ * Where an entry's work stands (see Landed), with its evidence: a copy merely pushed is the one copy of unmerged work
+ * a remote also has; a merged or superseded one is a copy nobody needs.
+ */
+export function landingOf(row: Pick<AuditRow, "kind" | "gone" | "unreadable" | "head" | "branch" | "trunk" | "upstream" | "upstreamGone" | "ahead" | "behind" | "unpushed" | "inTrunk" | "pr"> & { sha?: string | null; carriers?: readonly string[] }): { landed: Landed; landedBy: string | null } {
+	if (row.kind === "other" || row.kind === "file" || row.gone || row.unreadable.length || !row.head) return { landed: null, landedBy: null };
+	const short = (sha: string) => sha.slice(0, 8);
+	const real = row.unpushed.filter((c) => !c.upstream).length;
+	if (real) return { landed: "unpushed", landedBy: `${plural(real, "commit")} no remote has` };
+	let pr = row.pr.id ? `PR ${row.pr.id}` : "its PR";
+	if (row.pr.via) pr = `${pr} (of ${row.pr.via})`;
+	if (row.pr.state === "merged") return { landed: "merged", landedBy: `${pr} merged` };
+	if (row.inTrunk && row.branch !== row.trunk) return { landed: "merged", landedBy: `its commits are on origin/${row.trunk}` };
+	if (row.pr.state === "closed") return { landed: "superseded", landedBy: `${pr} closed unmerged` };
+	const sha = row.sha ?? row.head;
+	if (row.pr.state === "open" && row.pr.head && !row.pr.head.startsWith(sha)) return { landed: "superseded", landedBy: `${pr}'s head is now ${short(row.pr.head)}; this copy is at ${short(sha)}` };
+	if (row.upstream && !row.upstreamGone && !row.ahead && row.behind) return { landed: "superseded", landedBy: `${row.upstream} moved on ${plural(row.behind, "commit")} past it` };
+	if (row.branch && row.branch === row.trunk && row.inTrunk !== false) return { landed: "merged", landedBy: "on the trunk" };
+	const on = row.upstream && !row.upstreamGone ? row.upstream : row.carriers?.length ? row.carriers.join(", ") : "a remote ref";
+	return { landed: "pushed", landedBy: `on ${on}${row.upstreamGone ? " (its upstream is gone)" : ""}` };
 }
 
 /** The first rule that matches, KEEP, then CHECK, then SAFE; anything else is CHECK. */
 function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: Verdict; reason: string } {
-	const pr = row.pr.id ? `PR ${row.pr.id}` : "its PR";
+	const pr = `${row.pr.id ? `PR ${row.pr.id}` : "its PR"}${row.pr.via ? ` (of ${row.pr.via})` : ""}`;
 	if (row.agent) return { verdict: "KEEP", reason: `${row.agent} works in it` };
-	if (row.pr.state === "open") return { verdict: "KEEP", reason: `${pr} is open` };
+	// An open PR keeps the copy that holds its head; one whose PR has moved past it (rebased, pushed from elsewhere) is superseded.
+	if (row.pr.state === "open" && row.landed !== "superseded") return { verdict: "KEEP", reason: `${pr} is open` };
 	if (unsafeBacked.length) return { verdict: "KEEP", reason: `its git dir backs ${plural(unsafeBacked.length, "worktree")} not safe to remove: ${unsafeBacked.map((p) => basename(p)).join(", ")}` };
 	if (row.kind === "other") return { verdict: "CHECK", reason: "not a git work tree" };
 	if (row.gone) return { verdict: "SAFE", reason: "its directory is gone: prune its worktree record" };
@@ -348,6 +402,9 @@ function verdictOf(row: Draft, unsafeBacked: string[], now: number): { verdict: 
 	if (row.pr.state === "closed") return { verdict: "SAFE", reason: `${pr} closed unmerged (abandoned)${already}` };
 	if (row.pr.state === "n/a" && row.branch && row.branch === row.trunk) return { verdict: "SAFE", reason: `on the trunk, nothing unpushed${already}` };
 	if (row.pr.state === "n/a" && !row.branch) return { verdict: "SAFE", reason: `detached at a commit already upstream${already}` };
+	if (row.landed === "merged") return { verdict: "SAFE", reason: `merged: ${row.landedBy}${already}` };
+	if (row.landed === "superseded") return { verdict: "SAFE", reason: `superseded: ${row.landedBy}${already}` };
+	if (row.landed === "pushed") return { verdict: "CHECK", reason: `pushed, not merged: ${row.landedBy}${row.pr.state === "none" ? `, no PR for ${row.branch}` : ""}; this copy may be the work's latest` };
 	return { verdict: "CHECK", reason: `no PR for ${row.branch}${row.upstreamGone ? " (its upstream is gone)" : ""}` };
 }
 
@@ -359,6 +416,9 @@ function removal(row: Pick<AuditRow, "kind" | "owner" | "path" | "gone">): strin
 	if (row.kind === "file") return `rm ${q(row.path)}`;
 	return `rm -rf ${q(row.path)}`;
 }
+
+/** How deep a folder's directories that hold work trees are opened as folders of their own. */
+const NESTED = 2;
 
 /** At most this many entries are read at once: each runs a dozen git calls and maybe a PR CLI. */
 const AT_ONCE = 8;
@@ -384,14 +444,51 @@ export function ownerOfFile(file: string, dirs: readonly string[]): string | nul
 }
 
 /**
- * The audit: every directory and loose file under `~/.nosedive/worktrees`, every hero worktree under
- * `.nosedive/local/feats/`, and every other hero worktree `git worktree list` names, one row each, with its verdict.
+ * Where the audit looks besides its own places: each of `dirs` (relative to `cwd`) that is a git work tree is one entry;
+ * any other directory is a folder of them, as `~/.nosedive/worktrees` is, its directories and loose files each an entry
+ * named `<folder>/<name>`. A directory that doesn't exist is refused (`invalid`), so a typo never reads as "nothing here".
  */
-export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv; run?: Runner; now?: number } = {}): Promise<Audit> {
+async function extraRoots(dirs: readonly string[], cwd: string): Promise<{ trees: string[]; folders: { dir: string; prefix: string }[] }> {
+	const trees: string[] = [];
+	const folders: { dir: string; prefix: string }[] = [];
+	for (const given of dirs) {
+		const dir = resolve(cwd, given);
+		let isDir = false;
+		try {
+			isDir = statSync(dir).isDirectory();
+		} catch { /* missing: refused below */ }
+		if (!isDir) throw new KatyError(`No directory ${dir} to audit.`, 400, "invalid");
+		const top = await o1(dir, ["rev-parse", "--show-toplevel"]);
+		if (top && real(top) === real(dir)) trees.push(dir);
+		else folders.push({ dir, prefix: `${basename(dir)}/` });
+	}
+	return { trees, folders };
+}
+
+/**
+ * The audit: every directory and loose file under `~/.nosedive/worktrees`, every hero worktree under
+ * `.nosedive/local/feats/`, every other hero worktree `git worktree list` names, and whatever `dirs` adds (a work tree,
+ * or a folder of clones such as a scratch directory), one row each, with its verdict.
+ */
+export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv; run?: Runner; now?: number; dirs?: readonly string[]; cwd?: string } = {}): Promise<Audit> {
 	const env = opts.env ?? process.env;
 	const now = opts.now ?? Date.now();
 	const home = join(nosediveHome(env), "worktrees");
-	const loose = listDir(home);
+	const extra = await extraRoots(opts.dirs ?? [], opts.cwd ?? process.cwd());
+	// Folders of entries, each with its loose files: the user's worktrees, then each folder given, once each. A directory
+	// in one that is no work tree but holds some (a proof's clones side by side) is a folder too, down to NESTED levels,
+	// so no clone inside is hidden behind a "not a git work tree" row.
+	const folders: { dir: string; prefix: string; loose: { dirs: string[]; files: string[] } }[] = [];
+	const holdsTrees = (dir: string) => !existsSync(join(dir, ".git")) && listDir(dir).dirs.some((child) => existsSync(join(dir, child, ".git")));
+	const queue = [{ dir: home, prefix: "", depth: 0 }, ...extra.folders.map((f) => ({ ...f, depth: 0 }))];
+	for (let f = queue.shift(); f; f = queue.shift()) {
+		const at = f;
+		if (folders.some((each) => real(each.dir) === real(at.dir))) continue;
+		const loose = listDir(at.dir);
+		const nested = at.depth < NESTED ? loose.dirs.filter((d) => holdsTrees(join(at.dir, d))) : [];
+		folders.push({ dir: at.dir, prefix: at.prefix, loose: { dirs: loose.dirs.filter((d) => !nested.includes(d)), files: loose.files } });
+		for (const d of nested) queue.push({ dir: join(at.dir, d), prefix: `${at.prefix}${d}/`, depth: at.depth + 1 });
+	}
 	const feats = join(hero.local, "feats");
 	const heroCommon = real((await o1(hero.dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? join(hero.dir, ".git"));
 	const heroList = parseWorktreeList((await o1(hero.dir, ["worktree", "list", "--porcelain"])) ?? "").filter((w) => real(w.path) !== real(hero.dir));
@@ -403,9 +500,10 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 		seen.add(key);
 		places.push({ entry, path });
 	};
-	for (const d of loose.dirs) add(d, join(home, d));
+	for (const f of folders) for (const d of f.loose.dirs) add(`${f.prefix}${d}`, join(f.dir, d));
 	for (const d of listDir(feats).dirs) add(`feats/${d}`, join(feats, d));
 	for (const w of heroList) add(w.path, w.path);
+	for (const t of extra.trees) add(t, t);
 
 	const heroOrigin = remotesOf(null, hero.dir);
 	const cache = new Map<string, Promise<BranchPr>>();
@@ -413,7 +511,8 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	const inspected = await inBatches(places, async ({ entry, path }) => {
 		const row = await inspect(entry, path, heroCommon, hero.dir);
 		const pr = await prOf(row, () => providerOf(hero, row, { env, ...(opts.run ? { run: opts.run } : {}), heroOrigin }), cache);
-		return { ...row, pr, agent: agents.get(real(path)) ?? null };
+		const { sha, carriers, ...rest } = row;
+		return { ...rest, pr, ...landingOf({ ...rest, pr, sha, carriers }), agent: agents.get(real(path)) ?? null };
 	});
 
 	// Which of them back others: a clone whose git dir other worktrees use (`git worktree list` there).
@@ -441,12 +540,14 @@ export async function auditWorktrees(hero: Hero, opts: { env?: NodeJS.ProcessEnv
 	}
 	const dirRows = places.map((p) => rows.get(p.path)!);
 
-	const byEntry = new Map(dirRows.filter((r) => r.path.startsWith(home)).map((r) => [r.entry, r] as const));
-	const fileRows: AuditRow[] = loose.files.map((file) => {
-		const path = join(home, file);
-		const ownerName = ownerOfFile(file, [...byEntry.keys()]);
-		const owner = ownerName ? byEntry.get(ownerName)! : null;
-		const base: Draft = { entry: file, path, kind: "file", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: newestUnder(path), unpushed: [], pr: { state: "n/a" }, agent: null, backs: [], belongsTo: ownerName };
+	// A loose file belongs to an entry of its own folder.
+	const fileRows: AuditRow[] = folders.flatMap((f) => f.loose.files.map((file) => ({ f, file }))).map(({ f, file }) => {
+		const path = join(f.dir, file);
+		const byEntry = new Map(f.loose.dirs.map((d) => [d, rows.get(join(f.dir, d))] as const).filter((each): each is [string, AuditRow] => Boolean(each[1])));
+		const ownerDir = ownerOfFile(file, [...byEntry.keys()]);
+		const owner = ownerDir ? byEntry.get(ownerDir)! : null;
+		const ownerName = owner ? owner.entry : null;
+		const base: Draft = { entry: `${f.prefix}${file}`, path, kind: "file", owner: null, gone: false, repo: null, branch: null, head: null, trunk: null, upstream: null, ahead: null, behind: null, upstreamGone: false, dirty: null, inProgress: null, rebasing: null, ignored: [], stashes: 0, submodules: false, unreadable: [], activeAt: newestUnder(path), unpushed: [], inTrunk: null, pr: { state: "n/a" }, landed: null, landedBy: null, agent: null, backs: [], belongsTo: ownerName };
 		const v: { verdict: Verdict; reason: string } = !owner
 			? { verdict: "CHECK", reason: "a loose file no entry here claims" }
 			: owner.verdict === "KEEP" ? { verdict: "KEEP", reason: `belongs to ${ownerName}, which is kept` }
@@ -509,9 +610,9 @@ export function auditMarkdown(a: Omit<Audit, "markdown">): string {
 		"",
 		a.caveat,
 		"",
-		"| entry | repo@branch | kind | dirty | unpushed | PR | agent | verdict |",
-		"|---|---|---|---|---|---|---|---|",
-		...a.rows.map((r) => `| ${cell(r.entry)} | ${cell(whereOf(r))} | ${cell(KIND_LABEL[r.kind] + (r.kind === "cache" || r.kind === "worktree" ? ` of ${r.owner}` : ""))} | ${cell(dirtyOf(r))} | ${cell(unpushedText(r))} | ${cell(prText(r))} | ${cell(r.agent ?? "")} | ${r.verdict}: ${cell(r.reason)} |`),
+		"| entry | repo@branch | kind | dirty | unpushed | PR | landed | agent | verdict |",
+		"|---|---|---|---|---|---|---|---|---|",
+		...a.rows.map((r) => `| ${cell(r.entry)} | ${cell(whereOf(r))} | ${cell(KIND_LABEL[r.kind] + (r.kind === "cache" || r.kind === "worktree" ? ` of ${r.owner}` : ""))} | ${cell(dirtyOf(r))} | ${cell(unpushedText(r))} | ${cell(prText(r))} | ${r.landed ?? ""} | ${cell(r.agent ?? "")} | ${r.verdict}: ${cell(r.reason)} |`),
 	];
 	if (a.removal.length) lines.push("", "Removal, in this order (the pilot approves first):", "", "```sh", ...a.removal, "```");
 	return lines.join("\n");
