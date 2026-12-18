@@ -324,7 +324,8 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 		const got = await read<Ghr>(`pulls/${ref.number}/reviews`, GH_REVIEW);
 		if ("hint" in got) return { ok: false, hint: got.hint ?? "gh failed" };
 		for (const r of got.all) {
-			const review = REVIEW_STATES[r.state ?? ""];
+			// Own keys only: a state the host makes up (`toString`, `constructor`) names no review.
+			const review = typeof r.state === "string" && Object.hasOwn(REVIEW_STATES, r.state) ? REVIEW_STATES[r.state] : undefined;
 			// A pending review is its author's draft, not yet said; it comes once submitted.
 			if (!Number.isSafeInteger(r.id) || !review || !r.at || Number.isNaN(Date.parse(r.at))) continue;
 			// A "commented" review with no words of its own is the wrapper GitHub makes for diff comments and their replies:

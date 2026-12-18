@@ -239,6 +239,8 @@ test("a whole GitHub PR's reviews: each arrives once with its state, pending one
 		{ id: 703, user: "rev", state: "PENDING", body: "draft, not said yet" },
 		// The wrapper GitHub makes for diff comments alone: they come as review comments.
 		{ id: 704, user: "rev", state: "COMMENTED", body: "", at: "2026-12-01T10:06:00Z" },
+		// A state GitHub never gives names no review, an inherited key's name included.
+		{ id: 705, user: "rev", state: "toString", body: "forged", at: "2026-12-01T10:06:10Z" },
 	);
 	s.host.gh.comments.push({ id: 300, user: "rev", body: "Rename this.", path: "src/a.ts", line: 12, at: "2026-12-01T10:06:00Z" }, { id: 301, user: "rev", body: "Outdated.", path: "src/b.ts", line: null, originalLine: 4, at: "2026-12-01T10:06:30Z" });
 	assert.equal((await s.check(true)).replies, 4);

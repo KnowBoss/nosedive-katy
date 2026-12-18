@@ -834,7 +834,9 @@ nosedive katy:watch-pr --drop <watch>
   `changes requested`, `commented` or `dismissed`) and its body as the excerpt, redacted and cut as a reply's is;
   `inbox` shows it as `PR review (<state>)`. Changes requested, an approval or a dismissal counts with no words
   (`(no text)`); a commented review with none doesn't, since it only wraps diff comments, which come on their own. A
-  watch stored before reviews were read takes every review there as seen on its next check, so none is replayed.
+  watch stored before reviews were read takes every review there as seen on its next check, so none is replayed. A
+  review is heard once, as it stood when first seen: GitHub keeps a review's id and submitted time when it is
+  dismissed later, so `dismissed` comes only for one dismissed before the watch first saw it.
 - **It ends** when its PR closes or merges (after its last replies are delivered), after `--days` (3 by default, at most
   30), when its katy thread is deleted, or on `--drop` (by id, or its first 8 characters). Katy is told: a `pr-watch`
   item in its thread (`{ kind: "pr-watch", thread, watch, pr, commentThread, event: "ended", reason }`, reason expired,
