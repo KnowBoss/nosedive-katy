@@ -579,6 +579,8 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 	// without it (a resumed session) still cuts nothing.
 	const done = Boolean(c.done || mine?.done);
 	const after = done ? `nothing: the effort is done, so retire it (katy:effort --retire ${effort.name}, on the pilot's word)` : next.branch;
+	// Said only when a next iteration will be cut: the cut is what recreates a deleted effort branch (katy#299).
+	const sourceOk = done ? "" : `deleting its source branch on merge is fine: the close recreates it when it cuts ${next.branch}`;
 	// A dry run under way says what the next real run does, never plans the first step again.
 	if (mine && dryRun) {
 		const then = mine.phase === "merge" ? `the next run checks whether PR ${mine.pr ?? "(none recorded)"} merged: if so it cuts ${after}; if ${iteration.branch} moved on since, it starts over with it; else it waits` : `the next run, once origin has ${mine.tip.slice(0, 12)} on ${effort.branch}, describes the PR; until then it plans again`;
@@ -589,8 +591,11 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		const trunk = await trunkOf(o.main);
 		const chosen = await heroProvider(hero, t);
 		const got = mine.pr && chosen.provider ? await chosen.provider.get(mine.pr) : null;
-		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${iteration.branch}:refs/remotes/origin/${iteration.branch}`]);
-		const onTrunk = (await git(o.main, ["merge-base", "--is-ancestor", mine.tip, `refs/remotes/origin/${trunk}`])).code === 0;
+		await git(o.main, ["fetch", "-q", remote, `+refs/heads/${iteration.branch}:refs/remotes/origin/${iteration.branch}`]);
+		// The trunk holding the compacted tip counts as the merge only when the trunk was just fetched: a stale tracking ref
+		// never does, as the cut may then recreate the effort's branch on origin.
+		const fresh = (await git(o.main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`])).code === 0;
+		const onTrunk = fresh && (await git(o.main, ["merge-base", "--is-ancestor", mine.tip, `refs/remotes/origin/${trunk}`])).code === 0;
 		const state = got?.ok ? got.pr.state : onTrunk ? "merged" : null;
 		const pr = { id: mine.pr ?? null, state, ...(got?.ok ? { url: got.pr.url } : got ? { hint: got.hint } : {}) };
 		if (state === "closed") {
@@ -601,7 +606,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		// Review asked for more: the iteration moved on since the close, so the close starts over from step 1 with it.
 		const onIter = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${iteration.branch}^{commit}`]);
 		const moved = !merged && !!onIter && !!mine.source && onIter !== mine.source;
-		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word; deleting its source branch on merge is fine: the close recreates it); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
+		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word${sourceOk ? `; ${sourceOk}` : ""}); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
 		if (merged && done) {
 			clearPending(o.main);
 			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
@@ -626,7 +631,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			];
 			if (pr.action === "failed" || pr.action === "refused" || pr.action === "too-long") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
 			writePending(o.main, { ...mine, phase: "merge", pr: pr.id ?? null, ...(done ? { done: true } : {}) });
-			return { step: "described", ...(done ? { done: true } : {}), steps, ...await watchClose(hero, o.main, t, pr.url), then: `once the pilot merges the PR, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${after}` };
+			return { step: "described", ...(done ? { done: true } : {}), steps, ...await watchClose(hero, o.main, t, pr.url), then: `once the pilot merges the PR${sourceOk ? ` (${sourceOk})` : ""}, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${after}` };
 		}
 		if (state === "moved") clearPending(o.main);
 	}
