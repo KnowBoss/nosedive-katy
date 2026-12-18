@@ -1888,7 +1888,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	async function anchor(rawThread: unknown, rawReplyTo: unknown, command: string): Promise<{ thread?: string; replyTo?: string }> {
 		let thread = cleanThread(rawThread).thread;
 		await revive(thread);
-		if (!given(rawReplyTo)) return thread ? { thread } : {};
+		if (!given(rawReplyTo)) {
+			if (!thread) return {};
+			// A well-formed id that names no thread would start a stray one an app can't find: refused, as --reply-to is.
+			if (thread !== UNSORTED_THREAD && !foldOf(await events()).threads.has(thread)) {
+				throw new KatyError(`There is no thread ${thread}: give the id of the message that started it (katy:thread lists them), --reply-to <the pilot's message id>, or leave --thread off to start one.`, 404, "missing");
+			}
+			return { thread };
+		}
 		const replyTo = cleanId(rawReplyTo, "The message, answer or request katy replies to");
 		const pilots = foldOf(await events()).items.filter((item) => "id" in item && ((item.kind === "message" && item.from === "pilot") || item.kind === "answer" || isRequest(item)));
 		const asked = pilots.find((item) => "id" in item && item.id === replyTo);
