@@ -1138,9 +1138,23 @@ export function busyNames(hero: Hero): Set<string> {
 	return new Set([...assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])), ...started(hero).map((r) => r.agent)]);
 }
 
-/** The name katy's hooks bound to a subagent (`agent_id`), else null. */
+/**
+ * The name katy's hooks bound to a subagent (`agent_id`), else the name its stop released while that name is still its
+ * own (pastNameOf), else null.
+ */
 export function nameOfAgent(hero: Pick<Hero, "local">, agentId: string): string | null {
-	return started(hero).find((r) => r.agentId === agentId)?.agent ?? null;
+	return started(hero).find((r) => r.agentId === agentId)?.agent ?? pastNameOf(readStartedFile(hero), agentId);
+}
+
+/**
+ * The name a released subagent had (its `past` record), while no other has taken it since: no hold names it for another
+ * subagent or a new call, and no subagent released after it had it. A subagent resumed after its stop (SendMessage) may
+ * run with no SubagentStart, or one that bound nothing, and its approval cards still name it (#204).
+ */
+export function pastNameOf(value: Pick<StartedFile, "started" | "past">, agentId: string): string | null {
+	const past = value.past.findLast((p) => p.agentId === agentId);
+	if (!past || value.started.some((r) => r.agent === past.agent && r.agentId !== agentId)) return null;
+	return value.past.findLast((p) => p.agent === past.agent)?.agentId === agentId ? past.agent : null;
 }
 
 /** Drops the first hold `match` finds, remembering its subagent for a resume; returns it, or null when none matched. */

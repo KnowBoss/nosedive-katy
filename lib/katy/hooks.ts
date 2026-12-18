@@ -12,7 +12,7 @@ import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
 import { reportOwed, windDownReport, windDownStep } from "./winddown.ts";
-import { AGENT_NAME, assign, assignments, configFile, ensureRoster, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
+import { AGENT_NAME, assign, assignments, configFile, ensureRoster, pastNameOf, prunedOff, rosterLimit, subagentMeta, unhold, unplace, withStarted, type Assignment, type TidyFill, type StartedFile, type StartedRecord, type SubagentMeta } from "./roster.ts";
 
 /**
  * Katy's compaction hooks (goal katy-compaction-hooks), harness-agnostic commands a harness runs around a context
@@ -674,8 +674,9 @@ const agentTranscriptOf = (transcript: string | null, agentId: string) => (trans
 
 /**
  * Claude Code's SubagentStart, for the session katy's claim names. A subagent katy's hooks know (started again while
- * held, or resumed after its stop released the name, which it gets back while idle) is told its name again; resumed while
- * another holds or works under that name, it takes none and is told so (`elsewhereBriefText`). Else, in
+ * held, or resumed after its stop released the name, which it gets back while idle, or placed again since its release with
+ * no hold on it: katy's `katy:agent` before the resume) is told its name again; resumed while another holds or works under
+ * that name, it takes none and is told so (`elsewhereBriefText`). Else, in
  * the order the calls came: a pending call a subagent made (its own subagent) takes nothing, and katy's oldest hold of
  * that agent type no subagent took yet is bound to this `agent_id` and the subagent told its name (`additionalContext`).
  * Each is told the command rules; a subagent that takes no name is told only those (`unnamedBriefText`). Claude Code's
@@ -717,7 +718,10 @@ export async function agentBrief(hero: Hero, channel: KatyChannel, input: AgentH
 		// resume never takes a new call's.
 		const past = value.past.findLast((p) => p.agentId === input.agentId);
 		if (past) {
-			if (value.started.some((r) => r.agent === past.agent) || isPlaced(past.agent)) return { value, result: { elsewhere: past.agent } };
+			// Placed again since its release, with no hold on the name and no subagent having had it since (pastNameOf): katy
+			// placed it for this comeback (`katy:agent` before the resume), so it is this subagent's, not elsewhere (#204).
+			const placedForIt = pastNameOf(value, input.agentId!) === past.agent && (Date.parse(placed.get(past.agent) ?? "") || 0) >= (Date.parse(past.at) || Infinity);
+			if (value.started.some((r) => r.agent === past.agent) || (isPlaced(past.agent) && !placedForIt)) return { value, result: { elsewhere: past.agent } };
 			const back: StartedRecord = { agent: past.agent, session: input.session!, tool: null, agentId: input.agentId, description: past.description, type: past.type, since: new Date(now).toISOString(), transcript };
 			return { value: { ...value, started: [...value.started, back] }, result: back };
 		}
