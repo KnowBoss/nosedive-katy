@@ -4,7 +4,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { azProvider, ghProvider, type Runner } from "./pr.ts";
+import { azProvider, ghProvider, HEAD_LOOKUP_MS, type Runner } from "./pr.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
 import { fakeHost, type FakePr } from "./test-team.ts";
 import { ignoredWork, ownerOfFile, statusCounts, statusPaths, type AuditRow } from "./worktrees.ts";
@@ -28,16 +28,19 @@ const commit = (dir: string, subject: string, files: Record<string, string> = {}
 const HERO_URL = "https://github.com/acme/hero.git";
 const WIDGETS_URL = "https://github.com/acme/widgets.git";
 
-/** A gh answering `pr list --head <branch>` per repo from `prs` (`repo:branch`), and failing where `fail` says. */
-function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" | "CLOSED"; base?: string; head?: string }[]>, fail: Record<string, string> = {}) {
+/**
+ * A gh answering `pr list --head <branch>` per repo from `prs` (`repo:branch`), and `pr list --search <sha>` from
+ * `repo:search:<sha>` (each PR's `name` its branch), failing where `fail` says (by the same keys).
+ */
+function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" | "CLOSED"; base?: string; head?: string; name?: string }[]>, fail: Record<string, string> = {}) {
 	const calls: string[][] = [];
 	const run: Runner = async (cmd, args) => {
 		calls.push([cmd, ...args]);
 		const flag = (f: string) => args[args.indexOf(f) + 1] ?? "";
-		const key = `${flag("--repo")}:${flag("--head")}`;
+		const key = args.includes("--search") ? `${flag("--repo")}:search:${flag("--search")}` : `${flag("--repo")}:${flag("--head")}`;
 		if (cmd !== "gh" || args[1] !== "list") return { code: 1, stdout: "", stderr: `unexpected ${cmd} ${args.join(" ")}` };
 		if (fail[key]) return { code: 1, stdout: "", stderr: fail[key]! };
-		const list = (prs[key] ?? []).map((p) => ({ number: p.number, state: p.state, url: `https://github.com/${flag("--repo")}/pull/${p.number}`, headRefName: flag("--head"), baseRefName: p.base ?? "main", ...(p.head ? { headRefOid: p.head } : {}) }));
+		const list = (prs[key] ?? []).map((p) => ({ number: p.number, state: p.state, url: `https://github.com/${flag("--repo")}/pull/${p.number}`, headRefName: p.name ?? flag("--head"), baseRefName: p.base ?? "main", ...(p.head ? { headRefOid: p.head } : {}) }));
 		return { code: 0, stdout: JSON.stringify(list), stderr: "" };
 	};
 	return { run, calls };
@@ -400,6 +403,85 @@ test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each
 
 	// A directory that isn't there is refused, never read as an empty folder.
 	await assert.rejects(runCommand("worktrees", { audit: true, dirs: [join(root, "nope")] }, { cwd: h.dir, env, run: gh.run }), /No directory .*nope to audit/);
+});
+
+test("worktrees --audit: a clone at a merged PR's head is SAFE, naming the PR, whatever its branch name; offline it stays CHECK", async () => {
+	const h = rosterHero();
+	const root = tempDir("katy-worktrees-");
+	const user = join(root, "user");
+	mkdirSync(join(user, "worktrees"), { recursive: true });
+	const bare = join(root, "widgets.git");
+	sh(root, "init", "-q", "--bare", "-b", "main", bare);
+	const seed = join(root, "seed");
+	sh(root, "init", "-q", "-b", "main", seed);
+	commit(seed, "m1", { "f.txt": "1\n" });
+	sh(seed, "push", "-q", bare, "main");
+	const scratch = join(root, "scratch");
+	mkdirSync(scratch);
+	// Each clone's own commit on a local branch with no upstream, which no remote ref has (as last fetched): pushed from
+	// here under another name (or its own, deleted since), its PR merged and its branch gone.
+	const clone = (name: string, branch: string) => {
+		const dir = join(scratch, name);
+		sh(root, "clone", "-q", bare, dir);
+		sh(dir, "remote", "set-url", "origin", WIDGETS_URL);
+		sh(dir, "switch", "-q", "-c", branch);
+		return { dir, sha: commit(dir, `${name} work`, { [`${name}.txt`]: name }) };
+	};
+	const same = clone("same", "same-name");
+	const other = clone("other", "local-name");
+	const offline = clone("offline", "offline-name");
+	const within = clone("within", "within-name");
+	const spare = clone("spare", "spare-name");
+	// A second branch with work of its own that HEAD lacks: the PR at HEAD doesn't cover it.
+	sh(spare.dir, "switch", "-q", "-c", "spare-two", "main");
+	commit(spare.dir, "spare two", { "two.txt": "two" });
+	sh(spare.dir, "switch", "-q", "spare-name");
+	const repos = [same.dir, other.dir, offline.dir, within.dir, spare.dir];
+	const before = snapshot(repos);
+
+	const gh = fakeGh({
+		"acme/widgets:same-name": [{ number: 41, state: "MERGED", head: same.sha }],
+		[`acme/widgets:search:${other.sha}`]: [{ number: 42, state: "MERGED", head: other.sha, name: "pushed-as" }],
+		// A PR that merely holds the commit, its head another: not this copy's.
+		[`acme/widgets:search:${within.sha}`]: [{ number: 43, state: "MERGED", head: "e".repeat(40), name: "later" }],
+		[`acme/widgets:search:${spare.sha}`]: [{ number: 44, state: "MERGED", head: spare.sha, name: "spare-pushed" }],
+	}, { [`acme/widgets:search:${offline.sha}`]: "error connecting to api.github.com" });
+	const env = { ...process.env, NOSEDIVE_USER_DIR: user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
+	const audit = await runCommand("worktrees", { audit: true, dirs: [scratch] }, { cwd: h.dir, env, run: gh.run, now: () => Date.now() + 2 * 3_600_000 });
+	assert.equal(snapshot(repos), before, "no ref, HEAD, config or status changed");
+	const rows = audit.rows as AuditRow[];
+	const at = (entry: string) => {
+		const r = row(rows, entry);
+		return [r.pr.id ?? null, r.pr.state, r.landed, r.verdict, r.reason];
+	};
+	const searched = (sha: string) => gh.calls.filter((c) => c.includes("--search") && c.includes(sha)).length;
+
+	// Its own name's PR merged at this HEAD: SAFE with no second lookup.
+	assert.deepEqual(at("scratch/same"), ["41", "merged", "merged", "SAFE", "PR 41 merged at this HEAD; its 1 local commit already upstream"]);
+	assert.equal(searched(same.sha), 0);
+	// Another name: HEAD's sha finds the merged PR whose head it is, once.
+	assert.deepEqual(at("scratch/other"), ["42", "merged", "merged", "SAFE", "PR 42 merged at this HEAD; its 1 local commit already upstream"]);
+	assert.equal(row(rows, "scratch/other").pr.url, "https://github.com/acme/widgets/pull/42");
+	assert.equal(searched(other.sha), 1);
+	// No network: today's CHECK, as it was.
+	assert.deepEqual(at("scratch/offline"), [null, "none", "unpushed", "CHECK", "1 unpushed commit with no upstream equivalent"]);
+	// A PR whose head is another commit, or a clone whose other branch holds work HEAD lacks: CHECK.
+	assert.deepEqual(at("scratch/within"), [null, "none", "unpushed", "CHECK", "1 unpushed commit with no upstream equivalent"]);
+	assert.deepEqual(at("scratch/spare"), [null, "none", "unpushed", "CHECK", "2 unpushed commits with no upstream equivalent"]);
+	assert.equal(searched(spare.sha), 0, "no lookup for a clone that can't be SAFE");
+});
+
+test("mergedByHead finds only a merged PR whose head is the commit; a failed gh is unknown", async () => {
+	const seen: { args: string[]; timeoutMs?: number }[] = [];
+	const gh = ghProvider({ host: "github", owner: "o", repo: "r" }, async (_cmd, args, opts) => {
+		seen.push({ args, ...(opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
+		return { code: 0, stderr: "", stdout: JSON.stringify([{ number: 5, state: "MERGED", url: "u5", headRefName: "y", baseRefName: "main", headRefOid: "f".repeat(40) }, { number: 6, state: "MERGED", url: "u6", headRefName: "x", baseRefName: "main", headRefOid: "a".repeat(40) }]) };
+	});
+	assert.deepEqual(await gh.mergedByHead!("a".repeat(40)), { status: "found", id: "6", state: "merged", url: "u6", target: "main", head: "a".repeat(40) });
+	assert.deepEqual(await gh.mergedByHead!("b".repeat(40)), { status: "none" });
+	assert.deepEqual(seen[0], { args: ["pr", "list", "--repo", "o/r", "--state", "merged", "--search", "a".repeat(40), "--json", "number,state,url,headRefName,baseRefName,headRefOid", "--limit", "10"], timeoutMs: HEAD_LOOKUP_MS });
+	const off = ghProvider({ host: "github", owner: "o", repo: "r" }, async () => ({ code: "TIMEOUT", stderr: "", stdout: "" }));
+	assert.deepEqual(await off.mergedByHead!("a".repeat(40)), { status: "unknown", hint: "gh timed out" });
 });
 
 test("byBranch asks for open PRs first, so an older open one is never lost behind newer closed ones", async () => {

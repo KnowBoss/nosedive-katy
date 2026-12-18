@@ -652,7 +652,12 @@ answers the same rows as JSON (`--json` leaves the table's `markdown` out). Each
   which is local-only and never pushed;
 - its PR: the one from its branch in any state, into any target, from the PR provider for its own origin (gh or az;
   the hero's honours `katy: pr-provider:`): an open one first, else the newest, with the head the host has for it; a
-  PR checked out under a local name with no upstream takes the PR of an `origin/` branch whose tip is its HEAD;
+  PR checked out under a local name with no upstream takes the PR of an `origin/` branch whose tip is its HEAD; and a
+  clean copy whose work would read as merely pushed or unpushed, with no open PR, takes the merged PR whose head is
+  exactly its HEAD, pushed under any branch name: its own name's PR when that PR's head is HEAD, else one lookup by
+  HEAD's sha on its GitHub origin (`gh pr list --state merged --search <sha>`, cached per run, 10 s at most). HEAD's
+  commits then count as upstream (the PR's head has them), unless another branch of the clone holds commits HEAD
+  lacks. Offline, without gh, or on Azure DevOps (no such lookup), the row stays as it was;
 - where its work stands (`landed`), which unpushed counts alone can't say, with the evidence: **unpushed** (commits no
   remote has); **merged** (its PR merged, or every commit of it on `origin/<trunk>` as last fetched, patch-equivalents
   counting, as after a squash); **superseded** (its PR closed unmerged, its open PR's head is another commit than this
@@ -668,7 +673,8 @@ answers the same rows as JSON (`--json` leaves the table's `markdown` out). Each
     its PR state is unknown (the CLI can't say), it was active within the last hour ("recently active": an agent may
     work in it before registering), it is no git work tree, or it is a loose file in a folder named on the command line
     (a name's prefix doesn't make a file the clone's there);
-  - **SAFE**: clean, with nothing unpushed (or only what is already upstream), and its PR merged or abandoned, or no PR
+  - **SAFE**: clean, with nothing unpushed (or only what is already upstream), and its PR merged ("merged at this
+    HEAD" when the PR's head is exactly its HEAD) or abandoned, or no PR
     on the trunk or a detached head already upstream, or its work merged or superseded; or a hero worktree whose
     directory is gone (`git worktree prune --verbose`, which prunes every such record and names each). Work merely pushed is CHECK ("pushed, not merged"), as is anything else
     (a branch with no PR).
