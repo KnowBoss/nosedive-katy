@@ -135,7 +135,8 @@ export async function effortsCommand(p: Record<string, unknown>, t: TeamEnv) {
 		iteration: l.mode.mode === "effort" ? (l.mode.iteration ?? null) : null,
 		branch: l.mode.branch,
 		trunk: l.trunk,
-		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, ...r }) => r),
+		// Each row's heroPr is the open iteration's PR (null once a close moved the merged one out), lastPr the last merged.
+		efforts: l.efforts.map(({ id: _i, findWork: _f, goals: _g, kind: _k, pastPrs: _p, ...r }) => r),
 		findWork: findWorkFor(l.mode),
 		markdown: renderEfforts(l, new Set(l.efforts.filter((e) => !e.established && whyOf.has(e.name)).map((e) => e.name))),
 		// A switch in flight: the mode and branch above are where it started, until katy marks it ready.
@@ -442,7 +443,7 @@ export async function prCommand(p: Record<string, unknown>, t: TeamEnv) {
 		}
 	}
 	if (c.mode === "hero") return { mode: "hero", effort: null, pr: null, hint: "hero mode: no effort and no PR in context" };
-	return { mode: c.mode, effort: c.effort?.name ?? null, heroPr: c.effort?.heroPr ?? null, pr: await lookup(hero, t, c.branch, c.trunk, flag(p, "refresh")) };
+	return { mode: c.mode, effort: c.effort?.name ?? null, heroPr: c.effort?.heroPr ?? null, heroPrUrl: c.effort?.heroPrUrl ?? null, lastPr: c.effort?.lastPr ?? null, iteration: c.iteration?.n ?? null, pr: await lookup(hero, t, c.branch, c.trunk, flag(p, "refresh")) };
 }
 
 /**
@@ -606,7 +607,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
 		}
 		if (merged) {
-			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote });
+			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, merged: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
 			if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
 			clearPending(o.main);
 			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };

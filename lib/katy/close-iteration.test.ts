@@ -129,6 +129,15 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "root(alpha): start iteration 2");
 		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), `origin/${ITER2}`, "pushed with -u: the local branch records to .2");
 		assert.equal(rootIteration(readFileSync(join(o.main, h.made.path), "utf8")), 2);
+		// The merged PR moved out of meta.hero-pr into meta.past-prs (katy#301): no PR for .2 yet, the last one merged.
+		const root = readFileSync(join(o.main, h.made.path), "utf8");
+		assert.doesNotMatch(root, /^ {2}hero-pr:/m);
+		assert.match(root, /^ {2}past-prs:\n {4}- url: https:\/\/github\.com\/o\/hero\/pull\/41\n {6}iteration: 1\n/m);
+		const lastPr = { number: 41, url: "https://github.com/o/hero/pull/41", state: "merged", iteration: 1 };
+		const row = ((await runCommand("efforts", {}, env)).efforts as Record<string, unknown>[]).find((e) => e.name === "alpha")!;
+		assert.deepEqual([row.heroPr, row.heroPrUrl, row.lastPr, "pastPrs" in row], [null, null, lastPr, false]);
+		const shown = await runCommand("pr", {}, env);
+		assert.deepEqual([shown.heroPr, shown.heroPrUrl, shown.lastPr, shown.iteration], [null, null, lastPr, 2]);
 		const mode = await modeOf(o);
 		assert.deepEqual(mode.mode === "effort" ? mode.iteration : mode, { n: 2, branch: ITER2 });
 		assert.ok(!existsSync(pendingFile(o.main)));

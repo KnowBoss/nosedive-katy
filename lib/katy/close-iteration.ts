@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { worktreesOn } from "./push.ts";
-import { bookkeepingCommit, canMove, type Iteration, isSplit, setMeta, setRecordTarget } from "./efforts.ts";
+import { bookkeepingCommit, canMove, type Iteration, isSplit, setMeta, setRecordTarget, withPastPr } from "./efforts.ts";
 import { git, must, out1, trunkOf, why } from "./gitx.ts";
 
 // katy:push --close-iteration (katy#238): an effort's iteration (`<effort branch>.<n>`) closes in one flow, run from it.
@@ -141,7 +141,7 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
  * behind), or origin already has the next iteration (the refusal says how to take it up).
  */
-export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string }): Promise<Cut | CloseRefusal> {
+export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string; merged?: { id?: string | null; url?: string | null } }): Promise<Cut | CloseRefusal> {
 	const { main, effort, iteration, local } = o;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
@@ -175,7 +175,9 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	const doc = await out1(main, ["show", `${base}:${effort.path}`]);
 	let commit = base;
 	if (doc !== null) {
-		const text = `${setMeta(doc, "iteration", String(next.n)).replace(/\n*$/, "")}\n`;
+		// The closed iteration's PR merged: it moves out of meta.hero-pr into meta.past-prs, so the new iteration has no
+		// PR until katy:pr --ensure opens one (katy#301).
+		const text = `${setMeta(withPastPr(doc, iteration.n, o.merged ?? {}), "iteration", String(next.n)).replace(/\n*$/, "")}\n`;
 		commit = await bookkeepingCommit(main, base, { files: new Map([[effort.path, text]]), message: `root(${effort.name}): start iteration ${next.n}\n` });
 	} else notes.push(`${trunk} has no ${effort.path}: the new iteration isn't recorded in the effort root`);
 	// Pushed first, so a failed push leaves the checkout as it was and a rerun cuts again; then the local branch moves onto
