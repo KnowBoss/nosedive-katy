@@ -144,6 +144,18 @@ test("core's parser sends agent --waiting to its own usage, with what the agent 
 	assert.equal(at(["agent", "ada-voss", "--worktree", "/w"]).usage, usages[0]);
 });
 
+test("core's parser sends worktrees --audit with directories to its own usage", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "worktrees")!.usage.split(" | ");
+	const at = (argv: string[]) => {
+		const { index, args } = match(usages, argv);
+		return { usage: usages[index], args };
+	};
+	assert.deepEqual(at(["worktrees", "--audit"]), { usage: "worktrees --audit [--json]", args: { audit: true, json: false } });
+	assert.deepEqual(at(["worktrees", "/home/x/scratch", "/tmp/one", "--audit", "--json"]), { usage: "worktrees <dirs>... --audit [--json]", args: { dirs: ["/home/x/scratch", "/tmp/one"], audit: true, json: true } });
+	assert.deepEqual(at(["worktrees", "--audit", "/home/x/scratch"]).args.dirs, ["/home/x/scratch"], "a directory after --audit is read too");
+});
+
 test("usages keep nosedive's grammar: `...` only after an <argument> or a --family:<key>", () => {
 	for (const command of COMMANDS) {
 		for (const usage of [...command.usage.split(" | "), ...(command.cliUsage?.split(" | ") ?? [])]) {

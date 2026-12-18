@@ -33,8 +33,8 @@ test("worktrees --audit [--json]", async () => {
 		// A person at a shell gets the table, totals first; --json the same rows as one line.
 		const table = await run({ audit: true });
 		assert.match(table, /^\*\*4 entries\*\* \(3 directories, 1 loose file\): SAFE 0, KEEP 0, CHECK 4\.\n/);
-		assert.match(table, /\| feats\/a \| hero@a \(no upstream\) \| hero worktree \| clean \| 1: \w{8} \| unknown \|  \| CHECK: 1 unpushed commit with no upstream equivalent \|/);
-		assert.match(table, /\| notes \|  \| not a git work tree \|  \|  \|  \|  \| CHECK: not a git work tree \|/);
+		assert.match(table, /\| feats\/a \| hero@a \(no upstream\) \| hero worktree \| clean \| 1: \w{8} \| unknown \| unpushed \|  \| CHECK: 1 unpushed commit with no upstream equivalent \|/);
+		assert.match(table, /\| notes \|  \| not a git work tree \|  \|  \|  \|  \|  \| CHECK: not a git work tree \|/);
 		assert.match(table, /\| notes\.md \| for notes \| loose file \|/);
 		const json = JSON.parse(await run({ audit: true, json: true }));
 		assert.equal(json.ok, true);

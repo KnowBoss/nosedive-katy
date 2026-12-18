@@ -513,8 +513,10 @@ in both modes, **your own session never runs a command that can prompt**:
   way, its path any git work tree, with \`--pr\` once its pull request exists, so the pilot's pool shows its repo and PR.
   If \`agent\` fails with \`no-worktree-config\`, ask the pilot to turn \`extensions.worktreeConfig\` on; never set it.
 - Leftovers: before any cleanup of the worktrees and clones subagents leave behind, run \`katy:worktrees --audit\`
-  (read-only; \`--json\` for the rows): each entry's verdict SAFE, KEEP or CHECK with its reason and, for SAFE, the
-  command that removes it, in order. Show the pilot the table; removing is a delete, so a subagent runs it only on
+  (read-only; \`--json\` for the rows), naming any other folder of clones in the same command
+  (\`katy:worktrees <dir>... --audit\`) rather than looping over them by hand: each entry's verdict SAFE, KEEP or CHECK
+  with its reason, whether its work is merged, superseded or merely pushed, and, for SAFE, the command that removes it,
+  in order. Show the pilot the table; removing is a delete, so a subagent runs it only on
   their word, and a CHECK row is looked at, never removed as is.
 - Hire and fire only on the pilot's word: \`katy:hire --pilot <user> [--name <first-last>]\`, \`katy:fire <name> --pilot
   <user>\` (idle only, never the last). A \`roster\` item from an app is already written: acknowledge it.

@@ -29,7 +29,7 @@ const HERO_URL = "https://github.com/acme/hero.git";
 const WIDGETS_URL = "https://github.com/acme/widgets.git";
 
 /** A gh answering `pr list --head <branch>` per repo from `prs` (`repo:branch`), and failing where `fail` says. */
-function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" | "CLOSED"; base?: string }[]>, fail: Record<string, string> = {}) {
+function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" | "CLOSED"; base?: string; head?: string }[]>, fail: Record<string, string> = {}) {
 	const calls: string[][] = [];
 	const run: Runner = async (cmd, args) => {
 		calls.push([cmd, ...args]);
@@ -37,7 +37,7 @@ function fakeGh(prs: Record<string, { number: number; state: "OPEN" | "MERGED" |
 		const key = `${flag("--repo")}:${flag("--head")}`;
 		if (cmd !== "gh" || args[1] !== "list") return { code: 1, stdout: "", stderr: `unexpected ${cmd} ${args.join(" ")}` };
 		if (fail[key]) return { code: 1, stdout: "", stderr: fail[key]! };
-		const list = (prs[key] ?? []).map((p) => ({ number: p.number, state: p.state, url: `https://github.com/${flag("--repo")}/pull/${p.number}`, headRefName: flag("--head"), baseRefName: p.base ?? "main" }));
+		const list = (prs[key] ?? []).map((p) => ({ number: p.number, state: p.state, url: `https://github.com/${flag("--repo")}/pull/${p.number}`, headRefName: flag("--head"), baseRefName: p.base ?? "main", ...(p.head ? { headRefOid: p.head } : {}) }));
 		return { code: 0, stdout: JSON.stringify(list), stderr: "" };
 	};
 	return { run, calls };
@@ -297,6 +297,103 @@ test("worktrees --audit: an entry touched within the last hour is CHECK, recentl
 	assert.deepEqual([row(later, "fresh").verdict, row(later, "fresh").reason, row(later, "fresh.pr.md").verdict], ["SAFE", "on the trunk, nothing unpushed", "SAFE"]);
 });
 
+test("worktrees --audit <dirs>...: a folder of clones and a lone work tree, each told merged, superseded or merely pushed", async () => {
+	const h = rosterHero();
+	const root = tempDir("katy-worktrees-");
+	const user = join(root, "user");
+	mkdirSync(join(user, "worktrees"), { recursive: true });
+	const bare = join(root, "widgets.git");
+	sh(root, "init", "-q", "--bare", "-b", "main", bare);
+	const seed = join(root, "seed");
+	sh(root, "init", "-q", "-b", "main", seed);
+	commit(seed, "m1", { "f.txt": "1\n" });
+	const branch = (name: string, ...subjects: string[]) => {
+		sh(seed, "switch", "-q", "-c", name, "main");
+		for (const s of subjects) commit(seed, s, { [`${name}.txt`]: s });
+		sh(seed, "switch", "-q", "main");
+	};
+	branch("pushed", "pushed work");
+	branch("landed", "landed work");
+	branch("moved", "moved one", "moved two");
+	branch("rebased", "rebased work");
+	branch("current", "current work");
+	branch("unmerged", "unmerged work");
+	branch("review", "review work");
+	// landed's one change reaches main as a squash would: the same patch under a new sha.
+	sh(seed, "-c", "user.name=someone-else", "cherry-pick", "landed");
+	sh(seed, "push", "-q", bare, "main", "pushed", "landed", "moved", "rebased", "current", "unmerged", "review");
+
+	const scratch = join(root, "scratch");
+	mkdirSync(scratch);
+	const clone = (dir: string, b: string) => {
+		sh(root, "clone", "-q", "-b", b, bare, dir);
+		sh(dir, "remote", "set-url", "origin", WIDGETS_URL);
+		return dir;
+	};
+	const pushed = clone(join(scratch, "s-pushed"), "pushed");
+	clone(join(scratch, "s-landed"), "landed");
+	const moved = clone(join(scratch, "s-moved"), "moved");
+	// A copy fetched before the branch's second commit: its upstream has moved on past it.
+	sh(moved, "reset", "-q", "--hard", "HEAD~1");
+	clone(join(scratch, "s-rebased"), "rebased");
+	const current = clone(join(scratch, "s-current"), "current");
+	clone(join(scratch, "s-unmerged"), "unmerged");
+	writeFileSync(join(scratch, "s-pushed.notes.md"), "notes");
+	// A reviewer's copy of a PR under a local name with no upstream: its PR is the one of the origin branch holding it.
+	const review = clone(join(scratch, "s-review"), "main");
+	sh(review, "switch", "-q", "--no-track", "-c", "pr34", "origin/review");
+	// A proof's folder: clones side by side with notes, opened as a folder of its own.
+	mkdirSync(join(scratch, "proof"));
+	clone(join(scratch, "proof", "c1"), "main");
+	writeFileSync(join(scratch, "proof", "notes.txt"), "notes");
+	const lone = clone(join(root, "lone"), "main");
+	const repos = [pushed, moved, current, review, lone];
+	const before = snapshot(repos);
+
+	const gh = fakeGh({
+		// rebased's PR was force-pushed from another copy: its head is no commit this one has.
+		"acme/widgets:rebased": [{ number: 31, state: "OPEN", head: "f".repeat(40) }],
+		"acme/widgets:current": [{ number: 32, state: "OPEN", head: sh(current, "rev-parse", "HEAD") }],
+		"acme/widgets:unmerged": [{ number: 33, state: "CLOSED" }],
+		"acme/widgets:review": [{ number: 34, state: "MERGED" }],
+	});
+	const env = { ...process.env, NOSEDIVE_USER_DIR: user, NOSEDIVE_HERO: "", KATY_PR_PROVIDER: "" };
+	const audit = await runCommand("worktrees", { audit: true, dirs: [scratch, lone] }, { cwd: h.dir, env, run: gh.run, now: () => Date.now() + 2 * 3_600_000 });
+	assert.equal(snapshot(repos), before, "no ref, HEAD, config or status changed");
+	const rows = audit.rows as AuditRow[];
+	const at = (entry: string) => {
+		const r = row(rows, entry);
+		return [r.landed, r.verdict, r.reason];
+	};
+	assert.deepEqual(at("scratch/s-pushed"), ["pushed", "CHECK", "pushed, not merged: on origin/pushed, no PR for pushed; this copy may be the work's latest"]);
+	assert.deepEqual(at("scratch/s-landed"), ["merged", "SAFE", "merged: its commits are on origin/main"]);
+	assert.deepEqual(at("scratch/s-moved"), ["superseded", "SAFE", "superseded: origin/moved moved on 1 commit past it"]);
+	const rebased = row(rows, "scratch/s-rebased");
+	assert.deepEqual([rebased.landed, rebased.verdict, rebased.pr.state], ["superseded", "SAFE", "open"]);
+	assert.match(rebased.reason, /^superseded: PR 31's head is now ffffffff; this copy is at \w{8}$/);
+	assert.deepEqual(at("scratch/s-current"), ["pushed", "KEEP", "PR 32 is open"]);
+	assert.deepEqual(at("scratch/s-unmerged"), ["superseded", "SAFE", "PR 33 closed unmerged (abandoned)"]);
+	assert.deepEqual([row(rows, "scratch/s-pushed.notes.md").belongsTo, row(rows, "scratch/s-pushed.notes.md").verdict], ["scratch/s-pushed", "CHECK"]);
+	const reviewRow = row(rows, "scratch/s-review");
+	assert.deepEqual([reviewRow.branch, reviewRow.upstream, reviewRow.pr.id, reviewRow.pr.via, reviewRow.landed, reviewRow.verdict, reviewRow.reason], ["pr34", null, "34", "origin/review", "merged", "SAFE", "PR 34 (of origin/review) merged"]);
+	assert.deepEqual(at("scratch/proof/c1"), ["merged", "SAFE", "on the trunk, nothing unpushed"]);
+	assert.deepEqual([row(rows, "scratch/proof/notes.txt").kind, row(rows, "scratch/proof/notes.txt").verdict], ["file", "CHECK"]);
+	assert.ok(!rows.some((r) => r.entry === "scratch/proof"), "a folder of clones is opened, not one 'not a git work tree' row");
+	const loneRow = row(rows, lone);
+	assert.deepEqual([loneRow.kind, loneRow.landed, loneRow.verdict, loneRow.remove], ["clone", "merged", "SAFE", `rm -rf ${lone}`]);
+	assert.match(audit.markdown as string, /\| scratch\/s-moved \| widgets@moved \(behind 1\) \| standalone clone \| clean \| 0 \| none \| superseded \|  \| SAFE: superseded: /);
+
+	// A directory that isn't there is refused, never read as an empty folder.
+	await assert.rejects(runCommand("worktrees", { audit: true, dirs: [join(root, "nope")] }, { cwd: h.dir, env, run: gh.run }), /No directory .*nope to audit/);
+});
+
+test("byBranch carries the head the host has for the PR", async () => {
+	const gh = ghProvider({ host: "github", owner: "o", repo: "r" }, async () => ({ code: 0, stderr: "", stdout: JSON.stringify([{ number: 4, state: "OPEN", url: "u", headRefName: "x", baseRefName: "main", headRefOid: "abc123" }]) }));
+	assert.deepEqual(await gh.byBranch("x"), { status: "found", id: "4", state: "open", url: "u", target: "main", head: "abc123" });
+	const az = azProvider({ host: "ado", org: "a", project: "p", repo: "r" }, async () => ({ code: 0, stderr: "", stdout: JSON.stringify([{ pullRequestId: 4, status: "active", sourceRefName: "refs/heads/x", targetRefName: "refs/heads/main", lastMergeSourceCommit: { commitId: "def456" } }]) }));
+	assert.equal(((await az.byBranch("x")) as { head: string }).head, "def456");
+});
+
 test("worktrees needs --audit", async () => {
 	const h = rosterHero();
 	await assert.rejects(runCommand("worktrees", {}, { cwd: h.dir, env: { ...process.env, NOSEDIVE_HERO: "" } }), /Give --audit/);
@@ -306,7 +403,7 @@ test("byBranch finds a branch's PR in any state and into any target: an open one
 	const pr = (o: Partial<FakePr> & { id: string; branch: string }): FakePr => ({ title: "t", body: "b", draft: false, target: "main", state: "open", ...o });
 	const prs = [pr({ id: "5", branch: "x", state: "closed", target: "dev" }), pr({ id: "7", branch: "x", state: "merged" }), pr({ id: "3", branch: "y", state: "open", target: "release" }), pr({ id: "9", branch: "y", state: "merged" })];
 	for (const provider of [ghProvider({ host: "github", owner: "o", repo: "r" }, fakeHost(prs).run), azProvider({ host: "ado", org: "a", project: "p", repo: "r" }, fakeHost(prs).run)]) {
-		assert.deepEqual(await provider.byBranch("x"), { status: "found", id: "7", state: "merged", url: provider.name === "gh" ? "https://github.com/o/hero/pull/7" : "https://dev.azure.com/a/p/_git/r/pullrequest/7", target: "main" }, provider.name);
+		assert.deepEqual(await provider.byBranch("x"), { status: "found", id: "7", state: "merged", url: provider.name === "gh" ? "https://github.com/o/hero/pull/7" : "https://dev.azure.com/a/p/_git/r/pullrequest/7", target: "main", head: "" }, provider.name);
 		assert.equal(((await provider.byBranch("y")) as { id: string }).id, "3", `${provider.name}: the open one beats a newer merged one`);
 		assert.deepEqual(await provider.byBranch("z"), { status: "none" });
 	}

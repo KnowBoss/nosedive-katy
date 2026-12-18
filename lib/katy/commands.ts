@@ -1154,12 +1154,12 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "worktrees", side: "both", usage: "worktrees --audit [--json]",
-		gist: "A read-only audit of the worktrees and clones agents leave behind: each one's repo and branch, changes, unpushed commits, PR and agent, and whether it is safe to delete, with the command that removes it",
+		name: "worktrees", side: "both", usage: "worktrees --audit [--json] | worktrees <dirs>... --audit [--json]",
+		gist: "A read-only audit of the worktrees and clones agents leave behind, and of any folder of clones named: each one's repo and branch, changes, unpushed commits, PR, whether its work is merged, superseded or merely pushed, and agent, and whether it is safe to delete, with the command that removes it",
 		async run(params, env) {
 			if (!flag(params, "audit")) throw new KatyError("Give --audit.", 400, "invalid");
 			// Read-only: no fetch, push, delete or config write (lib/katy/worktrees.ts); deleting is the pilot's to approve.
-			return auditWorktrees(open(env).hero, { env: env.env ?? process.env, ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now() } : {}) });
+			return auditWorktrees(open(env).hero, { env: env.env ?? process.env, cwd: env.cwd, dirs: list(params, "dirs"), ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now() } : {}) });
 		},
 	},
 	{
