@@ -1,46 +1,128 @@
-// The pilot kind (katy-rpc 1.28.14): katy declares `katy:pilot` (.nosedive/kinds/01a289cd-a98a-7659-900a-a683d3b76f6a.md)
-// and finds pilots by it. A doc still of a hero's own bare `kind: pilot` is read the same, and warned of once per doc;
-// a later katy drops that fallback once heroes have re-kinded their pilot docs (`nosedive crud <id> --kind katy:pilot`).
+import { createHash } from "node:crypto";
 
-/** A pilot doc's kind line: `katy:pilot`, or the deprecated bare `pilot`. */
-export const PILOT_KIND = /^kind:\s*(?:katy:)?pilot\s*$/m;
-/** The deprecated bare `kind: pilot`, a hero's own kind from before katy declared `katy:pilot`. */
-const BARE_PILOT_KIND = /^kind:\s*pilot\s*$/m;
+// The pilot kind (katy-rpc 1.28.14): katy declares `pilot` (.nosedive/kinds/01a289cd-a98a-7659-900a-a683d3b76f6a.md)
+// and finds pilots by it. A doc is katy's pilot the way nosedive core writes a canonical kind: the kind string stays
+// bare (`kind: pilot`) and a scope pins the owner, `- <katy's cape id>: {canonical: true, version, schema}`, as
+// `nosedive crud <id> --kind katy:pilot` writes it. Also read:
+// - the literal `kind: katy:pilot` (how this kind was first written), the same, with no warning;
+// - a bare `kind: pilot` with no canonical katy scope (a hero's own kind, from before katy declared one): deprecated,
+//   warned of once per doc; a later katy drops that fallback (issue #273).
+// A canonical scope whose `schema` digest isn't katy's current one is stale: still read, warned of, re-pinned by the
+// same crud command.
+
+/** Katy's cape id, the owner a canonical katy kind's scope names (`.nosedive/config.yaml`'s `id`). */
+export const KATY_CAPE_ID = "01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1";
+
+/** The pilot kind's schema, as its kind doc declares it (a test keeps the two the same). */
+export const PILOT_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["git-name", "git-email"],
+	properties: {
+		"git-name": { type: "string", minLength: 1 },
+		"git-email": { type: "string", minLength: 1 },
+		pronouns: { type: "string", minLength: 1, maxLength: 40 },
+		timezone: { description: "The pilot's IANA time zone, such as America/Toronto: their clock for katy's End of day and idle timer.", type: "string", minLength: 1 },
+		cde: { description: "Their cloud dev environment's URL.", type: "string", pattern: "^https://" },
+		katy: { type: "object", additionalProperties: false, properties: { commands: { type: "object", additionalProperties: { type: "string", minLength: 1 } } } },
+	},
+} as const;
+
+/** A schema's digest as nosedive core pins it in a canonical scope: sha256 of its key-sorted JSON, first 12 hex. */
+export function schemaDigest(schema: unknown): string {
+	const canonical = (value: unknown): string => {
+		if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+		if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([key, each]) => `${JSON.stringify(key)}:${canonical(each)}`).join(",")}}`;
+		return JSON.stringify(value);
+	};
+	return createHash("sha256").update(canonical(schema ?? null)).digest("hex").slice(0, 12);
+}
+
+/** The digest a canonical katy pilot scope pins today. */
+export const PILOT_SCHEMA_DIGEST = schemaDigest(PILOT_SCHEMA);
 
 /** A doc's front matter (between its `---` lines), or null when it has none. */
 export function frontMatter(text: string): string | null {
 	return /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? null;
 }
 
-/** Whether a doc's front matter is a pilot's: `katy:pilot`, or the deprecated bare `pilot`. */
-export function isPilotDoc(head: string | null | undefined): head is string {
-	return Boolean(head && PILOT_KIND.test(head));
-}
-
-/** Whether a pilot doc's front matter has the deprecated bare `kind: pilot`. */
-export function isBarePilotDoc(head: string | null | undefined): boolean {
-	return Boolean(head && BARE_PILOT_KIND.test(head));
+/** The fields of the `scopes:` entry front matter `head` has for `owner`, or null when it has none. */
+export function scopeOf(head: string, owner: string): Record<string, string> | null {
+	const block = /^scopes:[ \t]*\r?\n((?:[ \t]+.*(?:\r?\n|$))*)/m.exec(head)?.[1];
+	if (!block) return null;
+	const lines = block.split(/\r?\n/);
+	const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+["']?${owner}["']?:\\s*(\\{.*\\})?\\s*$`).test(line));
+	if (start < 0) return null;
+	const fields: Record<string, string> = {};
+	// The flow form, `- <owner>: {canonical: true, version: …, schema: …}`.
+	const flow = /\{(.*)\}/.exec(lines[start]!)?.[1];
+	if (flow) for (const pair of flow.split(",")) {
+		const m = /^\s*([\w-]+)\s*:\s*["']?([^"']*?)["']?\s*$/.exec(pair);
+		if (m) fields[m[1]!] = m[2]!;
+	}
+	const indent = /^(\s*)/.exec(lines[start]!)![1]!.length;
+	for (const line of lines.slice(start + 1)) {
+		if (!line.trim()) continue;
+		const lead = /^(\s*)/.exec(line)![1]!.length;
+		if (lead <= indent || /^\s*-\s/.test(line)) break;
+		const m = /^\s*([\w-]+)\s*:\s*["']?([^"']*?)["']?\s*$/.exec(line);
+		if (m) fields[m[1]!] = m[2]!;
+	}
+	return fields;
 }
 
 /**
- * Where katy warns of a pilot doc still of the bare `kind: pilot`: stderr, once per doc (by its id, else its path) per
- * process, however often it is read. `warn` is swappable for tests.
+ * How a doc's front matter is a pilot doc, or `none`:
+ * - `canonical`: `kind: pilot` with katy's canonical scope (`stale` when its schema digest isn't katy's current one);
+ * - `literal`: `kind: katy:pilot`, as this kind was first written;
+ * - `bare`: `kind: pilot` with no canonical katy scope, a hero's own kind (deprecated).
+ */
+export type PilotForm = { form: "canonical"; stale: string | null } | { form: "literal" } | { form: "bare" } | { form: "none" };
+export function pilotForm(head: string | null | undefined): PilotForm {
+	if (!head) return { form: "none" };
+	if (/^kind:\s*["']?katy:pilot["']?\s*$/m.test(head)) return { form: "literal" };
+	if (!/^kind:\s*["']?pilot["']?\s*$/m.test(head)) return { form: "none" };
+	const scope = scopeOf(head, KATY_CAPE_ID);
+	if (!scope || scope.canonical !== "true") return { form: "bare" };
+	return { form: "canonical", stale: scope.schema && scope.schema !== PILOT_SCHEMA_DIGEST ? scope.schema : null };
+}
+
+/** Whether a doc's front matter is a pilot's, in any form katy reads. */
+export function isPilotDoc(head: string | null | undefined): head is string {
+	return pilotForm(head).form !== "none";
+}
+
+/** Whether a pilot doc is a hero's own bare `kind: pilot`, with no canonical katy scope (deprecated). */
+export function isBarePilotDoc(head: string | null | undefined): boolean {
+	return pilotForm(head).form === "bare";
+}
+
+/**
+ * Where katy warns of a pilot doc that is a hero's own bare `kind: pilot`, or pins a stale katy schema: stderr, once
+ * per doc (by its id, else its path) per process, however often it is read. `warn` is swappable for tests.
  */
 export const barePilot = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
 
-/** What katy says of a pilot doc still of the bare `kind: pilot`, and how to fix it. */
+// The id and path come from a committed doc: control characters are dropped before they reach a terminal.
+const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+
+/** What katy says of a pilot doc of a hero's own bare `kind: pilot`, and how to fix it. */
 export function barePilotMessage(path: string, id?: string): string {
-	// The id and path come from a committed doc: control characters are dropped before they reach a terminal.
-	const plain = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
-	return `katy: pilot doc ${plain(path)} is of kind pilot, which is deprecated: re-kind it katy:pilot (nosedive crud ${plain(id || path)} --kind katy:pilot; a later katy drops the fallback)`;
+	return `katy: pilot doc ${plain(path)} is of the hero's own kind pilot, which is deprecated: make it katy's (nosedive crud ${plain(id || path)} --kind katy:pilot; a later katy drops the fallback)`;
 }
 
-/** Warns, once per doc, when the pilot doc at `path` (front matter `head`) is still of the bare `kind: pilot`. */
+/** What katy says of a pilot doc whose katy scope pins a schema other than katy's current one, and how to re-pin it. */
+export function stalePilotMessage(path: string, pinned: string, id?: string): string {
+	return `katy: pilot doc ${plain(path)} pins katy's pilot schema ${plain(pinned)}, not the current ${PILOT_SCHEMA_DIGEST}: re-pin it (nosedive crud ${plain(id || path)} --kind katy:pilot)`;
+}
+
+/** Warns, once per doc, when the pilot doc at `path` (front matter `head`) is bare or pins a stale schema. */
 export function warnBarePilot(head: string, path: string): void {
-	if (!isBarePilotDoc(head)) return;
+	const form = pilotForm(head);
+	if (form.form !== "bare" && !(form.form === "canonical" && form.stale)) return;
 	const id = /^id:\s*["']?([^"'\s]+)/m.exec(head)?.[1];
 	const key = id || path;
 	if (barePilot.warned.has(key)) return;
 	barePilot.warned.add(key);
-	barePilot.warn(barePilotMessage(path, id));
+	barePilot.warn(form.form === "bare" ? barePilotMessage(path, id) : stalePilotMessage(path, (form as { stale: string }).stale, id));
 }

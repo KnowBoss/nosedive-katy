@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EffortOpts } from "./efforts.ts";
 import type { Runner } from "./pr.ts";
-import { tempDir } from "./test-hero.ts";
+import { KATY_PILOT_SCOPE, tempDir } from "./test-hero.ts";
 
 // The team commands' tests share this: a throwaway team of machines around a temp bare remote (never origin), and fake
 // gh and az. No test reaches GitHub or Azure DevOps, and no PR is ever made.
@@ -38,7 +38,7 @@ export function team(machines = 1, origin?: string) {
 	writeFileSync(join(seed, ".gitignore"), ".nosedive/local/\n");
 	writeFileSync(join(seed, ".nosedive", "config.yaml"), `id: ${HERO_ID}\nroots:\n  - kb/${HERO_ID}.md\n`);
 	writeFileSync(join(seed, "kb", `${HERO_ID}.md`), `---\nkind: hero\nid: ${HERO_ID}\nname: testhero\ngist: "A hero for katy's team tests"\n---\n\n# testhero\n`);
-	writeFileSync(join(seed, "kb", `${PILOT_ID}.md`), `---\nkind: katy:pilot\nid: ${PILOT_ID}\nname: ${PILOT}\ngist: A pilot\nmeta:\n  git-email: ${EMAIL}\n---\n\n# Test pilot\n`);
+	writeFileSync(join(seed, "kb", `${PILOT_ID}.md`), `---\nkind: pilot\n${KATY_PILOT_SCOPE}id: ${PILOT_ID}\nname: ${PILOT}\ngist: A pilot\nmeta:\n  git-email: ${EMAIL}\n---\n\n# Test pilot\n`);
 	sh(seed, "-c", `user.email=${EMAIL}`, "-c", "user.name=Test", "add", ".");
 	sh(seed, "-c", `user.email=${EMAIL}`, "-c", "user.name=Test", "commit", "-qm", "hero");
 	sh(seed, "push", "-q", remote, "main");

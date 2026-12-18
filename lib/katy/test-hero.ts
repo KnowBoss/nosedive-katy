@@ -49,6 +49,12 @@ export function tempDir(prefix: string): string {
 	return dir;
 }
 
+/**
+ * The scope that makes a `kind: pilot` doc katy's, as `nosedive crud <id> --kind katy:pilot` writes it (front matter
+ * lines, after `kind:`): katy's cape, canonical, pinned to the pilot kind's schema digest (lib/katy/pilot-kind.ts).
+ */
+export const KATY_PILOT_SCOPE = "scopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n      version: bf458b707d6112c7675ad22cc4b47b6c39b32050\n      schema: bc5e653ae191\n";
+
 /** A throwaway hero for tests, removed after the test: a git repo seeded just enough for katy (a config naming its id and root doc). */
 export function makeHero(): string {
 	const dir = tempDir("katy-hero-");

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hero } from "./hero.ts";
-import { frontMatter, isBarePilotDoc, isPilotDoc, warnBarePilot } from "./pilot-kind.ts";
+import { frontMatter, isPilotDoc, pilotForm, warnBarePilot } from "./pilot-kind.ts";
 import { stateConfig } from "./state.ts";
 
 /** What onboard says for a pilot whose doc gives no pronouns: katy never guesses them from a name. */
@@ -44,8 +44,8 @@ export function pilotPronouns(text: string): string | null {
 }
 
 /**
- * The hero's `katy:pilot` doc named `name` (its path), or null when there is none. A doc still of the bare
- * `kind: pilot` counts too, warned of once (lib/katy/pilot-kind.ts).
+ * The hero's pilot doc named `name` (its path), or null when there is none: katy's pilot kind, or a hero's own
+ * `kind: pilot`, warned of once (lib/katy/pilot-kind.ts).
  */
 export function pilotDocFile(heroDir: string, name: string): string | null {
 	let files: string[];
@@ -114,18 +114,22 @@ export function readPilotDocTimeZone(file: string): string | null {
 	}
 }
 
+/** A pilot doc katy:doctor warns of: a hero's own bare `kind: pilot`, or one whose katy scope pins a stale schema. */
+export type PilotDocIssue = { path: string; id: string | null; name: string | null; issue: "bare" | "stale"; pinned?: string };
+
 /**
- * The hero's pilot docs still of the bare `kind: pilot` (deprecated: `katy:pilot` now), each with its path from the
- * hero and its id, for `katy:doctor`'s warning.
+ * The hero's pilot docs katy warns of, each with its path from the hero and its id, for `katy:doctor`: a hero's own bare
+ * `kind: pilot` (no canonical katy scope; deprecated), or a katy pilot whose scope pins a schema digest other than
+ * katy's current one (stale).
  */
-export function barePilotDocs(heroDir: string): { path: string; id: string | null; name: string | null }[] {
+export function barePilotDocs(heroDir: string): PilotDocIssue[] {
 	let files: string[];
 	try {
 		files = readdirSync(join(heroDir, "kb")).filter((file) => file.endsWith(".md")).sort();
 	} catch {
 		return [];
 	}
-	const bare: { path: string; id: string | null; name: string | null }[] = [];
+	const issues: PilotDocIssue[] = [];
 	for (const file of files) {
 		let head: string | null;
 		try {
@@ -133,16 +137,18 @@ export function barePilotDocs(heroDir: string): { path: string; id: string | nul
 		} catch {
 			continue;
 		}
-		if (!isBarePilotDoc(head)) continue;
-		bare.push({ path: join("kb", file), id: /^id:\s*["']?([^"'\s]+)/m.exec(head!)?.[1] ?? null, name: /^name:\s*["']?([^"'\s]+)/m.exec(head!)?.[1] ?? null });
+		const form = pilotForm(head);
+		const doc = { path: join("kb", file), id: /^id:\s*["']?([^"'\s]+)/m.exec(head ?? "")?.[1] ?? null, name: /^name:\s*["']?([^"'\s]+)/m.exec(head ?? "")?.[1] ?? null };
+		if (form.form === "bare") issues.push({ ...doc, issue: "bare" });
+		else if (form.form === "canonical" && form.stale) issues.push({ ...doc, issue: "stale", pinned: form.stale });
 	}
-	return bare;
+	return issues;
 }
 
 /**
- * Every `katy:pilot` doc in the hero's `kb/` (a bare `kind: pilot` one too, warned of once), by name, with the pronouns
- * it gives (else {@link PRONOUNS_NOT_GIVEN}), so katy has each pilot's at hand before it refers to one. A doc that can't
- * be read, or has no name, is left out.
+ * Every pilot doc in the hero's `kb/` (katy's `pilot` kind; a hero's own bare `kind: pilot` too, warned of once), by
+ * name, with the pronouns it gives (else {@link PRONOUNS_NOT_GIVEN}), so katy has each pilot's at hand before it refers
+ * to one. A doc that can't be read, or has no name, is left out.
  */
 export function heroPilots(heroDir: string): HeroPilot[] {
 	let files: string[];

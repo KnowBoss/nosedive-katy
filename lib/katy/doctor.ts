@@ -10,6 +10,7 @@ import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { docLink, originUrl, parseOrigin } from "./pr.ts";
+import { PILOT_SCHEMA_DIGEST } from "./pilot-kind.ts";
 import { barePilotDocs } from "./pilots.ts";
 import { pilotOf } from "./team.ts";
 import { harnessKey } from "./tested-setups.ts";
@@ -474,14 +475,17 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 }
 
 /**
- * Each pilot doc still of the bare `kind: pilot` (katy-rpc 1.28.14): katy declares `katy:pilot` now and reads the bare
- * kind as its deprecated form, so a warning, never failing.
+ * Each pilot doc katy reads but warns of (katy-rpc 1.28.14): a hero's own bare `kind: pilot`, with no canonical katy
+ * scope (deprecated: katy declares the pilot kind now), or one whose katy scope pins a stale schema. A warning, never
+ * failing; one crud command fixes both.
  */
 function pilotKindCheck(hero: Hero): DoctorWarning[] {
 	return barePilotDocs(hero.dir).map((doc) => ({
 		id: `pilot-kind:${doc.name ?? doc.id ?? doc.path}`,
 		what: `${doc.name ?? doc.path}'s pilot doc`,
-		detail: `${doc.path} is of kind pilot, which is deprecated: katy declares katy:pilot now (a later katy drops the fallback)`,
+		detail: doc.issue === "bare"
+			? `${doc.path} is of the hero's own kind pilot, which is deprecated: katy declares the pilot kind now (a later katy drops the fallback)`
+			: `${doc.path} pins katy's pilot schema ${doc.pinned}, not the current ${PILOT_SCHEMA_DIGEST}`,
 		fix: `nosedive crud ${doc.id ?? doc.path} --kind katy:pilot`,
 	}));
 }
