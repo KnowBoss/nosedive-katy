@@ -2087,8 +2087,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async retitle(thread: unknown, title: unknown, by: { pilot: Pilot } | { session: string }) {
 			const name = cleanId(thread, "A thread");
 			if (name === UNSORTED_THREAD) throw new KatyError(`The ${UNSORTED_TITLE} thread keeps its title.`, 409, "invalid");
-			// One line: a pasted line break or tab is a space in a thread list.
-			const named = cleanShort(typeof title === "string" ? title.replace(/\s+/g, " ") : title, "a title", 120);
+			// One line: a pasted line break or tab is a space in a thread list. Its credentials are redacted, as every title is.
+			const named = cleanTitle(typeof title === "string" ? title.replace(/\s+/g, " ") : title);
 			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
 			return locked(async () => {
 				// The claim is checked under the log's lock, which a take-over takes too: a session the claim left while this

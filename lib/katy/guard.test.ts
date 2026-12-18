@@ -175,7 +175,7 @@ test("anyone else is refused, loudly, and nothing is written", async () => {
 	assert.equal(cli(hero, "answer", { question: "q", option: "o", pilot: "test-pilot" }).code, "not-katy");
 	assert.equal(cli(hero, "braindump", {}).code, "not-katy");
 	assert.equal(cli(hero, "close", { thread: "00000000-0000-4000-8000-000000000001", pilot: "test-pilot" }).code, "not-katy");
-	// A rename as the pilot is the pilot's write too (katy-rpc 1.26.80): no stray process retitles as them.
+	// A rename as the pilot is the pilot's write too (katy-rpc 1.27.6): no stray process retitles as them.
 	assert.equal(cli(hero, "thread-title", { thread: "00000000-0000-4000-8000-000000000001", title: "Mine now", pilot: "test-pilot" }).code, "not-katy");
 	assert.equal(log(hero), before, "nothing was written");
 	// Reads stay open to all; katy's own close names its session, which the claim checks as before.
