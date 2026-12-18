@@ -10,6 +10,7 @@ import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
 import { permission, sessionStart } from "./hooks.ts";
 import { inboxItem } from "./inbox.ts";
+import { rotateLog } from "./rotate.ts";
 import { setApprovalReview } from "./roster.ts";
 import { cardApp, makeHero } from "./test-hero.ts";
 
@@ -126,6 +127,20 @@ test("a close that follows up an expired ask's Decide keeps it the pilot's: its 
 	await pick(carried, "Allow");
 	const back = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
 	assert.deepEqual(back.map((i) => [i.decision, i.question]), [["allow", carried.id]]);
+});
+
+test("rotation keeps a closed thread whose pick katy hasn't replied to, and moves it once katy has", async () => {
+	const { dir, channel, expire, questions, wait, pick } = await setup();
+	await expire("npm publish");
+	const [q] = await questions();
+	await pick(q!, "Allow");
+	const [item] = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
+	await channel.closeByKaty("s1", q!.thread!, { finding: "Asked the agent to re-run it." });
+	const later = Date.now() + 30 * 24 * 3_600_000;
+	assert.equal((await rotateLog(channel, { now: later, days: 1 })).threads, 0, "a pick still pending holds its thread");
+	assert.equal(pendingRetries(await channel.events(), "s1").length, 1);
+	await runCommand("say", { session: "s1", text: "Re-ran it.", "reply-to": item!.id }, { cwd: dir });
+	assert.equal((await rotateLog(channel, { now: later, days: 1 })).threads, 1, "handled: it rotates as any quiet thread");
 });
 
 test("an expired ask goes in the open thread on its feat", async () => {
