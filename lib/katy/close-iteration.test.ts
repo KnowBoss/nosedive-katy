@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cutNext } from "./close-iteration.ts";
@@ -188,6 +188,7 @@ test("the effort is done: --close-iteration --done is kept in push.json, and onc
 		const described = await runCommand("push", { "close-iteration": true }, env);
 		assert.deepEqual([described.step, described.done], ["described", true]);
 		assert.match(String(described.then), /cuts nothing: the effort is done/);
+		assert.doesNotMatch(String(described.then), /source branch/, "--done cuts nothing, so recreates nothing: no promise that it does");
 		const rebaser = join(h.t.root, "rebaser");
 		sh(h.t.root, "clone", "-q", h.t.remote, rebaser);
 		sh(rebaser, "switch", "-q", "-c", "merging", `origin/${EFFORT}`);
@@ -214,6 +215,7 @@ test("the host deleted the effort's branch when its PR merged (katy#299): the cl
 		runPrinted(String(first.command));
 		const described = await runCommand("push", { "close-iteration": true }, env);
 		assert.equal(described.step, "described");
+		assert.match(String(described.then), /deleting its source branch on merge is fine: the close recreates it when it cuts nosedive\/effort\/alpha\.2/, "said before the merge too");
 		const compacted = h.remoteTip(EFFORT);
 		const drop = () => sh(h.t.remote, "update-ref", "-d", `refs/heads/${EFFORT}`);
 
@@ -259,6 +261,15 @@ test("cutNext: a missing effort branch is refused unless the PR merged; a presen
 		assert.equal(refused.step, "next");
 		assert.match(refused.why, /couldn't fetch main and nosedive\/effort\/alpha/);
 		assert.deepEqual([h.remoteTip(EFFORT), h.remoteTip(ITER2)], ["", ""], "nothing recreated or cut");
+		// Merged, but the cut's own push fails after the recreate: the refusal says origin already changed.
+		const hook = join(h.t.remote, "hooks", "pre-receive");
+		writeFileSync(hook, `#!/bin/sh\nwhile read old new ref; do case "$ref" in *.2) echo "no .2" >&2; exit 1;; esac; done\n`);
+		chmodSync(hook, 0o755);
+		const half = await cutNext({ main: o.main, effort, iteration, local: "alpha", source, merged: true });
+		assert.ok("why" in half);
+		assert.match(half.why, /^couldn't push nosedive\/effort\/alpha\.2 \(a plain push\): .*\(origin had no nosedive\/effort\/alpha \(deleted when its PR merged\): recreated at main's merged tip [0-9a-f]{12}, a plain push\)$/s);
+		assert.equal(h.remoteTip(EFFORT), h.remoteTip("main"), "recreated before the refusal");
+		rmSync(hook);
 		// Present: no recreate note, the branch untouched.
 		sh(h.t.remote, "update-ref", `refs/heads/${EFFORT}`, before);
 		const cut = await cutNext({ main: o.main, effort, iteration, local: "alpha", source, merged: true });
