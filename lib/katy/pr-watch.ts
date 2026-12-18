@@ -1,19 +1,23 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isBot } from "./assess.ts";
 import { renameBusySync } from "./busy-rename.ts";
-import { ID, KatyError, UNSORTED_THREAD, type KatyChannel } from "./channel.ts";
+import { HIDDEN, ID, KatyError, openDecidesOf, plainLine, PR_REVIEW_OPTIONS, UNSORTED_THREAD, type KatyChannel } from "./channel.ts";
 import { chatText } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
-import { cliHint, runCmd, type Runner } from "./pr.ts";
+import { cliHint, originUrl, parseOrigin, runCmd, type Runner } from "./pr.ts";
+import { assignments } from "./roster.ts";
 import { secretsOf } from "./state.ts";
 
 // PR watches (katy-rpc 1.27.0, nosedive-katy#247): katy asks someone a question on a PR (a reviewer, its owner) and hears
 // the answer. A watch names a PR comment thread (or a whole PR) on GitHub or Azure DevOps and the katy thread it belongs
 // to; a named app's katy:rpc (the long-lived process: brij) polls each watch through gh or az, as katy's other PR reads
 // do, and turns each new reply into a `pr-reply` item in that katy thread for katy's next wait. A whole GitHub PR's watch
-// hears its reviews too (approved, changes requested, commented, dismissed; nosedive-katy#193). Pure code: no model reads
-// or writes anything here. The store keeps no comment text, only where each watch stands.
+// hears its reviews too (approved, changes requested, commented, dismissed; nosedive-katy#193). With `--mine on` (katy-rpc
+// 1.28.0, nosedive-katy#193) the poller also finds the pilot's own open PRs and keeps a `mine` watch on each, which turns
+// a round's new reviews from others into one `pr-review` item for katy's Decide. Pure code: no model reads or writes
+// anything here. The store keeps no comment text, only where each watch stands.
 
 /** How often a watch is checked while replies come: every 5 minutes. */
 export const WATCH_INTERVAL_MS = 5 * 60_000;
@@ -31,6 +35,17 @@ export const MAX_WATCHES = 50;
 export const EXCERPT = 280;
 /** The most replies one check of one watch turns into items: the rest wait for the next check. */
 export const MAX_REPLIES = 10;
+/** How often the poller looks for the pilot's open PRs, with `--mine on`: every 5 minutes at most. */
+export const DISCOVER_EVERY_MS = 5 * 60_000;
+/** The most points one pr-review item lists, and how long each may be. */
+const MAX_POINTS = 20;
+const POINT_MAX = 140;
+
+/**
+ * What a watch is for: `reply`, the answers to something katy asked on a PR (a comment thread, or a whole PR), for
+ * `--days`; `mine`, the reviews on one of the pilot's own open PRs, found by `--mine on`, for as long as the PR is open.
+ */
+export type WatchMode = "reply" | "mine";
 
 /** A PR on GitHub (github.com or an Enterprise host) or Azure DevOps, by what gh or az needs to reach it. */
 export type PrRef =
@@ -48,14 +63,17 @@ export type PrWatch = {
 	pr: string;
 	ref: PrRef;
 	thread: CommentThread | null;
-	/** The katy thread the replies go to. */
-	katyThread: string;
+	/** What the watch is for; a watch stored before modes is a `reply` watch. */
+	mode: WatchMode;
+	/** The katy thread the replies go to; a `mine` watch has none until it first finds a review, or once its thread is deleted. */
+	katyThread: string | null;
 	/** Who katy asked there (a login, a unique name or a display name), or null. */
 	asked: string | null;
 	/** Who opened the comment thread, read when the watch was made: their own follow-ups are katy's or the pilot's, never a reply. */
 	opener: string | null;
 	createdAt: string;
-	expiresAt: string;
+	/** When a `reply` watch ends; null for a `mine` watch, which lives while its PR is open. */
+	expiresAt: string | null;
 	lastCheckedAt: string | null;
 	nextCheckAt: string;
 	/** Checks in a row that found nothing new: the backoff's exponent. */
@@ -83,9 +101,10 @@ const REVIEW_STATES: Record<string, ReviewState> = { APPROVED: "approved", CHANG
 /**
  * `author` is the name a reply shows; `who` is the account it is matched by (the person asked, the opener): a GitHub login,
  * or an Azure DevOps unique name, never a display name, which two accounts may share. `id` is the host's id when `order`
- * is not it (a review's). A review carries its `review` state; a diff comment its file `path` and `line`.
+ * is not it (a review's). A review carries its `review` state; a diff comment its file `path` and `line`; `bot` is the
+ * host's own word that the account is an app's.
  */
-export type Comment = { stream: Stream; order: string; id?: string; author: string; who: string; body: string; url: string; at: string; thread: string | null; review?: ReviewState; path?: string; line?: number };
+export type Comment = { stream: Stream; order: string; id?: string; author: string; who: string; body: string; url: string; at: string; thread: string | null; review?: ReviewState; path?: string; line?: number; bot?: boolean };
 
 const store = (dir: string) => join(dir, "pr-watches.json");
 const lockDir = (dir: string) => join(dir, "pr-watches.lock");
@@ -96,27 +115,39 @@ const lockDir = (dir: string) => join(dir, "pr-watches.lock");
  * for the pilot to mend or remove.
  */
 export function readWatches(dir: string): PrWatch[] {
+	return readStore(dir).watches;
+}
+
+/** Whether `--mine` is on, and when the poller last looked for the pilot's open PRs. */
+export type MineSetting = { on: boolean; discoveredAt: string | null };
+const MINE_OFF: MineSetting = { on: false, discoveredAt: null };
+
+/** The store whole: the watches, and the `--mine` setting (off when it has none). Refused `broken` as readWatches says. */
+function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting } {
 	let text: string;
 	try {
 		text = readFileSync(store(dir), "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { watches: [], mine: MINE_OFF };
 		throw new KatyError(`katy can't read its PR watches (${store(dir)}): ${(error as Error).message}`, 500, "broken");
 	}
-	let raw: { watches?: unknown } | null = null;
+	let raw: { watches?: unknown; mine?: unknown } | null = null;
 	try {
 		raw = JSON.parse(text) as { watches?: unknown };
 	} catch { /* below */ }
 	if (!raw || typeof raw !== "object" || !Array.isArray(raw.watches)) throw new KatyError(`katy's PR watches (${store(dir)}) aren't a list of watches: mend or remove the file; katy changes nothing until then.`, 500, "broken");
-	return (raw.watches as PrWatch[]).filter((w) => w && typeof w.id === "string" && typeof w.pr === "string" && w.ref && typeof w.katyThread === "string").map(upgrade);
+	const watches = (raw.watches as PrWatch[]).filter((w) => w && typeof w.id === "string" && typeof w.pr === "string" && w.ref && (typeof w.katyThread === "string" || w.katyThread === null)).map(upgrade);
+	const m = raw.mine as Partial<MineSetting> | undefined;
+	const mine = m && typeof m === "object" && m.on === true ? { on: true, discoveredAt: typeof m.discoveredAt === "string" ? m.discoveredAt : null } : MINE_OFF;
+	return { watches, mine };
 }
 
-/** Writes the store whole: a temp file beside it, renamed over it, so a reader never sees half of it. */
-function writeWatches(dir: string, watches: PrWatch[]) {
+/** Writes the store whole: a temp file beside it, renamed over it, so a reader never sees half of it. The `--mine` setting is kept unless given. */
+function writeWatches(dir: string, watches: PrWatch[], mine: MineSetting = readStore(dir).mine) {
 	mkdirSync(dir, { recursive: true });
 	const tmp = join(dir, `.pr-watches.${process.pid}.${randomUUID().slice(0, 8)}.tmp`);
 	try {
-		writeFileSync(tmp, `${JSON.stringify({ watches }, null, "\t")}\n`, { mode: 0o600 });
+		writeFileSync(tmp, `${JSON.stringify({ watches, ...(mine.on ? { mine } : {}) }, null, "\t")}\n`, { mode: 0o600 });
 		renameBusySync(tmp, store(dir));
 	} catch (error) {
 		rmSync(tmp, { force: true });
@@ -271,14 +302,14 @@ function lines<T>(text: string): T[] | undefined {
 	return out;
 }
 
-type Ghc = { id: number; user: string | null; body: string | null; url: string | null; at: string | null; reply: number | null; path?: string | null; line?: number | null };
+type Ghc = { id: number; user: string | null; body: string | null; url: string | null; at: string | null; reply: number | null; path?: string | null; line?: number | null; bot?: boolean | null };
 // A diff comment's line is where it stands now, else (the diff moved on) where it was written; a conversation comment has neither.
-const GH_COMMENT = "{id: .id, user: .user.login, body: .body, url: .html_url, at: .created_at, reply: .in_reply_to_id, path: .path, line: (.line // .original_line)}";
-type Ghr = { id: number; user: string | null; state: string | null; body: string | null; url: string | null; at: string | null };
-const GH_REVIEW = "{id: .id, user: .user.login, state: .state, body: .body, url: .html_url, at: .submitted_at}";
+const GH_COMMENT = "{id: .id, user: .user.login, bot: (.user.type == \"Bot\"), body: .body, url: .html_url, at: .created_at, reply: .in_reply_to_id, path: .path, line: (.line // .original_line)}";
+type Ghr = { id: number; user: string | null; state: string | null; body: string | null; url: string | null; at: string | null; bot?: boolean | null };
+const GH_REVIEW = "{id: .id, user: .user.login, bot: (.user.type == \"Bot\"), state: .state, body: .body, url: .html_url, at: .submitted_at}";
 
-/** What one check reads: the PR's state, and its comments in the watch's scope, oldest first. */
-export type Read = { ok: true; state: "open" | "closed" | "merged"; comments: Comment[] } | { ok: false; hint: string };
+/** What one check reads: the PR's state (and its title and head commit, when the host says), and its comments in the watch's scope, oldest first. */
+export type Read = { ok: true; state: "open" | "closed" | "merged"; title?: string; head?: string; comments: Comment[] } | { ok: false; hint: string };
 
 async function call(run: Runner, cmd: string, args: string[]) {
 	try {
@@ -291,11 +322,12 @@ async function call(run: Runner, cmd: string, args: string[]) {
 async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: CommentThread | null, run: Runner): Promise<Read> {
 	const base = `repos/${ref.owner}/${ref.repo}`;
 	const host = ref.hostname === "github.com" ? [] : ["--hostname", ref.hostname];
-	const pr = await call(run, "gh", ["api", ...host, `${base}/pulls/${ref.number}`, "--jq", "{state: .state, merged: .merged}"]);
+	const pr = await call(run, "gh", ["api", ...host, `${base}/pulls/${ref.number}`, "--jq", "{state: .state, merged: .merged, title: .title, head: .head.sha}"]);
 	if (pr.code !== 0) return { ok: false, hint: /not found|404/i.test(pr.stderr) ? `no PR ${ref.number} in ${ref.owner}/${ref.repo}` : cliHint("gh", pr) };
-	const facts = json<{ state?: string; merged?: boolean }>(pr.stdout.trim());
+	const facts = json<{ state?: string; merged?: boolean; title?: unknown; head?: unknown }>(pr.stdout.trim());
 	if (!facts) return { ok: false, hint: "gh printed something that isn't JSON" };
 	const state = facts.merged ? "merged" : facts.state === "closed" ? "closed" : "open";
+	const about = { ...(typeof facts.title === "string" ? { title: facts.title } : {}), ...(typeof facts.head === "string" && /^[0-9a-f]{7,64}$/i.test(facts.head) ? { head: facts.head } : {}) };
 	const read = async <T>(path: string, shape: string): Promise<{ all: T[] } | { hint: string }> => {
 		const r = await call(run, "gh", ["api", ...host, "--paginate", `${base}/${path}?per_page=100`, "--jq", `.[] | ${shape}`]);
 		if (r.code !== 0) return { hint: cliHint("gh", r) };
@@ -315,7 +347,7 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 			const author = c.user ?? "";
 			const own = scope === "pulls" ? `discussion_r${c.reply ?? c.id}` : null;
 			const where = scope === "pulls" && typeof c.path === "string" && c.path ? { path: c.path, ...(Number.isSafeInteger(c.line) && c.line! > 0 ? { line: c.line! } : {}) } : {};
-			comments.push({ stream: scope === "issues" ? "issues" : "pulls", order: String(c.id), author, who: author, body: c.body ?? "", url: c.url ?? "", at: c.at ?? "", thread: thread ? threadName(thread) : own, ...where });
+			comments.push({ stream: scope === "issues" ? "issues" : "pulls", order: String(c.id), author, who: author, body: c.body ?? "", url: c.url ?? "", at: c.at ?? "", thread: thread ? threadName(thread) : own, ...where, ...(c.bot === true ? { bot: true } : {}) });
 		}
 	}
 	// A whole PR's reviews too (an approval, changes requested), as their own stream: a review comment's thread or the
@@ -333,7 +365,7 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 			if (review === "commented" && !(r.body ?? "").trim()) continue;
 			const at = new Date(r.at).toISOString();
 			const author = r.user ?? "";
-			comments.push({ stream: "reviews", order: `${at} ${String(r.id).padStart(20, "0")}`, id: String(r.id), author, who: author, body: r.body ?? "", url: r.url ?? "", at: r.at, thread: null, review });
+			comments.push({ stream: "reviews", order: `${at} ${String(r.id).padStart(20, "0")}`, id: String(r.id), author, who: author, body: r.body ?? "", url: r.url ?? "", at: r.at, thread: null, review, ...(r.bot === true ? { bot: true } : {}) });
 		}
 	}
 	// Oldest first by when each was written; ids order only within one stream (conversation and review comments are numbered apart).
@@ -343,9 +375,9 @@ async function readGithub(ref: Extract<PrRef, { host: "github" }>, thread: Comme
 	if (!thread) {
 		const me = await viewer(ref.hostname, run);
 		if ("hint" in me) return { ok: false, hint: me.hint };
-		return { ok: true, state, comments: comments.filter((c) => !wroteBy(c, me.login)) };
+		return { ok: true, state, ...about, comments: comments.filter((c) => !wroteBy(c, me.login)) };
 	}
-	return { ok: true, state, comments };
+	return { ok: true, state, ...about, comments };
 }
 
 /** gh's own login per host, per runner (one lookup a process for the real gh): read once it is known, never cached on failure. */
@@ -367,11 +399,15 @@ type AdoThread = { id?: number; comments?: AdoComment[]; isDeleted?: boolean };
 
 async function readAdo(ref: Extract<PrRef, { host: "ado" }>, thread: CommentThread | null, run: Runner, pr: string): Promise<Read> {
 	const org = `https://dev.azure.com/${encodeURIComponent(ref.org)}`;
-	const show = await call(run, "az", ["repos", "pr", "show", "--organization", org, "--id", String(ref.number), "--query", "status", "-o", "json"]);
+	const show = await call(run, "az", ["repos", "pr", "show", "--organization", org, "--id", String(ref.number), "--query", "{status: status, title: title, head: lastMergeSourceCommit.commitId}", "-o", "json"]);
 	if (show.code !== 0) return { ok: false, hint: /does not exist|not found|TF401180/i.test(show.stderr) ? `no PR ${ref.number} in ${ref.project}/${ref.repo}` : cliHint("az", show) };
-	const status = json<string>(show.stdout.trim());
+	// The PR's status, title and head; a bare status as an older query answered it is read too.
+	const shown = json<string | { status?: unknown; title?: unknown; head?: unknown }>(show.stdout.trim());
+	const facts = typeof shown === "string" ? { status: shown } : shown && typeof shown === "object" ? shown : undefined;
+	const status = facts?.status;
 	if (typeof status !== "string") return { ok: false, hint: "az printed something that isn't JSON" };
 	const state = status === "completed" ? "merged" : status === "abandoned" ? "closed" : "open";
+	const about = { ...(typeof facts?.title === "string" ? { title: facts.title } : {}), ...(typeof facts?.head === "string" && /^[0-9a-f]{7,64}$/i.test(facts.head) ? { head: facts.head } : {}) };
 	const route = ["--route-parameters", `project=${ref.project}`, `repositoryId=${ref.repo}`, `pullRequestId=${ref.number}`, ...(thread ? [`threadId=${thread.id}`] : [])];
 	const r = await call(run, "az", ["devops", "invoke", "--organization", org, "--area", "git", "--resource", "pullRequestThreads", ...route, "--api-version", "7.1", "-o", "json"]);
 	if (r.code !== 0) return { ok: false, hint: /does not exist|not found|TF401180|TF401181/i.test(r.stderr) && thread ? `no comment thread ${thread.id} on PR ${ref.number}` : cliHint("az", r) };
@@ -388,7 +424,25 @@ async function readAdo(ref: Extract<PrRef, { host: "ado" }>, thread: CommentThre
 		}
 	}
 	comments.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
-	return { ok: true, state, comments };
+	// A whole PR has no opener: az's own account (the pilot's, which posts katy's comments) is left out, as on GitHub.
+	if (!thread) {
+		const me = await adoViewer(run);
+		if ("hint" in me) return { ok: false, hint: me.hint };
+		return { ok: true, state, ...about, comments: comments.filter((c) => !wroteBy(c, me.login)) };
+	}
+	return { ok: true, state, ...about, comments };
+}
+
+/** az's own account (its unique name), per runner, read once it is known, as gh's is. */
+const adoViewers = new WeakMap<Runner, string>();
+async function adoViewer(run: Runner): Promise<{ login: string } | { hint: string }> {
+	const known = adoViewers.get(run);
+	if (known) return { login: known };
+	const r = await call(run, "az", ["account", "show", "--query", "user.name", "-o", "tsv"]);
+	const login = r.stdout.trim();
+	if (r.code !== 0 || !login) return { hint: r.code !== 0 ? cliHint("az", r) : "az named no account" };
+	adoViewers.set(run, login);
+	return { login };
 }
 
 /** Reads a watch's PR: its state and the comments in its scope, through gh or az. Never throws: a failure is a hint. */
@@ -418,8 +472,12 @@ function seenPast(seen: Record<string, string>, comments: readonly Comment[]): R
 	return out;
 }
 
-/** A store's watch in the current shape: an older one's single `lastSeen` (a string or null, one stream) as a record. */
-function upgrade(w: PrWatch): PrWatch {
+/**
+ * A store's watch in the current shape: an older one's single `lastSeen` (a string or null, one stream) as a record, and
+ * a watch stored before modes a `reply` watch.
+ */
+function upgrade(stored: PrWatch): PrWatch {
+	const w: PrWatch = stored.mode === "mine" ? { ...stored, thread: null } : { ...stored, mode: "reply" };
 	const raw = w.lastSeen as unknown;
 	if (raw && typeof raw === "object" && !Array.isArray(raw)) return w;
 	const stream: Stream = w.ref?.host === "ado" ? "ado" : w.thread?.kind === "issue-comment" ? "issues" : "pulls";
@@ -441,8 +499,8 @@ export function nextWait(quiet: number, base = WATCH_INTERVAL_MS): number {
 /** A watch as katy:watch-pr lists it. */
 export function watchView(w: PrWatch, titles: ReadonlyMap<string, string | undefined> = new Map()) {
 	return {
-		id: w.id, pr: w.pr, host: w.ref.host, number: w.ref.number, thread: threadName(w.thread), threadUrl: threadUrl(w), katyThread: w.katyThread,
-		katyThreadTitle: titles.get(w.katyThread) ?? null, asked: w.asked, createdAt: w.createdAt, expiresAt: w.expiresAt, lastCheckedAt: w.lastCheckedAt,
+		id: w.id, mode: w.mode, pr: w.pr, host: w.ref.host, number: w.ref.number, thread: threadName(w.thread), threadUrl: threadUrl(w), katyThread: w.katyThread,
+		katyThreadTitle: (w.katyThread && titles.get(w.katyThread)) ?? null, asked: w.asked, createdAt: w.createdAt, expiresAt: w.expiresAt, lastCheckedAt: w.lastCheckedAt,
 		nextCheckAt: w.nextCheckAt, replies: w.replies, ...(w.lastError ? { lastError: w.lastError } : {}),
 	};
 }
@@ -461,21 +519,36 @@ async function openThreads(channel: KatyChannel): Promise<Map<string, string | u
 }
 
 /**
- * Adds a watch (katy:watch-pr <url> --katy-thread <id>): the PR and comment thread `url` and `thread` name, replies to go
- * to `katyThread`, which must be a thread katy has (not deleted). It reads the PR once now, through gh or az: what is
- * there already is seen (only later replies count), the thread's opener is recorded (their own follow-ups are no reply),
- * and a PR that can't be read, or is closed, is refused. The same PR, thread and katy thread again answers the watch that
- * exists (`existing`), so an app's resend adds nothing.
+ * A new watch on `parsed`, read just now: every comment there (and a whole GitHub PR's every review) is seen, so only
+ * later ones count. A `reply` watch ends after `days`; a `mine` watch has no end but its PR's.
  */
-export async function addWatch(channel: KatyChannel, o: { url: string; thread?: string; katyThread: string; asked?: string; days?: number; run?: Runner; now?: () => number; env?: NodeJS.ProcessEnv }) {
+function seeded(parsed: { pr: string; ref: PrRef; thread: CommentThread | null }, comments: readonly Comment[], o: { mode: WatchMode; katyThread: string | null; asked: string | null; opener: string | null; now: number; days: number }): PrWatch {
+	return {
+		id: randomUUID(), pr: parsed.pr, ref: parsed.ref, thread: parsed.thread, mode: o.mode, katyThread: o.katyThread, asked: o.asked, opener: o.opener,
+		createdAt: new Date(o.now).toISOString(), expiresAt: o.mode === "mine" ? null : new Date(o.now + o.days * 86_400_000).toISOString(), lastCheckedAt: new Date(o.now).toISOString(),
+		nextCheckAt: new Date(o.now + nextWait(0)).toISOString(), quiet: 0, lastSeen: seenPast(readsReviews(parsed) ? { reviews: "" } : {}, comments), replies: 0,
+	};
+}
+
+/**
+ * Adds a watch (katy:watch-pr <url> [--katy-thread <id>]): the PR and comment thread `url` and `thread` name, replies
+ * to go to `katyThread`, which must be a thread katy has (not deleted); with none, the first reply finds one as a mine
+ * watch's review does (placeFor), else starts `PR watch: <ref>: <title>`. It reads the PR once now, through gh or az: what
+ * is there already is seen (only later replies count), the thread's opener is recorded (their own follow-ups are no
+ * reply), and a PR that can't be read, or is closed, is refused. The same PR, thread and katy thread again answers the
+ * watch that exists (`existing`), so an app's resend adds nothing; with no katy thread named, any watch on that PR and
+ * comment thread is the same.
+ */
+export async function addWatch(channel: KatyChannel, o: { url: string; thread?: string; katyThread?: string; asked?: string; days?: number; run?: Runner; now?: () => number; env?: NodeJS.ProcessEnv }) {
 	const parsed = parseWatchUrl(o.url, o.thread ?? "", o.env ?? process.env);
-	if (!ID.test(o.katyThread)) throw new KatyError("--katy-thread names a katy thread by its id.", 400, "invalid");
+	const katyThread = o.katyThread?.trim() || null;
+	if (katyThread !== null && !ID.test(katyThread)) throw new KatyError("--katy-thread names a katy thread by its id.", 400, "invalid");
 	const days = o.days ?? WATCH_DAYS;
 	if (!Number.isFinite(days) || days <= 0 || days > WATCH_MAX_DAYS) throw new KatyError(`--days takes more than 0 and at most ${WATCH_MAX_DAYS} days.`, 400, "invalid");
 	const asked = (o.asked ?? "").trim().replace(/^@/, "").slice(0, 120) || null;
 	const titles = await openThreads(channel);
-	if (!titles.has(o.katyThread) || o.katyThread === UNSORTED_THREAD) throw new KatyError(`katy has no thread ${o.katyThread} to send the replies to: name one of its threads (katy:thread lists them).`, 404, "no-thread");
-	const same = (w: PrWatch) => w.pr === parsed.pr && threadName(w.thread) === threadName(parsed.thread) && w.katyThread === o.katyThread;
+	if (katyThread !== null && (!titles.has(katyThread) || katyThread === UNSORTED_THREAD)) throw new KatyError(`katy has no thread ${katyThread} to send the replies to: name one of its threads (katy:thread lists them), or none for a thread of the PR's own.`, 404, "no-thread");
+	const same = (w: PrWatch) => w.mode === "reply" && w.pr === parsed.pr && threadName(w.thread) === threadName(parsed.thread) && (katyThread === null || w.katyThread === katyThread);
 	const had = readWatches(channel.dir).find(same);
 	if (had) return { watch: watchView(had, titles), existing: true };
 	const run = watchRunner(o.run, o.env);
@@ -487,18 +560,13 @@ export async function addWatch(channel: KatyChannel, o: { url: string; thread?: 
 	const anchor = read.comments.find((c) => c.order === parsed.thread?.id && (parsed.thread.kind === "ado" || c.stream === (parsed.thread.kind === "review" ? "pulls" : "issues")));
 	if (parsed.thread && parsed.thread.kind !== "ado" && !anchor) throw new KatyError(`${parsed.pr} has no comment ${threadName(parsed.thread)}.`, 404, "no-comment-thread");
 	if (parsed.thread?.kind === "ado" && !read.comments.length) throw new KatyError(`${parsed.pr} has no comment thread ${threadName(parsed.thread)}.`, 404, "no-comment-thread");
-	const now = o.now?.() ?? Date.now();
-	const watch: PrWatch = {
-		id: randomUUID(), pr: parsed.pr, ref: parsed.ref, thread: parsed.thread, katyThread: o.katyThread, asked,
-		opener: !parsed.thread ? null : (anchor ?? read.comments[0])?.who || null,
-		createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 86_400_000).toISOString(), lastCheckedAt: new Date(now).toISOString(),
-		nextCheckAt: new Date(now + nextWait(0)).toISOString(), quiet: 0, lastSeen: seenPast(readsReviews(parsed) ? { reviews: "" } : {}, read.comments), replies: 0,
-	};
+	const watch = seeded(parsed, read.comments, { mode: "reply", katyThread, asked, opener: !parsed.thread ? null : (anchor ?? read.comments[0])?.who || null, now: o.now?.() ?? Date.now(), days });
 	return withWatchLock(channel.dir, () => {
 		const all = readWatches(channel.dir);
 		const raced = all.find(same);
 		if (raced) return { watch: watchView(raced, titles), existing: true };
-		if (all.length >= MAX_WATCHES) throw new KatyError(`katy keeps at most ${MAX_WATCHES} PR watches: drop one first (katy:watch-pr --drop <watch>).`, 409, "too-many");
+		// A mine watch lives while its PR is open and isn't counted: only the watches katy asked for are capped.
+		if (all.filter((w) => w.mode === "reply").length >= MAX_WATCHES) throw new KatyError(`katy keeps at most ${MAX_WATCHES} PR watches: drop one first (katy:watch-pr --drop <watch>).`, 409, "too-many");
 		writeWatches(channel.dir, [...all, watch]);
 		return { watch: watchView(watch, titles), existing: false };
 	});
@@ -517,14 +585,272 @@ export async function dropWatch(channel: KatyChannel, id: string) {
 	});
 }
 
-/** The watches, oldest first, each with its katy thread's title. */
+/** The watches, oldest first, each with its katy thread's title, and whether `--mine` is on. */
 export async function listWatches(channel: KatyChannel) {
 	const titles = await openThreads(channel);
-	return { watches: readWatches(channel.dir).map((w) => watchView(w, titles)), interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000 };
+	const { watches, mine } = readStore(channel.dir);
+	return { watches: watches.map((w) => watchView(w, titles)), mine: mine.on, interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000 };
+}
+
+/**
+ * `katy:watch-pr --mine on|off`: on, the poller looks for the pilot's open PRs at its next round (then every 5 minutes)
+ * and keeps a `mine` watch on each; off, it stops looking and drops every `mine` watch. Stored with the watches.
+ */
+export async function setMine(channel: KatyChannel, value: string) {
+	const want = value.trim().toLowerCase();
+	if (want !== "on" && want !== "off") throw new KatyError(`--mine takes on or off, not ${JSON.stringify(value.slice(0, 40))}.`, 400, "invalid");
+	return withWatchLock(channel.dir, () => {
+		const { watches } = readStore(channel.dir);
+		const kept = want === "on" ? watches : watches.filter((w) => w.mode !== "mine");
+		writeWatches(channel.dir, kept, want === "on" ? { on: true, discoveredAt: null } : MINE_OFF);
+		return { mine: want === "on", dropped: watches.length - kept.length };
+	});
 }
 
 export type Ended = { id: string; pr: string; reason: "expired" | "closed" | "merged" | "thread-deleted" };
-export type CheckReport = { checked: number; replies: number; ended: Ended[]; failed: number };
+/** One round: watches checked, `pr-reply` items posted, `pr-review` items posted, mine watches added, watches ended, checks failed. */
+export type CheckReport = { checked: number; replies: number; reviews: number; discovered: number; ended: Ended[]; failed: number };
+
+/** A repo the hero wears, as gh or az reaches it. */
+export type WornRepo = { host: "github"; hostname: string; owner: string; repo: string } | { host: "ado"; org: string; project: string; repo: string };
+
+// A GitHub Enterprise remote: `git@<host>:<owner>/<repo>`, or `https://` or `ssh://` `<host>[:port]/<owner>/<repo>`.
+const ENTERPRISE = /^(?:[^@/\s]+@([^:/\s]+):|(?:ssh|https):\/\/(?:[^@/\s]+@)?([^/:\s]+)(?::\d+)?\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/;
+
+/**
+ * The repos the hero wears: each `.nosedive/repos/<id>.md`'s `meta.remotes.origin` (else its `meta.url`) and the hero's
+ * own origin, on github.com, a GitHub Enterprise host the pilot trusts (`KATY_GH_HOSTS`) or Azure DevOps, each once.
+ * `skipped` names each other host, never read: gh sends an Enterprise token to whatever host it is given.
+ */
+export async function wornRepos(hero: Pick<Hero, "dir">, env: NodeJS.ProcessEnv = process.env): Promise<{ repos: WornRepo[]; skipped: string[] }> {
+	const urls: string[] = [];
+	const dir = join(hero.dir, ".nosedive", "repos");
+	let files: string[] = [];
+	try {
+		files = readdirSync(dir).filter((f) => f.endsWith(".md"));
+	} catch { /* no repo docs */ }
+	for (const f of files) {
+		let text = "";
+		try {
+			text = readFileSync(join(dir, f), "utf8");
+		} catch {
+			continue;
+		}
+		const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? "";
+		const url = /^ {4}origin:[ \t]*["']?([^\s"']+)/m.exec(fm)?.[1] ?? /^ {2}url:[ \t]*["']?([^\s"']+)/m.exec(fm)?.[1];
+		if (url) urls.push(url);
+	}
+	const own = await originUrl(hero.dir);
+	if (own) urls.push(own);
+	const trusted = trustedHosts(env);
+	const repos = new Map<string, WornRepo>();
+	const skipped = new Set<string>();
+	for (const url of urls) {
+		const o = parseOrigin(url);
+		if (o?.host === "ado") {
+			repos.set(`ado:${o.org}/${o.project}/${o.repo}`.toLowerCase(), o);
+			continue;
+		}
+		const m = o ? null : ENTERPRISE.exec(url.trim());
+		const hostname = o ? "github.com" : (m?.[1] ?? m?.[2] ?? "").toLowerCase();
+		const owner = o?.host === "github" ? o.owner : m?.[3];
+		const repo = o?.host === "github" ? o.repo : m?.[4];
+		if (!hostname || !owner || !repo) continue;
+		if (hostname !== "github.com" && !trusted.includes(hostname)) {
+			skipped.add(hostname);
+			continue;
+		}
+		repos.set(`gh:${hostname}/${owner}/${repo}`.toLowerCase(), { host: "github", hostname, owner, repo });
+	}
+	return { repos: [...repos.values()], skipped: [...skipped] };
+}
+
+/**
+ * The open PRs to keep a `mine` watch on: those the pilot's account opened in each repo the hero wears (`gh pr list
+ * --author @me --state open`; on Azure DevOps `az repos pr list --creator <az's account> --status active`) and those
+ * katy's subagents registered (`katy:agent --pr`), each through parsePrUrl, so an untrusted host or a malformed URL is
+ * never read. A repo the host can't list is passed over this time.
+ */
+async function minePrs(hero: Hero, run: Runner, env: NodeJS.ProcessEnv): Promise<Map<string, { pr: string; ref: PrRef }>> {
+	const found = new Map<string, { pr: string; ref: PrRef }>();
+	const take = (url: unknown) => {
+		if (typeof url !== "string") return;
+		try {
+			const { pr, ref } = parsePrUrl(url, env);
+			found.set(pr, { pr, ref });
+		} catch { /* not a PR katy reads */ }
+	};
+	const { repos } = await wornRepos(hero, env);
+	for (const repo of repos) {
+		if (repo.host === "github") {
+			const slug = `${repo.hostname === "github.com" ? "" : `${repo.hostname}/`}${repo.owner}/${repo.repo}`;
+			const r = await call(run, "gh", ["pr", "list", "--repo", slug, "--author", "@me", "--state", "open", "--json", "url", "--limit", "100"]);
+			const list = r.code === 0 ? json<unknown>(r.stdout.trim() || "[]") : undefined;
+			if (Array.isArray(list)) for (const p of list) take((p as { url?: unknown })?.url);
+			continue;
+		}
+		const me = await adoViewer(run);
+		if ("hint" in me) continue;
+		const org = `https://dev.azure.com/${encodeURIComponent(repo.org)}`;
+		const r = await call(run, "az", ["repos", "pr", "list", "--organization", org, "--project", repo.project, "--repository", repo.repo, "--creator", me.login, "--status", "active", "--top", "100", "--query", "[].pullRequestId", "-o", "json"]);
+		const ids = r.code === 0 ? json<unknown>(r.stdout.trim() || "[]") : undefined;
+		if (Array.isArray(ids)) for (const id of ids) if (Number.isSafeInteger(id) && (id as number) > 0) take(`${org}/${encodeURIComponent(repo.project)}/_git/${encodeURIComponent(repo.repo)}/pullrequest/${id}`);
+	}
+	for (const a of assignments(hero)) take(a.pr);
+	return found;
+}
+
+/**
+ * Looks for the pilot's open PRs (minePrs) and adds a `mine` watch on each that has none, seeded as addWatch seeds one:
+ * the PR is read once now, and what is there already counts as seen. A PR that can't be read, or isn't open, is passed
+ * over. Answers how many it added.
+ */
+async function discover(hero: Hero, channel: KatyChannel, run: Runner, env: NodeJS.ProcessEnv, clock: () => number): Promise<number> {
+	const prs = await minePrs(hero, run, env);
+	const watched = new Set(readWatches(channel.dir).filter((w) => w.mode === "mine").map((w) => w.pr));
+	const fresh: PrWatch[] = [];
+	for (const p of prs.values()) {
+		if (watched.has(p.pr)) continue;
+		const parsed = { ...p, thread: null };
+		const read = await readPr(parsed, run);
+		if (!read.ok || read.state !== "open") continue;
+		fresh.push(seeded(parsed, read.comments, { mode: "mine", katyThread: null, asked: null, opener: null, now: clock(), days: 0 }));
+	}
+	if (!fresh.length) return 0;
+	return withWatchLock(channel.dir, () => {
+		const { watches, mine } = readStore(channel.dir);
+		// Turned off meanwhile, or another poller added one first: nothing twice.
+		if (!mine.on) return 0;
+		const have = new Set(watches.filter((w) => w.mode === "mine").map((w) => w.pr));
+		const added = fresh.filter((w) => !have.has(w.pr));
+		if (added.length) writeWatches(channel.dir, [...watches, ...added], mine);
+		return added.length;
+	});
+}
+
+/**
+ * Whether it is time to look for the pilot's open PRs (`--mine on`, and DISCOVER_EVERY_MS since the last look, or
+ * `force`); if so, the look is claimed under the store's lock (its time written first), so two pollers never look at
+ * once and a failing look still waits its turn.
+ */
+async function claimDiscovery(dir: string, now: number, force: boolean): Promise<boolean> {
+	const due = (m: MineSetting) => m.on && (force || !m.discoveredAt || now - Date.parse(m.discoveredAt) >= DISCOVER_EVERY_MS || Number.isNaN(Date.parse(m.discoveredAt)));
+	if (!due(readStore(dir).mine)) return false;
+	return withWatchLock(dir, () => {
+		const { watches, mine } = readStore(dir);
+		if (!due(mine)) return false;
+		writeWatches(dir, watches, { on: true, discoveredAt: new Date(now).toISOString() });
+		return true;
+	});
+}
+
+/**
+ * A review's or comment's body as its points, no model: the first line of each paragraph and each bullet, as plain
+ * text, each clipped; quoted lines, headings, rules, code blocks and HTML comments left out.
+ */
+export function pointsOf(body: string): string[] {
+	const points: string[] = [];
+	let inPara = false;
+	let fenced = false;
+	const text = body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "");
+	for (const raw of text.split("\n")) {
+		if (/^\s*(```|~~~)/.test(raw)) {
+			fenced = !fenced;
+			inPara = false;
+			continue;
+		}
+		const line = raw.trim();
+		if (fenced || !line || line.startsWith(">") || /^#{1,6}(\s|$)/.test(line) || /^(?:[-*_]\s*){3,}$/.test(line)) {
+			inPara = false;
+			continue;
+		}
+		const bullet = /^(?:[-*+]|\d+[.)])\s+/.test(line);
+		if (bullet || !inPara) {
+			const plain = plainLine(line.slice(0, 1000)).replace(new RegExp(HIDDEN.source, "g"), "").trim();
+			if (plain) points.push(clip(plain, POINT_MAX));
+		}
+		inPara = true;
+	}
+	return points;
+}
+
+const clip = (s: string, max: number) => {
+	const chars = Array.from(s);
+	return chars.length <= max ? s : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
+};
+
+/** One review or comment from another account, as a pr-review item lists it: `key` is its stream and id, `word` its kind. */
+export type Feedback = { key: string; author: string; word: string; points: string[]; changesRequested: boolean };
+
+/**
+ * New comments and reviews as feedback (a mine watch's round): a bot's (the host's word, or a known app's login) and a
+ * wordless approval are left out; a review's points are its body's (`pointsOf`), changes requested with none is still
+ * one; a diff comment is one point, `path:line: <its first line>`; a comment with no words is none. Pending reviews
+ * never reach here: GitHub's list has no submitted time for them.
+ */
+export function feedbackOf(comments: readonly Comment[]): Feedback[] {
+	const out: Feedback[] = [];
+	for (const c of comments) {
+		if (c.bot || isBot({ login: c.who })) continue;
+		const author = c.author || c.who || "someone";
+		const key = `${c.stream}:${c.id ?? c.order}`;
+		if (c.stream === "reviews") {
+			if (c.review === "approved" && !c.body.trim()) continue;
+			const points = pointsOf(c.body);
+			if (!points.length && c.review === "changes requested") points.push("requested changes, with no comment");
+			if (!points.length) continue;
+			out.push({ key, author, word: c.review === "commented" || !c.review ? "review" : c.review, points, changesRequested: c.review === "changes requested" });
+			continue;
+		}
+		const first = pointsOf(c.body)[0];
+		if (!first) continue;
+		const point = c.path ? clip(`${c.path}${c.line ? `:${c.line}` : ""}: ${first}`, POINT_MAX) : first;
+		out.push({ key, author, word: "comment", points: [point], changesRequested: false });
+	}
+	return out;
+}
+
+/** The points as a Decide lists them, one line each (`- <author> (<kind>): <point>`), at most MAX_POINTS, redacted. */
+export function reviewLines(feedback: readonly Feedback[], secrets: readonly string[] = []): string[] {
+	const all = feedback.flatMap((f) => f.points.map((p) => chatText(`- ${f.author} (${f.word}): ${p}`, secrets)));
+	return all.length > MAX_POINTS ? [...all.slice(0, MAX_POINTS), `- …and ${all.length - MAX_POINTS} more: read them on the PR`] : all;
+}
+
+/** A PR as a thread title names it: `owner/name#<n>` on GitHub, `project/repo!<n>` on Azure DevOps. */
+export const prRefName = (ref: PrRef) => (ref.host === "github" ? `${ref.owner}/${ref.repo}#${ref.number}` : `${ref.project}/${ref.repo}!${ref.number}`);
+
+/**
+ * The katy thread a PR's reviews go to: its newest thread (one whose title names `ref`, the number whole, or whose words
+ * name the PR's URL), unless that one has an open Decide; null for a new one.
+ */
+async function threadFor(channel: KatyChannel, ref: string, url: string): Promise<string | null> {
+	const events = await channel.events();
+	// The number whole: o/app#7 never finds o/app#70's thread.
+	const whole = (text: string) => new RegExp(`${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
+	const named = whole(ref);
+	const linked = whole(url);
+	const mentioned = new Set(events.flatMap((e) => {
+		const x = e as { text?: unknown; thread?: unknown; id?: unknown };
+		return typeof x.text === "string" && linked.test(x.text) ? [String(x.thread ?? x.id)] : [];
+	}));
+	const newest = (await channel.threads())
+		.filter((t) => t.state !== "deleted" && t.id !== UNSORTED_THREAD && (named.test(t.title ?? "") || mentioned.has(t.id)))
+		.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+	if (!newest) return null;
+	return openDecidesOf(events).some((d) => d.thread === newest.id) ? null : newest.id;
+}
+
+/**
+ * Where a watch's next item goes: a reply watch's own katy thread when it has one; else (a mine watch every time, as each
+ * round may need a Decide of its own) the PR's newest katy thread with no open Decide (threadFor); else a new thread,
+ * `Review on <ref>: <title>` for a mine watch and `PR watch: <ref>: <title>` for a reply watch.
+ */
+async function placeFor(channel: KatyChannel, w: PrWatch, title: string): Promise<{ thread: string } | { title: string }> {
+	if (w.mode === "reply" && w.katyThread) return { thread: w.katyThread };
+	const ref = prRefName(w.ref);
+	const found = await threadFor(channel, ref, w.pr);
+	return found ? { thread: found } : { title: clip(`${w.mode === "mine" ? "Review on" : "PR watch:"} ${ref}${title ? `: ${title}` : ""}`, 120) };
+}
 
 /**
  * One round of the poller: each watch past its expiry, or whose katy thread was deleted, is dropped; each due watch
@@ -535,22 +861,34 @@ export type CheckReport = { checked: number; replies: number; ended: Ended[]; fa
  * Under the store's lock the watch is written only if no other poller moved it meanwhile (its `lastSeen` is still the one
  * this round read from), so two apps' pollers never post a reply twice. A quiet check doubles the wait to the next one
  * (5, 10, 20, then 30 minutes); a reply sets it back to 5. A PR that closed or merged ends its watch after its last replies.
+ *
+ * With `--mine on`, a round first looks for the pilot's open PRs (every DISCOVER_EVERY_MS at most) and adds a `mine` watch
+ * on each new one. A mine watch never expires and outlives a deleted katy thread (it starts another); a round that finds
+ * new feedback from others on its PR (feedbackOf) posts one `pr-review` item for it, in the PR's newest katy thread with
+ * no open Decide, else in a new `Review on <ref>: <title>` thread.
  */
 export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: Runner; now?: () => number; force?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<CheckReport> {
 	const clock = () => o.now?.() ?? Date.now();
-	const report: CheckReport = { checked: 0, replies: 0, ended: [], failed: 0 };
+	const report: CheckReport = { checked: 0, replies: 0, reviews: 0, discovered: 0, ended: [], failed: 0 };
+	const env = o.env ?? process.env;
+	const run = watchRunner(o.run, o.env);
+	if (await claimDiscovery(channel.dir, clock(), Boolean(o.force))) report.discovered = await discover(hero, channel, run, env, clock);
 	const start = readWatches(channel.dir);
 	if (!start.length) return report;
-	const run = watchRunner(o.run, o.env);
 	const states = new Map((await channel.threads()).map((t) => [t.id, t.state]));
 	const secrets = secretsOf(hero);
+	// A PR's title as a thread title or an item carries it: one line, credentials and the hero's secrets redacted.
+	const titleOf = (read: Read) => (read.ok ? chatText(read.title ?? "", secrets).replace(/\s+/g, " ").trim() : "");
 	type Outcome = { from: string; read: Read; at: number };
 	const outcomes = new Map<string, Outcome>();
 	const cursor = (w: PrWatch) => JSON.stringify(w.lastSeen);
+	const deleted = (w: PrWatch) => w.katyThread !== null && states.get(w.katyThread) === "deleted";
+	// A reply watch ends at its expiry or with its katy thread; a mine watch only with its PR.
+	const ends = (w: PrWatch, now: number) => w.mode === "reply" && ((w.expiresAt !== null && Date.parse(w.expiresAt) <= now) || deleted(w));
 	let ending = false;
 	for (const w of start) {
 		const now = clock();
-		if (Date.parse(w.expiresAt) <= now || states.get(w.katyThread) === "deleted") {
+		if (ends(w, now)) {
 			ending = true;
 			continue;
 		}
@@ -561,22 +899,29 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 	if (!outcomes.size && !ending) return report;
 	await withWatchLock(channel.dir, async () => {
 		const kept: PrWatch[] = [];
-		// The replies the log already holds, by watch and comment: a reply posted by a round that died before it saved its
-		// cursor is never posted again.
+		// The replies (and reviews) the log already holds, by watch and comment: one posted by a round that died before it
+		// saved its cursor is never posted again.
 		let posted: Set<string> | null = null;
-		const delivered = async () => (posted ??= new Set((await channel.events()).flatMap((e) => (e.kind === "signal" && e.type === "pr-reply" && e.data.watch && e.data.comment ? [`${e.data.watch} ${e.data.comment}`] : []))));
+		const delivered = async () => (posted ??= new Set((await channel.events()).flatMap((e) => {
+			if (e.kind !== "signal" || !e.data.watch) return [];
+			if (e.type === "pr-reply" && e.data.comment) return [`${e.data.watch} ${e.data.comment}`];
+			if (e.type === "pr-review" && e.data.comments) return e.data.comments.split(" ").map((one) => `${e.data.watch} ${one}`);
+			return [];
+		})));
 		// Ended (expired, closed, merged) or failing: katy hears it once, in the watch's thread, so a watch never ends silently.
-		// Never in a thread katy closed: a notice would reopen it for nothing.
-		const notice = async (w: PrWatch, event: "ended" | "failing", data: Record<string, string>) => states.get(w.katyThread) === "resolved" ? undefined :
+		// Never in a thread katy closed: a notice would reopen it for nothing; nor for a mine watch with no thread yet.
+		const notice = async (w: PrWatch, event: "ended" | "failing", data: Record<string, string>) => !w.katyThread || deleted(w) || states.get(w.katyThread) === "resolved" ? undefined :
 			channel.prWatchNote(w.katyThread, { watch: w.id, pr: w.pr, commentThread: threadName(w.thread) ?? "", event, ...data }).catch(() => undefined);
-		for (const w of readWatches(channel.dir)) {
+		for (const stored of readWatches(channel.dir)) {
 			const now = clock();
-			if (Date.parse(w.expiresAt) <= now || states.get(w.katyThread) === "deleted") {
-				const deleted = states.get(w.katyThread) === "deleted";
-				report.ended.push({ id: w.id, pr: w.pr, reason: deleted ? "thread-deleted" : "expired" });
-				if (!deleted) await notice(w, "ended", { reason: "expired" });
+			if (ends(stored, now)) {
+				const gone = deleted(stored);
+				report.ended.push({ id: stored.id, pr: stored.pr, reason: gone ? "thread-deleted" : "expired" });
+				if (!gone) await notice(stored, "ended", { reason: "expired" });
 				continue;
 			}
+			// A mine watch whose katy thread was deleted starts another when it next finds a review.
+			const w = stored.mode === "mine" && deleted(stored) ? { ...stored, katyThread: null } : stored;
 			const out = outcomes.get(w.id);
 			// Not checked this round, or another poller moved it since: as it stands.
 			if (!out || out.from !== cursor(w)) {
@@ -596,6 +941,37 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 			// A whole GitHub PR's watch stored before reviews were read starts its reviews from now: every review there is seen.
 			const seeding = readsReviews(w) && w.lastSeen.reviews === undefined;
 			const fresh = out.read.comments.filter((c) => unseen(c, w.lastSeen) && !(seeding && c.stream === "reviews"));
+			if (w.mode === "mine") {
+				let seen = seenPast(w.lastSeen, fresh);
+				if (seeding) seen = seenPast({ ...seen, reviews: "" }, out.read.comments.filter((c) => c.stream === "reviews"));
+				const found = feedbackOf(fresh);
+				const done = found.length ? await delivered() : new Set<string>();
+				const feedback = found.filter((f) => !done.has(`${w.id} ${f.key}`));
+				let katyThread = w.katyThread;
+				if (feedback.length) {
+					const ref = prRefName(w.ref);
+					const title = titleOf(out.read);
+					const changesRequested = feedback.some((f) => f.changesRequested);
+					const keys = feedback.map((f) => f.key);
+					const said = await channel.prReview(await placeFor(channel, w, title), {
+						watch: w.id, comments: keys.join(" "), pr: w.pr, ref, title, head: out.read.head ?? "",
+						reviewers: [...new Set(feedback.map((f) => chatText(f.author, secrets)))].join("\n"), points: reviewLines(feedback, secrets).join("\n"),
+						changesRequested: changesRequested ? "true" : "false", ...(changesRequested ? { recommended: "Fix the blocking ones" } : {}),
+					});
+					for (const key of keys) done.add(`${w.id} ${key}`);
+					katyThread = said.thread ?? katyThread;
+					report.reviews++;
+				}
+				const { lastError: _gone, ...rest } = w;
+				const quiet = feedback.length ? 0 : w.quiet + 1;
+				if (out.read.state !== "open") {
+					report.ended.push({ id: w.id, pr: w.pr, reason: out.read.state });
+					await notice({ ...w, katyThread }, "ended", { reason: out.read.state });
+					continue;
+				}
+				kept.push({ ...rest, katyThread, lastCheckedAt: checkedAt, lastSeen: seen, replies: w.replies + (feedback.length ? 1 : 0), quiet, nextCheckAt: new Date(out.at + nextWait(quiet)).toISOString() });
+				continue;
+			}
 			const answers = fresh.filter((c) => !wroteBy(c, w.opener));
 			const replies = answers.slice(0, MAX_REPLIES);
 			// The newest seen moves past every comment read (the opener's own too), except replies past the cap and what
@@ -603,24 +979,27 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 			const capped = answers.length > MAX_REPLIES;
 			let seen = seenPast(w.lastSeen, capped ? fresh.slice(0, fresh.indexOf(replies[replies.length - 1]!) + 1) : fresh);
 			if (seeding) seen = seenPast({ ...seen, reviews: "" }, out.read.comments.filter((c) => c.stream === "reviews"));
+			// A watch made with no katy thread finds or starts one with its first reply, and keeps it.
+			let katyThread = w.katyThread;
 			for (const c of replies) {
 				const comment = `${c.stream}:${c.id ?? c.order}`;
 				const done = replies.length ? await delivered() : new Set<string>();
 				if (done.has(`${w.id} ${comment}`)) continue;
-				await channel.prReply(w.katyThread, {
+				const said = await channel.prReply(await placeFor(channel, { ...w, katyThread }, titleOf(out.read)), {
 					watch: w.id, comment, pr: w.pr, commentThread: c.thread ?? "", author: c.author || "someone", excerpt: excerpt(c.body, secrets) || "(no text)",
 					url: c.url, asked: w.asked ?? "", fromAsked: wroteBy(c, w.asked) ? "true" : "false",
 					...(c.review ? { review: c.review } : {}), ...(c.path ? { path: excerpt(c.path, secrets) } : {}), ...(c.path && c.line ? { line: String(c.line) } : {}),
 				});
+				katyThread = said.thread ?? katyThread;
 				done.add(`${w.id} ${comment}`);
 				report.replies++;
 			}
 			const { lastError: _gone, ...rest } = w;
 			const quiet = replies.length ? 0 : w.quiet + 1;
-			const next: PrWatch = { ...rest, lastCheckedAt: checkedAt, lastSeen: seen, replies: w.replies + replies.length, quiet, nextCheckAt: new Date(out.at + (capped ? 0 : nextWait(quiet))).toISOString() };
+			const next: PrWatch = { ...rest, katyThread, lastCheckedAt: checkedAt, lastSeen: seen, replies: w.replies + replies.length, quiet, nextCheckAt: new Date(out.at + (capped ? 0 : nextWait(quiet))).toISOString() };
 			if (out.read.state !== "open" && !capped) {
 				report.ended.push({ id: w.id, pr: w.pr, reason: out.read.state });
-				await notice(w, "ended", { reason: out.read.state });
+				await notice(next, "ended", { reason: out.read.state });
 				continue;
 			}
 			kept.push(next);

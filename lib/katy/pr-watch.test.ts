@@ -19,7 +19,7 @@ type AdoComment = { id: number; author: { displayName: string; uniqueName: strin
 
 /** A fake gh and az: one GitHub PR (acme/widgets#42) and one Azure DevOps PR (web/widgets 7, thread 31), changed by each test. */
 function fakeHost() {
-	const gh = { state: "open", merged: false, comments: [] as GhComment[], reviews: [] as GhReview[], fail: "", viewer: "pilot-account" };
+	const gh = { state: "open", merged: false, title: "Speed up the widgets", comments: [] as GhComment[], reviews: [] as GhReview[], fail: "", viewer: "pilot-account" };
 	const ado = { status: "active", threads: { 31: [] as AdoComment[] } as Record<number, AdoComment[]> };
 	const calls: string[][] = [];
 	const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
@@ -31,7 +31,7 @@ function fakeHost() {
 		if (cmd === "gh") {
 			if (gh.fail) return { code: 1, stdout: "", stderr: gh.fail };
 			const path = args.find((a) => a.startsWith("repos/")) ?? "";
-			if (path === "repos/acme/widgets/pulls/42") return ok(JSON.stringify({ state: gh.state, merged: gh.merged }));
+			if (path === "repos/acme/widgets/pulls/42") return ok(JSON.stringify({ state: gh.state, merged: gh.merged, title: gh.title }));
 			if (path.startsWith("repos/acme/widgets/pulls/42/comments")) return ok(gh.comments.filter((c) => !c.issue).map(line).join("\n"));
 			if (path.startsWith("repos/acme/widgets/issues/42/comments")) return ok(gh.comments.filter((c) => c.issue).map(line).join("\n"));
 			if (path.startsWith("repos/acme/widgets/pulls/42/reviews")) return ok(gh.reviews.map(review).join("\n"));
@@ -108,7 +108,7 @@ test("a review thread: replies come as pr-reply items in the katy thread, the on
 	assert.deepEqual([again.existing, (again.watch as { id: string }).id], [true, watch.id]);
 	// Not due yet: nothing read.
 	const calls = s.host.calls.length;
-	assert.deepEqual(await s.check(), { checked: 0, replies: 0, ended: [], failed: 0 });
+	assert.deepEqual(await s.check(), { checked: 0, replies: 0, reviews: 0, discovered: 0, ended: [], failed: 0 });
 	assert.equal(s.host.calls.length, calls);
 	// Due, and quiet: the wait doubles.
 	s.tick(WATCH_INTERVAL_MS);
@@ -122,7 +122,7 @@ test("a review thread: replies come as pr-reply items in the katy thread, the on
 		{ id: 1005, user: "rev-one", body: "unrelated", reply: 999 },
 	);
 	s.tick(10 * 60_000);
-	assert.deepEqual(await s.check(), { checked: 1, replies: 2, ended: [], failed: 0 });
+	assert.deepEqual(await s.check(), { checked: 1, replies: 2, reviews: 0, discovered: 0, ended: [], failed: 0 });
 	const inbound = await s.wait();
 	const replies = inbound.filter((one) => one.kind === "pr-reply");
 	assert.deepEqual(replies.map((r) => [r.author, r.fromAsked, r.thread, r.commentThread, r.excerpt]), [
@@ -417,4 +417,33 @@ test("list, drop by a short id, and the guard: adding is katy's or a running app
 	assert.equal((dropped.dropped as { id: string }).id, id);
 	await assert.rejects(runCommand("watch-pr", { drop: id }, { cwd: s.hero }), (e: any) => e.code === "missing");
 	assert.deepEqual((await runCommand("watch-pr", { list: true }, { cwd: s.hero })).watches, []);
+});
+
+test("a watch with no katy thread: its first reply finds the PR's thread or starts one, and the watch keeps it", async () => {
+	const s = await setup();
+	s.host.gh.comments.push({ id: 1001, user: "pilot-account", body: "Should this default be 30s?" });
+	const added = await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001", asked: "rev-one" }, s.env);
+	assert.deepEqual([(added.watch as any).katyThread, (added.watch as any).katyThreadTitle, added.existing], [null, null, false]);
+	// The same PR and comment thread again, with no katy thread named: the watch there is.
+	assert.equal((await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42#discussion_r1001" }, s.env)).existing, true);
+	// Nothing new: no thread is made.
+	await s.check(true);
+	assert.equal(readWatches(s.channel.dir)[0]!.katyThread, null);
+	s.host.gh.comments.push({ id: 1002, user: "rev-one", body: "Yes, 30s.", reply: 1001 }, { id: 1003, user: "rev-two", body: "Agreed.", reply: 1001 });
+	assert.equal((await s.check(true)).replies, 2);
+	const replies = (await s.wait()).filter((one) => one.kind === "pr-reply");
+	assert.equal(new Set(replies.map((r) => r.thread)).size, 1, "both in one thread");
+	const made = replies[0]!.thread as string;
+	assert.notEqual(made, s.thread, "\"Review on widgets#42\" doesn't name acme/widgets#42");
+	const titles = new Map((await s.channel.threads()).map((t) => [t.id, t.title]));
+	assert.equal(titles.get(made), "PR watch: acme/widgets#42: Speed up the widgets");
+	assert.equal(readWatches(s.channel.dir)[0]!.katyThread, made, "kept from then on");
+	// A whole PR's watch with no katy thread finds the PR's newest thread, the one just made.
+	await runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42" }, s.env);
+	s.host.gh.comments.push({ id: 7000, user: "owner", body: "Merging after lunch.", issue: true, at: "2026-12-01T12:00:00Z" });
+	await s.check(true);
+	const conversation = (await s.wait()).filter((one) => one.kind === "pr-reply" && one.excerpt === "Merging after lunch.");
+	assert.deepEqual(conversation.map((r) => r.thread), [made]);
+	// A named katy thread that isn't one is still refused.
+	await assert.rejects(runCommand("watch-pr", { url: "https://github.com/acme/widgets/pull/42", katyThread: "not-an-id" }, s.env), (e: any) => e.code === "invalid");
 });

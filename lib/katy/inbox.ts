@@ -34,6 +34,8 @@ function fromOf(kind: string, raw: Item, setBy: ReadonlyMap<string, string | und
 	if (kind === "handoff") return "session";
 	// A reply a PR watch found (katy-rpc 1.27.0): its author's, on the PR, never the pilot's.
 	if (kind === "pr-reply") return "pr";
+	// Reviews on the pilot's own PR (katy-rpc 1.28.0): the reviewers', on the PR, never the pilot's.
+	if (kind === "pr-review") return "pr";
 	// A PR watch's own news (ended, failing): katy's poller's.
 	if (kind === "pr-watch") return "katy";
 	if (kind === "presence") {
@@ -91,6 +93,14 @@ export function inboxItem(item: KatyInbound, titles: ReadonlyMap<string, string 
 			// A review leads with its state; a diff comment names its file and line, quoted (a file's name is the PR author's).
 			out.text = `PR ${raw.review ? `review (${text(raw.review)})` : "reply"} on ${text(raw.pr)}${raw.commentThread ? ` (thread ${text(raw.commentThread)})` : ""}${raw.path ? ` at ${JSON.stringify(`${text(raw.path)}${typeof raw.line === "number" ? `:${raw.line}` : ""}`)}` : ""} by ${text(raw.author)}${raw.fromAsked ? " (the person asked)" : ""}: ${JSON.stringify(text(raw.excerpt))}. ${text(raw.note)}`;
 			break;
+		case "pr-review": {
+			// New reviews on the pilot's own PR: who reviewed, then each point quoted, as data; the options follow.
+			const points = Array.isArray(raw.points) ? raw.points.map(String) : [];
+			const reviewers = Array.isArray(raw.reviewers) ? raw.reviewers.map(String) : [];
+			const options = Array.isArray(raw.options) ? raw.options.map((o) => text((o as Item).label)) : [];
+			out.text = `PR review on ${text(raw.pr)} ${JSON.stringify(text(raw.title))} (head ${text(raw.head).slice(0, 7) || "unknown"}) by ${reviewers.join(", ") || "someone"}${raw.changesRequested ? ", changes requested" : ""}: ${JSON.stringify(points.join("\n"))}. Options: ${options.join(" / ")}${raw.recommended ? ` (recommended: ${text(raw.recommended)})` : ""}. ${text(raw.note)}`;
+			break;
+		}
 		case "pr-watch":
 			out.text = raw.event === "failing"
 				? `PR watch on ${text(raw.pr)} is failing: ${text(raw.hint)}`

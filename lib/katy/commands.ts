@@ -37,7 +37,7 @@ import { breakConfig, breakView, BY_WRAP_UP, DAY_GAP_MS, wrappedUp } from "./bre
 import { archiveBrain, WIND_DOWN_TITLE, windDownStep } from "./winddown.ts";
 import { inboxFields, inboxItem, inboxLine, pick, startedTitle } from "./inbox.ts";
 import { logStats, rotateLog, threadHistory } from "./rotate.ts";
-import { addWatch, dropWatch, listWatches } from "./pr-watch.ts";
+import { addWatch, dropWatch, listWatches, setMine } from "./pr-watch.ts";
 import { auditWorktrees } from "./worktrees.ts";
 
 /**
@@ -1498,17 +1498,20 @@ export const COMMANDS: Command[] = [
 		run: (params, env) => prCommand(params, env),
 	},
 	{
-		name: "watch-pr", side: "both", usage: "watch-pr <url> --katy-thread <id> [--thread <comment-thread>] [--asked <user>] [--days <n>] | watch-pr --list | watch-pr --drop <watch>",
-		gist: "Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches",
+		name: "watch-pr", side: "both", usage: "watch-pr <url> [--katy-thread <id>] [--thread <comment-thread>] [--asked <user>] [--days <n>] | watch-pr --list | watch-pr --drop <watch> | watch-pr --mine <state>",
+		gist: "Katy watches a PR comment thread it opened, on GitHub or Azure DevOps, and turns each new reply into an inbound item in a katy thread; lists and drops the watches; with --mine on, watches the pilot's own open PRs for reviews",
 		async run(params, env) {
 			// PR watches (lib/katy/pr-watch.ts): a named app's rpc polls them; adding one reads the PR once, through gh or az.
 			const { channel } = open(env);
 			if (flag(params, "list")) return listWatches(channel);
 			const drop = str(params, "drop", false);
 			if (drop) return dropWatch(channel, drop);
+			// --mine on|off: the pilot's own open PRs, found and watched for reviews by the same poller.
+			const mine = str(params, "mine", false);
+			if (mine) return setMine(channel, mine);
 			const days = str(params, "days", false);
 			return addWatch(channel, {
-				url: str(params, "url"), katyThread: str(params, "katy-thread"), thread: str(params, "thread", false), asked: str(params, "asked", false),
+				url: str(params, "url"), katyThread: str(params, "katy-thread", false), thread: str(params, "thread", false), asked: str(params, "asked", false),
 				...(days ? { days: Number(days) } : {}), ...(env.run ? { run: env.run } : {}), ...(env.now ? { now: env.now } : {}), ...(env.env ? { env: env.env } : {}),
 			});
 		},
