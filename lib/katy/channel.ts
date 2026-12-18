@@ -1,7 +1,7 @@
 import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
-import { checkSetup, confirms, describeSetup, drifted, modelKey, workingModel, type ModelUnknown, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
+import { checkSetup, confirms, describeSetup, drifted, modelKey, ranBefore, workingModel, type ModelUnknown, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
@@ -2260,7 +2260,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const clean = given || (same && current.harness) || "unknown";
 				const said = saidModel;
 				const before = same ? workingModel(current) : "";
-				const unknown: ModelUnknown | undefined = !same || said ? undefined : current.modelUnknown ?? (before ? { at: iso(), was: before } : undefined);
+				const unknown: ModelUnknown | undefined = !same || said ? undefined : current.modelUnknown ?? { at: iso(), was: before || null };
 				const was = current?.mode ?? "chat";
 				const link = mint();
 				if (current && !same) await append({ kind: "disconnect", at: iso(), session: current.session });
@@ -2426,7 +2426,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 						const text = drift
 							? `This session now runs on ${seen}, not ${current.model}, the model katy connected with (seen in the session's transcript). Katy treats its setup as changed and judges it by ${seen}.${gate} Switching back to ${current.model} clears this.`
 							: current.modelUnknown
-								? `This session runs on ${seen} (seen in the session's transcript); it reconnected without saying its model (it ran on ${current.modelUnknown.was} before), so katy judges its setup by ${seen}.${gate}`
+								? `This session runs on ${seen} (seen in the session's transcript); it reconnected without saying its model (${ranBefore(current.modelUnknown)}), so katy judges its setup by ${seen}.${gate}`
 								: `This session runs on ${seen} (seen in the session's transcript); it connected without saying its model, so katy judges its setup by ${seen}.${gate}`;
 						const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "katy", text, session, title: "Model changed", attention: "look" };
 						await appendNow(event);

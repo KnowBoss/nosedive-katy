@@ -29,7 +29,7 @@ import { asker, docRef, heroWorktreeOf } from "./asker.ts";
 import { effortAt, type EffortOpts, takeSwitching } from "./efforts.ts";
 import { logSwitchIssue, type Outcome, planSwitch, prepareSwitch, reapSwitch, standBy, switchGitTimeout, readSwitchIssues } from "./switchover.ts";
 import { GUARDED, guardWrite, holdsRpc, type Writer } from "./guard.ts";
-import { checkSetup, confirms, modelUnknown, modelView, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
+import { checkSetup, confirms, modelUnknown, modelView, ranBefore, TESTED_SETUPS_FILE, workingModel } from "./tested-setups.ts";
 import { APPROVED_MODELS, APPROVED_MODELS_FILE, approvedModel, knowBossReached, unapprovedModel, type WorkTarget } from "./approved-models.ts";
 import { doctor } from "./doctor.ts";
 import { BY_AUTO, isPilotAction, takeoverConfig, takeoverView } from "./takeover.ts";
@@ -344,13 +344,17 @@ async function setupView(channel: KatyChannel, session: string | null, harness: 
 	const confirmed = (check.status === "untested" || unknown) && held && confirms(held.setup, held.harness, workingModel(held)) ? held.setup! : null;
 	// Whether the working model may do work in KnowBoss repos (approved-models.ts): shown beside the setup, never asked.
 	const approval = { approved: approvedModel(held ? workingModel(held) : model), approvedModels: [...APPROVED_MODELS], approvedFile: APPROVED_MODELS_FILE };
-	const reconnected = unknown ? { hint: `This session reconnected without --model, so katy doesn't know its model (it ran on ${held!.modelUnknown!.was} before) and publishes or starts nothing: reconnect with \`katy:connect ${held!.session} --harness ${held!.harness} --model <id>\`, the id your harness runs you as now.`, ask: unknownModelAsk(held!) } : {};
+	// Once the pilot said yes, it carries on: no refusal to warn of, nothing to ask; saying the model is still better.
+	const reconnect = held ? `\`katy:connect ${held.session} --harness ${held.harness} --model <id>\`, the id your harness runs you as now` : "";
+	const reconnected = !unknown ? {} : confirmed
+		? { hint: `This session reconnected without --model, so katy doesn't know its model (${ranBefore(held!.modelUnknown)}); the pilot said to continue. Say it: reconnect with ${reconnect}.` }
+		: { hint: `This session reconnected without --model, so katy doesn't know its model (${ranBefore(held!.modelUnknown)}) and publishes or starts nothing: reconnect with ${reconnect}.`, ask: unknownModelAsk(held!) };
 	return { ...check, ...reconnected, file: TESTED_SETUPS_FILE, confirmed, pending: (check.status === "untested" || unknown) && !confirmed, ...approval };
 }
 
 /** What katy asks the pilot when it doesn't know the session's model since a reconnect, word for word. */
 function unknownModelAsk(claim: KatyClaim): string {
-	return `katy doesn't know which model this session runs on now (it reconnected without saying; it ran on ${claim.modelUnknown?.was ?? "an unknown model"} before); things may break. Continue?`;
+	return `katy doesn't know which model this session runs on now (it reconnected without saying; ${ranBefore(claim.modelUnknown)}); things may break. Continue?`;
 }
 
 /**
@@ -366,7 +370,7 @@ async function untestedSetup(channel: KatyChannel, what = "katy"): Promise<strin
 	// A model unknown since a reconnect that left out --model (katy issue #138) is treated as untested: katy can't tell what
 	// the session runs on now, so a model said before is never carried forward.
 	if (modelUnknown(claim) && !confirms(claim.setup, claim.harness, model)) {
-		return `katy doesn't know which model this session runs on: it reconnected without --model (it ran on ${claim.modelUnknown!.was} before), so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Reconnect saying the model your harness runs you as now: \`katy:connect ${claim.session} --harness ${claim.harness} --model <id>\`. Or ask the pilot first ("${unknownModelAsk(claim)}"); on their yes run katy:setup ${claim.session} --confirm.`;
+		return `katy doesn't know which model this session runs on: it reconnected without --model (${ranBefore(claim.modelUnknown)}), so ${what} publishes or starts nothing: no pushes, merges, PRs or new subagents. Reconnect saying the model your harness runs you as now: \`katy:connect ${claim.session} --harness ${claim.harness} --model <id>\`. Or ask the pilot first ("${unknownModelAsk(claim)}"); on their yes run katy:setup ${claim.session} --confirm.`;
 	}
 	// Only a setup the session named and katy hasn't been tested on: an unknown one (no harness or model said) refuses nothing.
 	if (check.status !== "untested" || confirms(claim.setup, claim.harness, model)) return null;

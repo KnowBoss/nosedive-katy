@@ -93,11 +93,16 @@ export type ObservedModel = { model: string; at: string; warning?: string; warne
 
 /**
  * A model katy doesn't know (katy issue #138): a same-session reconnect left out `--model`, so katy carries no model
- * forward. `at`, when; `was`, the working model before it, for the pilot's words only: it is never judged. The claim
+ * forward. `at`, when; `was`, the working model before it (null for none), for the pilot's words only: it is never judged. The claim
  * keeps what the hooks observed before (its warnings, and so that a later `--model` can't talk past it), but judges
  * nothing by it until a connect says a model or the hooks observe one again.
  */
-export type ModelUnknown = { at: string; was: string };
+export type ModelUnknown = { at: string; was: string | null };
+
+/** The model before an unknown one, in the pilot's words: "it ran on <was> before", or "no model was known before". */
+export function ranBefore(unknown: ModelUnknown | null | undefined): string {
+	return unknown?.was ? `it ran on ${unknown.was} before` : "no model was known before";
+}
 
 /**
  * Whether the claim's model is unknown since a reconnect that left out `--model` (`modelUnknown`), with nothing said or

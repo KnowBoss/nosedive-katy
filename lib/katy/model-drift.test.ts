@@ -381,16 +381,37 @@ test("the pilot's yes on a reconnect: kept on the claim while the model is unkno
 	assert.equal(await pending({ model: "claude-haiku-5" }), true, "a model said after it is judged afresh");
 });
 
-test("the compaction's reminder hands on the harness and the model the session runs on now: the hook's, else the transcript's, else it asks for --model", async () => {
+test("the compaction's reminder hands on the harness and the hook's own model; never the transcript's, else it asks for --model", async () => {
 	const hero = makeHero();
 	const env = { cwd: hero };
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
 	const start = async (input: Line) => String((await runCommand("hook", { step: "session-start", input: JSON.stringify({ session_id: "s1", hook_event_name: "SessionStart", source: "compact", ...input }) }, env)).printed);
 	assert.match(await start({ model: "claude-sonnet-5" }), /`KATY_SESSION=s1 nosedive katy:onboard --session s1 --harness claude-code --model claude-sonnet-5` and do what it says\./);
+	assert.match(await start({ model: { id: "claude-sonnet-5", display_name: "Sonnet 5" } }), /--harness claude-code --model claude-sonnet-5`/);
+	// The transcript holds only turns from before the compaction: its model is never handed on as the current one.
 	const s = session(hero, env);
 	await s.turnOn("claude-opus-5-5");
-	assert.match(await start({ transcript_path: s.path }), /katy:onboard --session s1 --harness claude-code --model claude-opus-5-5`/);
-	assert.match(await start({}), /katy:onboard --session s1 --harness claude-code` and do what it says\. Add `--model <id>`.*a reconnect without --model leaves katy not knowing your model/);
+	const fromTranscript = await start({ transcript_path: s.path });
+	assert.doesNotMatch(fromTranscript, /--model claude-opus-5-5/);
+	assert.match(fromTranscript, /katy:onboard --session s1 --harness claude-code` and do what it says\. Add `--model <id>`.*a reconnect without --model leaves katy not knowing your model/);
+});
+
+test("a reconnect without --model when no model was known before is unknown too: gated, and the pilot's yes ends the ask", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	assert.notEqual((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup", "a first connect without --model refuses nothing, as before");
+	const again = await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	assert.deepEqual([again.model, (again.modelUnknown as Line).was, (again.setup as Line).pending], [null, null, true]);
+	assert.match((again.setup as Line).ask, /no model was known before/);
+	const refused = await runCommand("push", {}, env).catch((e) => e);
+	assert.equal(refused.code, "untested-setup");
+	assert.match(refused.message, /reconnected without --model \(no model was known before\)/);
+	// The pilot's yes: no more "publishes nothing", no ask; the hint still says to name the model.
+	const yes = (await runCommand("setup", { session: "s1", confirm: true }, env)).setup as Line;
+	assert.deepEqual([yes.pending, yes.ask], [false, undefined]);
+	assert.match(yes.hint, /the pilot said to continue\. Say it: reconnect with `katy:connect s1 --harness claude-code --model <id>`/);
+	assert.doesNotMatch(yes.hint, /publishes or starts nothing/);
 });
 
 test("another session's take-over starts with nothing observed; the old session's hooks record nothing", async () => {
