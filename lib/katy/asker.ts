@@ -102,7 +102,8 @@ export function asker(hero: Hero, presence: KatyPresence, input: { cwd: string; 
 	const outside = assignments(hero).filter((a) => a.external && within(real(a.path))).sort((a, b) => b.path.length - a.path.length)[0] ?? null;
 	const inner = outside && (!worktree || real(outside.path).startsWith(real(worktree) + sep)) ? outside : null;
 	const own = inner ?? (worktree ? worktreeAgent(worktree) : null);
-	// Else the name katy's agent hooks hold for the subagent asking (its `agent_id`), wherever it runs.
+	// Else the name katy's agent hooks hold for the subagent asking (its `agent_id`), wherever it runs; resumed after its
+	// stop, the name released from it while no other has taken it since.
 	const agent = own?.agent ?? (input.agentId?.trim() ? nameOfAgent(hero, input.agentId.trim()) : null);
 	const checkouts = [worktree, hero.dir];
 	let diveId = input.dive && UUID.test(input.dive) ? input.dive : null;

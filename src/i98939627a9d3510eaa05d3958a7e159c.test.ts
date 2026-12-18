@@ -2,16 +2,18 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pendingApprovals } from "../lib/katy/approvals.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero, heroChannel } from "../lib/katy/hero.ts";
 import type { KatyChannel } from "../lib/katy/channel.ts";
 import { agentBrief as briefHook, agentHookInput, agentStop as stopHook, elsewhereBriefText, placeFromBrief, unnamedBriefText, worktreeIn } from "../lib/katy/hooks.ts";
 import { COMMAND_RULES } from "../lib/katy/playbook.ts";
 import { assign, assignments, rosterView, started, startedFile, unhold } from "../lib/katy/roster.ts";
-import { makeHero, rosterHero, runHook } from "../lib/katy/test-hero.ts";
+import { cardApp, makeHero, rosterHero, runHook, tempDir } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
 import { i98939627a9d3510eaa05d3958a7e159c as agentBrief } from "./i98939627a9d3510eaa05d3958a7e159c.ts";
 import { i4a58b1c47088512db0c025dde9c75953 as agentStop } from "./i4a58b1c47088512db0c025dde9c75953.ts";
+import { id52da67c0f695f6eb9c2b9cf7d231efb as permission } from "./id52da67c0f695f6eb9c2b9cf7d231efb.ts";
 
 const pre = (tool: string, type = "general-purpose") => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description: `task ${tool}`, prompt: "Do it.", subagent_type: type } });
 const sub = (event: string, agent: string, type = "general-purpose", session = "s1") => JSON.stringify({ session_id: session, hook_event_name: event, agent_id: agent, agent_type: type });
@@ -632,4 +634,78 @@ test("hook agent-brief: a resumed subagent whose earlier name another subagent h
 	assert.ok(told.includes(COMMAND_RULES), told);
 	assert.notEqual(told, unnamedBriefText());
 	assert.deepEqual(started(hero).filter((r) => r.agent === "ada-voss").map((r) => r.agentId), ["a2"], "the name stays a2's");
+});
+
+/** A roster hero (hookHero) with brij up to show cards, and `askedBy(agentId)`: who a card says asks for a1's command run from the hero checkout. */
+async function cardHero(names: string) {
+	const hooked = await hookHero(names);
+	const { h, hero } = hooked;
+	const userDir = process.env.CLAUDE_CONFIG_DIR;
+	process.env.CLAUDE_CONFIG_DIR = tempDir("katy-user-claude-");
+	const app = cardApp(h.dir, "brij");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: h.dir });
+	const askedBy = async (agentId: string) => {
+		// The command rules' way: `git -C <worktree>` from the hero checkout, so the cwd names no worktree.
+		const pending = runHook(permission, h.dir, JSON.stringify({ session_id: "s1", hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: `git -C ${h.a} push origin HEAD:refs/heads/a` }, cwd: h.dir, agent_id: agentId, agent_type: "general-purpose" }));
+		for (let i = 0; i < 200 && !pendingApprovals(heroChannel(hero).dir).length; i++) await new Promise((ok) => setTimeout(ok, 25));
+		const [card] = pendingApprovals(heroChannel(hero).dir);
+		assert.ok(card, "a card");
+		await runCommand("approval-decide", { approval: card.id, outcome: "allow", pilot: "test-pilot", via: "brij" }, { cwd: h.dir, writer: { rpc: { app: "brij" } }, approvalSigner: app } as never);
+		await pending;
+		return [card.askerShort, card.askerKind];
+	};
+	const restore = () => {
+		if (userDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = userDir;
+	};
+	return { ...hooked, askedBy, restore };
+}
+
+test("a subagent resumed after its stop, its name placed again by katy:agent, keeps its name on its cards and in its brief (#204)", async (t) => {
+	const { h, hero, withTranscript, call, askedBy, restore } = await cardHero("ada-voss, milo-hart");
+	t.after(restore);
+	await runHook(agentStart, h.dir, call("t1", "You are ada-voss."));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.deepEqual(await askedBy("a1"), ["ada-voss", "agent"], "its first run's card names it");
+	// It finishes: its stop releases the name.
+	await runHook(agentStop, h.dir, withTranscript(sub("SubagentStop", "a1")));
+	assert.deepEqual(started(hero), []);
+	// Katy places the name again (katy:agent ada-voss --worktree) and resumes a1 with SendMessage.
+	await new Promise((done) => setTimeout(done, 20));
+	assign(hero, "ada-voss", h.a);
+	// No SubagentStart came for the resume (yet): its card still names it.
+	assert.deepEqual(await askedBy("a1"), ["ada-voss", "agent"], "the resumed run's card names it, with no SubagentStart");
+	// SubagentStart for the resume: the placement is its own, so it is told its name and bound to it again.
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a1"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assert.deepEqual(started(hero).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"]]);
+	assert.equal(rosterView(hero).roster.find((r) => r.name === "ada-voss")?.worktree?.path, h.a, "still placed");
+	assert.deepEqual(await askedBy("a1"), ["ada-voss", "agent"]);
+});
+
+test("a resumed subagent whose name another subagent took since its stop gets no name on its cards or in its brief (#204)", async (t) => {
+	const { h, hero, withTranscript, call, askedBy, restore } = await cardHero("ada-voss, milo-hart");
+	t.after(restore);
+	await runHook(agentStart, h.dir, call("t1", "You are ada-voss."));
+	const files = writeMeta(h.dir, "a1", { agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 });
+	writeFileSync(files.transcript, "{}\n");
+	await brief(h.dir, withTranscript(sub("SubagentStart", "a1")));
+	await runHook(agentStop, h.dir, withTranscript(sub("SubagentStop", "a1")));
+	// A new call holds the name, not yet started: a1's cards don't take it.
+	await runHook(agentStart, h.dir, call("t2", "You are ada-voss."));
+	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a new call holds it");
+	// a2 runs as ada-voss, placed in h.a.
+	writeMeta(h.dir, "a2", { agentType: "general-purpose", description: "task t2", toolUseId: "t2", spawnDepth: 1 });
+	assert.match((await brief(h.dir, withTranscript(sub("SubagentStart", "a2"))))?.additionalContext ?? "", /^You are ada-voss/);
+	assign(hero, "ada-voss", h.a);
+	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a2 holds it");
+	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"), "a running subagent holds it: still elsewhere");
+	// a2 stops too, and katy places the name again: it was a2's last, so neither a1's card nor its brief takes it.
+	await runHook(agentStop, h.dir, withTranscript(sub("SubagentStop", "a2")));
+	await new Promise((done) => setTimeout(done, 20));
+	assign(hero, "ada-voss", h.b);
+	assert.deepEqual(await askedBy("a1"), ["a subagent of KATY", "subagent"], "a later subagent had it");
+	assert.equal((await brief(h.dir, withTranscript(sub("SubagentStart", "a1")))).additionalContext, elsewhereBriefText("ada-voss"));
+	assert.deepEqual(started(hero), []);
 });
