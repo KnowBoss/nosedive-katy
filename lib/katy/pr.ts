@@ -183,6 +183,8 @@ export const attachmentMarkdown = (name: string, url: string) => (IMAGE.has(extn
 /** gh, for a GitHub origin (github.com, or a GitHub Enterprise host with `--hostname`'s `HOST/OWNER/REPO`). */
 export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Runner = runCmd): PrProvider {
 	const repo = origin.hostname ? `${origin.hostname}/${origin.owner}/${origin.repo}` : `${origin.owner}/${origin.repo}`;
+	// gh api takes the host apart from the path: `--hostname` for a GitHub Enterprise origin, none for github.com.
+	const host = origin.hostname ? ["--hostname", origin.hostname] : [];
 	const info = (p: Record<string, unknown>): PrInfo => ({
 		id: String(p.number ?? ""),
 		state: p.state === "MERGED" ? "merged" : p.state === "CLOSED" ? "closed" : "open",
@@ -233,9 +235,7 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			const isDco = (c: Record<string, unknown>) => /^dco$/i.test(String(c.name ?? c.context ?? ""));
 			let behind: number | null = null;
 			if (i.state === "open" && head && i.target) {
-				const parts = repo.split("/");
-				const host = parts.length === 3 ? ["--hostname", parts[0]!] : [];
-				const cmp = await call(run, "gh", ["api", ...host, `repos/${parts.slice(-2).join("/")}/compare/${i.target.split("/").map(encodeURIComponent).join("/")}...${head}`, "--jq", ".behind_by"]);
+				const cmp = await call(run, "gh", ["api", ...host, `repos/${origin.owner}/${origin.repo}/compare/${i.target.split("/").map(encodeURIComponent).join("/")}...${head}`, "--jq", ".behind_by"]);
 				const n = Number(cmp.stdout.trim());
 				if (cmp.code === 0 && cmp.stdout.trim() !== "" && Number.isInteger(n)) behind = n;
 			}
@@ -269,7 +269,9 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			return { ok: true, url, id: url.match(/\/pull\/(\d+)/)?.[1] ?? "" };
 		},
 		async update(id, title, body) {
-			const r = await call(run, "gh", ["pr", "edit", id, "--repo", repo, "--title", title, "--body-file", "-"], { input: body });
+			// The REST API, not `gh pr edit`: that one reads the PR's Projects (classic) cards over GraphQL, which GitHub has
+			// deprecated, and fails. The title and body go as JSON on stdin, so the body never rides argv.
+			const r = await call(run, "gh", ["api", ...host, "-X", "PATCH", `repos/${origin.owner}/${origin.repo}/pulls/${encodeURIComponent(id)}`, "--input", "-", "--silent"], { input: JSON.stringify({ title, body }) });
 			return r.code === 0 ? { ok: true, id } : { ok: false, hint: `gh couldn't update PR ${id}: ${said("gh", r)}` };
 		},
 		async upload() {
