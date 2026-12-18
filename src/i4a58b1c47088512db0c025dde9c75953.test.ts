@@ -6,7 +6,7 @@ import { runCommand } from "../lib/katy/commands.ts";
 import { findHero } from "../lib/katy/hero.ts";
 import type { KatyChannel } from "../lib/katy/channel.ts";
 import { agentHookInput, agentStop as stopHook } from "../lib/katy/hooks.ts";
-import { assignments, rosterView, started, startedFile } from "../lib/katy/roster.ts";
+import { assignments, nameOfAgent, rosterView, started, startedFile } from "../lib/katy/roster.ts";
 import { rosterHero, runHook } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
 import { i98939627a9d3510eaa05d3958a7e159c as agentBrief } from "./i98939627a9d3510eaa05d3958a7e159c.ts";
@@ -14,6 +14,9 @@ import { i4a58b1c47088512db0c025dde9c75953 as agentStop } from "./i4a58b1c470885
 
 const pre = (tool: string) => JSON.stringify({ session_id: "s1", hook_event_name: "PreToolUse", tool_name: "Agent", tool_use_id: tool, tool_input: { description: `task ${tool}`, prompt: "Do it.", subagent_type: "general-purpose" } });
 const sub = (event: string, agent: string, extra: Record<string, unknown> = {}) => JSON.stringify({ session_id: "s1", hook_event_name: event, agent_id: agent, agent_type: "general-purpose", ...extra });
+const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+/** A subagent transcript's own tool call (`id`) and its result (`said`, and Claude Code's `toolUseResult`). */
+const launched = (id: string, said: string, result?: Record<string, unknown>) => line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "x", run_in_background: true } }] } }) + line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: said }] }, ...(result ? { toolUseResult: result } : {}) });
 
 test("hook agent-stop", async () => {
 	const h = rosterHero();
@@ -63,8 +66,9 @@ test("hook agent-stop with background work of its own still running: waiting, no
 		await runHook(agentStart, h.dir, withTranscript(pre("t1")));
 		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
 		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
-		// Its own launch result names its background job; another agent's job is in Claude Code's list too.
-		writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "Command running in background with ID: bvm7k2q9x." }] } })}\n`);
+		// Its own Bash call's launch result names its background job. Another agent's job is in Claude Code's list too, and a
+		// handoff quoting that job's launch line only mentions it.
+		writeFileSync(transcript, launched("toolu_1", "Command running in background with ID: bvm7k2q9x.") + line({ type: "user", message: { role: "user", content: "From a teammate: Command running in background with ID: bkaty0wait." } }) + line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_elsewhere", content: "Command running in background with ID: bkaty0wait." }] } }));
 		const tasks = [
 			{ id: "bvm7k2q9x", type: "local_bash", status: "running", description: "VM booting" },
 			{ id: "bkaty0wait", type: "local_bash", status: "running", description: "katy's own wait" },
@@ -121,7 +125,7 @@ test("hook agent-stop: a wait the subagent named keeps its words; past the waiti
 		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
 		// It says what it waits on, then keeps writing its turn: still waiting (its own writes before its stop don't count).
 		const said = await runCommand("agent", { name: "ada-voss", waiting: "CI on 1c4dcf6" }, { cwd: h.dir });
-		writeFileSync(transcript, `${JSON.stringify({ toolUseResult: { agentId: "w4tchc1" } })}\n`);
+		writeFileSync(transcript, launched("toolu_2", "Async agent launched successfully.", { agentId: "w4tchc1" }));
 		const ahead = new Date(Date.now() + 60_000);
 		utimesSync(transcript, ahead, ahead);
 		const entry = () => rosterView(hero).roster.find((r) => r.name === "ada-voss")!;
@@ -143,6 +147,74 @@ test("hook agent-stop: a wait the subagent named keeps its words; past the waiti
 		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
 		assert.deepEqual(started(hero).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"]]);
 		assert.equal(entry().staleWait, null, "busy again: no stale note");
+	} finally {
+		h.done();
+	}
+});
+
+test("hook agent-stop after Claude Code marked the meta file finished, with work of its own running: the wait is decided before any prune, so its name and worktree stay (#200)", async () => {
+	const h = rosterHero();
+	try {
+		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+		const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+		const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+		const dir = join(h.dir, "s1", "subagents");
+		mkdirSync(dir, { recursive: true });
+		const transcript = join(dir, "agent-a1.jsonl");
+		const meta = join(dir, "agent-a1.meta.json");
+		writeFileSync(meta, JSON.stringify({ agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 }));
+		await runHook(agentStart, h.dir, withTranscript(pre("t1")));
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
+		writeFileSync(transcript, launched("toolu_1", "Command was moved to the background (ID: bci9w4tch). It is running now."));
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(transcript, old, old);
+		// Marked finished after its last write, before its stop hook ran.
+		writeFileSync(meta, JSON.stringify({ agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true }));
+		const out = await stopHook(hero, {} as KatyChannel, agentHookInput(sub("SubagentStop", "a1", { agent_transcript_path: transcript, background_tasks: [{ id: "bci9w4tch", type: "local_bash", status: "running", description: "watch CI\u0007 on 1c4dcf6", command: "curl -H 'Authorization: Bearer x' https://example.invalid" }] })));
+		assert.equal(out.waiting?.what, "watch CI on 1c4dcf6", "its description, control characters dropped, never its command");
+		const entry = rosterView(hero).roster.find((r) => r.name === "ada-voss")!;
+		assert.deepEqual([entry.busy, entry.waiting?.what, entry.worktree?.path], [true, "watch CI on 1c4dcf6", h.a]);
+		assert.ok(!readFileSync(startedFile(hero), "utf8").includes("Bearer"));
+	} finally {
+		h.done();
+	}
+});
+
+test("hook agent-stop: a waiting agent and a resumed one side by side: the waiter keeps its hold, the resumed subagent gets its own name back (#200, #204)", async () => {
+	const h = rosterHero();
+	try {
+		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart, iris-quill]\n");
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+		const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+		const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+		const dir = join(h.dir, "s1", "subagents");
+		mkdirSync(dir, { recursive: true });
+		const t1 = join(dir, "agent-a1.jsonl");
+		const t2 = join(dir, "agent-a2.jsonl");
+		await runHook(agentStart, h.dir, withTranscript(pre("t1")));
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		await runHook(agentStart, h.dir, withTranscript(pre("t2")));
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a2")));
+		writeFileSync(t1, launched("toolu_1", "Command running in background with ID: bvm7k2q9x."));
+		writeFileSync(t2, "{}\n");
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(t1, old, old);
+		utimesSync(t2, old, old);
+		// a1 waits on its VM; a2 is done and released.
+		const waited = await stopHook(hero, {} as KatyChannel, agentHookInput(sub("SubagentStop", "a1", { agent_transcript_path: t1, background_tasks: [{ id: "bvm7k2q9x", type: "local_bash", status: "running", description: "VM booting" }] })));
+		assert.equal(waited.agent, "ada-voss");
+		await stopHook(hero, {} as KatyChannel, agentHookInput(sub("SubagentStop", "a2", { agent_transcript_path: t2, background_tasks: [] })));
+		assert.equal(nameOfAgent(hero, "a2"), "milo-hart", "the released subagent's name is still its own");
+		assert.equal(nameOfAgent(hero, "a1"), "ada-voss");
+		// a2 resumes: its own name back, and the waiter is untouched.
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a2")));
+		assert.deepEqual(started(hero).map((r) => [r.agent, r.agentId]).sort(), [["ada-voss", "a1"], ["milo-hart", "a2"]]);
+		const roster = rosterView(hero).roster;
+		assert.equal(roster.find((r) => r.name === "ada-voss")?.waiting?.what, "VM booting");
+		assert.equal(roster.find((r) => r.name === "milo-hart")?.waiting, null);
+		assert.equal(roster.find((r) => r.name === "milo-hart")?.busy, true);
 	} finally {
 		h.done();
 	}

@@ -361,7 +361,8 @@ function backgroundTasksOf(value: unknown): BackgroundTask[] {
 		if (!t || typeof t !== "object") return [];
 		const task = t as Record<string, unknown>;
 		const id = s(task.id);
-		return id ? [{ id, type: s(task.type), status: s(task.status), description: s(task.description) || s(task.command) }] : [];
+		// Never its command line (`command`), which may hold a secret: the description only.
+		return id ? [{ id, type: s(task.type), status: s(task.status), description: s(task.description) }] : [];
 	});
 }
 
@@ -503,23 +504,63 @@ function transcriptTail(transcript: string | null): string | null {
 	}
 }
 
+/** A launch result's background id: a Bash call run in the background, or moved there once it ran long. */
+const LAUNCHED_ID = /\b(?:running in background with ID|moved to the background \(ID): ([A-Za-z0-9_-]{6,})/g;
+
 /**
- * The background work a stopping subagent started itself and that still runs (katy-rpc 1.27.2): the stop's
- * `background_tasks` still running or pending whose id the subagent's own transcript (its last TRANSCRIPT_TAIL bytes)
- * names, as its launch result does ("running in background with ID: <id>", an agent's `agentId`). Claude Code's list
- * may hold work the session's other agents started; an id of fewer than 6 characters, or no transcript to read, counts
- * none.
+ * The background work a transcript's own tool calls launched (katy-rpc 1.27.5): each id a tool_result answering one of
+ * the transcript's own tool_use calls names as launched ("Command running in background with ID: <id>", "moved to
+ * the background (ID: <id>)"), or its `toolUseResult` names (`agentId`, `backgroundTaskId`, `taskId`: a background
+ * subagent or task). An id that is only mentioned (a prompt, a handoff, a message, an assistant's own words, a result
+ * that doesn't say it launched it) is never one. Only the transcript's last TRANSCRIPT_TAIL bytes are read.
+ */
+export function launchedIds(transcript: string | null): Set<string> {
+	const out = new Set<string>();
+	const text = transcriptTail(transcript);
+	if (text === null) return out;
+	const calls = new Set<string>();
+	for (const line of text.split("\n")) {
+		let entry: Entry & { toolUseResult?: Record<string, unknown> };
+		try {
+			entry = JSON.parse(line) as typeof entry;
+		} catch {
+			continue;
+		}
+		const content = entry.message?.content;
+		if (!Array.isArray(content)) continue;
+		for (const block of content as { type?: string; id?: unknown; tool_use_id?: unknown; content?: unknown }[]) {
+			if (block?.type === "tool_use" && typeof block.id === "string") calls.add(block.id);
+			if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string" || !calls.has(block.tool_use_id)) continue;
+			const said = typeof block.content === "string" ? block.content : Array.isArray(block.content) ? (block.content as { text?: unknown }[]).map((b) => (typeof b?.text === "string" ? b.text : "")).join("\n") : "";
+			for (const m of said.matchAll(LAUNCHED_ID)) out.add(m[1]!);
+			for (const key of ["agentId", "backgroundTaskId", "taskId"]) {
+				const id = entry.toolUseResult?.[key];
+				if (typeof id === "string" && id.length >= 6) out.add(id);
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * The background work a stopping subagent started itself and that still runs (katy-rpc 1.27.5): the stop's
+ * `background_tasks` still running or pending whose id one of the subagent's own tool calls launched (launchedIds, in
+ * its own transcript). Claude Code's list may hold work the session's other agents started, and a mere mention of
+ * another's id never makes it this one's; an id of fewer than 6 characters, or no transcript to read, counts none.
  */
 export function ownBackgroundWork(input: Pick<AgentHookInput, "backgroundTasks" | "agentTranscript">): BackgroundTask[] {
 	const tasks = (input.backgroundTasks ?? []).filter((t) => (t.status === "running" || t.status === "pending") && t.id.length >= 6);
 	if (!tasks.length) return [];
-	const text = transcriptTail(input.agentTranscript);
-	return text === null ? [] : tasks.filter((t) => text.includes(t.id));
+	const own = launchedIds(input.agentTranscript);
+	return tasks.filter((t) => own.has(t.id));
 }
 
-/** What a wait on background work says: its tasks' descriptions, one line, at most WAIT_WHAT_MAX characters. */
+/**
+ * What a wait on background work says: its tasks' descriptions (never a command line, which may hold a secret), control
+ * characters dropped, one line of at most WAIT_WHAT_MAX characters.
+ */
 export function waitWhat(tasks: readonly BackgroundTask[]): string {
-	const text = tasks.map((t) => t.description || t.type || t.id).join("; ").replace(/\s+/g, " ").trim() || "background work";
+	const text = tasks.map((t) => t.description || t.type || "background work").join("; ").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim() || "background work";
 	return text.length > WAIT_WHAT_MAX ? `${text.slice(0, WAIT_WHAT_MAX - 1)}…` : text;
 }
 
@@ -845,11 +886,19 @@ export function placeFromBrief(hero: Hero, agentId: string, name: string, worktr
  * only katy's session ever made a hold, and one left after a takeover would stay busy. Prints nothing: a SubagentStop's
  * output would keep the subagent running. `opts.beforeRelease` runs between its two locks (a test's seam). A subagent
  * that stops with background work of its own still running (ownBackgroundWork) is waiting, not done: its hold and
- * worktree stay, and `waiting` says on what (katy-rpc 1.27.2); one that stops with none has any wait dropped.
+ * worktree stay, and `waiting` says on what (katy-rpc 1.27.5); one that stops with none has any wait dropped.
  */
 export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHookInput, opts: { windDown?: boolean; beforeRelease?: () => unknown } = {}): Promise<{ event: "agent-stop"; agent: string | null; printed: null; released?: string | null; why?: string; reported?: string | null; safe?: string; waiting?: { what: string; since: string } }> {
 	if (!input.agentId) return { event: "agent-stop", agent: null, printed: null, why: "no-agent" };
 	const tool = subagentMeta(input.agentTranscript)?.toolUseId ?? null;
+	// Background work of its own still runs (katy-rpc 1.27.5): its name stays held, waiting, not released; it resumes
+	// when that work ends. Decided first, under the lock and before any prune can drop the hold or its worktree. In Stop
+	// its report waits too (the wind-down sees it still running), and a Tidy fill it runs stays its.
+	const own = ownBackgroundWork(input);
+	if (own.length) {
+		const wait = waitAtStop(hero, { agentId: input.agentId, tool, transcript: input.agentTranscript }, waitWhat(own));
+		if (wait) return { event: "agent-stop", agent: wait.agent, printed: null, waiting: { what: wait.what, since: wait.since } };
+	}
 	// Bound to this agent, else (its SubagentStart was missed) the hold of its Agent call, bound now so the release
 	// remembers it for a resume. This relies on SubagentStop running before Claude Code marks the meta file `finished`
 	// (as 2.1.x does): marked first, withStarted's prune drops the hold as finished before this sees it. So a hold this
@@ -876,13 +925,8 @@ export async function agentStop(hero: Hero, channel: KatyChannel, input: AgentHo
 		return left.length === value.tidyFills.length ? { result: null } : { value: { ...value, tidyFills: left }, result: null };
 	});
 	if (!held) return { event: "agent-stop", agent: null, printed: null, why: "unheld" };
-	// Background work of its own still runs (katy-rpc 1.27.2): its name stays held, waiting, not released; it resumes
-	// when that work ends. In Stop its report waits too: the wind-down sees it still running.
-	const own = ownBackgroundWork(input);
-	if (own.length) {
-		const wait = waitAtStop(hero, { ...held, transcript: held.transcript ?? input.agentTranscript }, waitWhat(own));
-		if (wait) return { event: "agent-stop", agent: held.agent, printed: null, waiting: { what: wait.what, since: wait.since } };
-	} else dropWaits(hero, (w) => w.agent === held.agent && (w.agentId === null || w.agentId === input.agentId));
+	// Nothing of its own runs: any wait it had ends with it.
+	dropWaits(hero, (w) => w.agent === held.agent && (w.agentId === null || w.agentId === input.agentId));
 	// A hold this call's prune freed has no name left to release (see above): it winds down all the same.
 	const gone = { event: "agent-stop" as const, agent: held.agent, printed: null, released: null, why: "pruned" };
 	// Released by this agent's id, in a second lock: if Claude Code marked the meta file finished meanwhile, that lock's

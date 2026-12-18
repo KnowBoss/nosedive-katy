@@ -746,7 +746,7 @@ function activityOf(dir: string, since: string | null, head: { ok: boolean; out:
  */
 /**
  * `blocked` (katy-rpc 1.26.57): its approval card has waited over 2 minutes (approvals.ts, BLOCKED_AFTER_MS); null otherwise.
- * `waiting` (katy-rpc 1.27.2): a busy agent waiting on background work of its own (see WaitRecord), what and since when;
+ * `waiting` (katy-rpc 1.27.5): a busy agent waiting on background work of its own (see WaitRecord), what and since when;
  * null otherwise. `staleWait`: an idle agent whose wait went stale within the last day (the timeout turned it idle).
  */
 export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null };
@@ -956,7 +956,7 @@ export type NestedCall = { tool: string | null; type: string; since: string };
  */
 export type TidyFill = { card: string; blocked: string; tool: string | null; agentId: string | null; since: string; description: string; transcript?: string | null };
 /**
- * An agent waiting on background work of its own (katy-rpc 1.27.2): set by its SubagentStop (`by: "stop"`), which carried
+ * An agent waiting on background work of its own (katy-rpc 1.27.5): set by its SubagentStop (`by: "stop"`), which carried
  * running background work the subagent started itself (a VM booting, a CI run it watches), or by the agent,
  * `katy:agent <name> --waiting <what>` (`by: "agent"`). `agentId`: the subagent whose hold it is on, null for a name only
  * placed in a worktree (another harness). `stoppedAt`: when the subagent's stop came; before it, the subagent is still
@@ -1177,15 +1177,17 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
  * came), each with when it was marked finished. Once `work` is done, each of those `work` didn't hold again is taken
  * off its worktree (with `hero.dir`), as SubagentStop's release would have, so a resumed subagent can be placed again;
  * not one its name was given after its subagent was marked finished (the assignment's `since` is newer, see
- * prunedOff), which is the name's next work.
+ * prunedOff), which is the name's next work. `opts.keep`: holds this call never prunes (a stop deciding its wait, waitAtStop).
  */
-export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlyMap<string, number>) => { value?: StartedFile; result: T }): T {
+export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, work: (value: StartedFile, now: number, freed: ReadonlyMap<string, number>) => { value?: StartedFile; result: T }, opts: { keep?: (r: StartedRecord) => boolean } = {}): T {
 	let off: (readonly [string, number])[] = [];
 	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
 		const current = readStartedFile(hero);
 		const timeout = waitTimeout(hero.local);
-		const waitOf = holdWait(current.waits, now, timeout);
+		const held = holdWait(current.waits, now, timeout);
+		// A hold `keep` names (a stop deciding its wait) is never pruned by this call.
+		const waitOf = (r: StartedRecord) => (opts.keep?.(r) ? "waiting" as const : held(r));
 		const kept = live(current.started, now, waitOf);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
 		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
@@ -1311,33 +1313,46 @@ export function markWaiting(hero: Hero, name: string, what: string): WaitRecord 
 
 /**
  * A subagent's stop with background work of its own still running (katy:hook agent-stop): its hold stays, waiting, rather
- * than released. `what` names the work; a wait the agent set itself keeps its own `what` and `since`. A hold this
- * stop's prune dropped just now (the meta file marked finished first) is held again, if no one holds the name meanwhile;
- * else null, and nothing is kept.
+ * than released. The hold is the one bound to `agentId`, else the untaken hold of its Agent call (`tool`, bound now).
+ * Decided under started.json's lock before its prune can drop the hold, so a meta file Claude Code marked finished
+ * before this stop never releases the name or its worktree first. `what` names the work; a wait the agent set itself
+ * keeps its own `what` and `since`. Null, with nothing kept, when no hold is this subagent's.
  */
-export function waitAtStop(hero: Pick<Hero, "local"> & { dir?: string }, held: Pick<StartedRecord, "agent" | "agentId" | "description" | "type" | "session" | "tool" | "transcript">, what: string): WaitRecord | null {
+export function waitAtStop(hero: Pick<Hero, "local"> & { dir?: string }, stopping: { agentId: string; tool: string | null; transcript: string | null }, what: string): WaitRecord | null {
 	return withStarted<WaitRecord | null>(hero, (value, now) => {
 		const at = new Date(now).toISOString();
-		let started = value.started;
-		if (!started.some((r) => r.agentId === held.agentId)) {
-			if (started.some((r) => r.agent === held.agent)) return { result: null };
-			started = [...started, { agent: held.agent, session: held.session, tool: held.tool, agentId: held.agentId, description: held.description, type: held.type, since: at, transcript: held.transcript ?? null }];
-		}
-		const own = value.waits.find((w) => w.agent === held.agent && (w.agentId === null || w.agentId === held.agentId) && w.by === "agent");
-		const wait: WaitRecord = { agent: held.agent, what: own?.what ?? what, since: own?.since ?? at, by: own ? "agent" : "stop", agentId: held.agentId, stoppedAt: at };
-		return { value: { ...value, started, waits: [...value.waits.filter((w) => w.agent !== held.agent), wait] }, result: wait };
-	});
+		const bound = value.started.find((r) => r.agentId === stopping.agentId);
+		const hold = bound ?? (stopping.tool ? value.started.find((r) => r.tool === stopping.tool && !r.agentId) : undefined);
+		if (!hold) return { result: null };
+		const taken: StartedRecord = { ...hold, agentId: stopping.agentId, transcript: hold.transcript ?? stopping.transcript };
+		const started = value.started.map((r) => (r === hold ? taken : r));
+		const own = value.waits.find((w) => w.agent === hold.agent && (w.agentId === null || w.agentId === stopping.agentId) && w.by === "agent");
+		const wait: WaitRecord = { agent: hold.agent, what: own?.what ?? what, since: own?.since ?? at, by: own ? "agent" : "stop", agentId: stopping.agentId, stoppedAt: at };
+		return { value: { ...value, started, waits: [...value.waits.filter((w) => w.agent !== hold.agent), wait] }, result: wait };
+	}, { keep: (r) => r.agentId === stopping.agentId });
 }
 
-/** The names waiting now (read only), each with its wait: a held subagent's by its transcript, a placed name's until it goes stale. */
-export function waitingNow(hero: Pick<Hero, "local">, now = Date.now()): Map<string, WaitRecord> {
+/**
+ * The names waiting now (read only), each with its wait, judged as katy:agents judges it: a held subagent's by its
+ * transcript, a placed name's by its worktree's last activity (read only for such a wait), so find work never says an
+ * agent waits once katy:agents shows it active again.
+ */
+export function waitingNow(hero: Pick<Hero, "dir" | "local">, now = Date.now()): Map<string, WaitRecord> {
 	const file = readStartedFile(hero);
 	const timeout = waitTimeout(hero.local);
 	const waitOf = holdWait(file.waits, now, timeout);
 	const out = new Map<string, WaitRecord>();
+	let list: Assignment[] | null = null;
 	for (const w of file.waits) {
 		const hold = file.started.find((r) => r.agentId && waitOn([w], r));
-		const state = hold ? waitOf(hold) : w.agentId === null ? waitState(w, now, timeout, null) : null;
+		let state: ReturnType<typeof waitState> | null = null;
+		if (hold) state = waitOf(hold);
+		else if (w.agentId === null) {
+			list ??= assignments(hero);
+			const a = list.find((x) => x.agent === w.agent);
+			const at = a && existsSync(a.path) ? lastActivity(a.path, a.since) : null;
+			state = waitState(w, now, timeout, at ? Date.parse(at) || null : null);
+		}
 		if (state === "waiting") out.set(w.agent, w);
 	}
 	return out;
@@ -1376,7 +1391,14 @@ export function sweepWaits(hero: Pick<Hero, "dir" | "local">, now = Date.now()):
 			});
 			return waits.length === value.waits.length ? { result: undefined } : { value: { ...value, waits, staleWaits: [...value.staleWaits, ...notes] }, result: undefined };
 		});
-		for (const a of off) unplace(hero, a);
+		// Only the assignment the wait was read against: the same name, work tree and time, so a placement made meanwhile stays.
+		if (off.length) {
+			const current = assignments(hero);
+			for (const a of off) {
+				const still = current.find((x) => x.agent === a.agent && resolve(x.path) === resolve(a.path) && x.since === a.since);
+				if (still) unplace(hero, still);
+			}
+		}
 	} catch { /* a busy lock or an agents file katy can't read: the next read sweeps */ }
 }
 
