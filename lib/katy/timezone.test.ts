@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { presenceOf, type KatyEvent } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { findHero, heroChannel } from "./hero.ts";
+import { isPilotAction } from "./takeover.ts";
 import { makeHero } from "./test-hero.ts";
 import { latestTimeZone, midnightAfter, parseTimeZone, pilotTimeZone, validTimeZone, wallClock } from "./timezone.ts";
 
@@ -18,6 +20,36 @@ test("a timezone is valid when Intl.DateTimeFormat takes it; KATY.md's Timezone 
 	assert.equal(parseTimeZone("* time zone = Asia/Kolkata"), "Asia/Kolkata");
 	assert.equal(parseTimeZone("- **Timezone**: Nowhere/Land"), undefined, "an invalid zone is ignored");
 	assert.equal(parseTimeZone("- **Take over after**: 30m"), undefined, "no line");
+	assert.equal(parseTimeZone("- **Timezone**: America/New_York"), "America/New_York", "markdown is stripped around the value, never inside it");
+	assert.equal(parseTimeZone("- **Timezone:** America/Argentina/Buenos_Aires."), "America/Argentina/Buenos_Aires", "bold colon, trailing period");
+	assert.equal(parseTimeZone("- `Timezone`: `Europe/Paris`"), "Europe/Paris");
+});
+
+test("a request that switches nothing still keeps a new zone, as a timezone signal that is no action and no switch", async () => {
+	const hero = makeHero();
+	let t = Date.parse("2026-12-10T14:00:00Z");
+	const channel = heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" }), () => t);
+	const run = (params: Record<string, unknown>) => runCommand("presence", { pilot: "test-pilot", via: "brij", ...params }, { cwd: hero, now: () => t });
+	await run({ presence: "here", timeZone: "America/Toronto" });
+	t += 1_000;
+	const same = (await run({ presence: "here", timeZone: "Asia/Kolkata" })) as { changed: boolean };
+	assert.equal(same.changed, false, "no switch");
+	let events = await channel.events();
+	const last = events.at(-1) as KatyEvent;
+	assert.deepEqual(last.kind === "signal" ? [last.type, last.data.timeZone, last.user] : [], ["timezone", "Asia/Kolkata", undefined]);
+	assert.equal(isPilotAction(last), false, "the idle clock doesn't count it");
+	assert.equal(presenceOf(events).presence, "here");
+	assert.equal(latestTimeZone(events), "Asia/Kolkata");
+	const count = events.length;
+	t += 1_000;
+	await run({ presence: "here", timeZone: "Asia/Kolkata" });
+	await run({ presence: "here", auto: true, timeZone: "Asia/Kolkata" });
+	assert.equal((await channel.events()).length, count, "the same zone again writes nothing");
+	t += 1_000;
+	await run({ presence: "here", auto: true, timeZone: "Europe/Paris" });
+	events = await channel.events();
+	assert.equal(latestTimeZone(events), "Europe/Paris", "an auto return that moves nothing keeps it too");
+	assert.equal((await channel.items()).some((item) => (item as { type?: string }).type === "timezone"), false, "nothing for katy to hear");
 });
 
 test("the pilot's clock: HH:MM and the next midnight in their zone, DST included; the machine's with none", () => {
