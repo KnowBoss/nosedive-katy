@@ -155,6 +155,13 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   few words the pilot can scan in a list. Left off, katy names it from your text's first sentence (clipped to about 60
   characters) and its answer says so (\`titleDerived\`). Copy a \`--reply-to\` id whole from the item: a garbled one is
   refused as missing, with the pilot's item whose id starts the same when there is one.
+- Title the pilot's new threads. A pilot's message in \`inbound\` with no \`thread\` starts a thread of its own (its id
+  is the thread's), with no title: an app names it by its first few words. When you hear it, give the thread a short
+  title, \`katy:thread-title <session> <thread> <title>\`: a few words (about 2 to 6), Sentence case, saying what the
+  thread is about, not its first words again ("Nightly build fails on arm", not "Can you look at why"). Title it in the
+  same turn you answer it. You may refine your title once later, when the thread's topic changes; not for wording. Never
+  retitle a thread the pilot titled (\`katy:thread\` lists it \`titledBy: pilot\`): their title is theirs, and
+  \`thread-title\` refuses it (\`pilot-titled\`); take that refusal as the answer, not an error to report.
 - Run every command but the wait in the foreground and read its answer: a \`katy:say\` that answers \`"ok":false\` never
   reached the pilot. Fix it and send it again.
 - A long text (several lines, quotes, a list) goes in a file, not in a quoted argument or a heredoc a harness stops to

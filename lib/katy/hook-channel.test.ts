@@ -521,16 +521,26 @@ const ROWS: Row[] = [
 		async run({ ok, wait, call }) {
 			const said = await ok("say", { session: "s1", text: "Something came up with the build. More below." });
 			const thread = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === said.thread));
-			assert.equal((await thread()).titleDerived, true);
+			assert.deepEqual([(await thread()).titleDerived, (await thread()).titledBy], [true, undefined]);
 			const before = (await thread()).updatedAt;
+			// katy titles it, and may refine its own title (katy-rpc 1.28.2: titledBy says whose it is).
+			assert.equal((await ok("thread-title", { session: "s1", thread: said.thread, title: "Build trouble" })).changed, true);
+			assert.deepEqual([(await thread()).title, (await thread()).titledBy, (await thread()).titleDerived], ["Build trouble", "katy", undefined]);
+			assert.equal((await ok("thread-title", { session: "s1", thread: said.thread, title: "CI build trouble" })).changed, true);
 			const renamed = await ok("thread-title", { thread: said.thread, title: "CI cache misses", ...PILOT });
 			assert.deepEqual([renamed.title, renamed.changed], ["CI cache misses", true]);
 			const shown = await thread();
-			assert.deepEqual([shown.title, shown.titleDerived, shown.updatedAt], ["CI cache misses", undefined, before], "the pilot's title, not derived; not activity");
+			assert.deepEqual([shown.title, shown.titleDerived, shown.titledBy, shown.updatedAt], ["CI cache misses", undefined, "pilot", before], "the pilot's title, not derived; not activity");
 			assert.equal((await ok("thread-title", { thread: said.thread, title: "CI cache misses", ...PILOT })).changed, false);
 			assert.deepEqual(await wait(), [], "a retitle is not a request for katy");
-			assert.equal((await ok("thread-title", { session: "s1", thread: said.thread, title: "CI cache misses on main" })).changed, true);
-			assert.equal((await thread()).title, "CI cache misses on main");
+			// The pilot's title is theirs: katy's retitle is refused, even to the same text; the pilot may rename it again.
+			const refused = await call("thread-title", { session: "s1", thread: said.thread, title: "CI cache misses on main" });
+			assert.equal(refused.code, "pilot-titled");
+			assert.match(refused.error ?? "", /The pilot titled this thread "CI cache misses"/);
+			assert.equal((await call("thread-title", { session: "s1", thread: said.thread, title: "CI cache misses" })).code, "pilot-titled");
+			assert.equal((await thread()).title, "CI cache misses");
+			assert.equal((await ok("thread-title", { thread: said.thread, title: "CI cache misses on main", ...PILOT })).changed, true);
+			assert.deepEqual([(await thread()).title, (await thread()).titledBy], ["CI cache misses on main", "pilot"]);
 			// katy's say --title still only starts a thread, and points at thread-title.
 			assert.match((await call("say", { session: "s1", text: "x", thread: said.thread, title: "Y" })).error ?? "", /katy:thread-title/);
 			assert.equal((await call("thread-title", { thread: said.thread, title: "", ...PILOT })).code, "invalid");

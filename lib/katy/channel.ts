@@ -270,6 +270,11 @@ export type KatyItem =
  * 1.18.0), until when the pilot snoozed it (`snoozed`, an ISO time, or null), and New.
  */
 /** `titleDerived`: katy made the title up from the first sentence of what started it (katy-thread-titles); an app may prefer that text. */
+/**
+ * `titledBy` (katy-rpc 1.28.2): who last set the title after the thread started, `pilot` (a rename through an app) or
+ * `katy` (`katy:thread-title`, or a chat-mode assign's title); absent for the title it started with, or none. A title the
+ * pilot set is theirs: katy's `thread-title` refuses to change it (`pilot-titled`).
+ */
 /** `feat`: the kb doc the thread is about, by id, with the name it had when katy set it (an app reads `katy:thread`'s, current). */
 /**
  * `parked`, `parkedAt`, `parkedBy` (katy-rpc 1.26.74), only while the thread is parked: an idea or spec kept for later,
@@ -277,7 +282,7 @@ export type KatyItem =
  * on an unpark, or on activity, as a snooze does: the pilot's message or quick action there, a question of katy's
  * there (it waits on the pilot), or a close or delete.
  */
-export type KatyThread = { id: string; title?: string; titleDerived?: true; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat; parked?: true; parkedAt?: string; parkedBy?: "pilot" | "katy" };
+export type KatyThread = { id: string; title?: string; titleDerived?: true; titledBy?: "pilot" | "katy"; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat; parked?: true; parkedAt?: string; parkedBy?: "pilot" | "katy" };
 export type ThreadFeat = { id: string; name?: string };
 
 /**
@@ -522,6 +527,7 @@ export function fold(events: readonly KatyEvent[]): Folded {
 			const thread = threads.get(event.thread);
 			if (thread && thread.state !== "deleted") {
 				thread.title = event.title;
+				thread.titledBy = event.by;
 				delete thread.titleDerived;
 			}
 			continue;
@@ -530,6 +536,7 @@ export function fold(events: readonly KatyEvent[]): Folded {
 			const thread = touchThread(event.thread, event.at);
 			if (thread && event.title && thread.state !== "deleted") {
 				thread.title = event.title;
+				thread.titledBy = "katy";
 				delete thread.titleDerived;
 			}
 			for (const id of event.ids) {
@@ -2120,7 +2127,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/**
 		 * Retitles a thread (katy-rpc 1.27.6), as the pilot through an app or as katy's `session`: idempotent, a `title` event
 		 * only when the title changes, which `katy:thread` lists as the thread's `title` (no longer `titleDerived`). Open and
-		 * closed threads alike; a deleted one, and the Unsorted thread, are refused. Not activity, and not handed to katy.
+		 * closed threads alike; a deleted one, and the Unsorted thread, are refused, and katy's retitle of one the pilot
+		 * titled (`titledBy: pilot`, katy-rpc 1.28.2) too. Not activity, and not handed to katy.
 		 */
 		async retitle(thread: unknown, title: unknown, by: { pilot: Pilot } | { session: string }) {
 			const name = cleanId(thread, "A thread");
@@ -2134,6 +2142,8 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if ("session" in by) await holder(by.session);
 				const { thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
+				// A title the pilot set is theirs (katy-rpc 1.28.2): katy never changes it; the pilot may, again.
+				if ("session" in by && found.titledBy === "pilot") throw new KatyError(`The pilot titled this thread "${found.title}": katy keeps their title.`, 409, "pilot-titled");
 				// The same text as a derived title is still a change: it confirms the title, which is no longer derived.
 				if (found.title === named && !found.titleDerived) return { thread: name, title: named, changed: false };
 				const event: KatyEvent = { kind: "title", id: mint(), at: iso(), thread: name, title: named, ...who };
