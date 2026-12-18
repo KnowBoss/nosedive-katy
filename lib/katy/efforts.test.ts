@@ -25,7 +25,7 @@ test("parseEffort reads the kind's meta (katy's, and the bridge cape's bridge:ef
 	assert.equal(parseEffort("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n---\n", "p"), null, "no branch");
 	for (const bad of ["Bad", "state", "main", "-x", "x".repeat(41), "01a25154-0000-7000-8000-0000000000e1", "nosedive-0123456789ab-x"]) assert.ok(effortName(bad), bad);
 	assert.equal(effortName("example-effort"), null);
-	assert.match(effortDoc({ id: "i", name: "x-y", lead: "p", branch: "b", gist: "g" }), /^---\nkind: katy:effort\n/);
+	assert.match(effortDoc({ id: "i", name: "x-y", lead: "p", branch: "b", gist: "g" }), /^---\nkind: effort\n[^]*\nscopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n/, "the canonical form crud writes");
 });
 
 test("addRootsLine keeps the effort lines sorted and is idempotent; dropRootsLine takes one out; rootsOf reads block and flow styles", () => {
@@ -149,7 +149,7 @@ test("--new makes the root, its roots line and the branch; takes --branch, --pil
 		assert.ok(c.pushed);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], c.commit);
 		assert.match(sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`), /roots:\n {2}- kb\/[0-9a-f-]+\.md\n {2}- efforts\/alpha\/[0-9a-f-]+\.md/);
-		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: katy:effort\n/);
+		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: effort\n[^]*\n      canonical: true\n/, "minted canonical");
 		const e = (await listEfforts(o)).efforts;
 		assert.deepEqual(e.map((x) => [x.name, x.lead, x.pilot, x.branch, x.local, x.heroPr]), [["alpha", o.pilot, o.pilot, "nosedive/effort/alpha", "alpha", null]], "a row has its lead, and pilot, the same, for apps reading the older field");
 		assert.equal(sh(o.main, "rev-parse", "alpha@{upstream}"), c.commit);
@@ -448,7 +448,7 @@ test("a stale marker never overrides the pilot's own trunk effort: one from an o
 });
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
-	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", lead: "p", branch: "b", heroPr: 5, heroPrUrl: null, deprecated: [], stage, findWork, goals: [] });
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", lead: "p", branch: "b", heroPr: 5, heroPrUrl: null, deprecated: [], stage, findWork, goals: [], form: { form: "literal" as const, kind: "katy:effort" } });
 	const own = [{ key: "a", label: "A", hint: "h" }];
 	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, heroPrUrl: null, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);

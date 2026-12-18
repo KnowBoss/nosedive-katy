@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { repoDocs } from "./assess.ts";
 import { autoModeDrift } from "./automode.ts";
-import { modeOf, readEfforts } from "./efforts.ts";
+import { modeOf, readEfforts, rekindReason } from "./efforts.ts";
 import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
@@ -442,12 +442,18 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 
 /**
  * Each effort root katy reads that keeps a deprecated meta form: `pilot` (now `lead`), `branch` (now `hero-branch`)
- * or a bare `hero-pr` number (now the PR's URL). Read still, so a warning, never failing.
+ * or a bare `hero-pr` number (now the PR's URL); and each whose kind needs re-kinding to the canonical form (`bare`,
+ * `stale` or `literal`: see rekindReason), fixed by core's crud. Read still, so a warning, never failing.
  */
 async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
 	try {
 		const pilot = await pilotOf(hero, env).catch(() => "");
-		return (await readEfforts({ main: hero.dir, pilot }))
+		const efforts = await readEfforts({ main: hero.dir, pilot });
+		const rekind = efforts.flatMap((e) => {
+			const why = rekindReason(e.form);
+			return why ? [{ id: `effort-kind:${e.name}`, what: `${e.name}'s root`, detail: `${e.path} is of ${why.detail}: re-kind it to katy's canonical form (the bare kind effort and katy's scope)`, fix: `nosedive crud ${e.id || e.path} --kind katy:effort` }] : [];
+		});
+		return efforts
 			.filter((e) => e.deprecated.length)
 			.map((e) => {
 				const pr = e.deprecated.includes("branch") || e.deprecated.includes("hero-pr");
@@ -458,7 +464,8 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 					detail: [e.deprecated.includes("pilot") ? "meta.pilot is deprecated: it is meta.lead now" : "", e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : "", e.deprecated.includes("hero-pr") ? "meta.hero-pr holds a bare number, deprecated: it is the PR's URL now" : ""].filter(Boolean).join("; "),
 					fix: fix.filter(Boolean).join("; "),
 				};
-			});
+			})
+			.concat(rekind);
 	} catch {
 		return [];
 	}

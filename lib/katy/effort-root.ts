@@ -2,6 +2,8 @@
 // (meta.lead, else the deprecated meta.pilot, warned of once per doc), the deprecated meta names still read, and meta
 // read from the `meta:` block alone. A line parser: katy has no YAML library.
 
+import { canonicalScope, idOf, type KatyKind, kindForm, type KindForm, plain, rekindFix } from "./canonical-kind.ts";
+
 export type Category = { key: string; label: string; hint: string };
 
 /**
@@ -15,6 +17,59 @@ export const stageOf = (v: string | null | undefined): Stage => ((STAGES as read
 
 /** The kind an effort root's `kind:` names: katy's (`katy:effort`, or `effort` as crud writes a cape's kind), or the bridge cape's `bridge:effort`, read the same until re-kinded. */
 export const EFFORT_KIND = /^kind:\s*(?:(?:katy|bridge):)?effort\s*$/m;
+
+/**
+ * Katy's effort kind (.nosedive/kinds/01a25bfc-3708-7610-a3e8-ba64a97a03b1.md) as a canonical scope pins it: `version`,
+ * the katy commit that last changed its schema, and `schema`, that schema's digest (a test keeps the digest the kind
+ * doc's). Change the schema and both move: the digest at once, the version to the commit that lands the change.
+ * Literal kinds read as katy's: `katy:effort`, as katy first wrote roots, and the bridge cape's `bridge:effort`.
+ */
+export const EFFORT: KatyKind = { name: "effort", pin: { version: "43f3d82673395e183237dc36dbd04dacc806cafb", schema: "af9d30edd980" }, literal: ["katy:effort", "bridge:effort"] };
+
+/** How an effort root's front matter is of katy's effort kind: canonical (maybe stale), literal, bare, or none. */
+export const effortForm = (fm: string | null | undefined): KindForm => kindForm(fm, EFFORT);
+
+/** The front matter lines that make a bare `kind: effort` katy's, pinned to the effort kind's current schema. */
+export const EFFORT_SCOPE = canonicalScope(EFFORT.pin);
+
+/** What katy says of an effort root of the bare `kind: effort` with no canonical katy scope, and how to fix it. */
+export function bareEffortMessage(path: string, id?: string): string {
+	return `katy: effort root ${plain(path)} is of a bare kind effort with no katy scope: make it katy's (${rekindFix(id || path, "effort")})`;
+}
+
+/** What katy says of an effort root pinning a schema other than the effort kind's current one, and how to re-pin it. */
+export function staleEffortMessage(path: string, pinned: string, id?: string): string {
+	return `katy: effort root ${plain(path)} pins katy's effort schema ${plain(pinned)}, not the current ${EFFORT.pin.schema}: re-pin it (${rekindFix(id || path, "effort")})`;
+}
+
+/**
+ * Where katy warns of an effort root of a bare `kind: effort` with no katy scope, or pinning a stale schema: stderr,
+ * once per doc (by its id, else its path) per process, however often it is read. The literal `katy:effort` is never
+ * warned of here (katy:doctor names it). `warn` is swappable for tests.
+ */
+export const effortKindWarn = { warned: new Set<string>(), warn: (line: string) => void process.stderr.write(`${line}\n`) };
+
+/** Warns, once per doc, when the effort root at `path` (front matter `fm`, of form `form`) is bare or stale. */
+export function warnEffortKind(fm: string, path: string, form: KindForm = effortForm(fm)): void {
+	const stale = form.form === "canonical" ? form.stale : null;
+	if (form.form !== "bare" && !stale) return;
+	const id = idOf(fm);
+	const key = id || path;
+	if (effortKindWarn.warned.has(key)) return;
+	effortKindWarn.warned.add(key);
+	effortKindWarn.warn(stale ? staleEffortMessage(path || key, stale, id) : bareEffortMessage(path || key, id));
+}
+
+/**
+ * Whether an effort root needs re-kinding to the canonical form, and why: `bare` (no katy scope), `stale` (an old
+ * schema pinned), or `literal` (the legacy `katy:effort`, or the bridge cape's `bridge:effort`); null when it is current.
+ */
+export function rekindReason(form: EffortRoot["form"]): { why: "bare" | "stale" | "literal"; detail: string } | null {
+	if (form.form === "bare") return { why: "bare", detail: "a bare kind: effort with no katy scope" };
+	if (form.form === "literal") return { why: "literal", detail: `the literal kind: ${form.kind}, the legacy form, still read` };
+	if (form.form === "canonical" && form.stale) return { why: "stale", detail: `katy's effort kind pinning schema ${form.stale}, not the current ${EFFORT.pin.schema}` };
+	return null;
+}
 
 export const unq = (v: string) => v.replace(/^["']|["']$/g, "");
 
@@ -62,18 +117,21 @@ export function warnLegacyLead(doc: string, path = doc): void {
  * An effort root as read from its doc: `lead` is its meta.lead (else the deprecated meta.pilot; lead wins when both are
  * set); `branch` its meta.hero-branch (else the deprecated meta.branch); `heroPr` and `heroPrUrl` from meta.hero-pr (a
  * bare number, deprecated, gives no URL); `deprecated` names the meta keys written in a deprecated form (`pilot`,
- * `branch`, `hero-pr`); `findWork` its own `meta.find-work` list; `goals` the docs it links `goals.feat`.
+ * `branch`, `hero-pr`); `findWork` its own `meta.find-work` list; `goals` the docs it links `goals.feat`; `form` how
+ * its kind is written (canonical, maybe stale; literal; bare).
  */
-export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[] };
+export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[]; form: Exclude<KindForm, { form: "none" }> };
 
 /**
  * An effort root's front matter (`path`: where it lives, for the deprecation warning), or null when the doc isn't one:
  * not of an effort kind, or with no name, branch or lead. Meta keys are read from the `meta:` block only. A root naming
- * its lead by `meta.pilot` alone is read, and warned of once per doc.
+ * its lead by `meta.pilot` alone is read, and warned of once per doc; so is one of a bare `kind: effort` with no katy
+ * scope, or pinning a stale schema (the literal `katy:effort` is read with no warning).
  */
 export function readEffortRoot(text: string, path: string): EffortRoot | null {
 	const fm = frontOf(text);
-	if (!fm || !EFFORT_KIND.test(fm)) return null;
+	const form = effortForm(fm);
+	if (form.form === "none") return null;
 	const top = (k: string) => unq(fm.match(new RegExp(`^${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
 	const block = metaLines(fm);
 	const meta = (k: string) => unq(block.match(new RegExp(`^  ${k}: (.+)$`, "m"))?.[1]?.trim() ?? "");
@@ -84,11 +142,12 @@ export function readEffortRoot(text: string, path: string): EffortRoot | null {
 	const pr = heroPrOf(meta("hero-pr"));
 	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
 	if (!meta("lead")) warnLegacyLead(top("id") || path, path || top("id"));
+	warnEffortKind(fm, path, form);
 	const findWork: Category[] = [];
 	// Only `meta.find-work`'s own rows: its lines run until the next direct meta key.
 	const list = block.match(/^  find-work:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
 	for (const m of list.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals };
+	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, deprecated, stage: stageOf(meta("stage")), findWork, goals, form };
 }

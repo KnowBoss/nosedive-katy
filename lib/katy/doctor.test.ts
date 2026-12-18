@@ -362,3 +362,40 @@ test("doctor warns, never fails, of an effort root in the deprecated meta forms:
 		t.done();
 	}
 });
+
+test("doctor names each effort root that needs re-kinding to the canonical form (literal, bare, stale), with crud's fix; never a canonical one", async () => {
+	const t = team(1, "git@github.com:o/hero.git");
+	const o = t.machines[0]!;
+	try {
+		const made = await createEffort(o, "alpha");
+		await switchEffort(o, "alpha");
+		const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: PILOT };
+		const hero = findHero(o.main, env);
+		const { run } = machine();
+		const kindOf = async () => (await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") })).warnings?.find((w) => w.id === "effort-kind:alpha");
+		assert.equal(await kindOf(), undefined, "a root katy:effort --new minted is canonical");
+		const id = made.path.replace(/^efforts\/alpha\/|\.md$/g, "");
+		const minted = readFileSync(join(o.main, made.path), "utf8");
+		const rekind = (text: string, what: string) => {
+			writeFileSync(join(o.main, made.path), text);
+			spawnSync("git", ["-C", o.main, "commit", "-qam", `feat(alpha): ${what}`]);
+		};
+		const forms: [string, string, RegExp][] = [
+			["the literal form", minted.replace("kind: effort\n", "kind: katy:effort\n").replace(/scopes:\n(?: {2,}.*\n)*/, ""), /is of the literal kind: katy:effort, the legacy form, still read: re-kind it/],
+			["a bare kind", minted.replace(/scopes:\n(?: {2,}.*\n)*/, ""), /is of a bare kind: effort with no katy scope: re-kind it/],
+			["a stale pin", minted.replace(/schema: [0-9a-f]{12}/, "schema: 000000000000"), /is of katy's effort kind pinning schema 000000000000, not the current af9d30edd980: re-kind it/],
+		];
+		for (const [what, text, detail] of forms) {
+			rekind(text, what);
+			const w = await kindOf();
+			assert.ok(w, what);
+			assert.match(w.detail, new RegExp(`^${made.path} `), what);
+			assert.match(w.detail, detail, what);
+			assert.equal(w.fix, `nosedive crud ${id} --kind katy:effort`, what);
+		}
+		rekind(minted, "canonical again");
+		assert.equal(await kindOf(), undefined, "canonical again: nothing to re-kind");
+	} finally {
+		t.done();
+	}
+});
