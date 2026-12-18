@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { findHero } from "./hero.ts";
-import { AGENT_NAME, assign, DEFAULT_ROSTER, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent, writeConfigFile } from "./roster.ts";
+import { AGENT_NAME, assign, DEFAULT_ROSTER, assignments, configFile, externalFile, ensureRoster, fire, hire, IDLE_TTL, lastActivity, parseRoster, parseWaitTimeout, DEFAULT_WAIT_TIMEOUT, waitState, WAIT_GRACE, randomNames, release, rosterLimit, rosterView, started, startedFile, unplaced, withRoster, withStarted, worktreeAgent, writeConfigFile } from "./roster.ts";
 import { runCommand } from "./commands.ts";
 import { asker } from "./asker.ts";
 import { rosterHero, tempDir } from "./test-hero.ts";
@@ -605,4 +605,25 @@ test("started.json: a write whose rename fails leaves no temp file behind", () =
 	mkdirSync(join(file, "in-the-way"), { recursive: true });
 	assert.throws(() => withStarted({ local }, (value) => ({ value: { ...value, started: [{ agent: "ada-voss", session: "s1", tool: "t1", agentId: null, description: "d", type: "general-purpose", since: new Date().toISOString() }] }, result: null })));
 	assert.deepEqual(readdirSync(dirname(file)).filter((f) => f.endsWith(".tmp")), [], "the temp file was removed");
+});
+
+test("the waiting timeout: KATY.md's Waiting timeout, else 30 minutes; a wait ends with activity after it (after its stop, for a held subagent), else goes stale", () => {
+	assert.equal(parseWaitTimeout(""), DEFAULT_WAIT_TIMEOUT);
+	assert.equal(DEFAULT_WAIT_TIMEOUT, 30 * 60_000);
+	assert.equal(parseWaitTimeout("- **Waiting timeout**: 45m\n"), 45 * 60_000);
+	assert.equal(parseWaitTimeout("* waiting timeout = 1h 30m"), 90 * 60_000);
+	assert.equal(parseWaitTimeout("- Waiting timeout: off"), DEFAULT_WAIT_TIMEOUT, "a wait always ends");
+	assert.equal(parseWaitTimeout("- Waiting timeout: soon"), DEFAULT_WAIT_TIMEOUT);
+	const since = Date.parse("2026-12-01T10:00:00Z");
+	const iso = (ms: number) => new Date(ms).toISOString();
+	const placed = { agent: "ada-voss", what: "CI", since: iso(since), by: "agent" as const, agentId: null, stoppedAt: null };
+	assert.equal(waitState(placed, since + 60_000, DEFAULT_WAIT_TIMEOUT, since + WAIT_GRACE), "waiting", "within the grace: its own last writes");
+	assert.equal(waitState(placed, since + 60_000, DEFAULT_WAIT_TIMEOUT, since + WAIT_GRACE + 1), "over");
+	assert.equal(waitState(placed, since + DEFAULT_WAIT_TIMEOUT + 1, DEFAULT_WAIT_TIMEOUT, null), "stale");
+	const held = { ...placed, agentId: "a1" };
+	assert.equal(waitState(held, since + 60_000, DEFAULT_WAIT_TIMEOUT, since + 50_000), "waiting", "a held subagent still finishing its turn");
+	const stopped = { ...held, stoppedAt: iso(since + 40_000) };
+	assert.equal(waitState(stopped, since + 60_000, DEFAULT_WAIT_TIMEOUT, since + 50_000), "waiting");
+	assert.equal(waitState(stopped, since + 90_000, DEFAULT_WAIT_TIMEOUT, since + 80_000), "over", "resumed");
+	assert.equal(waitState(stopped, since + DEFAULT_WAIT_TIMEOUT + 1, DEFAULT_WAIT_TIMEOUT, since + 50_000), "stale");
 });

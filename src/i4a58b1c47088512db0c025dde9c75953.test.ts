@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { assignments, started } from "../lib/katy/roster.ts";
+import type { KatyChannel } from "../lib/katy/channel.ts";
+import { agentHookInput, agentStop as stopHook } from "../lib/katy/hooks.ts";
+import { assignments, rosterView, started, startedFile } from "../lib/katy/roster.ts";
 import { rosterHero, runHook } from "../lib/katy/test-hero.ts";
 import { i7f627194e8615bbabdf9ee13e5a3ae00 as agentStart } from "./i7f627194e8615bbabdf9ee13e5a3ae00.ts";
 import { i98939627a9d3510eaa05d3958a7e159c as agentBrief } from "./i98939627a9d3510eaa05d3958a7e159c.ts";
@@ -44,4 +46,104 @@ test("hook agent-stop", async () => {
 	await runHook(agentStop, h.dir, sub("SubagentStop", "a2", { agent_transcript_path: join(dir, "agent-a2.jsonl") }));
 	assert.equal(started(hero).length, 0);
 	h.done();
+});
+
+test("hook agent-stop with background work of its own still running: waiting, not idle, until that work ends (#200)", async () => {
+	const h = rosterHero();
+	try {
+		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+		const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+		const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+		const dir = join(h.dir, "s1", "subagents");
+		mkdirSync(dir, { recursive: true });
+		const transcript = join(dir, "agent-a1.jsonl");
+		const meta = join(dir, "agent-a1.meta.json");
+		writeFileSync(meta, JSON.stringify({ agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1 }));
+		await runHook(agentStart, h.dir, withTranscript(pre("t1")));
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
+		// Its own launch result names its background job; another agent's job is in Claude Code's list too.
+		writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "Command running in background with ID: bvm7k2q9x." }] } })}\n`);
+		const tasks = [
+			{ id: "bvm7k2q9x", type: "local_bash", status: "running", description: "VM booting" },
+			{ id: "bkaty0wait", type: "local_bash", status: "running", description: "katy's own wait" },
+		];
+		const stop = (extra: Record<string, unknown>) => sub("SubagentStop", "a1", { agent_transcript_path: transcript, ...extra });
+		const entry = () => rosterView(hero).roster.find((r) => r.name === "ada-voss")!;
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(transcript, old, old);
+
+		// Only another agent's job running: done, released as ever.
+		const other = await stopHook(hero, {} as KatyChannel, agentHookInput(stop({ background_tasks: [tasks[1]] })));
+		assert.equal(other.waiting, undefined);
+		assert.deepEqual([entry().busy, entry().worktree], [false, null]);
+		// Started again, placed again, then it stops with its own job running: waiting, its hold and worktree kept.
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
+		utimesSync(transcript, old, old);
+		assert.deepEqual(await runHook(agentStop, h.dir, stop({ background_tasks: tasks })), [], "prints nothing");
+		assert.equal(entry().busy, true);
+		assert.equal(entry().waiting?.what, "VM booting");
+		assert.equal(entry().worktree?.path, h.a);
+		// Claude Code marks it finished meanwhile: still waiting, never idle, never offered to find work.
+		writeFileSync(meta, JSON.stringify({ agentType: "general-purpose", description: "task t1", toolUseId: "t1", spawnDepth: 1, finished: true }));
+		utimesSync(transcript, old, old);
+		assert.deepEqual(started(hero).map((r) => r.agent), ["ada-voss"]);
+		assert.equal(entry().waiting?.what, "VM booting");
+		assert.equal(rosterView(hero).full, false);
+		await assert.rejects(runCommand("find-work", { agent: "ada-voss", category: "tidy", pilot: "test-pilot" }, { cwd: h.dir }), (error: { code?: string; message?: string }) => error.code === "busy" && /waiting on VM booting/.test(error.message ?? ""));
+		// Its job ends: Claude Code resumes it, and its transcript writes end the wait. Busy, not waiting.
+		const resumed = new Date(Date.now() + 60_000);
+		utimesSync(transcript, resumed, resumed);
+		assert.deepEqual([entry().busy, entry().waiting], [true, null]);
+		// It stops with nothing of its own running: released.
+		await runHook(agentStop, h.dir, stop({ background_tasks: [] }));
+		assert.deepEqual([entry().busy, entry().waiting, entry().worktree], [false, null, null]);
+	} finally {
+		h.done();
+	}
+});
+
+test("hook agent-stop: a wait the subagent named keeps its words; past the waiting timeout it turns idle, noted stale, and a resume gets its name back (#200)", async () => {
+	const h = rosterHero();
+	try {
+		writeFileSync(join(h.dir, ".nosedive", "local", "config.yaml"), "katy:\n  subagents: [ada-voss, milo-hart]\n");
+		writeFileSync(join(h.dir, ".nosedive", "local", "KATY.md"), "- **Waiting timeout**: 1m\n");
+		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, { cwd: h.dir });
+		const hero = findHero(h.dir, { ...process.env, NOSEDIVE_HERO: "" });
+		const withTranscript = (input: string) => JSON.stringify({ ...JSON.parse(input), transcript_path: join(h.dir, "s1.jsonl") });
+		const dir = join(h.dir, "s1", "subagents");
+		mkdirSync(dir, { recursive: true });
+		const transcript = join(dir, "agent-a1.jsonl");
+		await runHook(agentStart, h.dir, withTranscript(pre("t1")));
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		await runCommand("agent", { name: "ada-voss", worktree: h.a }, { cwd: h.dir });
+		// It says what it waits on, then keeps writing its turn: still waiting (its own writes before its stop don't count).
+		const said = await runCommand("agent", { name: "ada-voss", waiting: "CI on 1c4dcf6" }, { cwd: h.dir });
+		writeFileSync(transcript, `${JSON.stringify({ toolUseResult: { agentId: "w4tchc1" } })}\n`);
+		const ahead = new Date(Date.now() + 60_000);
+		utimesSync(transcript, ahead, ahead);
+		const entry = () => rosterView(hero).roster.find((r) => r.name === "ada-voss")!;
+		assert.equal(entry().waiting?.what, "CI on 1c4dcf6");
+		const old = new Date(Date.now() - 30_000);
+		utimesSync(transcript, old, old);
+		const stopped = await stopHook(hero, {} as KatyChannel, agentHookInput(sub("SubagentStop", "a1", { agent_transcript_path: transcript, background_tasks: [{ id: "w4tchc1", type: "local_agent", status: "running", description: "watch CI" }] })));
+		assert.deepEqual(stopped.waiting, (said as { waiting: unknown }).waiting, "its own words and time");
+		// The timeout passes with no resume: idle, its worktree released, the stale wait noted.
+		const file = startedFile(hero);
+		const value = JSON.parse(readFileSync(file, "utf8"));
+		value.waits[0].since = new Date(Date.now() - 2 * 60_000).toISOString();
+		writeFileSync(file, JSON.stringify(value));
+		const view = entry();
+		assert.deepEqual([view.busy, view.waiting, view.worktree], [false, null, null]);
+		assert.equal(view.staleWait?.what, "CI on 1c4dcf6");
+		assert.deepEqual(started(hero), []);
+		// It resumes after all: its name back, while idle.
+		await runHook(agentBrief, h.dir, withTranscript(sub("SubagentStart", "a1")));
+		assert.deepEqual(started(hero).map((r) => [r.agent, r.agentId]), [["ada-voss", "a1"]]);
+		assert.equal(entry().staleWait, null, "busy again: no stale note");
+	} finally {
+		h.done();
+	}
 });

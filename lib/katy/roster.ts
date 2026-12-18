@@ -8,6 +8,7 @@ import { KATY_DIR, KatyError } from "./channel.ts";
 import { gitMissing } from "./gitx.ts";
 import { configGet, configMap, configUnread, git, gitAsync, gitBin, type Hero, sharedRead } from "./hero.ts";
 import { parseWorktrees } from "./status.ts";
+import { parseDuration, setting } from "./takeover.ts";
 
 // Katy's subagent roster, ported from an earlier bridge cape: the local context defines a list of subagents in place of
 // a max concurrent number, each with a random unique "first-last" name so katy and the pilot both know who is being
@@ -743,8 +744,12 @@ function activityOf(dir: string, since: string | null, head: { ok: boolean; out:
  * `started`: the subagent katy's hooks hold the name for (its description, type, `agentId` and start), else null.
  * `unplaced`: busy over UNPLACED_AFTER with no worktree, so katy should have it run `katy:agent <name> --worktree`.
  */
-/** `blocked` (katy-rpc 1.26.57): its approval card has waited over 2 minutes (approvals.ts, BLOCKED_AFTER_MS); null otherwise. */
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null };
+/**
+ * `blocked` (katy-rpc 1.26.57): its approval card has waited over 2 minutes (approvals.ts, BLOCKED_AFTER_MS); null otherwise.
+ * `waiting` (katy-rpc 1.27.2): a busy agent waiting on background work of its own (see WaitRecord), what and since when;
+ * null otherwise. `staleWait`: an idle agent whose wait went stale within the last day (the timeout turned it idle).
+ */
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
@@ -752,6 +757,7 @@ export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | 
  */
 export function rosterView(hero: Hero, now = Date.now()): RosterView {
 	const names = ensureRoster(hero);
+	sweepWaits(hero, now);
 	const on = worktreeConfigOn(hero.dir);
 	const list = assignments(hero, on);
 	return rosterOf(hero, now, names, on, list, (w) => lastActivity(w.path, w.since));
@@ -764,6 +770,7 @@ export function rosterView(hero: Hero, now = Date.now()): RosterView {
  */
 export async function rosterViewAsync(hero: Hero, now = Date.now()): Promise<RosterView> {
 	const names = ensureRoster(hero);
+	sweepWaits(hero, now);
 	const { list, on, unread } = await readAssignments(hero);
 	// Only the busy names' worktrees are read for their last activity.
 	const busy = names.names.map((name) => list.find((a) => a.agent === name) ?? null).filter((w): w is Assignment => Boolean(w && existsSync(w.path)));
@@ -783,7 +790,9 @@ export type RosterView = { roster: RosterEntry[]; fillers?: { filling: string; l
 
 /** The roster view from what was read: the roster, whether per-worktree config is on, the assignments and each one's last activity. */
 function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { names: string[]; generated: string[]; migrated: string[] }, on: boolean, list: Assignment[], activity: (w: Assignment) => string | null, uncertain = false): RosterView {
-	const held = started(hero, now);
+	const file = readStartedFile(hero);
+	const timeout = waitTimeout(hero.local);
+	const held = live(file.started, now, holdWait(file.waits, now, timeout));
 	const katyDir = join(hero.local, KATY_DIR);
 	const blocked = blockedAgents(katyDir, now);
 	// Tidy's fillers: each shown as filling for the blocked agent. One whose subagent runs stays until it stops, its card
@@ -795,7 +804,13 @@ function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { nam
 		const r = held.find((each) => each.agent === name) ?? null;
 		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
 		const activeAt = w && existsSync(w.path) ? activity(w) : r?.since ?? null;
-		return { name, busy: Boolean(w || r), worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null };
+		const busy = Boolean(w || r);
+		// A held subagent's wait is read by its transcript's writes; a placed agent's with no hold by its worktree's activity.
+		const wait = r ? waitOn(file.waits, r) : w ? file.waits.find((x) => x.agent === name && x.agentId === null) ?? null : null;
+		const act = r?.transcript ? mtime(r.transcript) : activeAt ? Date.parse(activeAt) || null : null;
+		const waiting = busy && wait && waitState(wait, now, timeout, act) === "waiting" ? { what: wait.what, since: wait.since } : null;
+		const stale = busy ? undefined : file.staleWaits.findLast((s) => s.agent === name && now - (Date.parse(s.at) || 0) < STALE_SHOWN);
+		return { name, busy, worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null, waiting, staleWait: stale ?? null };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
@@ -866,6 +881,7 @@ export function release(hero: Hero, name: string): Assignment | null {
 	const w = assignments(hero).find((a) => a.agent === name) ?? null;
 	const held = unhold(hero, (r) => r.agent === name);
 	if (!w && !held && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
+	dropWaits(hero, (each) => each.agent === name);
 	if (w) unplace(hero, w);
 	return w;
 }
@@ -939,7 +955,19 @@ export type NestedCall = { tool: string | null; type: string; since: string };
  * (decided or expired).
  */
 export type TidyFill = { card: string; blocked: string; tool: string | null; agentId: string | null; since: string; description: string; transcript?: string | null };
-export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; tidyFills: TidyFill[] };
+/**
+ * An agent waiting on background work of its own (katy-rpc 1.27.2): set by its SubagentStop (`by: "stop"`), which carried
+ * running background work the subagent started itself (a VM booting, a CI run it watches), or by the agent,
+ * `katy:agent <name> --waiting <what>` (`by: "agent"`). `agentId`: the subagent whose hold it is on, null for a name only
+ * placed in a worktree (another harness). `stoppedAt`: when the subagent's stop came; before it, the subagent is still
+ * finishing its turn, so its own writes don't end the wait. Its hold stays (the name busy, never offered for other work)
+ * until its next activity after the stop, its next stop with nothing of its own running (released then), its
+ * `--done`, or the waiting timeout (see waitTimeout), which turns it idle with a StaleWait note.
+ */
+export type WaitRecord = { agent: string; what: string; since: string; by: "stop" | "agent"; agentId: string | null; stoppedAt: string | null };
+/** A wait that went stale: past the waiting timeout, its agent was turned idle (`at`). */
+export type StaleWait = { agent: string; what: string; since: string; at: string };
+export type StartedFile = { started: StartedRecord[]; past: PastRecord[]; nested: NestedCall[]; tidyFills: TidyFill[]; waits: WaitRecord[]; staleWaits: StaleWait[] };
 
 /** A reservation no subagent took within this long (its Agent call was denied or failed) is dropped. */
 export const UNBOUND_TTL = 10 * 60_000;
@@ -954,6 +982,56 @@ export const IDLE_TTL = 60 * 60_000;
 export const UNPLACED_AFTER = 5 * 60_000;
 /** How many released subagents are remembered for a resume. */
 const PAST_KEPT = 50;
+/** How long a wait stands with no end before it goes stale and its agent turns idle, unless KATY.md sets it. */
+export const DEFAULT_WAIT_TIMEOUT = 30 * 60_000;
+/** Writes this soon after a wait began (or its subagent stopped) are its own turn's last ones, not new activity. */
+export const WAIT_GRACE = 15_000;
+/** The longest `what` a wait takes. */
+export const WAIT_WHAT_MAX = 200;
+/** How many stale-wait notes are kept, and how long one shows on its idle agent. */
+const STALE_KEPT = 20;
+export const STALE_SHOWN = 24 * 3_600_000;
+
+/**
+ * The waiting timeout the pilot's KATY.md sets, one list item (bold, a colon and case optional), a duration as the idle
+ * takeover reads one:
+ *
+ *     - **Waiting timeout**: 45m
+ *
+ * No line, `off` or a value katy can't read: DEFAULT_WAIT_TIMEOUT (a wait always ends: a name never stays held for good).
+ */
+export function parseWaitTimeout(text: string): number {
+	const value = setting(text, /waiting timeout/);
+	const ms = value === undefined ? undefined : parseDuration(value);
+	return ms && ms > 0 ? ms : DEFAULT_WAIT_TIMEOUT;
+}
+
+/** The waiting timeout in the pilot's own `.nosedive/local/KATY.md` (parseWaitTimeout). */
+export function waitTimeout(local: string): number {
+	return parseWaitTimeout(read(join(local, "KATY.md")) ?? "");
+}
+
+/**
+ * What a wait is now: `over` once its agent was active after it (`activity`, ms: a held subagent's transcript write, else
+ * its worktree's last activity; null when unknown) by more than WAIT_GRACE, counted from its stop for a held subagent
+ * (before the stop it is finishing its turn); else `stale` once it has stood past `timeoutMs`; else `waiting`.
+ */
+export function waitState(w: WaitRecord, now: number, timeoutMs: number, activity: number | null): "waiting" | "stale" | "over" {
+	const from = Date.parse(w.stoppedAt ?? w.since) || 0;
+	const counts = w.agentId === null || w.stoppedAt !== null;
+	if (counts && activity !== null && activity > from + WAIT_GRACE) return "over";
+	if (now - (Date.parse(w.since) || 0) > timeoutMs) return "stale";
+	return "waiting";
+}
+
+/** The wait on a hold: its name's, for its subagent or for none (set while the name had no subagent bound). */
+const waitOn = (waits: readonly WaitRecord[], r: Pick<StartedRecord, "agent" | "agentId">) => waits.find((w) => w.agent === r.agent && (w.agentId === null || w.agentId === r.agentId)) ?? null;
+
+/** Each hold's wait state (null with no wait), its activity read from its transcript. */
+const holdWait = (waits: readonly WaitRecord[], now: number, timeoutMs: number) => (r: StartedRecord) => {
+	const w = waitOn(waits, r);
+	return w ? waitState(w, now, timeoutMs, r.transcript ? mtime(r.transcript) : null) : null;
+};
 
 export const startedFile = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "started.json");
 
@@ -965,9 +1043,11 @@ function readStartedFile(hero: Pick<Hero, "local">): StartedFile {
 		const past = Array.isArray(value.past) ? value.past.filter((r): r is PastRecord => Boolean(r) && typeof r.agent === "string" && typeof r.agentId === "string") : [];
 		const nested = Array.isArray(value.nested) ? value.nested.filter((r): r is NestedCall => Boolean(r) && typeof r.since === "string") : [];
 		const tidyFills = Array.isArray(value.tidyFills) ? value.tidyFills.filter((r): r is TidyFill => Boolean(r) && typeof r.card === "string" && typeof r.blocked === "string" && typeof r.since === "string") : [];
-		return { started, past, nested, tidyFills };
+		const waits = Array.isArray(value.waits) ? value.waits.filter((r): r is WaitRecord => Boolean(r) && typeof r.agent === "string" && typeof r.what === "string" && typeof r.since === "string").map((r) => ({ ...r, by: r.by === "agent" ? "agent" as const : "stop" as const, agentId: typeof r.agentId === "string" ? r.agentId : null, stoppedAt: typeof r.stoppedAt === "string" ? r.stoppedAt : null })) : [];
+		const staleWaits = Array.isArray(value.staleWaits) ? value.staleWaits.filter((r): r is StaleWait => Boolean(r) && typeof r.agent === "string" && typeof r.what === "string" && typeof r.since === "string" && typeof r.at === "string") : [];
+		return { started, past, nested, tidyFills, waits, staleWaits };
 	} catch {
-		return { started: [], past: [], nested: [], tidyFills: [] };
+		return { started: [], past: [], nested: [], tidyFills: [], waits: [], staleWaits: [] };
 	}
 }
 
@@ -975,7 +1055,7 @@ function writeStartedFile(hero: Pick<Hero, "local">, value: StartedFile): void {
 	const file = startedFile(hero);
 	mkdirSync(dirname(file), { recursive: true });
 	const temp = `${file}.${process.pid}.tmp`;
-	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested, ...(value.tidyFills.length ? { tidyFills: value.tidyFills } : {}) }, null, "\t")}\n`);
+	writeFileSync(temp, `${JSON.stringify({ started: value.started, past: value.past.slice(-PAST_KEPT), nested: value.nested, ...(value.tidyFills.length ? { tidyFills: value.tidyFills } : {}), ...(value.waits.length ? { waits: value.waits } : {}), ...(value.staleWaits.length ? { staleWaits: value.staleWaits.slice(-STALE_KEPT) } : {}) }, null, "\t")}\n`);
 	try {
 		renameBusySync(temp, file, { windowMs: STARTED_RENAME_MS });
 	} catch (error) {
@@ -995,10 +1075,14 @@ const mtime = (file: string) => {
 
 /**
  * The live holds: an unbound one older than UNBOUND_TTL is gone, and a bound one whose subagent Claude Code says has
- * finished, or whose transcript hasn't been written for IDLE_TTL (its stop never came).
+ * finished, or whose transcript hasn't been written for IDLE_TTL (its stop never came). A hold whose agent is waiting on
+ * background work of its own (`wait`, see WaitRecord) stays, finished or quiet, until its wait goes stale.
  */
-const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>(list: T[], now: number) => list.filter((r) => {
+const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>(list: T[], now: number, wait?: (r: T) => "waiting" | "stale" | "over" | null) => list.filter((r) => {
 	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
+	const waiting = wait?.(r) ?? null;
+	if (waiting === "waiting") return true;
+	if (waiting === "stale") return false;
 	if (finishedAgent(r)) return false;
 	const at = r.transcript ? mtime(r.transcript) : null;
 	return Math.max(at ?? 0, Date.parse(r.since) || 0) > now - IDLE_TTL;
@@ -1006,7 +1090,8 @@ const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>
 
 /** The names katy's hooks hold now. */
 export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRecord[] {
-	return live(readStartedFile(hero).started, now);
+	const file = readStartedFile(hero);
+	return live(file.started, now, holdWait(file.waits, now, waitTimeout(hero.local)));
 }
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -1099,18 +1184,36 @@ export function withStarted<T>(hero: Pick<Hero, "local"> & { dir?: string }, wor
 	const out = withLock(`${startedFile(hero)}.lock`, "roster", () => {
 		const now = Date.now();
 		const current = readStartedFile(hero);
-		const kept = live(current.started, now);
+		const timeout = waitTimeout(hero.local);
+		const waitOf = holdWait(current.waits, now, timeout);
+		const kept = live(current.started, now, waitOf);
 		const gone = current.started.filter((r) => r.agentId && !kept.includes(r));
 		const past = gone.length ? [...current.past.filter((p) => !gone.some((r) => r.agentId === p.agentId)), ...gone.map((r) => ({ agentId: r.agentId!, agent: r.agent, description: r.description, type: r.type, at: new Date(now).toISOString() }))] : current.past;
 		// A Tidy fill goes as a hold does: its call never started a subagent, or its subagent finished or went quiet.
 		const fills = live(current.tidyFills, now);
-		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), tidyFills: fills };
+		// A wait on a hold: gone with it, or once over (its subagent active again); stale, its hold is dropped above and its
+		// name taken off its worktree below, with a note. A wait with no hold (a placed name) is sweepWaits's: its activity
+		// is its worktree's, read outside this lock.
+		const staleAt: (readonly [string, number])[] = [];
+		const notes: StaleWait[] = [];
+		const waits = current.waits.filter((w) => {
+			const hold = current.started.find((r) => r.agentId && waitOn([w], r));
+			if (!hold) return w.agentId === null;
+			const state = waitOf(hold);
+			if (state === "stale") {
+				notes.push({ agent: w.agent, what: w.what, since: w.since, at: new Date(now).toISOString() });
+				staleAt.push([w.agent, now]);
+			}
+			return state === "waiting" && kept.includes(hold);
+		});
+		const pruned = { started: kept, past, nested: current.nested.filter((n) => now - (Date.parse(n.since) || 0) < NESTED_TTL), tidyFills: fills, waits, staleWaits: [...current.staleWaits, ...notes] };
 		// Each name freed, with when its subagent was marked finished (no earlier than its hold began).
 		const finishedAt = new Map(gone.filter((r) => finishedAgent(r)).map((r) => [r.agent, Math.max(mtime(metaFile(r.transcript!)) ?? 0, Date.parse(r.since) || 0)] as const));
 		const { value, result } = work(pruned, now, finishedAt);
 		if (value) writeStartedFile(hero, value);
-		else if (gone.length || fills.length !== current.tidyFills.length) writeStartedFile(hero, pruned);
-		off = [...finishedAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
+		else if (gone.length || fills.length !== current.tidyFills.length || waits.length !== current.waits.length) writeStartedFile(hero, pruned);
+		// A stale wait's name is taken off its worktree, as a finished one's is.
+		off = [...finishedAt, ...staleAt].filter(([name]) => !(value ?? pruned).started.some((r) => r.agent === name));
 		return result;
 	});
 	if (off.length && hero.dir) {
@@ -1175,6 +1278,106 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 		const past = found.agentId ? [...value.past.filter((p) => p.agentId !== found.agentId), { agentId: found.agentId, agent: found.agent, description: found.description, type: found.type, at: new Date(now).toISOString() }] : value.past;
 		return { value: { ...value, started: value.started.filter((r) => r !== found), past }, result: found };
 	});
+}
+
+/** Drops the waits `match` finds. */
+export function dropWaits(hero: Pick<Hero, "local">, match: (w: WaitRecord) => boolean): void {
+	withStarted(hero, (value) => {
+		const waits = value.waits.filter((w) => !match(w));
+		return waits.length === value.waits.length ? { result: undefined } : { value: { ...value, waits }, result: undefined };
+	});
+}
+
+/**
+ * `katy:agent <name> --waiting <what>`: the agent says it waits on background work of its own ("VM booting", "CI on
+ * 1c4dcf6"), so the roster shows it waiting, never idle, and find work never offers it. The name must be on the roster
+ * and busy (held by katy's hooks, or placed in a worktree): `idle` otherwise. `what` is one line, at most WAIT_WHAT_MAX
+ * characters. A wait it had is replaced. Its next activity ends it (for a held subagent, activity after its stop).
+ */
+export function markWaiting(hero: Hero, name: string, what: string): WaitRecord {
+	const { names } = ensureRoster(hero);
+	if (!names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
+	const text = what.trim();
+	if (!text || /[\u0000-\u001f\u007f]/.test(text)) throw new KatyError("--waiting takes what the agent waits on, on one line (\"CI on 1c4dcf6\").", 400, "invalid");
+	if (text.length > WAIT_WHAT_MAX) throw new KatyError(`--waiting takes at most ${WAIT_WHAT_MAX} characters, not ${text.length}.`, 400, "invalid");
+	const placed = assignments(hero).some((a) => a.agent === name);
+	return withStarted(hero, (value, now) => {
+		const hold = value.started.find((r) => r.agent === name);
+		if (!hold && !placed) throw new KatyError(`${name} isn't busy, so it has nothing to wait on: it waits only while it holds a worktree (katy:agent ${name} --worktree) or runs as katy's subagent.`, 409, "idle");
+		const wait: WaitRecord = { agent: name, what: text, since: new Date(now).toISOString(), by: "agent", agentId: hold?.agentId ?? null, stoppedAt: null };
+		return { value: { ...value, waits: [...value.waits.filter((w) => w.agent !== name), wait] }, result: wait };
+	});
+}
+
+/**
+ * A subagent's stop with background work of its own still running (katy:hook agent-stop): its hold stays, waiting, rather
+ * than released. `what` names the work; a wait the agent set itself keeps its own `what` and `since`. A hold this
+ * stop's prune dropped just now (the meta file marked finished first) is held again, if no one holds the name meanwhile;
+ * else null, and nothing is kept.
+ */
+export function waitAtStop(hero: Pick<Hero, "local"> & { dir?: string }, held: Pick<StartedRecord, "agent" | "agentId" | "description" | "type" | "session" | "tool" | "transcript">, what: string): WaitRecord | null {
+	return withStarted<WaitRecord | null>(hero, (value, now) => {
+		const at = new Date(now).toISOString();
+		let started = value.started;
+		if (!started.some((r) => r.agentId === held.agentId)) {
+			if (started.some((r) => r.agent === held.agent)) return { result: null };
+			started = [...started, { agent: held.agent, session: held.session, tool: held.tool, agentId: held.agentId, description: held.description, type: held.type, since: at, transcript: held.transcript ?? null }];
+		}
+		const own = value.waits.find((w) => w.agent === held.agent && (w.agentId === null || w.agentId === held.agentId) && w.by === "agent");
+		const wait: WaitRecord = { agent: held.agent, what: own?.what ?? what, since: own?.since ?? at, by: own ? "agent" : "stop", agentId: held.agentId, stoppedAt: at };
+		return { value: { ...value, started, waits: [...value.waits.filter((w) => w.agent !== held.agent), wait] }, result: wait };
+	});
+}
+
+/** The names waiting now (read only), each with its wait: a held subagent's by its transcript, a placed name's until it goes stale. */
+export function waitingNow(hero: Pick<Hero, "local">, now = Date.now()): Map<string, WaitRecord> {
+	const file = readStartedFile(hero);
+	const timeout = waitTimeout(hero.local);
+	const waitOf = holdWait(file.waits, now, timeout);
+	const out = new Map<string, WaitRecord>();
+	for (const w of file.waits) {
+		const hold = file.started.find((r) => r.agentId && waitOn([w], r));
+		const state = hold ? waitOf(hold) : w.agentId === null ? waitState(w, now, timeout, null) : null;
+		if (state === "waiting") out.set(w.agent, w);
+	}
+	return out;
+}
+
+/**
+ * Turns idle each agent whose wait went stale, so no view shows it busy: a held one by withStarted's prune (its hold
+ * dropped, its worktree released, a note kept), a placed one (no hold) by its worktree's activity, read here outside the
+ * lock: active since its wait began, the wait just ends; else its name is taken off the worktree it had then, with a
+ * note. Nothing is locked or written while no wait has stood past the timeout. Never fails: a busy lock leaves it for
+ * the next read.
+ */
+export function sweepWaits(hero: Pick<Hero, "dir" | "local">, now = Date.now()): void {
+	const file = readStartedFile(hero);
+	const timeout = waitTimeout(hero.local);
+	const due = file.waits.filter((w) => now - (Date.parse(w.since) || 0) > timeout);
+	if (!due.length) return;
+	try {
+		const list = assignments(hero);
+		const placed = due.filter((w) => w.agentId === null && !file.started.some((r) => r.agentId && waitOn([w], r))).map((w) => {
+			const a = list.find((x) => x.agent === w.agent) ?? null;
+			const at = a && existsSync(a.path) ? lastActivity(a.path, a.since) : null;
+			return { w, a, over: at !== null && Date.parse(at) > (Date.parse(w.since) || 0) + WAIT_GRACE };
+		});
+		const off: Assignment[] = [];
+		withStarted(hero, (value, at) => {
+			const notes: StaleWait[] = [];
+			const waits = value.waits.filter((w) => {
+				const hit = placed.find((p) => p.w.agent === w.agent && p.w.since === w.since && w.agentId === null);
+				if (!hit) return true;
+				if (!hit.over) {
+					notes.push({ agent: w.agent, what: w.what, since: w.since, at: new Date(at).toISOString() });
+					if (hit.a) off.push(hit.a);
+				}
+				return false;
+			});
+			return waits.length === value.waits.length ? { result: undefined } : { value: { ...value, waits, staleWaits: [...value.staleWaits, ...notes] }, result: undefined };
+		});
+		for (const a of off) unplace(hero, a);
+	} catch { /* a busy lock or an agents file katy can't read: the next read sweeps */ }
 }
 
 /**
