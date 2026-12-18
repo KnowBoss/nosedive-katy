@@ -155,6 +155,19 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		assert.deepEqual(tsteps[0]!.merges, [], "main and the effort's branch are both in .2 already");
 		assert.match(tsteps.find((s) => s.step === "compact")!.notes.join("\n"), /4 commits origin\/main already holds under other hashes left out/);
 		assert.deepEqual(tsteps.find((s) => s.step === "compact")!.feats.map((f: { subject: string }) => f.subject), ["root(alpha): start iteration 2", "feat(state.x): the ref"]);
+
+		// The trunk's root still names the merged PR as hero-pr (its record commit merged with it): read from the trunk,
+		// the version .2's cut moved it out of says it merged, whichever branch the checkout is on.
+		const recorder = join(h.t.root, "recorder");
+		sh(h.t.root, "clone", "-q", h.t.remote, recorder);
+		writeFileSync(join(recorder, h.made.path), readFileSync(join(recorder, h.made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  hero-pr: ${lastPr.url}\n`));
+		sh(recorder, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qam", "feat(alpha): record its hero PR 41");
+		sh(recorder, "push", "-q", "origin", "HEAD:refs/heads/main");
+		sh(o.main, "fetch", "-q", "origin");
+		sh(o.main, "switch", "-q", "--detach", "origin/main");
+		assert.match(readFileSync(join(o.main, h.made.path), "utf8"), /^ {2}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/41$/m, "the trunk's root names it");
+		const fromTrunk = ((await runCommand("efforts", {}, env)).efforts as Record<string, unknown>[]).find((e) => e.name === "alpha")!;
+		assert.deepEqual([fromTrunk.heroPr, fromTrunk.heroPrUrl, fromTrunk.lastPr], [null, null, lastPr]);
 	} finally {
 		h.t.done();
 	}

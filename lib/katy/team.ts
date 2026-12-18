@@ -607,7 +607,7 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
 		}
 		if (merged) {
-			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, merged: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
+			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, mergedPr: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
 			if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
 			clearPending(o.main);
 			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
