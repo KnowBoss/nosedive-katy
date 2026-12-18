@@ -132,7 +132,7 @@ export interface PrProvider {
 	byBranch(branch: string): Promise<BranchPr>;
 	/**
 	 * The merged PR whose head is exactly the commit `sha`, under any branch name: `none` when there's none, `unknown` when
-	 * the CLI can't say (offline, logged out, timed out after HEAD_LOOKUP_MS). gh only: az has no such lookup.
+	 * the CLI can't say (offline, logged out, rate-limited, timed out after HEAD_LOOKUP_MS). gh only: az has no such lookup.
 	 */
 	mergedByHead?(sha: string): Promise<BranchPr>;
 	/** A PR's state, head, checks, mergeability and how far it is behind its target, read only (the ready check). */
@@ -193,6 +193,8 @@ function branchPr(list: (PrInfo & { head: string })[]): BranchPr {
 
 /** How long a merged-PR-by-head lookup may take (an audit row's second look): past it, the row stays as it was. */
 export const HEAD_LOOKUP_MS = 10_000;
+/** How many PRs holding the commit that lookup reads (one page): a full page with none merged at it is unknown, never none. */
+export const HEAD_LOOKUP_LIMIT = 100;
 
 /** Azure DevOps's resource id, for an az access token to its REST API. */
 export const ADO_RESOURCE = "499b84ac-1321-427f-aa17-267ca6975798";
@@ -297,12 +299,19 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			return { status: "none" };
 		},
 		async mergedByHead(sha) {
-			// The search matches any PR holding the commit: only one whose head it is counts.
-			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--state", "merged", "--search", sha, "--json", "number,state,url,headRefName,baseRefName,headRefOid", "--limit", "10"], { timeoutMs: HEAD_LOOKUP_MS });
-			if (r.code !== 0) return { status: "unknown", hint: cliHint("gh", r) };
+			// A full object id (SHA-1, or SHA-256), checked before it reaches the API path.
+			if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha)) return { status: "unknown", hint: `${sha} isn't a full commit id` };
+			// The commit's PRs through the REST API (not the search API, whose rate limit is a few dozen a minute). It lists
+			// any PR holding the commit: only a merged one whose head it is counts.
+			const r = await call(run, "gh", ["api", ...host, `repos/${origin.owner}/${origin.repo}/commits/${sha}/pulls?per_page=${HEAD_LOOKUP_LIMIT}`], { timeoutMs: HEAD_LOOKUP_MS });
+			// A commit the host doesn't have is in no PR.
+			if (r.code !== 0) return /No commit found for SHA/i.test(`${r.stdout}\n${r.stderr}`) ? { status: "none" } : { status: "unknown", hint: cliHint("gh", r) };
 			const list = parseJson<Record<string, unknown>[]>(r.stdout);
 			if (!Array.isArray(list)) return { status: "unknown", hint: "gh printed something that isn't JSON" };
-			return branchPr(list.filter((p) => p.state === "MERGED" && p.headRefOid === sha).map((p) => ({ ...info(p), head: sha })));
+			const ref = (p: Record<string, unknown>, side: "head" | "base") => (p[side] ?? {}) as { sha?: unknown; ref?: unknown };
+			const got = branchPr(list.filter((p) => p.merged_at && ref(p, "head").sha === sha).map((p) => ({ id: String(p.number ?? ""), state: "merged" as const, title: String(p.title ?? ""), body: "", draft: false, url: String(p.html_url ?? ""), branch: String(ref(p, "head").ref ?? ""), target: String(ref(p, "base").ref ?? ""), head: sha })));
+			// A full page with no match may hide one past it: can't say, never none.
+			return got.status === "none" && list.length >= HEAD_LOOKUP_LIMIT ? { status: "unknown", hint: `over ${HEAD_LOOKUP_LIMIT} PRs hold ${sha.slice(0, 12)}, none of the first its merged head` } : got;
 		},
 		async create(branch, target, title, body) {
 			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });

@@ -655,7 +655,8 @@ answers the same rows as JSON (`--json` leaves the table's `markdown` out). Each
   PR checked out under a local name with no upstream takes the PR of an `origin/` branch whose tip is its HEAD; and a
   clean copy whose work would read as merely pushed or unpushed, with no open PR, takes the merged PR whose head is
   exactly its HEAD, pushed under any branch name: its own name's PR when that PR's head is HEAD, else one lookup by
-  HEAD's sha on its GitHub origin (`gh pr list --state merged --search <sha>`, cached per run, 10 s at most). HEAD's
+  HEAD's full sha on its GitHub origin (`gh api repos/<owner>/<repo>/commits/<sha>/pulls`, REST, not the search API's
+  tighter rate limit; cached per run, 10 s at most, and an origin that can't answer is asked no more that run). HEAD's
   commits then count as upstream (the PR's head has them), unless another branch of the clone holds commits HEAD
   lacks. Offline, without gh, or on Azure DevOps (no such lookup), the row stays as it was;
 - where its work stands (`landed`), which unpushed counts alone can't say, with the evidence: **unpushed** (commits no
