@@ -494,8 +494,26 @@ export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
 	const tips = await sources(o.main, o.pilot);
 	const at = await effortsOfCommits(o.main, tips);
 	const seen = new Map<string, Effort>();
-	for (const sha of tips) for (const e of at.get(sha) ?? []) if (!seen.has(e.name)) seen.set(e.name, e);
-	return copyOf([...seen.values()].sort((a, b) => a.name.localeCompare(b.name)));
+	const versions = new Map<string, Effort[]>();
+	for (const sha of tips) {
+		for (const e of at.get(sha) ?? []) {
+			if (!seen.has(e.name)) seen.set(e.name, e);
+			versions.set(e.name, [...(versions.get(e.name) ?? []), e]);
+		}
+	}
+	return copyOf([...seen.values()].map((e) => settleMergedPr(e, versions.get(e.name) ?? [])).sort((a, b) => a.name.localeCompare(b.name)));
+}
+
+/**
+ * An effort root as the first tip holds it (`chosen`), its `hero-pr` read against the other versions of the same root
+ * the tips hold: a PR another version has already moved into `past-prs` (an iteration's close cut on another branch,
+ * the trunk still naming it) reads as merged, `heroPr` null and `lastPr` that version's, so what katy answers doesn't
+ * depend on which branch the checkout is on (katy#301).
+ */
+export function settleMergedPr<E extends EffortRoot>(chosen: E, versions: readonly E[]): E {
+	if (!chosen.heroPrUrl) return chosen;
+	const moved = versions.find((v) => v.pastPrs.some((p) => p.url === chosen.heroPrUrl));
+	return moved ? { ...chosen, heroPr: null, heroPrUrl: null, pastPrs: moved.pastPrs, lastPr: moved.lastPr } : chosen;
 }
 
 /**
