@@ -21,6 +21,20 @@ test("say <session> <text> [--thread <id>] [--reply-to <id>] [--title <title>] [
 	assert.equal((await runImpl(say, hero, { session: "s1", text: "plan", thread: said.json.thread, plan: true })).json.code, "invalid");
 });
 
+test("say --thread naming no thread is refused as missing, as --reply-to is, and writes nothing", async () => {
+	const { runCommand } = await import("../lib/katy/commands.ts");
+	const hero = makeHero();
+	await runImpl(connect, hero, { session: "s1" });
+	const started = await runImpl(say, hero, { session: "s1", text: "Good morning." });
+	const unknown = await runImpl(say, hero, { session: "s1", text: "Hello there.", thread: "01a26000-0000-7000-8000-000000000abd" });
+	assert.deepEqual([unknown.failed, unknown.json.code], [true, "missing"]);
+	const view = await runCommand("thread", {}, { cwd: hero });
+	assert.equal((view.threads as { id: string }[]).some((one) => one.id === "01a26000-0000-7000-8000-000000000abd"), false, "no stray thread");
+	assert.equal((view.items as { text?: string }[]).some((item) => item.text === "Hello there."), false, "no message");
+	const known = await runImpl(say, hero, { session: "s1", text: "Still here.", thread: started.json.thread });
+	assert.deepEqual([known.json.ok, known.json.thread], [true, started.json.thread], "a thread that exists still takes it");
+});
+
 test("say that starts a thread without --title names it from its first sentence; --title, --thread and --reply-to get none derived (katy-thread-titles)", async () => {
 	const { runCommand } = await import("../lib/katy/commands.ts");
 	const { hero, ...setup } = await (await import("../lib/katy/test-hero.ts")).hookedHero();
