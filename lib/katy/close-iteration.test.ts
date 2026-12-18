@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { cutNext } from "./close-iteration.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, modeOf, switchEffort } from "./efforts.ts";
 import { effortTitle, iterationTitle, rootIteration } from "./ensure.ts";
@@ -198,6 +199,73 @@ test("the effort is done: --close-iteration --done is kept in push.json, and onc
 		assert.equal(h.remoteTip(ITER2), "", "no next iteration cut");
 		assert.ok(!existsSync(pendingFile(o.main)), "the close is over");
 		assert.equal((await runCommand("push", { done: true, "dry-run": true }, env).catch((e: { code: string }) => e)).code, "invalid", "--done goes with --close-iteration");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("the host deleted the effort's branch when its PR merged (katy#299): the close recreates it at main's merged tip, a plain push, and cuts .2; unmerged, nothing is recreated", async () => {
+	const h = await onIteration();
+	try {
+		const { o, env } = h;
+		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
+		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
+		const first = await runCommand("push", { "close-iteration": true }, env);
+		runPrinted(String(first.command));
+		const described = await runCommand("push", { "close-iteration": true }, env);
+		assert.equal(described.step, "described");
+		const compacted = h.remoteTip(EFFORT);
+		const drop = () => sh(h.t.remote, "update-ref", "-d", `refs/heads/${EFFORT}`);
+
+		// Gone before the PR merged: the close waits, recreating and cutting nothing; the wait says deleting it is fine.
+		drop();
+		const waiting = await runCommand("push", { "close-iteration": true }, env);
+		assert.equal(waiting.step, "waiting");
+		assert.match(String(waiting.then), /deleting its source branch on merge is fine/);
+		assert.deepEqual([h.remoteTip(EFFORT), h.remoteTip(ITER2)], ["", ""]);
+
+		// Merged (main fast-forwarded to the compacted tip), the source branch deleted: recreated at main's tip, .2 cut.
+		sh(h.t.remote, "update-ref", "refs/heads/main", compacted);
+		h.trunkWork("late.txt", "late trunk work");
+		const mainTip = h.remoteTip("main");
+		h.host.prs[0]!.state = "merged";
+		const done = await runCommand("push", { "close-iteration": true }, env);
+		assert.equal(done.step, "done");
+		const next = (done.steps as Record<string, any>[]).find((s) => s.step === "next")!;
+		assert.match(next.notes.join("\n"), new RegExp(`origin had no ${EFFORT.replace(/\//g, "\\/")} \\(deleted when its PR merged\\): recreated at main's merged tip ${mainTip.slice(0, 12)}, a plain push`));
+		assert.equal(h.remoteTip(EFFORT), mainTip, "recreated at main's merged tip");
+		sh(o.main, "fetch", "-q", "origin");
+		assert.equal(h.remoteTip(ITER2), sh(o.main, "rev-parse", "HEAD"));
+		assert.equal(sh(o.main, "rev-parse", "HEAD^"), mainTip, "cut from main alone: the recreated branch is main's tip");
+		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "root(alpha): start iteration 2");
+		assert.ok(!existsSync(pendingFile(o.main)));
+	} finally {
+		h.t.done();
+	}
+});
+
+test("cutNext: a missing effort branch is refused unless the PR merged; a present one is left as it was", async () => {
+	const h = await onIteration();
+	try {
+		const { o } = h;
+		const source = sh(o.main, "rev-parse", "HEAD");
+		const effort = { name: "alpha", branch: EFFORT, path: h.made.path };
+		const iteration = { n: 1, branch: ITER1 };
+		const before = h.remoteTip(EFFORT);
+		assert.notEqual(before, "");
+		sh(h.t.remote, "update-ref", "-d", `refs/heads/${EFFORT}`);
+		const refused = await cutNext({ main: o.main, effort, iteration, local: "alpha", source });
+		assert.ok("why" in refused);
+		assert.equal(refused.step, "next");
+		assert.match(refused.why, /couldn't fetch main and nosedive\/effort\/alpha/);
+		assert.deepEqual([h.remoteTip(EFFORT), h.remoteTip(ITER2)], ["", ""], "nothing recreated or cut");
+		// Present: no recreate note, the branch untouched.
+		sh(h.t.remote, "update-ref", `refs/heads/${EFFORT}`, before);
+		const cut = await cutNext({ main: o.main, effort, iteration, local: "alpha", source, merged: true });
+		assert.ok(!("why" in cut));
+		assert.ok(!cut.notes.some((n) => /recreated/.test(n)), "a present branch isn't recreated");
+		assert.equal(h.remoteTip(EFFORT), before);
+		assert.equal(h.remoteTip(ITER2), cut.commit);
 	} finally {
 		h.t.done();
 	}

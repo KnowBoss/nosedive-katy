@@ -601,13 +601,13 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		// Review asked for more: the iteration moved on since the close, so the close starts over from step 1 with it.
 		const onIter = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${iteration.branch}^{commit}`]);
 		const moved = !merged && !!onIter && !!mine.source && onIter !== mine.source;
-		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
+		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word; deleting its source branch on merge is fine: the close recreates it); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
 		if (merged && done) {
 			clearPending(o.main);
 			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
 		}
 		if (merged) {
-			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, mergedPr: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
+			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, merged: true, mergedPr: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
 			if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
 			clearPending(o.main);
 			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
