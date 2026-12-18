@@ -517,6 +517,31 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "thread-title: the pilot retitles any thread, katy's too, and katy retitles one; idempotent, unheard, not activity; the thread lists the new title, not derived; a delete takes the title with it",
+		async run({ ok, wait, call }) {
+			const said = await ok("say", { session: "s1", text: "Something came up with the build. More below." });
+			const thread = () => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === said.thread));
+			assert.equal((await thread()).titleDerived, true);
+			const before = (await thread()).updatedAt;
+			const renamed = await ok("thread-title", { thread: said.thread, title: "CI cache misses", ...PILOT });
+			assert.deepEqual([renamed.title, renamed.changed], ["CI cache misses", true]);
+			const shown = await thread();
+			assert.deepEqual([shown.title, shown.titleDerived, shown.updatedAt], ["CI cache misses", undefined, before], "the pilot's title, not derived; not activity");
+			assert.equal((await ok("thread-title", { thread: said.thread, title: "CI cache misses", ...PILOT })).changed, false);
+			assert.deepEqual(await wait(), [], "a retitle is not a request for katy");
+			assert.equal((await ok("thread-title", { session: "s1", thread: said.thread, title: "CI cache misses on main" })).changed, true);
+			assert.equal((await thread()).title, "CI cache misses on main");
+			// katy's say --title still only starts a thread, and points at thread-title.
+			assert.match((await call("say", { session: "s1", text: "x", thread: said.thread, title: "Y" })).error ?? "", /katy:thread-title/);
+			assert.equal((await call("thread-title", { thread: said.thread, title: "", ...PILOT })).code, "invalid");
+			assert.equal((await call("thread-title", { session: "s2", thread: said.thread, title: "Z" })).code, "taken-over");
+			await ok("close", { thread: said.thread, ...PILOT });
+			await ok("delete", { thread: said.thread, ...PILOT });
+			assert.equal((await thread()).title, undefined, "a deleted thread keeps no title");
+			assert.equal((await call("thread-title", { thread: said.thread, title: "Back", ...PILOT })).code, "invalid");
+		},
+	},
+	{
 		row: "a closed thread takes Help and Where's this at? and stays closed; katy answers in it; the other quick actions ask to reopen it first",
 		async run({ ok, wait, call }) {
 			const told = await ok("tell", { text: "ship the header", ...PILOT });

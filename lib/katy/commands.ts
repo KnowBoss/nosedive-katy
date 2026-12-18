@@ -1012,6 +1012,15 @@ export const COMMANDS: Command[] = [
 			return channel.park(str(params, "thread"), name === "park", by);
 		},
 	})),
+	{
+		name: "thread-title", side: "both", usage: "thread-title <session> <thread> <title> | thread-title <thread> <title> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "Retitles a thread, katy's or the pilot's word, when its first message made a poor title; idempotent",
+		async run(params, env) {
+			const { channel } = open(env);
+			const by = given(param(params, "pilot")) ? { pilot: pilot(params) } : { session: str(params, "session") };
+			return channel.retitle(str(params, "thread"), str(params, "title"), by);
+		},
+	},
 	app("reopen", "reopen <thread>", "The pilot reopens a closed thread; katy hears it", (channel, params) => channel.reopen(str(params, "thread"), pilot(params))),
 	app("delete", "delete <thread>", "The pilot deletes a closed thread: a tombstone stays, none of its text or images", (channel, params) => channel.deleteThread(str(params, "thread"), pilot(params))),
 	app("seen", "seen <thread>", "The pilot has seen a thread: clears its New mark", (channel, params) => channel.seen(str(params, "thread"), pilot(params))),
