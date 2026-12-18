@@ -157,13 +157,13 @@ test("merge by event: each once, in time order, tombstones drop their thread fro
 	assert.deepEqual(mergeLogs([...a, tomb], b).map((event) => (event as { id?: string }).id ?? event.kind), ["y", "x", "read", "d"]);
 });
 
-test("the pilot comes from the kind: pilot doc by git email, or from config or env; the ref prefix is configurable", async () => {
+test("the pilot comes from the katy:pilot doc by git email, or from config or env; the ref prefix is configurable", async () => {
 	const dir = makeHero();
 	const hero = findHero(dir, { NOSEDIVE_HERO: "" });
 	const none = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "" };
 	await assert.rejects(stateConfig(hero, none), (error: { code?: string }) => error.code === "no-pilot");
 	sh(dir, "config", "user.email", "Test-Pilot@Example.com");
-	writeFileSync(join(dir, "kb", "test-pilot.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: other-pilot\nmeta:\n  git-email: test-pilot@example.com\n---\n\n# Test Pilot\n");
+	writeFileSync(join(dir, "kb", "test-pilot.md"), "---\nkind: katy:pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: other-pilot\nmeta:\n  git-email: test-pilot@example.com\n---\n\n# Test Pilot\n");
 	assert.deepEqual(await stateConfig(hero, none), { pilot: "other-pilot", ref: "refs/nosedive/pilot/other-pilot/state", remote: "origin" });
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n  state-ref: refs/nosedive/team/<pilot>/katy\n  state-remote: upstream\n");

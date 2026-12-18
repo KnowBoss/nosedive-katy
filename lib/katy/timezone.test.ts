@@ -20,7 +20,7 @@ test("a timezone is valid when Intl.DateTimeFormat takes it; a pilot doc's meta.
 	assert.equal(validTimeZone("Mars/Olympus"), undefined);
 	assert.equal(validTimeZone(""), undefined);
 	assert.equal(validTimeZone(42), undefined);
-	const doc = (meta: string) => `---\nkind: pilot\nname: ada\nmeta:\n  git-email: ada@example.com\n${meta}---\n\n# Ada\n`;
+	const doc = (meta: string) => `---\nkind: katy:pilot\nname: ada\nmeta:\n  git-email: ada@example.com\n${meta}---\n\n# Ada\n`;
 	assert.equal(pilotDocTimeZone(doc("  timezone: America/New_York\n")), "America/New_York", "underscores kept");
 	assert.equal(pilotDocTimeZone(doc("  timezone: \"Europe/Paris\"\n")), "Europe/Paris", "quotes dropped");
 	assert.equal(pilotDocTimeZone(doc("  timezone: Nowhere/Land\n")), "Nowhere/Land", "as written: the caller checks it");
@@ -66,7 +66,7 @@ test("the clock finds the pilot's doc again while it has none, and every minute 
 test("katy:status shows the zone in use and its source, from the pilot doc katy resolves by git email; an invalid one is named as ignored", async () => {
 	const hero = makeHero();
 	spawnSync("git", ["-C", hero, "config", "user.email", "ada@example.com"]);
-	const pilotDoc = (zone: string) => writeFileSync(join(hero, "kb", "01a2899f-0000-7000-8000-0000000000a1.md"), `---\nkind: pilot\nid: 01a2899f-0000-7000-8000-0000000000a1\nname: ada\nmeta:\n  git-email: ada@example.com\n  timezone: ${zone}\n---\n\n# Ada\n`);
+	const pilotDoc = (zone: string) => writeFileSync(join(hero, "kb", "01a2899f-0000-7000-8000-0000000000a1.md"), `---\nkind: katy:pilot\nid: 01a2899f-0000-7000-8000-0000000000a1\nname: ada\nmeta:\n  git-email: ada@example.com\n  timezone: ${zone}\n---\n\n# Ada\n`);
 	const env = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "" };
 	const status = async () => ((await runCommand("status", {}, { cwd: hero, env })) as { timeZone: { zone: string; source: string; ignored?: { value: string } } }).timeZone;
 	assert.deepEqual(await status(), { zone: machineTimeZone(), source: "machine" }, "no pilot doc, no app: the machine's");

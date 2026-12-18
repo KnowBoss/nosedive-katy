@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Hero } from "./hero.ts";
+import { frontMatter, isBarePilotDoc, isPilotDoc, warnBarePilot } from "./pilot-kind.ts";
 import { stateConfig } from "./state.ts";
 
 /** What onboard says for a pilot whose doc gives no pronouns: katy never guesses them from a name. */
@@ -42,7 +43,10 @@ export function pilotPronouns(text: string): string | null {
 	return slashed(gist) ?? slashed(body);
 }
 
-/** The hero's `kind: pilot` doc named `name` (its path), or null when there is none. */
+/**
+ * The hero's `katy:pilot` doc named `name` (its path), or null when there is none. A doc still of the bare
+ * `kind: pilot` counts too, warned of once (lib/katy/pilot-kind.ts).
+ */
 export function pilotDocFile(heroDir: string, name: string): string | null {
 	let files: string[];
 	try {
@@ -52,13 +56,16 @@ export function pilotDocFile(heroDir: string, name: string): string | null {
 	}
 	for (const file of files) {
 		const path = join(heroDir, "kb", file);
-		let head: string | undefined;
+		let head: string | null;
 		try {
-			head = /^---\r?\n([\s\S]*?)\r?\n---/.exec(readFileSync(path, "utf8"))?.[1];
+			head = frontMatter(readFileSync(path, "utf8"));
 		} catch {
 			continue;
 		}
-		if (head && /^kind:\s*pilot\s*$/m.test(head) && /^name:\s*["']?([^"'\s]+)/m.exec(head)?.[1] === name) return path;
+		if (isPilotDoc(head) && /^name:\s*["']?([^"'\s]+)/m.exec(head)?.[1] === name) {
+			warnBarePilot(head, join("kb", file));
+			return path;
+		}
 	}
 	return null;
 }
@@ -108,8 +115,34 @@ export function readPilotDocTimeZone(file: string): string | null {
 }
 
 /**
- * Every `kind: pilot` doc in the hero's `kb/`, by name, with the pronouns it gives (else {@link PRONOUNS_NOT_GIVEN}),
- * so katy has each pilot's at hand before it refers to one. A doc that can't be read, or has no name, is left out.
+ * The hero's pilot docs still of the bare `kind: pilot` (deprecated: `katy:pilot` now), each with its path from the
+ * hero and its id, for `katy:doctor`'s warning.
+ */
+export function barePilotDocs(heroDir: string): { path: string; id: string | null; name: string | null }[] {
+	let files: string[];
+	try {
+		files = readdirSync(join(heroDir, "kb")).filter((file) => file.endsWith(".md")).sort();
+	} catch {
+		return [];
+	}
+	const bare: { path: string; id: string | null; name: string | null }[] = [];
+	for (const file of files) {
+		let head: string | null;
+		try {
+			head = frontMatter(readFileSync(join(heroDir, "kb", file), "utf8"));
+		} catch {
+			continue;
+		}
+		if (!isBarePilotDoc(head)) continue;
+		bare.push({ path: join("kb", file), id: /^id:\s*["']?([^"'\s]+)/m.exec(head!)?.[1] ?? null, name: /^name:\s*["']?([^"'\s]+)/m.exec(head!)?.[1] ?? null });
+	}
+	return bare;
+}
+
+/**
+ * Every `katy:pilot` doc in the hero's `kb/` (a bare `kind: pilot` one too, warned of once), by name, with the pronouns
+ * it gives (else {@link PRONOUNS_NOT_GIVEN}), so katy has each pilot's at hand before it refers to one. A doc that can't
+ * be read, or has no name, is left out.
  */
 export function heroPilots(heroDir: string): HeroPilot[] {
 	let files: string[];
@@ -127,9 +160,10 @@ export function heroPilots(heroDir: string): HeroPilot[] {
 			continue;
 		}
 		const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
-		if (!match || !/^kind:\s*pilot\s*$/m.test(match[1])) continue;
+		if (!match || !isPilotDoc(match[1])) continue;
 		const name = /^name:\s*["']?([^"'\s]+)/m.exec(match[1])?.[1];
 		if (!name) continue;
+		warnBarePilot(match[1]!, join("kb", file));
 		const title = /^#\s+(.+?)\s*$/m.exec(match[2])?.[1] ?? null;
 		const pronouns = pilotPronouns(text);
 		pilots.push({ name, title, pronouns: pronouns ?? PRONOUNS_NOT_GIVEN, given: pronouns !== null });

@@ -10,6 +10,7 @@ import { checkLength, renderEffort } from "./ensure.ts";
 import { DEFAULT_NOSEDIVE, HOOK_STEPS, isKatyHook, isShellSpecificKatyHook } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { docLink, originUrl, parseOrigin } from "./pr.ts";
+import { barePilotDocs } from "./pilots.ts";
 import { pilotOf } from "./team.ts";
 import { harnessKey } from "./tested-setups.ts";
 
@@ -472,6 +473,19 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 	}
 }
 
+/**
+ * Each pilot doc still of the bare `kind: pilot` (katy-rpc 1.28.14): katy declares `katy:pilot` now and reads the bare
+ * kind as its deprecated form, so a warning, never failing.
+ */
+function pilotKindCheck(hero: Hero): DoctorWarning[] {
+	return barePilotDocs(hero.dir).map((doc) => ({
+		id: `pilot-kind:${doc.name ?? doc.id ?? doc.path}`,
+		what: `${doc.name ?? doc.path}'s pilot doc`,
+		detail: `${doc.path} is of kind pilot, which is deprecated: katy declares katy:pilot now (a later katy drops the fallback)`,
+		fix: `nosedive crud ${doc.id ?? doc.path} --kind katy:pilot`,
+	}));
+}
+
 /** Runs every check (read-only), in parallel where they spawn. */
 export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<Doctor> {
 	const env = options.env ?? process.env;
@@ -479,7 +493,7 @@ export async function doctor(hero: Hero, options: DoctorOptions = {}): Promise<D
 	const home = options.home ?? env.HOME ?? homedir();
 	const harness = harnessKey(options.harness);
 	const [core, hosts, prWarnings, metaWarnings] = await Promise.all([coreCheck(run, env), hostChecks(hero, run, env), effortPrCheck(hero, run, env), effortMetaCheck(hero, env)]);
-	const warnings = [...prWarnings, ...metaWarnings];
+	const warnings = [...prWarnings, ...metaWarnings, ...pilotKindCheck(hero)];
 	const items = [
 		nodeCheck(options.node ?? process.versions.node),
 		core,
