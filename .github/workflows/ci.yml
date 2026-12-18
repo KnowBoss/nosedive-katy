@@ -26,12 +26,15 @@ jobs:
       # compile cache, not a test's.
       - name: npm test, leaving nothing in the temp dir
         run: |
-          export TMPDIR="$(mktemp -d /tmp/katy-ci-XXXXXX)"
+          TMPDIR=$(mktemp -d /tmp/katy-ci-XXXXXX)
+          export TMPDIR
+          trap 'rm -rf "$TMPDIR"' EXIT
           npm test
-          left=$(ls -A "$TMPDIR" | grep -vx node-compile-cache || true)
+          # A separate command, so a failed listing (the dir gone) fails the step instead of reading as empty.
+          listing=$(ls -A "$TMPDIR")
+          left=$(printf '%s\n' "$listing" | grep -vx node-compile-cache || true)
           if [ -n "$left" ]; then
-            echo "::error::npm test left these in the temp dir:"
-            echo "$left"
+            echo "::error::npm test left $(echo $left) in the temp dir: make each test's temp dir with tempDir from lib/katy/test-hero.ts, which removes it when the test ends"
             exit 1
           fi
       - run: npm run typecheck
