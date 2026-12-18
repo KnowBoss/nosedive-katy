@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { draftsDir } from "../lib/katy/cli.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { hookedHero, runImpl } from "../lib/katy/test-hero.ts";
+import { hookedHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { idf10a3c580935fad9c4c2cbd1f473d8e as askFile } from "./idf10a3c580935fad9c4c2cbd1f473d8e.ts";
 import { i46ef5f981c2b5f1e82f2c88ba4739227 as thread } from "./i46ef5f981c2b5f1e82f2c88ba4739227.ts";
 
@@ -24,7 +23,7 @@ test("ask <session> --text-file <path> <options>... [--thread <id>] [--reply-to 
 	assert.equal(items.find((item) => item.id === json.id)?.text, QUESTION, "the file's text is the question");
 	assert.doesNotMatch(JSON.stringify(items) + JSON.stringify(json), /ask\.md|drafts/, "the path reaches neither the thread nor the answer");
 	// A file outside katy's drafts dir is refused, and nothing is asked.
-	const outside = mkdtempSync(join(tmpdir(), "katy-ask-file-"));
+	const outside = tempDir("katy-ask-file-");
 	writeFileSync(join(outside, "q.md"), "Outside?\n");
 	const refused = await runImpl(askFile, hero, { session: "s1", textFile: join(outside, "q.md"), options: ["Yes"] });
 	assert.deepEqual([refused.failed, refused.json.code], [true, "invalid"]);

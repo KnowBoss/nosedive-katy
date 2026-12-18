@@ -21,7 +21,19 @@ jobs:
       - run: npm ci
       - name: nosedive-core types
         run: npm run core-types
-      - run: npm test
+      # The tests run with an empty temp dir of their own, and must leave it empty: each test's temp dir is removed when
+      # the test ends (lib/katy/test-hero.ts's tempDir). Under /tmp, as on a dev machine. node-compile-cache is npm's own
+      # compile cache, not a test's.
+      - name: npm test, leaving nothing in the temp dir
+        run: |
+          export TMPDIR="$(mktemp -d /tmp/katy-ci-XXXXXX)"
+          npm test
+          left=$(ls -A "$TMPDIR" | grep -vx node-compile-cache || true)
+          if [ -n "$left" ]; then
+            echo "::error::npm test left these in the temp dir:"
+            echo "$left"
+            exit 1
+          fi
       - run: npm run typecheck
       # What `nosedive pass --attach-cape katy --ref <commit>` checks (a stale
       # ## Code section, a code file no doc accounts for, ...), for this commit,

@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { draftsDir } from "../lib/katy/cli.ts";
 import { runCommand } from "../lib/katy/commands.ts";
 import { findHero } from "../lib/katy/hero.ts";
-import { makeHero, runImpl, startApp } from "../lib/katy/test-hero.ts";
+import { makeHero, runImpl, startApp, tempDir } from "../lib/katy/test-hero.ts";
 import { ied0b781661d65f7f8313f99a524a68e3 as handoffFile } from "./ied0b781661d65f7f8313f99a524a68e3.ts";
 
 /** A session that isn't katy's (s1 holds the claim). */
@@ -55,7 +54,7 @@ test("handoff --text-file reads only a regular file in katy's drafts dir: outsid
 	const hero = await hooked();
 	const drafts = draftsOf(hero);
 	const before = log(hero);
-	const outside = mkdtempSync(join(tmpdir(), "katy-handoff-file-"));
+	const outside = tempDir("katy-handoff-file-");
 	writeFileSync(join(outside, "secret.txt"), "a secret\n");
 	symlinkSync(join(outside, "secret.txt"), join(drafts, "link.md"));
 	writeFileSync(join(drafts, "blank.md"), "\n\n");
