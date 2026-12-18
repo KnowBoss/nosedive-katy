@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { i1637f2cc25a05681a93035eb5b4320fb as katyOnlyHook } from "../../src/i1637f2cc25a05681a93035eb5b4320fb.ts";
+import { findHero, heroChannel } from "./hero.ts";
 import { chainReason, katyChain } from "./hooks.ts";
 import { makeHero, runHook } from "./test-hero.ts";
 
@@ -62,4 +65,15 @@ test("hook katy-only: a chained katy command is denied, to the agent, in any ses
 	assert.equal(await out(say), null, "a plain say: nothing");
 	assert.equal(await out(`npx -y nosedive@dev katy:say s1 "a && b"`, { agent_id: "a-sub" }), null, "quoted && in a subagent's plain say: nothing");
 	assert.equal(await out("cd /tmp && ls"), null, "no katy command: nothing");
+
+	// katy's own chained approval-recommend is denied before it marks the card: it never runs, so no mark may credit
+	// a later call with it. A subagent's keeps its own deny and mark.
+	const card = "01a27aba-0000-7000-8000-00000000c4a1";
+	const recommend = `npx -y nosedive@dev katy:approval-recommend s1 ${card} approve "Reads the log."`;
+	const marks = join(heroChannel(findHero(hero, { ...process.env, NOSEDIVE_HERO: "" })).dir, "approvals", "marks");
+	const marksOf = () => (existsSync(marks) ? readdirSync(marks).filter((name) => name.startsWith(`${card}.`)) : []);
+	assert.equal((await out(`cd /tmp && ${recommend}`)).permissionDecisionReason, `katy: ${chainReason("`&&`")}`);
+	assert.deepEqual(marksOf(), [], "katy's denied chained recommend: no mark");
+	assert.match((await out(`cd /tmp && ${recommend}`, { agent_id: "a-sub" })).permissionDecisionReason, /^katy: only katy's own session recommends/);
+	assert.equal(marksOf().length, 1, "a subagent's: its own deny, and its mark");
 });

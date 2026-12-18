@@ -1152,7 +1152,7 @@ export function katyChain(command: string): string | null {
 
 /** Why katy-only refuses a chained katy command: read by the agent that ran it, not by the pilot. */
 export function chainReason(what: string): string {
-	return `run a katy command on its own, never chained with anything else (this one has ${what}): the pilot's allow rules match only a plain katy command, so a chained one stops for their approval. Write the text with your file-write tool (Write) to .nosedive/local/katy/drafts/say.md in the hero, then run the katy command alone in a Bash call of its own, such as \`npx -y nosedive@dev katy:say <session> --text-file say.md\`; any other step gets its own Bash call (a wait: the harness's background option, not \`&\`).`;
+	return `run a katy command on its own, never chained with anything else (this one has ${what}): the pilot's allow rules match only a plain katy command, so a chained one stops for their approval. Write the text with your file-write tool (Write) to .nosedive/local/katy/drafts/say.md in the hero, then run the katy command alone in a Bash call of its own, such as \`npx -y nosedive@dev katy:say <session> --text-file say.md\` (the same action and nosedive command you ran: ask, propose and close read --text-file too); any other step gets its own Bash call (a wait: the harness's background option, not \`&\`).`;
 }
 
 /**
@@ -1174,10 +1174,12 @@ export async function katyOnly(channel: KatyChannel, input: PermissionHookInput)
 	if (!command) return none();
 	const chained = katyChain(command);
 	if (/approval-recommend\b/.test(command)) {
+		// katy's own chained call never runs, so it leaves no mark a later call could be credited with.
+		if (chained && !input.agentId) return deny("chained", chainReason(chained));
 		const ids = command.match(UUIDS) ?? [];
 		const marked = input.session ? markRecommend(channel.dir, ids, { session: input.session, agentId: input.agentId ?? null }) : [];
 		if (input.agentId) return deny("approval-recommend", "only katy's own session recommends on an approval card, never a subagent. Tell katy what you know in your report instead.", marked);
-		return chained ? deny("chained", chainReason(chained), marked) : none(marked);
+		return none(marked);
 	}
 	if (chained) return deny("chained", chainReason(chained));
 	if (!input.agentId) return none();
