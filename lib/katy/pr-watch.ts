@@ -142,10 +142,42 @@ const MINE_OFF: MineSetting = { on: false, discoveredAt: null };
 
 /**
  * A katy thread that follows every PR an effort lists (katy:watch-pr --follow-effort, katy-rpc 1.28.3): `prs` are the
- * PRs it has taken up (followed, or passed over as closed when first listed), each canonical, so a refresh joins only
- * what the effort listed since and leaves only what it dropped.
+ * PRs this follow joined the thread to (only those leave with it: a watch the thread reached already, by its own ask or
+ * another follow, is never this follow's), and `closed` those it found closed or merged and passes over, so they are not
+ * read again while listed. Each canonical.
  */
-export type EffortFollow = { effort: string; katyThread: string; since: string; prs: string[] };
+export type EffortFollow = { effort: string; katyThread: string; since: string; prs: string[]; closed: string[] };
+const urls = (value: unknown) => (Array.isArray(value) ? value.filter((p): p is string => typeof p === "string") : []);
+
+/**
+ * Watches a store from before followers holds twice for one PR and comment thread (one per katy thread) folded into one:
+ * the first (a mine watch first), its home kept, the others' homes and followers its followers, and each stream's cursor
+ * the furthest any had seen, so nothing is posted twice and no PR is read twice a round.
+ */
+function folded(watches: readonly PrWatch[]): PrWatch[] {
+	const out: PrWatch[] = [];
+	for (const w of watches) {
+		const i = out.findIndex((one) => sameScope(one, w.pr, w.thread));
+		if (i < 0) {
+			out.push(w);
+			continue;
+		}
+		const [keep, other] = out[i]!.mode === "mine" || w.mode !== "mine" ? [out[i]!, w] : [w, out[i]!];
+		const followers = [...new Set([...keep.followers, ...threadsOf(other)])].filter((t) => t !== keep.katyThread).slice(0, MAX_FOLLOWERS);
+		const lastSeen = { ...keep.lastSeen };
+		for (const [stream, at] of Object.entries(other.lastSeen)) {
+			const mine = lastSeen[stream];
+			const later = stream === "ado" || stream === "reviews" ? at > (mine ?? "") : Number(at) > Number(mine ?? -1);
+			if (mine === undefined || later) lastSeen[stream] = at;
+		}
+		// The later end: a reply watch with none (an effort's) keeps none; a mine watch keeps the latest a thread asked for.
+		const ends = [keep.expiresAt, other.expiresAt];
+		const latest = ends.filter((e): e is string => e !== null).sort().at(-1) ?? null;
+		const expiresAt = keep.mode === "reply" && ends.includes(null) ? null : latest;
+		out[i] = { ...keep, followers, lastSeen, expiresAt, katyThread: keep.katyThread ?? (followers.shift() ?? null) };
+	}
+	return out;
+}
 /** The effort follows, and when the poller last read their efforts. */
 export type Follows = { list: EffortFollow[]; checkedAt: string | null };
 const NO_FOLLOWS: Follows = { list: [], checkedAt: null };
@@ -164,12 +196,12 @@ function readStore(dir: string): { watches: PrWatch[]; mine: MineSetting; follow
 		raw = JSON.parse(text) as { watches?: unknown };
 	} catch { /* below */ }
 	if (!raw || typeof raw !== "object" || !Array.isArray(raw.watches)) throw new KatyError(`katy's PR watches (${store(dir)}) aren't a list of watches: mend or remove the file; katy changes nothing until then.`, 500, "broken");
-	const watches = (raw.watches as PrWatch[]).filter((w) => w && typeof w.id === "string" && typeof w.pr === "string" && w.ref && (typeof w.katyThread === "string" || w.katyThread === null)).map(upgrade);
+	const watches = folded((raw.watches as PrWatch[]).filter((w) => w && typeof w.id === "string" && typeof w.pr === "string" && w.ref && (typeof w.katyThread === "string" || w.katyThread === null)).map(upgrade));
 	const m = raw.mine as Partial<MineSetting> | undefined;
 	const skipped = Array.isArray(m?.skipped) ? m.skipped.filter((s): s is string => typeof s === "string").slice(0, 20) : [];
 	const mine = m && typeof m === "object" && m.on === true ? { on: true, discoveredAt: typeof m.discoveredAt === "string" ? m.discoveredAt : null, ...(skipped.length ? { skipped } : {}) } : MINE_OFF;
 	const f = raw.follows as { list?: unknown; checkedAt?: unknown } | undefined;
-	const list = f && typeof f === "object" && Array.isArray(f.list) ? (f.list as EffortFollow[]).filter((e) => e && typeof e.effort === "string" && typeof e.katyThread === "string").map((e) => ({ effort: e.effort, katyThread: e.katyThread, since: typeof e.since === "string" ? e.since : "", prs: Array.isArray(e.prs) ? e.prs.filter((p): p is string => typeof p === "string") : [] })) : [];
+	const list = f && typeof f === "object" && Array.isArray(f.list) ? (f.list as EffortFollow[]).filter((e) => e && typeof e.effort === "string" && typeof e.katyThread === "string").map((e) => ({ effort: e.effort, katyThread: e.katyThread, since: typeof e.since === "string" ? e.since : "", prs: urls(e.prs), closed: urls(e.closed) })) : [];
 	const follows = { list, checkedAt: f && typeof f === "object" && typeof f.checkedAt === "string" ? f.checkedAt : null };
 	return { watches, mine, follows };
 }
@@ -641,7 +673,7 @@ export const MAX_FOLLOWERS = 20;
 /** Whether `w` follows the PR and comment thread named: a whole PR's watch, mine or reply, is the same as any other whole PR's. */
 const sameScope = (w: PrWatch, pr: string, thread: CommentThread | null) => w.pr === pr && threadName(w.thread) === threadName(thread);
 
-/** Of `watches` on one PR and comment thread (a store from before followers may hold several), the one `katyThread` joins: one it is in, else a mine watch, else the oldest. */
+/** Of `watches` on one PR and comment thread (readStore folds a store's duplicates, so at most one), the one `katyThread` joins: one it is in, else a mine watch, else the oldest. */
 const watchFor = (watches: readonly PrWatch[], katyThread: string | null) => (katyThread && watches.find((w) => threadsOf(w).includes(katyThread))) || watches.find((w) => w.mode === "mine") || watches[0];
 
 /** Every katy thread a watch reaches: its home, then its followers. */
@@ -669,12 +701,13 @@ function leaveThread(w: PrWatch, thread: string): PrWatch {
 }
 
 /**
- * When a watch a katy thread asks for (`--days`) ends: a reply watch's end moves out to it, never in; one with no end (an
- * effort keeps it) keeps none. A mine watch never ends by it, but keeps it: `--mine off` turns it back into that reply watch.
+ * When a watch a katy thread asks for (`--days`) ends: its end moves out to it, never in. A reply watch only an effort kept
+ * (no end) gets one, so it never outlives the ask once the effort lets it go; a later look joins the effort's thread to a
+ * new watch if it still lists the PR. A mine watch never ends by it, but keeps it: `--mine off` turns it back into that
+ * reply watch.
  */
-function askedUntil(w: PrWatch, now: number, days: number): string | null {
+function askedUntil(w: PrWatch, now: number, days: number): string {
 	const until = new Date(now + days * 86_400_000).toISOString();
-	if (w.mode === "reply") return w.expiresAt === null ? null : w.expiresAt > until ? w.expiresAt : until;
 	return w.expiresAt !== null && w.expiresAt > until ? w.expiresAt : until;
 }
 
@@ -714,7 +747,7 @@ export async function listWatches(channel: KatyChannel) {
 	const { watches, mine, follows } = readStore(channel.dir);
 	return {
 		watches: watches.map((w) => watchView(w, titles)), mine: mine.on, mineSkipped: mine.skipped ?? [],
-		efforts: follows.list.map((f) => ({ effort: f.effort, katyThread: f.katyThread, katyThreadTitle: titles.get(f.katyThread) ?? null, since: f.since, prs: f.prs })),
+		efforts: follows.list.map((f) => ({ effort: f.effort, katyThread: f.katyThread, katyThreadTitle: titles.get(f.katyThread) ?? null, since: f.since, prs: f.prs, closed: f.closed })),
 		interval: WATCH_INTERVAL_MS / 60_000, maxInterval: WATCH_MAX_INTERVAL_MS / 60_000,
 	};
 }
@@ -765,7 +798,7 @@ export async function followEffort(channel: KatyChannel, o: { effort: string; ka
 		if (had) return { effort, katyThread, existing: true };
 		if (follows.list.length >= MAX_EFFORT_FOLLOWS) throw new KatyError(`katy's threads follow at most ${MAX_EFFORT_FOLLOWS} efforts: unfollow one first (katy:watch-pr --unfollow-effort <effort> --katy-thread <id>).`, 409, "too-many");
 		// Read at the poller's next round: the claim is cleared so it doesn't wait out the last one's 5 minutes.
-		writeWatches(channel.dir, watches, mine, { list: [...follows.list, { effort, katyThread, since: new Date(o.now?.() ?? Date.now()).toISOString(), prs: [] }], checkedAt: null });
+		writeWatches(channel.dir, watches, mine, { list: [...follows.list, { effort, katyThread, since: new Date(o.now?.() ?? Date.now()).toISOString(), prs: [], closed: [] }], checkedAt: null });
 		return { effort, katyThread, existing: false };
 	});
 }
@@ -785,17 +818,21 @@ export async function unfollowEffort(channel: KatyChannel, o: { effort: string; 
 		if (!f) throw new KatyError(`katy thread ${katyThread} doesn't follow ${JSON.stringify(effort.slice(0, 100))}.`, 404, "missing");
 		const prs = new Set(f.prs);
 		const left = watches.filter((w) => !w.thread && prs.has(w.pr) && threadsOf(w).includes(katyThread)).length;
-		writeWatches(channel.dir, leavePrs(watches, katyThread, prs), mine, { ...follows, list: follows.list.filter((one) => one !== f) });
+		const rest = follows.list.filter((one) => one !== f);
+		writeWatches(channel.dir, leavePrs(watches, katyThread, prs, new Set(rest.map((one) => one.katyThread))), mine, { ...follows, list: rest });
 		return { effort, katyThread, left };
 	});
 }
 
 /** `watches` with `thread` gone from every whole-PR watch on `prs`; a reply watch then reaching no thread goes. */
-function leavePrs(watches: readonly PrWatch[], thread: string, prs: ReadonlySet<string>): PrWatch[] {
+function leavePrs(watches: readonly PrWatch[], thread: string, prs: ReadonlySet<string>, efforts: ReadonlySet<string>): PrWatch[] {
 	return watches.flatMap((w) => {
 		if (w.thread || !prs.has(w.pr) || !threadsOf(w).includes(thread)) return [w];
 		const left = leaveThread(w, thread);
-		return left.mode === "reply" && !threadsOf(left).length ? [] : [left];
+		// A reply watch with no end is kept only by efforts: with no other effort's thread (`efforts`) on it any more, it
+		// goes, with the home it found for itself (no thread asked for it: one that did gave it an end).
+		const effortsOnly = left.mode === "reply" && left.expiresAt === null;
+		return left.mode === "reply" && (!threadsOf(left).length || (effortsOnly && !threadsOf(left).some((t) => efforts.has(t)))) ? [] : [left];
 	});
 }
 
@@ -1016,11 +1053,12 @@ async function claimEffortRefresh(dir: string, now: number, force: boolean): Pro
 const followKey = (f: Pick<EffortFollow, "effort" | "katyThread">) => `${f.effort} ${f.katyThread}`;
 
 /**
- * Brings each effort follow up to its effort's list: a PR listed since joins (as a follower of its whole-PR watch, mine
- * or reply, else of a new reply watch the effort alone keeps, seeded as adding one is, which lives while the PR is open
- * and the effort lists it); a PR listed while closed is passed over; a PR the effort no longer lists leaves. A follow
- * whose thread was deleted goes, leaving its PRs. A PR that can't be read now, or an effort whose root can't, waits for
- * the next look.
+ * Brings each effort follow up to its effort's list. Each listed PR whose whole-PR watch doesn't reach the follow's thread
+ * joins it: as a follower of that watch (mine or reply), else of a new reply watch the efforts alone keep, seeded as
+ * adding one is, which lives while the PR is open and an effort lists it. So a PR listed since joins, and so does one
+ * whose watch ended while it is still listed (a 3-day watch that expired); a PR found closed or merged is passed over and
+ * not read again while listed; a PR the effort no longer lists leaves, if this follow joined it. A follow whose thread
+ * was deleted goes, leaving its PRs. A PR that can't be read now, or an effort whose root can't, waits for the next look.
  */
 async function refreshEfforts(channel: KatyChannel, o: { run: Runner; env: NodeJS.ProcessEnv; clock: () => number; effortPrs: EffortPrs; deleted: ReadonlySet<string> }): Promise<{ joined: number; left: number }> {
 	const { watches, follows } = readStore(channel.dir);
@@ -1033,7 +1071,7 @@ async function refreshEfforts(channel: KatyChannel, o: { run: Runner; env: NodeJ
 		const prs = listed.slice(0, MAX_EFFORT_PRS);
 		plans.set(followKey(f), prs);
 		for (const pr of prs) {
-			if (f.prs.includes(pr) || reads.has(pr) || watches.some((w) => !w.thread && w.pr === pr)) continue;
+			if (f.closed.includes(pr) || reads.has(pr) || watches.some((w) => !w.thread && w.pr === pr)) continue;
 			let parsed: { pr: string; ref: PrRef };
 			try {
 				parsed = parsePrUrl(pr, o.env);
@@ -1045,17 +1083,18 @@ async function refreshEfforts(channel: KatyChannel, o: { run: Runner; env: NodeJ
 			reads.set(pr, read.state === "open" ? seeded({ ...parsed, thread: null }, read.comments, { mode: "reply", katyThread: null, asked: null, opener: null, now: o.clock(), days: null }) : "closed");
 		}
 	}
-	const gone = follows.list.filter((f) => o.deleted.has(f.katyThread));
-	if (!plans.size && !gone.length) return { joined: 0, left: 0 };
+	if (!plans.size && !follows.list.some((f) => o.deleted.has(f.katyThread))) return { joined: 0, left: 0 };
 	return withWatchLock(channel.dir, () => {
 		const s = readStore(channel.dir);
 		let all = s.watches;
 		let joined = 0;
 		let left = 0;
 		const list: EffortFollow[] = [];
+		// The threads of the follows that stay: a watch only efforts keep stays while one of them is on it.
+		const staying = new Set(s.follows.list.filter((f) => !o.deleted.has(f.katyThread)).map((f) => f.katyThread));
 		for (const f of s.follows.list) {
 			if (o.deleted.has(f.katyThread)) {
-				all = leavePrs(all, f.katyThread, new Set(f.prs));
+				all = leavePrs(all, f.katyThread, new Set(f.prs), staying);
 				continue;
 			}
 			const listed = plans.get(followKey(f));
@@ -1064,15 +1103,22 @@ async function refreshEfforts(channel: KatyChannel, o: { run: Runner; env: NodeJ
 				continue;
 			}
 			const want = new Set(listed);
+			const others = new Set([...staying].filter((t) => t !== f.katyThread));
 			const dropped = f.prs.filter((pr) => !want.has(pr));
 			if (dropped.length) {
-				all = leavePrs(all, f.katyThread, new Set(dropped));
+				all = leavePrs(all, f.katyThread, new Set(dropped), others);
 				left += dropped.length;
 			}
-			const prs = f.prs.filter((pr) => want.has(pr));
+			const closed = f.closed.filter((pr) => want.has(pr));
+			const prs: string[] = [];
 			for (const pr of listed) {
-				if (prs.includes(pr)) continue;
+				if (closed.includes(pr)) continue;
 				const w = watchFor(all.filter((x) => !x.thread && x.pr === pr), f.katyThread);
+				// Reached already: this follow's if it joined it, else another's or the thread's own ask, never this one's to leave.
+				if (w && threadsOf(w).includes(f.katyThread)) {
+					if (f.prs.includes(pr)) prs.push(pr);
+					continue;
+				}
 				if (w) {
 					let next: PrWatch;
 					try {
@@ -1086,13 +1132,15 @@ async function refreshEfforts(channel: KatyChannel, o: { run: Runner; env: NodeJ
 					continue;
 				}
 				const read = reads.get(pr);
-				if (read === "closed") prs.push(pr);
+				if (read === "closed") closed.push(pr);
 				if (!read || read === "closed") continue;
+				// Made once a round, however many follows list it: a second follow finds it above and joins it.
 				all = [...all, { ...read, id: randomUUID(), followers: [f.katyThread] }];
+				reads.delete(pr);
 				prs.push(pr);
 				joined++;
 			}
-			list.push({ ...f, prs });
+			list.push({ ...f, prs, closed });
 		}
 		writeWatches(channel.dir, all, s.mine, { ...s.follows, list });
 		return { joined, left };
@@ -1300,9 +1348,17 @@ export async function checkWatches(hero: Hero, channel: KatyChannel, o: { run?: 
 		// What each follower hears this round, by follower: one pointer per watch that posted to its home or ended.
 		const pointers = new Map<string, Pointer[]>();
 		const point = (w: PrWatch, home: string | null, summary: string) => {
+			const line = chatText(summary, secrets).replace(/\s+/g, " ").trim();
 			for (const follower of w.followers) {
 				if (follower === home || isDeleted(follower)) continue;
-				pointers.set(follower, [...(pointers.get(follower) ?? []), { watch: w.id, pr: w.pr, ref: prRefName(w.ref), summary: clip(chatText(summary, secrets).replace(/\s+/g, " ").trim(), 200), home }]);
+				const list = pointers.get(follower) ?? [];
+				// One entry per PR a round: its last replies and its merge are one line, never two PRs in a digest.
+				const had = list.find((p) => p.watch === w.id);
+				if (had) {
+					had.summary = clip(`${had.summary}; ${line}`, 200);
+					had.home = home ?? had.home;
+				} else list.push({ watch: w.id, pr: w.pr, ref: prRefName(w.ref), summary: clip(line, 200), home });
+				pointers.set(follower, list);
 			}
 		};
 		const names = (list: readonly string[]) => [...new Set(list.map((a) => a || "someone"))].join(", ");
