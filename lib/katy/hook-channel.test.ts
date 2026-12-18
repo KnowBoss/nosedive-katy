@@ -552,6 +552,28 @@ const ROWS: Row[] = [
 		},
 	},
 	{
+		row: "a title the pilot set stays theirs: saving katy's own text makes it the pilot's, and a titled thread-assign files the messages but keeps the pilot's title (katy-rpc 1.28.2)",
+		async run({ ok, wait, call }) {
+			// The pilot saves the very title katy gave: it is theirs from then on.
+			const said = await ok("say", { session: "s1", text: "The nightly build broke." });
+			const shown = (id: string) => ok("thread").then(({ threads }) => threads.find((one: { id: string }) => one.id === id));
+			await ok("thread-title", { session: "s1", thread: said.thread, title: "Nightly build" });
+			const kept = await ok("thread-title", { thread: said.thread, title: "Nightly build", ...PILOT });
+			assert.deepEqual([kept.changed, (await shown(said.thread)).titledBy], [true, "pilot"], "the pilot's save of katy's text is a change of owner");
+			assert.equal((await ok("thread-title", { thread: said.thread, title: "Nightly build", ...PILOT })).changed, false, "and idempotent after");
+			assert.equal((await call("thread-title", { session: "s1", thread: said.thread, title: "Nightly CI" })).code, "pilot-titled");
+			// A thread the pilot started and renamed: katy's titled assign files the message into it, and the title stays.
+			const told = await ok("tell", { text: "why is the build red", ...PILOT });
+			await wait();
+			await ok("thread-title", { thread: told.thread, title: "Red build", ...PILOT });
+			const filed = await ok("thread-assign", { session: "s1", message: told.id, new: true, title: "Build failure" });
+			assert.equal(filed.title, "Red build", "the assign answers with the title the thread keeps");
+			assert.deepEqual([(await shown(told.thread)).title, (await shown(told.thread)).titledBy], ["Red build", "pilot"]);
+			assert.equal((await ok("thread-assign", { session: "s1", message: told.id, new: true, title: "Build failure" })).changed, false, "nothing to write again");
+			assert.equal((await call("thread-title", { session: "s1", thread: told.thread, title: "Build failure" })).code, "pilot-titled");
+		},
+	},
+	{
 		row: "a closed thread takes Help and Where's this at? and stays closed; katy answers in it; the other quick actions ask to reopen it first",
 		async run({ ok, wait, call }) {
 			const told = await ok("tell", { text: "ship the header", ...PILOT });

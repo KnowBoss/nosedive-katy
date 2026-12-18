@@ -42,14 +42,16 @@ test("thread-title: the action routes both usages; a closed thread retitles, a d
 	await setup.wait();
 	const byKaty = (await runImpl(asAction("u83d6a7beffbe5ea29f593248e6702e8f"), hero, { session: "s1", thread: told, title: "Dark mode" })).json;
 	assert.deepEqual([byKaty.ok, byKaty.title], [true, "Dark mode"]);
-	const byPilot = (await runImpl(asAction("ube238743444054eeb3018cb93711a31b"), hero, { thread: told, title: "Dark mode", pilot: "test-pilot", via: "brij" })).json;
-	assert.deepEqual([byPilot.ok, byPilot.changed], [true, false]);
 	await assert.rejects(threadTitle({ usage: "unone", args: {}, ctx: {} as Ctx }), /thread-title has no impl for unone/);
 
 	assert.equal((await runImpl(impl, hero, { session: "s2", thread: told, title: "Mine" })).json.code, "taken-over");
 	await runCommand("close", { thread: told, pilot: "test-pilot", via: "brij" }, { cwd: hero });
 	const closed = (await runImpl(impl, hero, { session: "s1", thread: told, title: "Dark mode, shipped" })).json;
 	assert.deepEqual([closed.ok, (await setup.thread(told) as Record<string, unknown>).title], [true, "Dark mode, shipped"]);
+	// The pilot's usage: saving katy's very text makes the title theirs (katy-rpc 1.28.2), and katy's is refused after.
+	const byPilot = (await runImpl(asAction("ube238743444054eeb3018cb93711a31b"), hero, { thread: told, title: "Dark mode, shipped", pilot: "test-pilot", via: "brij" })).json;
+	assert.deepEqual([byPilot.ok, byPilot.changed, (await setup.thread(told) as Record<string, unknown>).titledBy], [true, true, "pilot"]);
+	assert.equal((await runImpl(impl, hero, { session: "s1", thread: told, title: "Dark mode" })).json.code, "pilot-titled");
 	await runCommand("delete", { thread: told, pilot: "test-pilot", via: "brij" }, { cwd: hero });
 	const refused = await runImpl(impl, hero, { session: "s1", thread: told, title: "Back" });
 	assert.deepEqual([refused.json.ok, refused.json.code, refused.failed], [false, "invalid", true]);
