@@ -91,6 +91,22 @@ export function confirms(confirm: SetupConfirm | null | undefined, harness: stri
  */
 export type ObservedModel = { model: string; at: string; warning?: string; warned?: Record<string, string> };
 
+/**
+ * A model katy doesn't know (katy issue #138): a same-session reconnect left out `--model`, so katy carries no model
+ * forward. `at`, when; `was`, the working model before it, for the pilot's words only: it is never judged. The claim
+ * keeps what the hooks observed before (its warnings, and so that a later `--model` can't talk past it), but judges
+ * nothing by it until a connect says a model or the hooks observe one again.
+ */
+export type ModelUnknown = { at: string; was: string };
+
+/**
+ * Whether the claim's model is unknown since a reconnect that left out `--model` (`modelUnknown`), with nothing said or
+ * observed since: the untested-setup gate refuses publishing until a connect says the model or the pilot says to continue.
+ */
+export function modelUnknown(claim: { modelUnknown?: ModelUnknown } | null | undefined): boolean {
+	return Boolean(claim?.modelUnknown);
+}
+
 /** Whether an observed model differs from the self-reported one: both known and not the same model (`modelKey`). */
 export function drifted(claimed: string | null | undefined, observed: string | null | undefined): boolean {
 	const said = modelKey(claimed);
@@ -98,8 +114,12 @@ export function drifted(claimed: string | null | undefined, observed: string | n
 	return Boolean(said && seen && said !== seen);
 }
 
-/** The model katy judges a session by: the one its hooks observed, else the one it said (`--model`); empty for none. */
-export function workingModel(claim: { model?: string; observed?: ObservedModel } | null | undefined): string {
+/**
+ * The model katy judges a session by: the one its hooks observed, else the one it said (`--model`); empty for none, and
+ * while it is unknown since a reconnect that left out `--model` (`modelUnknown`).
+ */
+export function workingModel(claim: { model?: string; observed?: ObservedModel; modelUnknown?: ModelUnknown } | null | undefined): string {
+	if (claim?.modelUnknown) return "";
 	return claim?.observed?.model || claim?.model || "";
 }
 
@@ -107,18 +127,22 @@ export function workingModel(claim: { model?: string; observed?: ObservedModel }
  * The session's model as `katy:status` shows it (an app's /katy view): the harness, the self-reported (`claimed`) and the
  * observed model, the working one and where it comes from, and whether they differ (with the warning's id). Null with
  * no claim. A harness whose hooks read no transcript has no observed model, so its working model is self-reported.
+ * `source` is `unknown` with no working model at all; `unknown` says since when and the model before it, while a
+ * reconnect that left out `--model` is why (`modelUnknown`; `observed` is then the model seen before it, judged by nothing).
  */
-export function modelView(claim: { harness: string; model?: string; observed?: ObservedModel } | null | undefined) {
+export function modelView(claim: { harness: string; model?: string; observed?: ObservedModel; modelUnknown?: ModelUnknown } | null | undefined) {
 	if (!claim) return null;
 	const observed = claim.observed?.model || null;
+	const working = workingModel(claim) || null;
 	return {
 		harness: claim.harness,
 		claimed: claim.model || null,
 		observed,
 		observedAt: observed ? claim.observed!.at : null,
-		working: workingModel(claim) || null,
-		source: observed ? "observed" as const : "self-reported" as const,
+		working,
+		source: !working ? "unknown" as const : observed ? "observed" as const : "self-reported" as const,
 		drift: drifted(claim.model, observed),
 		warning: claim.observed?.warning ?? null,
+		unknown: claim.modelUnknown ? { at: claim.modelUnknown.at, was: claim.modelUnknown.was } : null,
 	};
 }

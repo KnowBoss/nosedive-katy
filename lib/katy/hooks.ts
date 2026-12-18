@@ -21,16 +21,23 @@ import { AGENT_NAME, assign, assignments, configFile, dropWaits, ensureRoster, p
  */
 
 /** A hook's input: its JSON on stdin, or nothing. */
-export function hookInput(text: string): { session: string | null; source: string | null } {
+export function hookInput(text: string): HookInput {
 	try {
 		const value = JSON.parse(text) as Record<string, unknown>;
 		const session = [value.session_id, value.sessionId, value.session].find((each) => typeof each === "string" && each.trim()) as string | undefined;
 		const source = [value.source, value.trigger].find((each) => typeof each === "string") as string | undefined;
-		return { session: session?.trim() ?? null, source: source ?? null };
+		// The model the session runs on, where the harness says it (Claude Code's SessionStart `model`), and its transcript.
+		const named = (each: unknown) => typeof each === "string" ? each : each && typeof each === "object" && typeof (each as { id?: unknown }).id === "string" ? (each as { id: string }).id : undefined;
+		const model = [value.model].map(named).find((each) => each?.trim());
+		const transcript = [value.transcript_path, value.transcriptPath].find((each) => typeof each === "string" && each.trim()) as string | undefined;
+		return { session: session?.trim() ?? null, source: source ?? null, model: model?.trim().slice(0, 80) ?? null, transcript: transcript ?? null };
 	} catch {
-		return { session: null, source: null };
+		return { session: null, source: null, model: null, transcript: null };
 	}
 }
+
+/** A compaction hook's input: the session, the hook's source or trigger, and the model and transcript when given. */
+export type HookInput = { session: string | null; source: string | null; model?: string | null; transcript?: string | null };
 
 /** How the last pre-compact save went, kept in katy's folder so the session-start after the compaction can say so. */
 export type PreCompactRecord = { at: string; session: string; ok: boolean; offline?: boolean; why?: string; skipped?: string; reported?: string };
@@ -103,11 +110,19 @@ export function shellQuote(value: string): string {
 	return /^[\w./:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** What the session katy's claim names is told after a compaction: run onboard first, then what BRAIN.md says. */
-export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null): string {
+/**
+ * What the session katy's claim names is told after a compaction: run onboard first, then what BRAIN.md says. Onboard's
+ * line carries the harness and the model the session runs on now, when the hook knows them, so the reconnect onboard
+ * hands on says them (a reconnect without --model leaves katy not knowing its model: katy issue #138); else it says to
+ * give them.
+ */
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}): string {
 	const who = shellQuote(session);
+	const harness = runsOn.harness && runsOn.harness !== "unknown" ? runsOn.harness : null;
+	const model = runsOn.model || null;
+	const said = `${harness ? ` --harness ${shellQuote(harness)}` : ""}${model ? ` --model ${shellQuote(model)}` : ""}`;
 	const lines = [
-		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`KATY_SESSION=${who} nosedive katy:onboard --session ${who}\` and do what it says.`,
+		`Your context was just compacted. You are katy, the pilot's orchestration agent (session ${session}). Before anything else, run \`KATY_SESSION=${who} nosedive katy:onboard --session ${who}${said}\` and do what it says.${model ? "" : ` Add \`${harness ? "" : "--harness <your harness> "}--model <id>\`, the model id your harness runs you as now, there and on katy:connect: a reconnect without --model leaves katy not knowing your model, and it publishes nothing until you say it.`}`,
 		"Then open your reply with the items under \"## Open with these\" in BRAIN.md below, one at a time, and remind the pilot of what is under \"## Waiting on the pilot\".",
 	];
 	if (last && !last.ok) lines.push("", `The pre-compact save failed (${last.at}): ${last.why ?? "no reason given"}. Your state on the pilot's state ref may be behind BRAIN.md: tell the pilot, fix the cause, then run \`nosedive katy:state save\` and check it saved.`);
@@ -122,7 +137,7 @@ export function reminder(session: string, brain: string | null, path: string, la
  * session katy's claim names (saying so when the pre-compact save failed or wasn't pushed), nothing for any other session
  * or source.
  */
-export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: { session: string | null; source: string | null }): Promise<{ event: "session-start"; katy: boolean; printed: string | null }> {
+export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: HookInput): Promise<{ event: "session-start"; katy: boolean; printed: string | null }> {
 	if (!input.session || (input.source !== null && input.source !== "compact")) return { event: "session-start", katy: false, printed: null };
 	const held = await claimedSession(hero, channel, env);
 	if (held !== input.session) return { event: "session-start", katy: false, printed: null };
@@ -133,7 +148,10 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const report = last && last.session === input.session && !last.reported ? last : null;
 	// Reported once: a later start of this session, with no pre-compact run since, isn't told again.
 	if (report && (!report.ok || report.offline)) writeRecord(channel, { ...report, reported: new Date().toISOString() });
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report) };
+	// What the session runs on now, for onboard's line: the claim's harness, and the hook's model, else the transcript's.
+	const local = await channel.claim();
+	const runsOn = { harness: local?.session === input.session ? local.harness : null, model: input.model || latestModel(input.transcript ?? null) };
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
@@ -591,15 +609,16 @@ export function latestModel(transcript: string | null): string | null {
 /**
  * Claude Code's Stop, UserPromptSubmit and PreToolUse on the Agent tool (agent-start), in either mode: the model the session's transcript shows, recorded on katy's
  * claim for the session it names (the channel warns the pilot once when it differs from the claim's). Nothing for any
- * other session, no transcript or no model; never fails the hook.
+ * other session, no transcript or no model; never fails the hook. `turnBefore`: UserPromptSubmit's, which reads the turn
+ * before the prompt, so may read a model from before a reconnect that left the model unknown: it doesn't end that.
  */
-export async function observeModel(channel: KatyChannel, input: ChatHookInput): Promise<{ model?: { observed: string; claimed: string | null; drift: boolean; warned: string | null } }> {
+export async function observeModel(channel: KatyChannel, input: ChatHookInput, turnBefore = false): Promise<{ model?: { observed: string; claimed: string | null; drift: boolean; warned: string | null } }> {
 	try {
 		if (!input.session) return {};
 		if ((await channel.claim())?.session !== input.session) return {};
 		const seen = latestModel(input.transcript);
 		if (!seen) return {};
-		const result = await channel.observeModel(input.session, seen);
+		const result = await channel.observeModel(input.session, seen, turnBefore);
 		return result ? { model: { observed: result.observed.model, claimed: result.claimed, drift: result.drift, warned: result.warned } } : {};
 	} catch {
 		return {};

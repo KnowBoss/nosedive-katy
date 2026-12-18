@@ -95,9 +95,10 @@ test("the refusal's advice works: the exact reconnect it names, and a reconnect 
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-6" }, cwd);
 	const kept = await runCommand("connect", { session: "s1", model: "claude-opus-5-5" }, cwd);
 	assert.deepEqual([kept.harness, (kept.setup as { status: string }).status], ["claude-code", "tested"]);
-	// A reconnect that says neither keeps both.
+	// A reconnect that says neither keeps the harness, never the model (katy issue #138): unknown, so the gate shuts.
 	const both = await runCommand("connect", { session: "s1" }, cwd);
-	assert.deepEqual([both.harness, both.model], ["claude-code", "claude-opus-5-5"]);
+	assert.deepEqual([both.harness, both.model, (both.modelUnknown as { was: string }).was], ["claude-code", null, "claude-opus-5-5"]);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, cwd).catch((e) => e)).code, "untested-setup");
 });
 
 test("the sign-off made after the yes covers it: in the record and its digest", async () => {

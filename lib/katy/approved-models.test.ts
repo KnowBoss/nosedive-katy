@@ -329,7 +329,8 @@ test("a same-session reconnect keeps an observed unapproved model: refused whate
 		assert.deepEqual([again.reconnected, (again.setup as { approved: boolean }).approved], [true, false], String(model));
 		const refused = await runCommand("push", {}, env).catch((e) => e);
 		assert.equal(refused.code, "unapproved-model", String(model));
-		assert.match(refused.message, /claude-sonnet-5 \(observed\)/, String(model));
+		// No --model: unknown since the reconnect (katy issue #138); a model said after it can't talk past the one observed.
+		assert.match(refused.message, model ? /claude-sonnet-5 \(observed\)/ : /working model is unknown \(the session reconnected without --model/, String(model));
 	}
 	await runCommand("setup", { session: "s1", confirm: true }, env);
 	assert.equal(await code("push", {}, hero), "unapproved-model", "the yes doesn't lift it on a reconnect either");
@@ -338,7 +339,7 @@ test("a same-session reconnect keeps an observed unapproved model: refused whate
 	assert.ok(!MODEL_GATES.includes(await code("push", {}, hero) ?? ""));
 });
 
-test("with nothing observed, a reconnect's --model is the working model: one naming an unapproved model is refused, one leaving it out keeps the last", async () => {
+test("with nothing observed, a reconnect's --model is the working model: one naming an unapproved model is refused, one leaving it out leaves it unknown, refused too", async () => {
 	const hero = withOrigin(makeHero(), KB);
 	const env = { cwd: hero };
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
@@ -346,7 +347,7 @@ test("with nothing observed, a reconnect's --model is the working model: one nam
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-sonnet-5" }, env);
 	assert.match((await runCommand("push", {}, env).catch((e) => e)).message, /claude-sonnet-5 \(self-reported\)/);
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
-	assert.equal(await code("push", {}, hero), "unapproved-model", "no --model keeps the unapproved one");
+	assert.match((await runCommand("push", {}, env).catch((e) => e)).message, /working model is unknown \(the session reconnected without --model/, "no --model carries none forward");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
 	assert.ok(!MODEL_GATES.includes(await code("push", {}, hero) ?? ""));
 });

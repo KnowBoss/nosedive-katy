@@ -83,7 +83,9 @@ says the rest.
 
 `coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
 keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
-compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again.
+compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again. Pass
+`--harness` and `--model` every time, the model your harness runs you as now: a reconnect without `--model` leaves
+katy not knowing your model, and it publishes nothing until you say it.
 
 Then read the rest of the JSON answer before anything else. `playbook` is how to be katy, `harness` is how to do it in your
 harness (where your session id comes from, how to wait and run work in the background), `taught` is what this pilot

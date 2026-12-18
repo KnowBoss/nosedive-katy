@@ -67,7 +67,7 @@ test("the working model: observed wins over self-reported; a drift needs both kn
 	assert.equal(workingModel({ model: "claude-opus-5-5" }), "claude-opus-5-5");
 	assert.equal(workingModel({ model: "claude-opus-5-5", observed: { model: "claude-sonnet-5", at: "x" } }), "claude-sonnet-5");
 	assert.equal(modelView(null), null);
-	assert.deepEqual(modelView({ harness: "codex", model: "gpt-5.5" }), { harness: "codex", claimed: "gpt-5.5", observed: null, observedAt: null, working: "gpt-5.5", source: "self-reported", drift: false, warning: null });
+	assert.deepEqual(modelView({ harness: "codex", model: "gpt-5.5" }), { harness: "codex", claimed: "gpt-5.5", observed: null, observedAt: null, working: "gpt-5.5", source: "self-reported", drift: false, warning: null, unknown: null });
 });
 
 test("an unchanged model: recorded on the claim with its time, no warning; status shows it observed", async () => {
@@ -210,11 +210,109 @@ test("hook mode too; another session's transcript, or none, records nothing", as
 	assert.equal(warnings(hero).length, 1);
 });
 
-// Reconnects, as the code stands: a same-session reconnect keeps what the hooks observed, so the working model stays the
-// observed one whatever --model says. (A reconnect without --model also keeps the claimed model: katy issue #138 may
-// change that; these tests pin today's behaviour.)
+// Reconnects (katy issue #138): a same-session reconnect never carries a model forward. One that leaves out --model leaves
+// katy not knowing the model, gated as untested until a connect says one or the hooks observe one; one saying another
+// model than before tells the pilot. What the hooks observed stays with the session, judged by nothing while the model is
+// unknown, so a later --model can't talk past it.
 
-test("a same-session reconnect without --model keeps the claimed and the observed model: the drift, its warning and the gate stand, and nothing new is posted", async () => {
+test("a reconnect without --model in Claude Code: the model unknown and said so, the gate shut naming --model, until the hooks observe one", async () => {
+	const hero = makeHero();
+	const clone = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const s = session(hero, env);
+	await s.turnOn("claude-opus-5-5");
+	const messages = () => log(hero).filter((event) => event.kind === "message").length;
+	const before = messages();
+
+	const again = await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	assert.deepEqual([again.reconnected, again.model, (again.modelUnknown as Line)?.was], [true, null, "claude-opus-5-5"], "no model carried forward");
+	const setup = again.setup as Line;
+	assert.deepEqual([setup.status, setup.model, setup.pending, setup.confirmed], ["unknown", null, true, null]);
+	assert.match(setup.hint, /reconnected without --model.*`katy:connect s1 --harness claude-code --model <id>`/);
+	assert.match(setup.ask, /doesn't know which model this session runs on now .*claude-opus-5-5 before.*Continue\?/);
+	assert.equal(claim(hero).model, undefined);
+	assert.equal(claim(hero).observed.model, "claude-opus-5-5", "what the hooks saw stays, judged by nothing");
+	const view = (await runCommand("status", {}, env)).model as Line;
+	assert.deepEqual([view.claimed, view.working, view.source, view.drift, view.unknown?.was], [null, null, "unknown", false, "claude-opus-5-5"]);
+	const refused = await runCommand("push", {}, env).catch((e) => e);
+	assert.deepEqual([refused.code, refused.status], ["untested-setup", 423]);
+	assert.match(refused.message, /doesn't know which model this session runs on: it reconnected without --model \(it ran on claude-opus-5-5 before\)/);
+	assert.match(refused.message, /`katy:connect s1 --harness claude-code --model <id>`/);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, env).catch((e) => e)).code, "untested-setup");
+	assert.equal(messages(), before, "said in the answer and each refusal; nothing posted");
+
+	// Again without --model: unknown since the first.
+	const twice = await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	assert.deepEqual(twice.modelUnknown, again.modelUnknown);
+
+	// The hooks observe the model the session runs on: known again, and judged by it.
+	await s.turnOn("claude-opus-5-5");
+	assert.equal(claim(hero).modelUnknown, undefined);
+	const known = (await runCommand("status", {}, env)).model as Line;
+	assert.deepEqual([known.working, known.source, known.unknown], ["claude-opus-5-5", "observed", null]);
+	assert.equal((await runCommand("agent", { name: "ada-stone", worktree: clone }, env)).agent, "ada-stone");
+	assert.equal(warnings(hero).length, 0, "a tested model needs no notice");
+});
+
+test("a reconnect without --model after a restart on an untested model: the hooks' first look tells the pilot, naming the model before", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const s = session(hero, env);
+	await s.turnOn("claude-opus-5-5");
+	await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
+	const restarted = await s.turnOn("claude-sonnet-5");
+	assert.equal(restarted.prompt.model, undefined, "the prompt's hook reads the turn before the reconnect (claude-opus-5-5): it ends nothing");
+	assert.equal(restarted.stop.model.observed, "claude-sonnet-5");
+	const told = warnings(hero);
+	assert.equal(told.length, 1);
+	assert.match(told[0]!.text, /runs on claude-sonnet-5 .*reconnected without saying its model \(it ran on claude-opus-5-5 before\).*hasn't been tested on claude-code with claude-sonnet-5/);
+	const refused = await runCommand("push", {}, env).catch((e) => e);
+	assert.equal(refused.code, "untested-setup");
+	assert.match(refused.message, /claude-sonnet-5 is the model katy's hooks saw this session run on/);
+	const view = (await runCommand("status", {}, env)).model as Line;
+	assert.deepEqual([view.working, view.source, view.warning, view.unknown], ["claude-sonnet-5", "observed", told[0]!.id, null]);
+});
+
+test("a reconnect with the same model: known, nothing posted, nothing asked", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const again = await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	assert.deepEqual([again.reconnected, again.model, again.modelUnknown, (again.setup as Line).status, (again.setup as Line).pending], [true, "claude-opus-5-5", undefined, "tested", false]);
+	assert.equal(log(hero).filter((event) => event.kind === "message").length, 0);
+	const view = (await runCommand("status", {}, env)).model as Line;
+	assert.deepEqual([view.claimed, view.working, view.source, view.unknown], ["claude-opus-5-5", "claude-opus-5-5", "self-reported", null]);
+});
+
+test("a reconnect with another model tells the pilot once per change, in chat and hook mode; with nothing observed it is the working model", async () => {
+	const hero = makeHero();
+	startApp(hero);
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const changed = await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-sonnet-5", mode: "hook" }, env);
+	assert.deepEqual([changed.model, (changed.setup as Line).status, (changed.setup as Line).pending], ["claude-sonnet-5", "untested", true]);
+	let told = warnings(hero);
+	assert.equal(told.length, 1);
+	assert.match(told[0]!.text, /reconnected saying it runs on claude-sonnet-5, not claude-opus-5-5, .*hasn't been tested on claude-code with claude-sonnet-5, so it publishes or starts nothing/);
+	assert.equal(told[0]!.attention, "look");
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-sonnet-5", mode: "hook" }, env);
+	assert.equal(warnings(hero).length, 1, "the same model again: nothing more");
+
+	// Without --model, in hook mode as in chat mode: unknown; a model said after it is told against the one before.
+	const unknown = await runCommand("connect", { session: "s1", harness: "claude-code", mode: "hook" }, env);
+	assert.deepEqual([unknown.model, (unknown.modelUnknown as Line).was, (unknown.setup as Line).pending], [null, "claude-sonnet-5", true]);
+	assert.equal((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
+	const back = await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, env);
+	assert.deepEqual([back.modelUnknown, (back.setup as Line).status, (back.setup as Line).pending], [undefined, "tested", false]);
+	told = warnings(hero);
+	assert.equal(told.length, 2);
+	assert.match(told[1]!.text, /reconnected saying it runs on claude-opus-5-5, not claude-sonnet-5, .*has been tested on claude-code with claude-opus-5-5, so it carries on/);
+	assert.notEqual((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
+});
+
+test("with an observed model, a reconnect naming another is told but the observed one still wins; naming the observed one ends the drift", async () => {
 	const hero = makeHero();
 	const env = { cwd: hero };
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
@@ -222,79 +320,77 @@ test("a same-session reconnect without --model keeps the claimed and the observe
 	await s.turnOn("claude-sonnet-5");
 	const told = warnings(hero);
 	assert.equal(told.length, 1);
-	const messages = () => log(hero).filter((event) => event.kind === "message").length;
-	const before = messages();
 
-	const again = await runCommand("connect", { session: "s1", harness: "claude-code" }, env);
-	assert.equal(again.reconnected, true);
-	assert.equal(again.model, "claude-opus-5-5", "the claimed model is carried forward");
-	const setup = again.setup as Line;
-	assert.deepEqual([setup.status, setup.model, setup.pending], ["untested", "claude-sonnet-5", true], "judged by the observed model");
-	const view = (await runCommand("status", {}, env)).model as Line;
-	assert.deepEqual([view.claimed, view.observed, view.working, view.source, view.drift, view.warning], ["claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5", "observed", true, told[0]!.id]);
-	assert.equal((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
-	assert.equal(warnings(hero).length, 1, "the reconnect posts no notice");
-	assert.equal(messages(), before, "nor any message");
-
-	// The next Stop on the same model posts nothing more: the model was told already.
-	await s.turnOn("claude-sonnet-5");
-	assert.equal(warnings(hero).length, 1);
-});
-
-test("a same-session reconnect naming another model keeps the drift; naming the observed one ends it and keeps the models told", async () => {
-	const hero = makeHero();
-	const env = { cwd: hero };
-	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
-	const s = session(hero, env);
-	await s.turnOn("claude-sonnet-5");
-	const told = warnings(hero);
-
-	// A third model said: the observed one still wins, the drift and its warning stand.
 	const third = await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-haiku-5" }, env);
 	assert.equal(third.model, "claude-haiku-5");
 	assert.equal((third.setup as Line).model, "claude-sonnet-5");
 	let view = (await runCommand("status", {}, env)).model as Line;
 	assert.deepEqual([view.claimed, view.working, view.drift, view.warning], ["claude-haiku-5", "claude-sonnet-5", true, told[0]!.id]);
+	assert.equal(warnings(hero).length, 2);
+	assert.match(warnings(hero)[1]!.text, /reconnected saying it runs on claude-haiku-5, not claude-opus-5-5, .*\. Katy still judges its setup by claude-sonnet-5/);
 
-	// The observed model said: no drift, the warning cleared, the models told kept.
+	// The observed model said: no drift, the warning cleared, the models told kept, and no notice (the hooks told it).
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-sonnet-5" }, env);
 	view = (await runCommand("status", {}, env)).model as Line;
 	assert.deepEqual([view.claimed, view.working, view.drift, view.warning], ["claude-sonnet-5", "claude-sonnet-5", false, null]);
-	assert.equal(claim(hero).observed.model, "claude-sonnet-5");
 	assert.deepEqual(Object.values(claim(hero).observed.warned), [told[0]!.id], "sonnet stays told");
-	assert.equal(warnings(hero).length, 1, "no reconnect posts a notice");
+	assert.equal(warnings(hero).length, 2);
 
 	// Back on the model it first claimed: a drift from the new claim, told once.
 	await s.turnOn("claude-opus-5-5");
 	const now = warnings(hero);
-	assert.equal(now.length, 2);
-	assert.match(now[1]!.text, /now runs on claude-opus-5-5, not claude-sonnet-5/);
+	assert.equal(now.length, 3);
+	assert.match(now[2]!.text, /now runs on claude-opus-5-5, not claude-sonnet-5/);
 });
 
-test("the pilot's yes on a reconnect: kept while the working model stays, dropped when it changes", async () => {
+test("the pilot's yes on a reconnect: kept on the claim while the model is unknown, holding again only for the model it was for", async () => {
 	const hero = makeHero();
 	const env = { cwd: hero };
-	// Observed: the yes is for the observed model, and a reconnect saying anything keeps it, as the working model stays.
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
 	const s = session(hero, env);
 	await s.turnOn("claude-sonnet-5");
 	await runCommand("setup", { session: "s1", confirm: true }, env);
-	for (const model of [undefined, "claude-haiku-5", "claude-opus-5-5"]) {
-		const again = await runCommand("connect", { session: "s1", harness: "claude-code", ...(model ? { model } : {}) }, env);
-		const setup = again.setup as Line;
-		assert.deepEqual([setup.model, setup.pending, setup.confirmed?.model], ["claude-sonnet-5", false, "claude-sonnet-5"], String(model));
-		assert.notEqual((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup", String(model));
+	const unknown = (await runCommand("connect", { session: "s1", harness: "claude-code" }, env)).setup as Line;
+	assert.deepEqual([unknown.pending, unknown.confirmed], [true, null], "a yes for sonnet isn't one for a model katy doesn't know");
+	assert.equal((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
+	assert.equal(claim(hero).setup.model, "claude-sonnet-5", "kept on the claim");
+	await s.turnOn("claude-sonnet-5");
+	assert.equal(((await runCommand("setup", { session: "s1" }, env)).setup as Line).pending, false, "sonnet seen again: the yes holds");
+	assert.notEqual((await runCommand("push", {}, env).catch((e) => e)).code, "untested-setup");
+	for (const model of ["claude-haiku-5", "claude-opus-5-5"]) {
+		const setup = (await runCommand("connect", { session: "s1", harness: "claude-code", model }, env)).setup as Line;
+		assert.deepEqual([setup.model, setup.pending], ["claude-sonnet-5", false], `${model}: the observed model still wins`);
 	}
 
-	// Nothing observed: the working model is the one said, so a reconnect saying another one drops the yes for good.
+	// Nothing observed: the model said is the working one.
 	const other = makeHero();
 	const otherEnv = { cwd: other };
 	await runCommand("connect", { session: "s2", harness: "claude-code", model: "claude-sonnet-5" }, otherEnv);
 	await runCommand("setup", { session: "s2", confirm: true }, otherEnv);
-	assert.equal(((await runCommand("connect", { session: "s2", harness: "claude-code" }, otherEnv)).setup as Line).pending, false, "no --model: the said model and the yes stay");
-	assert.equal(((await runCommand("connect", { session: "s2", harness: "claude-code", model: "claude-haiku-5" }, otherEnv)).setup as Line).pending, true);
-	assert.equal(((await runCommand("connect", { session: "s2", harness: "claude-code", model: "claude-sonnet-5" }, otherEnv)).setup as Line).pending, true, "a dropped yes doesn't come back");
-	assert.equal((await runCommand("push", {}, otherEnv).catch((e) => e)).code, "untested-setup");
+	const pending = async (params: Line) => (((await runCommand("connect", { session: "s2", harness: "claude-code", ...params }, otherEnv)).setup as Line).pending);
+	assert.equal(await pending({}), true, "no --model: unknown, gated");
+	assert.equal(await pending({ model: "claude-sonnet-5" }), false, "the model it was for, said again: the yes holds");
+	assert.equal(await pending({ model: "claude-haiku-5" }), true);
+	assert.equal(await pending({ model: "claude-sonnet-5" }), true, "a dropped yes doesn't come back");
+
+	// The pilot's yes to a model katy doesn't know: recorded for no model, lifting the gate until a model is said.
+	assert.equal(await pending({}), true);
+	const yes = await runCommand("setup", { session: "s2", confirm: true }, otherEnv);
+	assert.deepEqual([yes.recorded, (yes.setup as Line).confirmed?.model, (yes.setup as Line).pending], [true, null, false]);
+	assert.notEqual((await runCommand("push", {}, otherEnv).catch((e) => e)).code, "untested-setup");
+	assert.equal(await pending({ model: "claude-haiku-5" }), true, "a model said after it is judged afresh");
+});
+
+test("the compaction's reminder hands on the harness and the model the session runs on now: the hook's, else the transcript's, else it asks for --model", async () => {
+	const hero = makeHero();
+	const env = { cwd: hero };
+	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5" }, env);
+	const start = async (input: Line) => String((await runCommand("hook", { step: "session-start", input: JSON.stringify({ session_id: "s1", hook_event_name: "SessionStart", source: "compact", ...input }) }, env)).printed);
+	assert.match(await start({ model: "claude-sonnet-5" }), /`KATY_SESSION=s1 nosedive katy:onboard --session s1 --harness claude-code --model claude-sonnet-5` and do what it says\./);
+	const s = session(hero, env);
+	await s.turnOn("claude-opus-5-5");
+	assert.match(await start({ transcript_path: s.path }), /katy:onboard --session s1 --harness claude-code --model claude-opus-5-5`/);
+	assert.match(await start({}), /katy:onboard --session s1 --harness claude-code` and do what it says\. Add `--model <id>`.*a reconnect without --model leaves katy not knowing your model/);
 });
 
 test("another session's take-over starts with nothing observed; the old session's hooks record nothing", async () => {
