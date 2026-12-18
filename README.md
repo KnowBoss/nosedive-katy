@@ -652,12 +652,13 @@ answers the same rows as JSON (`--json` leaves the table's `markdown` out). Each
   which is local-only and never pushed;
 - its PR: the one from its branch in any state, into any target, from the PR provider for its own origin (gh or az;
   the hero's honours `katy: pr-provider:`): an open one first, else the newest, with the head the host has for it; a
-  PR checked out under a local name with no upstream takes the PR of an `origin/` branch holding its HEAD;
+  PR checked out under a local name with no upstream takes the PR of an `origin/` branch whose tip is its HEAD;
 - where its work stands (`landed`), which unpushed counts alone can't say, with the evidence: **unpushed** (commits no
   remote has); **merged** (its PR merged, or every commit of it on `origin/<trunk>` as last fetched, patch-equivalents
   counting, as after a squash); **superseded** (its PR closed unmerged, its open PR's head is another commit than this
   copy's, as after a rebase pushed from elsewhere, or its upstream moved on past it); or merely **pushed** (on a remote
-  ref, but none of those: this copy may be the work's latest);
+  ref, but none of those: this copy may be the work's latest). A PR speaks for a copy only when its head holds all of
+  the copy's work: commits its head lacks (a branch name reused after a merge) are merely pushed;
 - the roster name working in it (`katy:agents`: a worktree's `nosedive.agent`, or a record in `agents.json`);
 - its verdict and a one-line reason, the first rule that matches:
   - **KEEP**: an agent works in it, its PR is open (and has not moved past this copy), it is the git dir behind a
@@ -665,10 +666,11 @@ answers the same rows as JSON (`--json` leaves the table's `markdown` out). Each
   - **CHECK**: a git read failed ("couldn't read: ..."), an operation is in progress, it has unpushed commits with no
     upstream equivalent, stashes, uncommitted changes and no agent, ignored files that may hold work, or submodules,
     its PR state is unknown (the CLI can't say), it was active within the last hour ("recently active": an agent may
-    work in it before registering), or it is no git work tree;
+    work in it before registering), it is no git work tree, or it is a loose file in a folder named on the command line
+    (a name's prefix doesn't make a file the clone's there);
   - **SAFE**: clean, with nothing unpushed (or only what is already upstream), and its PR merged or abandoned, or no PR
     on the trunk or a detached head already upstream, or its work merged or superseded; or a hero worktree whose
-    directory is gone (`git worktree prune`). Work merely pushed is CHECK ("pushed, not merged"), as is anything else
+    directory is gone (`git worktree prune --verbose`, which prunes every such record and names each). Work merely pushed is CHECK ("pushed, not merged"), as is anything else
     (a branch with no PR).
 - for a SAFE row, the command that removes it: `git -C <owner> worktree remove <path>` for a worktree (through the
   hero, the cache or the clone it belongs to), `rm -rf <path>` for a clone, `rm <path>` for a loose file. A worktree

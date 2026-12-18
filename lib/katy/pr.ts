@@ -277,11 +277,16 @@ export function ghProvider(origin: Extract<Origin, { host: "github" }>, run: Run
 			return newest ? newest.state === "CLOSED" : false;
 		},
 		async byBranch(branch) {
-			const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "number,state,url,headRefName,baseRefName,headRefOid", "--limit", "20"]);
-			if (r.code !== 0) return { status: "unknown", hint: cliHint("gh", r) };
-			const list = parseJson<Record<string, unknown>[]>(r.stdout);
-			if (!Array.isArray(list)) return { status: "unknown", hint: "gh printed something that isn't JSON" };
-			return branchPr(list.map((p) => ({ ...info(p), head: String(p.headRefOid ?? "") })));
+			// Open ones first, asked for apart, so an older open PR is never lost behind 20 newer closed ones.
+			for (const state of ["open", "all"]) {
+				const r = await call(run, "gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", state, "--json", "number,state,url,headRefName,baseRefName,headRefOid", "--limit", "20"]);
+				if (r.code !== 0) return { status: "unknown", hint: cliHint("gh", r) };
+				const list = parseJson<Record<string, unknown>[]>(r.stdout);
+				if (!Array.isArray(list)) return { status: "unknown", hint: "gh printed something that isn't JSON" };
+				const got = branchPr(list.map((p) => ({ ...info(p), head: String(p.headRefOid ?? "") })));
+				if (got.status === "found" || state === "all") return got;
+			}
+			return { status: "none" };
 		},
 		async create(branch, target, title, body) {
 			const r = await call(run, "gh", ["pr", "create", "--repo", repo, "--head", branch, "--base", target, "--title", title, "--body-file", "-", "--draft"], { input: body });
@@ -383,11 +388,16 @@ export function azProvider(origin: Extract<Origin, { host: "ado" }>, run: Runner
 			return newest ? newest.status === "abandoned" : false;
 		},
 		async byBranch(branch) {
-			const r = await call(run, "az", ["repos", "pr", "list", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--status", "all", "--top", "20", "-o", "json"]);
-			if (r.code !== 0) return { status: "unknown", hint: cliHint("az", r) };
-			const all = parseJson<Record<string, unknown>[]>(r.stdout);
-			if (!Array.isArray(all)) return { status: "unknown", hint: "az printed something that isn't JSON" };
-			return branchPr(all.map((p) => ({ ...info(p), head: String((p.lastMergeSourceCommit as { commitId?: string } | undefined)?.commitId ?? "") })));
+			// Active ones first, asked for apart, so an older active PR is never lost behind 20 newer completed ones.
+			for (const status of ["active", "all"]) {
+				const r = await call(run, "az", ["repos", "pr", "list", "--organization", org, "--project", origin.project, "--repository", origin.repo, "--source-branch", branch, "--status", status, "--top", "20", "-o", "json"]);
+				if (r.code !== 0) return { status: "unknown", hint: cliHint("az", r) };
+				const all = parseJson<Record<string, unknown>[]>(r.stdout);
+				if (!Array.isArray(all)) return { status: "unknown", hint: "az printed something that isn't JSON" };
+				const got = branchPr(all.map((p) => ({ ...info(p), head: String((p.lastMergeSourceCommit as { commitId?: string } | undefined)?.commitId ?? "") })));
+				if (got.status === "found" || status === "all") return got;
+			}
+			return { status: "none" };
 		},
 		async create(branch, target, title, body) {
 			// No merge strategy is set: the trunk's branch policy decides it. A hero whose trunk refuses direct pushes may allow
