@@ -2181,8 +2181,10 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		async park(thread: unknown, parked: boolean, by: { pilot: Pilot } | { session: string }) {
 			const name = cleanId(thread, "A thread");
 			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
-			if ("session" in by) await holder(by.session);
 			return locked(async () => {
+				// The claim is checked under the log's lock, which a take-over takes too: a session the claim left while this
+				// waited on the lock writes nothing (taken-over), as retitle's.
+				if ("session" in by) await holder(by.session);
 				const { thread: found } = await threadOf(name);
 				if (found.state === "deleted") throw new KatyError("This thread was deleted.", 409, "invalid");
 				if (parked && found.state !== "open") throw new KatyError("Only an open thread parks: reopen it first.", 409, "invalid");

@@ -25,6 +25,8 @@ export const GUARDED = new Set([
 	"approval-review",
 	// `thread-title <thread> <title> --pilot`, the pilot's rename (katy-rpc 1.27.6); katy's own form names its session.
 	"thread-title",
+	// `park <thread> --pilot` and `unpark <thread> --pilot`, the pilot's park; katy's own form names its session.
+	"park", "unpark",
 	// `log --rotate` rewrites the log (lib/katy/rotate.ts); `log` and `log --thread` only read it.
 	"log",
 	// `watch-pr` adds or drops a watch whose replies land in a thread (lib/katy/pr-watch.ts); `watch-pr --list` only reads.
@@ -113,6 +115,8 @@ export async function guardWrite(name: string, params: Record<string, unknown>, 
 	if (name === "close" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
 	// thread-title <session> <thread> <title> is katy's own retitle, held to its session by the claim, as close is.
 	if (name === "thread-title" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
+	// park and unpark <session> <thread> are katy's own, held to its session by the claim, as close is.
+	if ((name === "park" || name === "unpark") && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
 	// presence with no value reads it: open to all.
 	const none = (value: unknown) => value === undefined || value === null || value === "" || value === false;
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
