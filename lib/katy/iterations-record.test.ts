@@ -284,6 +284,20 @@ test("no legacy PR is dropped: URL-only past PRs take distinct numbers, and one 
 	assert.deepEqual(parseEffort(withMigratedIterations(ROOT(`  past-prs:\n    - url: ${PR(12)}\n    - url: ${PR(11)}\n`)), "p")!.iterations.map((i) => [i.n, i.heroPr]), [[3, null], [2, 12], [1, 11]], "with no iteration named, room is left for each");
 });
 
+test("a flow-style list, valid YAML katy's line parser doesn't read, refuses a rewrite rather than being dropped", async () => {
+	const check = await crudCheck();
+	const pastFlow = ROOT(`  iteration: 2\n  past-prs: [{url: "${PR(7)}", iteration: 1}]\n`);
+	assert.deepEqual(check(pastFlow), [], "the schema accepts it");
+	assert.throws(() => withMigratedIterations(pastFlow), /isn't rewritten: the line "past-prs: \[\{url:/);
+	assert.throws(() => withClosedIteration(pastFlow, 2, 3), /isn't rewritten/, "the close refuses too");
+	assert.throws(() => withCurrentPr(pastFlow, PR(8)), /isn't rewritten/, "and the attach");
+	const itsFlow = ROOT(`  current-iteration: 2\n  iterations: [{n: 2, hero-pr: null}, {n: 1, hero-pr: "${PR(7)}", state: merged}]\n`);
+	assert.deepEqual(check(itsFlow), []);
+	assert.throws(() => withCurrentPr(itsFlow, PR(8)), /isn't rewritten: the line "iterations: \[\{n: 2/);
+	// An empty one is no list: rewritten as before.
+	assert.match(withMigratedIterations(ROOT("  iteration: 2\n  past-prs: []\n")), /^ {2}current-iteration: 2\n {2}iterations:\n {4}- n: 2\n {6}hero-pr: null\n/m);
+});
+
 test("a bare hero-pr number that past-prs holds as merged reads as merged, never as the current PR", () => {
 	const drifted = ROOT(`  iteration: 3\n  hero-pr: 12\n  past-prs:\n    - url: ${PR(12)}\n      iteration: 2\n`);
 	const e = parseEffort(drifted, "p")!;
