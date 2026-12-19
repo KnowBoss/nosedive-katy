@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
-import { createEffort, readMarker, setMeta, switchEffort, switchingFile, takeSwitching } from "./efforts.ts";
+import { createEffort, readMarker, switchEffort, switchingFile, takeSwitching, withCurrentPr } from "./efforts.ts";
 import { findHero } from "./hero.ts";
 import { serveRpc } from "./rpc.ts";
 import { HERO_KEY, planSwitch, prepareSwitch } from "./switchover.ts";
@@ -162,7 +162,7 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
 		// Another machine records the effort's PR: the switch fetches it, and the ready message names it.
 		const doc = sh(b.main, "ls-files", "efforts/alpha");
-		commit(b.main, "its PR", { [doc]: setMeta(readFileSync(join(b.main, doc), "utf8"), "hero-pr", "9") });
+		commit(b.main, "its PR", { [doc]: withCurrentPr(readFileSync(join(b.main, doc), "utf8"), "https://github.com/o/hero/pull/9") });
 		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
 		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.deepEqual([r.state, r.heroPr], ["ready", 9]);

@@ -242,7 +242,7 @@ const EFFORT_ID = "01a28800-0000-7000-8000-0000000000ef";
 function effortRoot(hero: string, prs: string[]) {
 	const path = join(hero, "efforts", "alpha", `${EFFORT_ID}.md`);
 	mkdirSync(join(hero, "efforts", "alpha"), { recursive: true });
-	writeFileSync(path, `---\nkind: katy:effort\nid: ${EFFORT_ID}\nname: alpha\ngist: "Alpha"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  hero-pr: https://github.com/o/hero/pull/1\nscopes:\n  - 01a28700-0000-7000-8000-000000000000:\n      prs:\n${prs.map((p) => `        - ${p}\n`).join("")}---\n\n# alpha\n`);
+	writeFileSync(path, `---\nkind: katy:effort\nid: ${EFFORT_ID}\nname: alpha\ngist: "Alpha"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: https://github.com/o/hero/pull/1\nscopes:\n  - 01a28700-0000-7000-8000-000000000000:\n      prs:\n${prs.map((p) => `        - ${p}\n`).join("")}---\n\n# alpha\n`);
 	const git = (...args: string[]) => spawnSync("git", ["-C", hero, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
 	if (!readFileSync(join(hero, ".nosedive", "config.yaml"), "utf8").includes(EFFORT_ID)) appendFileSync(join(hero, ".nosedive", "config.yaml"), `  - efforts/alpha/${EFFORT_ID}.md\n`);
 	git("add", "-A");

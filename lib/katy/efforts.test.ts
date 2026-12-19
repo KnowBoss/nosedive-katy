@@ -13,7 +13,7 @@ import { currentEffortName, withHeroPr } from "./team.ts";
 
 // Ported from an earlier bridge cape's tests. Every remote is a temp bare repo.
 
-const legacy = `---\nkind: bridge:effort\nid: 01a2\nname: example-effort\ngist: "g"\nmeta:\n  pilot: other-pilot\n  branch: nosedive/pilot/other-pilot\n  hero-pr: 1234\n  find-work:\n    - key: a\n      label: A thing\n      hint: Do it\nlinks:\n  - kb/01a25b7b-0000-7000-8000-0000000000e3.md:\n      rel: goals.feat\n---\n\n# x\n`;
+const legacy = `---\nkind: bridge:effort\nid: 01a2\nname: example-effort\ngist: "g"\nmeta:\n  pilot: other-pilot\n  branch: nosedive/pilot/other-pilot\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: https://example.test/o/r/pull/1234\n  find-work:\n    - key: a\n      label: A thing\n      hint: Do it\nlinks:\n  - kb/01a25b7b-0000-7000-8000-0000000000e3.md:\n      rel: goals.feat\n---\n\n# x\n`;
 
 test("parseEffort reads the kind's meta (katy's, and the bridge cape's bridge:effort unchanged), and effortName refuses bad names", () => {
 	const e = parseEffort(legacy, "efforts/example-effort/01a2.md")!;
@@ -112,7 +112,7 @@ test("setMeta sets, adds and removes one meta key, leaving the rest", () => {
 	assert.ok(t.includes("    - key: a\n      label: A thing"));
 	const added = setMeta("---\nkind: katy:effort\nid: x\nname: n\nmeta:\n  pilot: p\n  branch: b\n  find-work:\n    - key: k\n      label: L\n      hint: H\nlinks:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# N\n", "hero-pr", "9");
 	assert.match(added, /find-work:\n {4}- key: k\n {6}label: L\n {6}hint: H\n {2}hero-pr: 9\nlinks:/);
-	assert.doesNotMatch(setMeta(t, "hero-pr", null), /hero-pr/);
+	assert.doesNotMatch(setMeta(t, "hero-pr", null), /^ {2}hero-pr/m);
 	assert.match(setMeta("---\nkind: katy:effort\nid: x\n---\n", "pilot", "q"), /^meta:\n {2}pilot: q$/m);
 });
 
@@ -926,16 +926,17 @@ test("an effort's lead is read and written only as a direct key of meta: an inde
 	assert.equal(setMeta(doc, "hero-pr", "https://example.test/o/r/pull/1").split("\n").slice(5, 11).join("\n"), "  lead: mallory\n  pilot: mallory\nmeta:\n  pilot: alex\n  hero-branch: b\n  hero-pr: https://example.test/o/r/pull/1", "setMeta adds to meta, never into the gist");
 });
 
-test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecated branch and bare number still read", () => {
+test("an effort root's meta: hero-branch and the current iteration's hero-pr as a URL; the deprecated branch still read, the old hero-pr not", () => {
 	const doc = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000000e9\nname: alpha\ngist: "a"\nmeta:\n  lead: test-pilot\n${meta}---\n\n# Alpha\n`;
 	const gh = "https://github.com/example-owner/example-hero/pull/41";
 	const ado = "https://dev.azure.com/example-org/example-project/_git/hero/pullrequest/77";
-	const now = parseEffort(doc(`  hero-branch: nosedive/effort/alpha\n  hero-pr: ${gh}\n`), "p")!;
+	const its = (url: string) => `  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: ${url}\n`;
+	const now = parseEffort(doc(`  hero-branch: nosedive/effort/alpha\n${its(gh)}`), "p")!;
 	assert.deepEqual([now.branch, now.heroPr, now.heroPrUrl, now.deprecated], ["nosedive/effort/alpha", 41, gh, []]);
-	const az = parseEffort(doc(`  hero-branch: b\n  hero-pr: "${ado}"\n`), "p")!;
+	const az = parseEffort(doc(`  hero-branch: b\n${its(`"${ado}"`)}`), "p")!;
 	assert.deepEqual([az.heroPr, az.heroPrUrl], [77, ado]);
 	const old = parseEffort(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n"), "p")!;
-	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl, old.deprecated], ["nosedive/effort/alpha", 12, null, ["branch", "hero-pr"]]);
+	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl, old.deprecated, old.legacyIterations], ["nosedive/effort/alpha", null, null, ["branch"], ["hero-pr"]], "the old hero-pr is no longer read");
 	const both = parseEffort(doc("  hero-branch: new\n  branch: old\n"), "p")!;
 	assert.deepEqual([both.branch, both.heroPr, both.deprecated], ["new", null, []], "hero-branch wins; no PR yet");
 	assert.equal(parseEffort(doc("  hero-pr: 3\n"), "p"), null, "no branch at all: not an effort");
@@ -944,20 +945,22 @@ test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecate
 	// The same case-sensitive pattern as the kind's schema, so what katy reads as a URL is what the schema accepts.
 	const pattern = new RegExp(readFileSync(join(capeDir, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8").match(/^ +pattern: (\^https:.*)$/m)![1]!);
 	for (const v of [gh, ado, `${gh}/`, "HTTPS://github.com/o/r/pull/1", "https://github.com/o/r/PULL/1", "https://dev.azure.com/o/p/_git/r/pullRequest/1", "https://example.test/x"]) assert.equal(heroPrOf(v).heroPrUrl !== null, pattern.test(v), v);
-	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n  stage: design\n"), gh);
-	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  current-iteration: 1\\n  iterations:\\n    - n: 1\\n      hero-pr: ${gh}\\n  stage: design\\n`), "renamed, and the bare number rewritten as the current iteration's URL where it stood");
+	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  stage: design\n"), gh);
+	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  stage: design\\n  current-iteration: 1\\n  iterations:\\n    - n: 1\\n      hero-pr: ${gh}\\n`), "branch renamed where it stands, the PR on the current entry");
 	assert.deepEqual(parseEffort(upgraded, "p")!.deprecated, []);
 });
 
-test("withClosedIteration: a close marks the closed entry merged and adds n+1 with no PR; the host's PR wins, a bare number goes (katy#301, katy#324)", () => {
+test("withClosedIteration: a close marks the closed entry merged and adds n+1 with no PR; the host's PR wins (katy#301, katy#324)", () => {
 	const doc = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000000ea\nname: alpha\ngist: "a"\nmeta:\n  lead: test-pilot\n  hero-branch: b\n${meta}links:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# Alpha\n`;
 	const pr = (n: number) => `https://github.com/example-owner/example-hero/pull/${n}`;
-	// The PR the host says merged wins over a stale hero-pr; a hero-pr of another number isn't kept as merged.
-	const stale = parseEffort(withClosedIteration(doc(`  hero-pr: ${pr(7)}\n`), 3, 4, { id: "9", url: pr(9) }, "2026-12-18"), "p")!;
+	const on3 = (url: string) => `  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: ${url}\n`;
+	// The PR the host says merged wins over the entry's own; an entry PR of another number isn't kept as merged.
+	const stale = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, { id: "9", url: pr(9) }, "2026-12-18"), "p")!;
 	assert.deepEqual([stale.heroPr, stale.lastPr, stale.currentIteration], [null, { number: 9, url: pr(9), state: "merged", iteration: 3 }, 4]);
-	const other = parseEffort(withClosedIteration(doc(`  hero-pr: ${pr(7)}\n`), 3, 4, { id: "9" }, "2026-12-18"), "p")!;
+	const other = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, { id: "9" }, "2026-12-18"), "p")!;
 	assert.deepEqual([other.heroPr, other.lastPr, other.iterations.find((e) => e.n === 3)], [null, null, { n: 3, heroPr: null, heroPrUrl: null, state: "merged", closed: "2026-12-18" }], "no URL for #9, and #7 isn't it: no PR kept");
-	assert.deepEqual(parseEffort(withClosedIteration(doc("  hero-pr: 12\n"), 1, 2, {}, "2026-12-18"), "p")!.lastPr, null, "a bare number has no URL to keep");
+	const own = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, {}, "2026-12-18"), "p")!;
+	assert.deepEqual(own.lastPr, { number: 7, url: pr(7), state: "merged", iteration: 3 }, "no id given: the entry's own PR");
 	// The meta keys around the pair and the links stay as they were; a root with none gets the pair at meta's end.
 	assert.equal(withClosedIteration(doc("  stage: design\n"), 1, 2, {}, "2026-12-18"), doc("  stage: design\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: null\n    - n: 1\n      hero-pr: null\n      state: merged\n      closed: 2026-12-18\n"));
 });

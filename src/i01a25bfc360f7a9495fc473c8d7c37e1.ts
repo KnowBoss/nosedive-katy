@@ -4,7 +4,6 @@ import { ifc3a19f8da6b59d7a762562df78425bb } from "./ifc3a19f8da6b59d7a762562df7
 import { i1fdc347c3dcf50f598c18844ce79ebf3 } from "./i1fdc347c3dcf50f598c18844ce79ebf3.ts";
 import { i9fc5a8911f3a59138c6c61dfd02127c4 } from "./i9fc5a8911f3a59138c6c61dfd02127c4.ts";
 import { i42397aa2b898553e9de71ffa2af13a7c } from "./i42397aa2b898553e9de71ffa2af13a7c.ts";
-import { i8a95b9475c545fd387556aa2126d9c00 } from "./i8a95b9475c545fd387556aa2126d9c00.ts";
 import { i42e2b2e6703b536ebccff550bb0aadb1 } from "./i42e2b2e6703b536ebccff550bb0aadb1.ts";
 
 export async function i01a25bfc360f7a9495fc473c8d7c37e1(call: ActionCall): Promise<void> {
@@ -19,8 +18,6 @@ export async function i01a25bfc360f7a9495fc473c8d7c37e1(call: ActionCall): Promi
 			return i9fc5a8911f3a59138c6c61dfd02127c4(call.args, call.ctx);
 		case "u42397aa2b898553e9de71ffa2af13a7c": // effort --retire <name> --into <effort> [--dry-run]
 			return i42397aa2b898553e9de71ffa2af13a7c(call.args, call.ctx);
-		case "u8a95b9475c545fd387556aa2126d9c00": // effort --migrate <name> [--dry-run]
-			return i8a95b9475c545fd387556aa2126d9c00(call.args, call.ctx);
 		case "u42e2b2e6703b536ebccff550bb0aadb1": // effort --check <dive>
 			return i42e2b2e6703b536ebccff550bb0aadb1(call.args, call.ctx);
 		default:

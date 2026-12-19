@@ -338,7 +338,7 @@ test("doctor warns, never fails, when the current effort's root renders a PR des
 	}
 });
 
-test("doctor warns, never fails, of an effort root in the deprecated meta forms: pilot (now lead), branch, and a bare hero-pr number", async () => {
+test("doctor warns, never fails, of an effort root in the deprecated meta forms: pilot (now lead) and branch (now hero-branch)", async () => {
 	const t = team(1, "git@github.com:o/hero.git");
 	const o = t.machines[0]!;
 	try {
@@ -350,12 +350,12 @@ test("doctor warns, never fails, of an effort root in the deprecated meta forms:
 		const fresh = await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") });
 		assert.equal(fresh.warnings, undefined, "a new root is in the current forms");
 		const path = spawnSync("git", ["-C", o.main, "ls-files", "efforts"], { encoding: "utf8" }).stdout.trim();
-		writeFileSync(join(o.main, path), readFileSync(join(o.main, path), "utf8").replace("  lead:", "  pilot:").replace("  hero-branch:", "  branch:").replace(/\n---\n/, "\n  hero-pr: 12\n---\n"));
+		writeFileSync(join(o.main, path), readFileSync(join(o.main, path), "utf8").replace("  lead:", "  pilot:").replace("  hero-branch:", "  branch:"));
 		spawnSync("git", ["-C", o.main, "commit", "-qam", "feat(alpha): an older root"]);
 		const old = await doctor(hero, { run: real(hero, run), env, home: tempDir("katy-home-") });
 		const w = old.warnings?.find((x) => x.id === "effort-meta:alpha");
 		assert.ok(w, JSON.stringify(old.warnings));
-		assert.match(w.detail, /meta\.branch is deprecated: it is meta\.hero-branch now; meta\.hero-pr holds a bare number, deprecated: it is the PR's URL now/);
+		assert.match(w.detail, /meta\.branch is deprecated: it is meta\.hero-branch now$/);
 		assert.match(w.detail, /^meta\.pilot is deprecated: it is meta\.lead now; /);
 		assert.match(w.fix!, new RegExp(`^rename meta\\.pilot to meta\\.lead in ${path} `));
 		assert.match(w.fix!, new RegExp(`katy:pr --attach <number> --effort alpha .*; or edit ${path}`));
