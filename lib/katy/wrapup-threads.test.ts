@@ -104,7 +104,7 @@ test("an item an open thread a close opened already tracks is not opened again: 
 	}) as Record<string, any>;
 	assert.deepEqual(first.opened.map((each: { title: string }) => each.title), ["Pick the 0.4 cache size", "Who gets the 0.4 beta first"]);
 	assert.deepEqual(first.tracked.map((each: { thread: string; title: string }) => [each.thread, each.title]), [[first.opened[0].thread, "Pick the 0.4 cache size"]], "the same item twice in one close opens once");
-	assert.ok((await item(first.finding)).text.endsWith(`Opened for your input:\n- Decide: [Pick the 0.4 cache size](brij:thread/${first.opened[0].thread})\n- [Who gets the 0.4 beta first](brij:thread/${first.opened[1].thread})\n\nAlready open:\n- Pick the 0.4 cache size`));
+	assert.ok((await item(first.finding)).text.endsWith(`Opened for your input:\n- Decide: [Pick the 0.4 cache size](brij:thread/${first.opened[0].thread})\n- [Who gets the 0.4 beta first](brij:thread/${first.opened[1].thread})\n\nAlready open:\n- [Pick the 0.4 cache size](brij:thread/${first.opened[0].thread})`));
 
 	// The pilot reopens it and wraps it up again: the cache size by its item, the beta by its title (case and spaces aside).
 	await channel.reopen(id, PILOT);
@@ -190,6 +190,19 @@ test("the finding links each thread it opened, its title escaped and kept on one
 		`- [Pick \\[a\\] cache\\\\size\\](brij:thread/x) for 0.4](brij:thread/${closed.opened[0].thread})`,
 		`- [See \\<https://example.org> or \\<a href="https://example.org">this\\</a> now](brij:thread/${closed.opened[1].thread})`,
 	].join("\n"), "brackets, backslashes and every < escaped; a run of line breaks is one space");
+});
+
+test("the finding links each thread already open the same way, its title escaped and kept on one line", async () => {
+	const { channel, id, item } = await setup();
+	const sized = await channel.ask("s1", "Which cache size for 0.4?", ["64 MB", "128 MB"], { thread: id });
+	await channel.closeRequest(id, PILOT);
+	const forged = "Pick [a] <https://example.org> cache\\size](brij:thread/x)\nfor 0.4";
+	const first = await channel.closeByKaty("s1", id, { finding: "Done.", followUps: [{ from: sized.id, title: forged }] }) as Record<string, any>;
+	await channel.reopen(id, PILOT);
+	await channel.closeRequest(id, PILOT);
+	const again = await channel.closeByKaty("s1", id, { finding: "Still done.", followUps: [{ from: sized.id, title: "A new title" }] }) as Record<string, any>;
+	assert.deepEqual(again.tracked.map((each: { thread: string; title: string }) => [each.thread, each.title]), [[first.opened[0].thread, forged]], "the answer keeps the title as given");
+	assert.equal((await item(again.finding)).text, `Still done.\n\nAlready open:\n- [Pick \\[a\\] \\<https://example.org> cache\\\\size\\](brij:thread/x) for 0.4](brij:thread/${first.opened[0].thread})`);
 });
 
 test("more follow-ups than a close opens are refused before any is read", async () => {
