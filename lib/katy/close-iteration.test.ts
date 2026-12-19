@@ -173,6 +173,10 @@ test("the effort is done: --close-iteration --done is kept in push.json, and onc
 	try {
 		const { o, env } = h;
 		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
+		// The last iteration lists a PR it brings in another repo (katy#340).
+		const WORK = "https://github.com/o/tool/pull/3";
+		const withWork = readFileSync(join(o.main, h.made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n        - ${WORK}\n`);
+		commit(o.main, "root(alpha): what iteration 1 brings", { [h.made.path]: withWork });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
 		const first = await runCommand("push", { "close-iteration": true, done: true }, env);
 		assert.equal(first.done, true);
@@ -191,6 +195,9 @@ test("the effort is done: --close-iteration --done is kept in push.json, and onc
 		const last = await runCommand("push", { "close-iteration": true }, env);
 		assert.deepEqual([last.step, last.done], ["done", true]);
 		assert.match(String(last.then), /katy:effort --retire alpha/);
+		// The last close says what the iteration brings too, before the effort retires (katy-rpc 1.28.20).
+		const merged = (last.steps as Record<string, any>[]).find((s) => s.step === "merged")!;
+		assert.deepEqual(merged.brings.map((b: { url: string }) => b.url), [WORK]);
 		assert.equal(h.remoteTip(ITER2), "", "no next iteration cut");
 		assert.ok(!existsSync(pendingFile(o.main)), "the close is over");
 		assert.equal((await runCommand("push", { done: true, "dry-run": true }, env).catch((e: { code: string }) => e)).code, "invalid", "--done goes with --close-iteration");

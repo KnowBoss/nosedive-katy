@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { basename, extname } from "node:path";
+import { KatyError } from "./channel.ts";
 import { git, why } from "./gitx.ts";
 
 // The PR provider (goal katy-pr-provider; decision team-parts-are-providers): katy reaches hero and feat PRs through one
@@ -50,7 +51,7 @@ export function parseOrigin(url: string | null | undefined): Origin | null {
 }
 
 /** Any `host/owner/repo` URL as GitHub's, for a GitHub Enterprise origin when the provider is set to gh. */
-function anyGithub(url: string): Origin | null {
+export function anyGithub(url: string): Origin | null {
 	const u = url.trim().replace(/\.git$/, "");
 	const m = u.match(/^(?:[^@/]+@([^:/]+):|(?:ssh|https?):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/)([^/]+)\/([^/]+)$/);
 	if (!m) return null;
@@ -471,4 +472,67 @@ export function providerFor(url: string | null, opts: { override?: string | null
 	}
 	if (want === "az" || (!want && o?.host === "ado")) return o?.host === "ado" ? { provider: azProvider(o, opts.run, opts.fetch) } : { provider: null, hint: `origin ${url} isn't an Azure DevOps URL az can use` };
 	return { provider: null, hint: "origin is neither Azure DevOps nor GitHub (set katy: pr-provider: gh|az in .nosedive/local/config.yaml for another host)" };
+}
+
+// A PR's URL, read once for every reader (watches, ready-check, an effort's work PRs): beside parseOrigin, so the PR
+// readers depend on this module and never on one another (katy#340).
+
+/** A PR on GitHub (github.com or an Enterprise host) or Azure DevOps, by what gh or az needs to reach it. */
+export type PrRef =
+	| { host: "github"; hostname: string; owner: string; repo: string; number: number }
+	| { host: "ado"; org: string; project: string; repo: string; number: number };
+
+const positive = (text: string | undefined) => {
+	const n = Number(text);
+	return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+const decode = (text: string) => {
+	try {
+		return decodeURIComponent(text);
+	} catch {
+		return text;
+	}
+};
+
+/** The GitHub Enterprise hosts the pilot trusts katy to read PRs on (`KATY_GH_HOSTS`, comma-separated), lowercased. */
+export const trustedHosts = (env: NodeJS.ProcessEnv = process.env): string[] => (env.KATY_GH_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+
+/**
+ * A PR's own URL, as katy reads one (a watch, `katy:pr --ready-check`); refused `invalid` for anything else, and
+ * `untrusted-host` for a GitHub host that is neither github.com nor one `KATY_GH_HOSTS` names. GitHub:
+ * `https://<host>/<owner>/<repo>/pull/<n>`, with any tab, query or fragment after it. Azure DevOps:
+ * `https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<n>` or `https://<org>.visualstudio.com/...`.
+ * `pr` is the canonical URL (no fragment, no query), `url` the URL as given, for what else it carries.
+ */
+export function parsePrUrl(input: string, env: NodeJS.ProcessEnv = process.env): { pr: string; ref: PrRef; url: URL } {
+	let url: URL;
+	try {
+		url = new URL(input.trim());
+	} catch {
+		throw new KatyError(`A PR is named by its URL (GitHub or Azure DevOps), not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+	}
+	if (url.protocol !== "https:") throw new KatyError("A PR's URL is https.", 400, "invalid");
+	const parts = url.pathname.split("/").filter(Boolean).map(decode);
+	// Each name goes into a gh api path or an az route parameter: one decoded into a slash, a dot segment, a control or a
+	// leading dash (an option) could reach another endpoint, so it is refused.
+	if (parts.some((part) => /[/\\\u0000-\u001f\u007f?#]/.test(part) || part === "." || part === ".." || part.startsWith("-"))) {
+		throw new KatyError(`A PR's URL names its owner, project and repo plainly, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+	}
+	const host = url.hostname.toLowerCase();
+	const ado = host === "dev.azure.com" ? { org: parts[0], rest: parts.slice(1) } : host.endsWith(".visualstudio.com") ? { org: host.slice(0, -".visualstudio.com".length), rest: parts[0]?.toLowerCase() === "defaultcollection" ? parts.slice(1) : parts } : null;
+	if (ado) {
+		const [project, git, repo, kind, n] = ado.rest;
+		const number = positive(n);
+		// An org is one plain name (letters, digits, dashes): a dotted `<a.b>.visualstudio.com` subdomain names none.
+		if (!ado.org || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(ado.org) || !project || git !== "_git" || !repo || kind?.toLowerCase() !== "pullrequest" || !number) throw new KatyError(`An Azure DevOps PR's URL is https://dev.azure.com/<org>/<project>/_git/<repo>/pullrequest/<id>, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+		const pr = `https://dev.azure.com/${encodeURIComponent(ado.org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repo)}/pullrequest/${number}`;
+		return { pr, ref: { host: "ado", org: ado.org, project, repo, number }, url };
+	}
+	const [owner, repo, kind, n] = parts;
+	const number = positive(n);
+	if (!owner || !repo || kind !== "pull" || !number) throw new KatyError(`A GitHub PR's URL is https://<host>/<owner>/<repo>/pull/<number>, not ${JSON.stringify(input.slice(0, 200))}.`, 400, "invalid");
+	// gh sends a GitHub Enterprise token (GH_ENTERPRISE_TOKEN) to whatever --hostname it is given: only github.com and the
+	// Enterprise hosts the pilot trusts (KATY_GH_HOSTS, comma-separated) are read.
+	if (host !== "github.com" && !trustedHosts(env).includes(host)) throw new KatyError(`katy reads PRs only on github.com, Azure DevOps and the GitHub Enterprise hosts KATY_GH_HOSTS names, not ${host}.`, 400, "untrusted-host");
+	return { pr: `https://${host}/${owner}/${repo}/pull/${number}`, ref: { host: "github", hostname: host, owner, repo, number }, url };
 }

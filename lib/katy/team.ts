@@ -13,7 +13,7 @@ import { azProvider, ghProvider, originUrl, type Pr, type PrProvider, providerFo
 import { parsePrUrl } from "./pr-watch.ts";
 import { verdict } from "./ready.ts";
 import { clearPending, type Pending, pendingState, type Plan, planPush, readPending, realign, writePending } from "./push.ts";
-import { type CloseRefusal, cutNext, mergeIn, nextIteration, pushIn } from "./close-iteration.ts";
+import { broughtBy, type CloseRefusal, cutNext, mergeIn, nextIteration, pushIn } from "./close-iteration.ts";
 import { pilotByGitEmail } from "./state.ts";
 
 // Katy's team commands (slice 12: goals katy-efforts, katy-pr-provider, katy-push): efforts, the hero PR through a PR
@@ -640,7 +640,11 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word${sourceOk ? `; ${sourceOk}` : ""}); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
 		if (merged && done) {
 			clearPending(o.main);
-			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
+			// The last iteration brings work too (katy#340): its work PRs, from the merged root on the trunk (else the
+			// iteration's own tip), each with its state where the host told, so the retire can see what is still open.
+			const root = (fresh ? await out1(o.main, ["show", `refs/remotes/origin/${trunk}:${c.effort.path}`]) : null) ?? (await out1(o.main, ["show", `refs/remotes/origin/${iteration.branch}:${c.effort.path}`]));
+			const brings = await withStates(broughtBy(root, iteration.n), t.run);
+			return { step: "done", done: true, steps: [{ step: "merged", ok: true, pr, brings }], then: `no iteration cut: the effort is done; retire it with katy:effort --retire ${effort.name}, on the pilot's word` };
 		}
 		if (merged) {
 			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, merged: true, mergedPr: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });

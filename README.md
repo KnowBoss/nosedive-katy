@@ -427,7 +427,7 @@ iteration n, closes it in one flow, its state kept in `.nosedive/local/katy/push
    source branch") is fine: the close recreates it at the trunk's merged tip with a plain push and says so in the
    `next` step's notes. Until the PR merged, nothing is recreated. The `next` step answers `brings`, what the closed
    iteration brings: its entry's `work-prs` as the merged root lists them, each `{url, state?}` with its state where
-   gh or az told (katy-rpc 1.28.20).
+   gh or az told (katy-rpc 1.28.20); a close with `--done`, which cuts nothing, answers them on its `merged` step.
 
 Step 4 carries itself on (katy-rpc 1.28.15): once the close reaches "waiting for the PR to merge" (step 3, and any
 `waiting` run after it) it sets a whole-PR watch on the effort PR, as `katy:watch-pr` does, for up to 30 days, its id

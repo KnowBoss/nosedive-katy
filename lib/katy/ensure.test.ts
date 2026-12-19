@@ -546,8 +546,8 @@ const states: Runner = async (cmd, args) => {
 test("the current iteration's work-prs, grouped by the repo each URL names: an earlier iteration's and scopes' prs: never read", () => {
 	assert.deepEqual(currentWorkPrs(rootDoc({ prs: true })), [GH_PR, GH_DRAFT, ADO_PR], "block list, a quoted URL unquoted");
 	assert.deepEqual(workPrGroups(currentWorkPrs(rootDoc({ prs: true }))), [
-		{ key: "github github.com/o/tool", repo: "tool", prs: [GH_PR, GH_DRAFT] },
-		{ key: "ado example-org/example-project/app", repo: "app", prs: [ADO_PR] },
+		{ key: "github github.com/o/tool", repo: "tool", prs: [GH_PR, GH_DRAFT], asked: new Map([[GH_PR, GH_PR], [GH_DRAFT, GH_DRAFT]]) },
+		{ key: "ado example-org/example-project/app", repo: "app", prs: [ADO_PR], asked: new Map([[ADO_PR, ADO_PR]]) },
 	]);
 	const flow = `---\nkind: katy:effort\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: [${GH_PR}, "${ADO_PR}"]\n---\n`;
 	assert.deepEqual(currentWorkPrs(flow), [GH_PR, ADO_PR], "a flow list");
@@ -595,12 +595,13 @@ test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its
 
 test("work PRs: https only, nothing that breaks a link, each once; repo names escaped in their count line", () => {
 	assert.deepEqual(
-		workPrGroups(["http://github.com/o/a/pull/1", "https://github.com/o/a/pull/2)x", "https://github.com/o/a/pull/<3>", "https://github.com/o/a/pull/[4]", "https://github.com/o/a/pull/5", "https://github.com/o/a/pull/5", "https://example.test/x/y/pull/6"], { ...process.env, KATY_GH_HOSTS: "" }),
+		workPrGroups(["http://github.com/o/a/pull/1", "https://github.com/o/a/pull/2)x", "https://github.com/o/a/pull/<3>", "https://github.com/o/a/pull/[4]", "https://github.com/o/a/pull/5", "https://github.com/o/a/pull/5", "https://example.test/x/y/pull/6", "https://github.com:bad/o/r/pull/1", "https://github.com/o/a/pull/7/"], { ...process.env, KATY_GH_HOSTS: "" }),
 		[
-			{ key: "github github.com/o/a", repo: "a", prs: ["https://github.com/o/a/pull/5"] },
-			{ key: "other example.test", repo: "example.test", prs: ["https://example.test/x/y/pull/6"] },
+			{ key: "github github.com/o/a", repo: "a", prs: ["https://github.com/o/a/pull/5", "https://github.com/o/a/pull/7/"], asked: new Map([["https://github.com/o/a/pull/5", "https://github.com/o/a/pull/5"], ["https://github.com/o/a/pull/7/", "https://github.com/o/a/pull/7"]]) },
+			{ key: "other example.test", repo: "example.test", prs: ["https://example.test/x/y/pull/6"], asked: new Map() },
+			{ key: "other github.com", repo: "github.com", prs: ["https://github.com:bad/o/r/pull/1"], asked: new Map() },
 		],
-		"a host parsePrUrl doesn't read is grouped by its name",
+		"a host parsePrUrl doesn't read, or a URL new URL refuses, is grouped by its host as written, never thrown on and never asked about; a readable one is asked by its canonical URL",
 	);
 	const body = effortDescription("# X\n", { root: ROOT, link: () => null, scopes: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] });
 	assert.equal(body, "# X\n\n**a\\_b\\*\\[c\\]\\<d\\>**: 1 PR");
@@ -747,6 +748,33 @@ test("prStates asks each repo once first, GitHub for every state and Azure DevOp
 		cmd === "gh" && args[1] === "graphql" ? { code: 1, stdout: JSON.stringify({ data: { repository: { p12: { state: "MERGED", isDraft: false, mergedAt: "x" }, p13: null } } }), stderr: "Could not resolve" } : { code: 1, stdout: "", stderr: "no" };
 	const p = await prStates([GH_PR, GH_DRAFT], partial, 1000);
 	assert.deepEqual([p.get(GH_PR), p.get(GH_DRAFT)], ["merged", undefined], "a PR GraphQL can't find leaves the others' states");
+});
+
+test("katy:pr --ensure: a work PR katy can't read is counted, never asked about and never stops the description; a GitHub Enterprise repo doc names its line", async () => {
+	const { t, a } = hero();
+	const hosts = process.env.KATY_GH_HOSTS;
+	process.env.KATY_GH_HOSTS = "git.example.test";
+	try {
+		const BAD_PORT = "https://github.com:bad/o/r/pull/1";
+		const LOOSE_ADO = "https://dev.azure.com/example-org/-x/_git/app/pullrequest/9";
+		const GHE = "https://git.example.test/team/svc/pull/4";
+		const doc = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nmeta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n        - ${GH_PR}\n        - ${BAD_PORT}\n        - ${LOOSE_ADO}\n        - ${GHE}\n---\n\n# Devex\n`;
+		const SVC_ID = "01a1eade-0000-7000-8000-000000000004";
+		withRoot(a, doc, { [SVC_ID]: repoDoc(SVC_ID, "Service", "https://git.example.test/team/svc", { origin: "git@git.example.test:team/svc.git" }) });
+		const asked: string[] = [];
+		const run: Runner = async (cmd, args) => {
+			asked.push([cmd, ...args].join(" "));
+			if (cmd === "gh" && args[1] === "view" && args[2] === GH_PR) return { code: 0, stdout: JSON.stringify({ state: "MERGED", isDraft: false, mergedAt: "x" }), stderr: "" };
+			return { code: 1, stdout: "", stderr: "no" };
+		};
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(r.body, "# Devex\n\n**tool**: 1 merged\n\n**github.com**: 1 PR\n\n**dev.azure.com**: 1 PR\n\n**Service**: 1 PR");
+		assert.ok(!asked.some((c) => c.includes(":bad") || c.includes("-x")), `a URL parsePrUrl refuses makes no CLI call: ${asked.join("; ")}`);
+	} finally {
+		if (hosts === undefined) delete process.env.KATY_GH_HOSTS;
+		else process.env.KATY_GH_HOSTS = hosts;
+		t.done();
+	}
 });
 
 test("katy:pr --ensure counts the current iteration's work-prs, one line per repo (GitHub and Azure DevOps), named by the repo doc with that remote; an earlier iteration's never counted", async () => {

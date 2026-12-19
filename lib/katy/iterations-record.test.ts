@@ -72,6 +72,7 @@ test("work-prs (katy#340): crud accepts an entry listing PR URLs, and refuses a 
 	assert.notDeepEqual(check(entry("        - https://github.com/o/tool/issues/3\n")), [], "not a PR");
 	assert.notDeepEqual(check(entry(`        - ${WORK(3)}\n        - ${WORK(3)}\n`)), [], "a duplicate");
 	assert.notDeepEqual(check(ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: ${WORK(3)}\n`)), [], "a URL, not a list");
+	assert.notDeepEqual(check(ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: "[${WORK(3)}]"\n`)), [], "a quoted string, not a list: katy refuses to rewrite it too");
 	const kind = readFileSync(join(repo, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8");
 	assert.match(kind, /^- `meta\.iterations`.*`work-prs` \(the PRs the iteration brings/m, "the About documents work-prs");
 	assert.match(kind, /Scopes' `prs:` .* are no longer read/, "and that scopes' prs: are not read");
@@ -98,6 +99,8 @@ test("work-prs read in any layout (block, indentless, flow, quoted), kept by eve
 		[bad(`        - ${WORK(3)}\n        - ${WORK(3)}\n`), /listed twice/, "a duplicate"],
 		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: ${WORK(3)}\n`), /not a list/, "a URL, not a list"],
 		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      state:\n        - merged\n`), /its state, a list/, "a list under another key"],
+		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: "[${WORK(3)}]"\n`), /a quoted string, not a list/, "a quoted string that looks like a flow list"],
+		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: '[]'\n`), /a quoted string, not a list/, "a quoted empty list"],
 	] as const) {
 		refuses(() => withCurrentPr(doc, PR(13)), why, label);
 		refuses(() => withClosedIteration(doc, 1, 2), /isn't rewritten/, label);
