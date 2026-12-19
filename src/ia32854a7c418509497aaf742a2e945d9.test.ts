@@ -115,7 +115,7 @@ test("the playbook: a thread Katy names is a brij:thread link, plain markdown th
 	assert.ok(flat.includes("wherever a message names a thread by its title (a Sweep's rows, its parked line and its summary"));
 	assert.ok(flat.includes("write `[<title>](brij:thread/<thread id>)`, so brij opens that thread on a click"));
 	assert.ok(flat.includes("Take the id whole from `katy:thread` or the item, never from a message's text"), "a forged id in text is never trusted");
-	assert.ok(flat.includes("escape each `[`, `]` and `\\` in the title with a `\\`, so no title can end the link early or point it at another thread"), "a title can't break or redirect its link");
+	assert.ok(flat.includes("escape each `[`, `]`, `<` and `\\` in the title with a `\\`, so no title can end the link early, point it at another thread or nest a link of its own"), "a title can't break, redirect or nest a link");
 	assert.ok(flat.includes("Write each line break in the title as a space, so a row or the parked line stays one line"), "a title with a newline never breaks a row (katy#318)");
 	assert.ok(flat.includes("A thread whose id you can't find in `katy:thread` or the item stays a plain title, unlinked: never guess an id"), "an id not found is never guessed (katy#318)");
 	assert.ok(flat.includes("an app that doesn't know the `brij:` form shows the title as text or a dead link, and nothing breaks"));

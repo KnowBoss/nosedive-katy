@@ -922,11 +922,12 @@ function cleanFollowUp(raw: unknown, at: number): FollowUpAsk {
 
 /**
  * A thread named as a link brij opens on a click, `[<title>](brij:thread/<id>)`, the form the playbook has Katy write: each
- * `[`, `]` and `\` in the title escaped, so no title can end the link early or point it at another thread, and each line
- * break written as a space, so a list's row stays one line.
+ * `[`, `]`, `<` and `\` in the title escaped, so no title can end the link early, point it at another thread or nest a
+ * link of its own (`<https://…>`, or an HTML tag) in its label, and each line break written as a space, so a list's row
+ * stays one line.
  */
-export const threadLink = (title: string, thread: string): string =>
-	`[${title.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[[\]\\]/g, "\\$&")}](brij:thread/${thread})`;
+const threadLink = (title: string, thread: string): string =>
+	`[${title.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[[\]<\\]/g, "\\$&")}](brij:thread/${thread})`;
 
 /** A title as two threads are compared by: case and runs of spaces aside. */
 const sameTitle = (title: string): string => title.trim().toLowerCase().replace(/\s+/g, " ");
