@@ -178,30 +178,42 @@ test("askRuleFor: the documented wrappers, leading redirections and a backslash-
 	assert.equal(ask(rule, "echo a\\\\\ngit push --force x"), true, "an escaped backslash leaves the newline a separator");
 });
 
+/**
+ * The CPU time `work` takes on this thread, in ms, the least of three runs. A busy machine (other suites in parallel)
+ * keeps a run waiting for a CPU, which wall-clock time counts and CPU time doesn't, so a bound on it checks the work,
+ * not the load.
+ */
+function cpuMs(work: () => void): number {
+	let least = Infinity;
+	for (let run = 0; run < 3; run += 1) {
+		const start = process.threadCpuUsage();
+		work();
+		const used = process.threadCpuUsage(start);
+		least = Math.min(least, (used.user + used.system) / 1000);
+	}
+	return least;
+}
+
 test("askRuleFor: a long command against many rules, and a long rule, are fast", () => {
 	const rules: string[] = [];
 	for (let i = 0; i < 120; i += 1) rules.push(i % 3 === 0 ? `Bash(tool${i} *)` : i % 3 === 1 ? `Bash(*tool${i}*)` : `Bash(tool${i} * -${i}*)`);
 	for (const command of [";".repeat(20000), "$(".repeat(10000), "git status && ".repeat(1540), "> /tmp/o ".repeat(2200), "2>&1 ".repeat(4000), "a\\\n".repeat(6000)]) {
-		const start = performance.now();
-		assert.equal(askRuleFor("Bash", { command }, rules), null);
-		const ms = performance.now() - start;
-		assert.ok(ms < 50, `${JSON.stringify(command.slice(0, 14))}… took ${ms.toFixed(1)} ms`);
+		const ms = cpuMs(() => assert.equal(askRuleFor("Bash", { command }, rules), null));
+		assert.ok(ms < 50, `${JSON.stringify(command.slice(0, 14))}… took ${ms.toFixed(1)} ms of CPU`);
 	}
-	const start = performance.now();
-	assert.equal(askRuleFor("Bash", { command: "ls" }, [`a${" ".repeat(50000)}(`]), null);
-	const ms = performance.now() - start;
-	assert.ok(ms < 50, `a long-whitespace rule took ${ms.toFixed(1)} ms`);
+	const ms = cpuMs(() => assert.equal(askRuleFor("Bash", { command: "ls" }, [`a${" ".repeat(50000)}(`]), null));
+	assert.ok(ms < 50, `a long-whitespace rule took ${ms.toFixed(1)} ms of CPU`);
 });
 
 test("askRuleFor: a many-star rule on a long command is linear time, no backtracking", () => {
 	const ask = (rule: string, command: string) => askRuleFor("Bash", { command }, [rule]) === rule;
 	const long = `kill ${"a".repeat(5000)}`;
-	const start = performance.now();
-	assert.equal(ask("Bash(kill *a*a*a*b)", long), false);
-	assert.equal(ask("Bash(kill *a*a*a*a)", long), true);
-	assert.equal(ask("Bash(kill *a*a*a*b)", `${long}b`), true);
-	const ms = performance.now() - start;
-	assert.ok(ms < 100, `took ${ms.toFixed(1)} ms`);
+	const ms = cpuMs(() => {
+		assert.equal(ask("Bash(kill *a*a*a*b)", long), false);
+		assert.equal(ask("Bash(kill *a*a*a*a)", long), true);
+		assert.equal(ask("Bash(kill *a*a*a*b)", `${long}b`), true);
+	});
+	assert.ok(ms < 100, `took ${ms.toFixed(1)} ms of CPU`);
 });
 
 const fields = (extra: Partial<CardFields> = {}): CardFields => ({ event: "PermissionRequest", tool: "Bash", command: "ls", summary: "run `ls`", label: "Bash", hint: "", grade: "low", askRule: null, asker: "KATY", askerShort: "KATY", askerKind: "katy", agent: null, cwd: "/w", session: "s1", agentId: null, agentType: null, feat: null, dive: null, ...extra });

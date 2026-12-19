@@ -288,6 +288,116 @@ test("a lock whose owner's process is gone is taken at once; one with no owner y
 	assert.equal(onDisk(log).length, 2);
 });
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The pilot's messages in the log on disk, in order. */
+const texts = (log: string) => onDisk(log).flatMap((event) => event.kind === "message" ? [event.text] : []);
+
+/** Holds the log's lock, on a channel of its own, until `release`: `has` once it holds it, `done` once it let go. */
+function holder(local: string) {
+	let taken!: () => void;
+	let release!: () => void;
+	const has = new Promise<void>((resolve) => { taken = resolve; });
+	const until = new Promise<void>((resolve) => { release = resolve; });
+	const done = createKatyChannel(local, { apps: () => [], gate: async () => taken() }).transact(async () => {
+		await until;
+		return { append: [{ kind: "message", id: randomUUID(), at: "2026-12-01T00:00:00.000Z", from: "pilot", text: "held", user: "test-pilot" } as KatyEvent], result: undefined };
+	});
+	return { has, release, done };
+}
+
+/** Writes `count` messages back to back on a channel of its own: each takes the lock again as soon as the last let go. */
+async function hog(local: string, count: number) {
+	const channel = createKatyChannel(local, { apps: () => [] });
+	for (let n = 0; n < count; n++) await channel.tell(`hog ${n}`, PILOT);
+}
+
+test("the lock is fair within a process: a writer waiting for it goes before one that keeps taking it again", async () => {
+	const { local, log } = hero();
+	const held = holder(local);
+	await held.has;
+	const waiter = createKatyChannel(local, { apps: () => [] }).tell("the waiter", PILOT);
+	await sleep(100);
+	const hogging = hog(local, 10);
+	held.release();
+	await Promise.all([held.done, waiter, hogging]);
+	assert.deepEqual(texts(log).slice(0, 3), ["held", "the waiter", "hog 0"], "the waiter, in line first, went next");
+});
+
+test("the lock is fair between processes: one waiting in another process goes before this one taking it again", async () => {
+	const { local, log } = hero();
+	const held = holder(local);
+	await held.has;
+	const channelUrl = new URL("./channel.ts", import.meta.url).href;
+	const child = `const { createKatyChannel } = await import(process.argv[1]);
+await createKatyChannel(process.argv[2], { apps: () => [] }).tell("the other process", { user: "test-pilot" });`;
+	const other = run(process.execPath, ["--input-type=module", "-e", child, channelUrl, local]);
+	// The other process, finding the lock held, waits its turn by a ticket.
+	const queue = join(local, KATY_DIR, "log.queue");
+	for (let tries = 0; !(existsSync(queue) && readdirSync(queue).length > 0); tries++) {
+		assert.ok(tries < 6_000, "the other process took a ticket");
+		await sleep(5);
+	}
+	// This process keeps taking the lock again, its next call already in line as the holder lets go.
+	const hogging = hog(local, 10);
+	held.release();
+	await Promise.all([held.done, other, hogging]);
+	assert.deepEqual(texts(log).slice(0, 3), ["held", "the other process", "hog 0"], "the other process, waiting longest, went next");
+	assert.deepEqual(readdirSync(queue), [], "no ticket left behind");
+});
+
+test("a waiter waits out a lock that keeps changing hands, however long; one held that long by one process is refused busy, saying who held it", async () => {
+	const { local, log } = hero();
+	const lock = join(local, KATY_DIR, "log.lock");
+	// Another process's turns (a live pid: the test runner's), one after another, for longer than the waiter's budget.
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner"), `${process.ppid} turn-0`);
+	const started = Date.now();
+	const waiting = createKatyChannel(local, { apps: () => [], lockWaitMs: 2_000 }).tell("after the turns", PILOT);
+	for (let n = 1; Date.now() - started < 3_000; n++) {
+		await sleep(100);
+		writeFileSync(join(lock, "owner"), `${process.ppid} turn-${n}`);
+	}
+	rmSync(lock, { recursive: true });
+	await waiting;
+	assert.ok(Date.now() - started >= 3_000, "waited past its budget while the lock moved");
+	assert.deepEqual(texts(log), ["after the turns"]);
+
+	// One process holds it, alive and fresh, and never lets go: refused, naming it, and nothing written.
+	mkdirSync(lock);
+	writeFileSync(join(lock, "owner"), `${process.ppid} stuck`);
+	await assert.rejects(createKatyChannel(local, { apps: () => [], lockWaitMs: 300 }).tell("never", PILOT), (error: Error & { code?: string; status?: number }) => {
+		assert.deepEqual([error.code, error.status], ["busy", 503]);
+		assert.match(error.message, new RegExp(`^Katy's log is locked by another process; try again\\. Held by process ${process.ppid} for \\d+\\.\\d s; 0 other processes waiting\\.$`));
+		return true;
+	});
+	rmSync(lock, { recursive: true });
+	assert.deepEqual(texts(log), ["after the turns"]);
+	assert.deepEqual(readdirSync(join(local, KATY_DIR, "log.queue")), [], "its ticket went with it");
+});
+
+test("a waiter's ticket left by a process that is gone, or untouched for the stale window, is swept: it holds no one up", async () => {
+	const { local, log } = hero();
+	const queue = join(local, KATY_DIR, "log.queue");
+	mkdirSync(queue);
+	const gone = `000000000000001-${await deadPid()}-${randomUUID()}`;
+	const untouched = `000000000000002-${process.ppid}-${randomUUID()}`;
+	writeFileSync(join(queue, gone), "");
+	writeFileSync(join(queue, untouched), "");
+	const old = Date.now() / 1000 - 60;
+	utimesSync(join(queue, untouched), old, old);
+	// The lock is held for a moment, so this writer looks at the queue and waits its turn.
+	const held = holder(local);
+	await held.has;
+	const started = Date.now();
+	const told = createKatyChannel(local, { apps: () => [], lockWaitMs: 5_000 }).tell("past the old tickets", PILOT);
+	await sleep(50);
+	held.release();
+	await Promise.all([held.done, told]);
+	assert.ok(Date.now() - started < 5_000, "not held up by the old tickets");
+	assert.deepEqual(texts(log), ["held", "past the old tickets"]);
+	assert.deepEqual(readdirSync(queue), [], "both swept");
+});
+
 test("a rewrite sweeps the temp files of a process that died before its rename, a minute on", async () => {
 	const { local } = hero();
 	const dir = join(local, KATY_DIR);
