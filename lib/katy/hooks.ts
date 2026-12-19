@@ -287,19 +287,17 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
 	}
 }
 
-/** A task notification's own children, as Claude Code writes them. */
-const isTaskNotification = (inner: string) => /<task-id>[^<]+<\/task-id>/.test(inner) && /<status>[^<]+<\/status>/.test(inner);
-
 /**
- * The blocks Claude Code injects as a prompt of their own, never the pilot's words, by tag, each with the check its body
- * must pass (`null`: any body): a `<task-notification>` (a background command or agent finished; it carries `<task-id>`
- * and `<status>`), a `<system-reminder>` and an `<agent-message from="…">` (a subagent's hand-back). A new block is one
- * line here.
+ * The blocks Claude Code injects as a prompt of their own, never the pilot's words, by tag, each with the patterns its
+ * body must each contain (none: any body): a `<task-notification>` (a background command or agent finished; it carries
+ * its own `<task-id>` and `<status>` children), a `<system-reminder>` and an `<agent-message from="…">` (a subagent's
+ * hand-back). A pattern never holds a `<` but at its own tags, so no match spans one of the block's closing tags. A new
+ * block is one line here.
  */
-const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | null>> = {
-	"task-notification": isTaskNotification,
-	"system-reminder": null,
-	"agent-message": null,
+const HARNESS_BLOCKS: Readonly<Record<string, readonly RegExp[]>> = {
+	"task-notification": [/<task-id>[^<]+<\/task-id>/, /<status>[^<]+<\/status>/],
+	"system-reminder": [],
+	"agent-message": [],
 };
 /**
  * A block's opening tag where the last one ended (sticky): its tag, attributes allowed, never a `<`, so a tag the pilot
@@ -307,38 +305,90 @@ const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | nul
  */
 const LEADING_BLOCK = /<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/y;
 
-/**
- * Where a block whose body starts at `body` may end: after its first closing tag (the lazy match), its body passing the
- * block's check; and, with `later`, for a block with no check, after each later closing tag, up to the next opening tag
- * of its name. So a hand-back that quotes its own closing tag runs on to the real one, while a block of the same name
- * after it, the pilot's words between, is never folded in, and no scan runs past the next such block. A checked block
- * (a task notification) ends at its first closing tag.
- */
-function* blockEnds(text: string, tag: string, body: number, check: ((inner: string) => boolean) | null, later: boolean): Generator<number> {
-	const tags = new RegExp(`<${tag}(?:\\s[^<>]*)?>|</${tag}>`, "g");
-	tags.lastIndex = body;
-	let closed = false;
-	for (let m = tags.exec(text); m; m = tags.exec(text)) {
-		if (m[0][1] !== "/") {
-			if (closed) return;
-			continue;
-		}
-		const end = m.index + m[0].length;
-		if (check) {
-			if (check(text.slice(body, m.index))) yield end;
-			return;
-		}
-		yield end;
-		if (!later) return;
-		closed = true;
+/** The first index of a sorted array whose value is at least `value`. */
+function lowerBound(sorted: readonly number[], value: number): number {
+	let lo = 0;
+	let hi = sorted.length;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (sorted[mid]! < value) lo = mid + 1;
+		else hi = mid;
 	}
+	return lo;
+}
+
+/**
+ * One harness tag's places in a prompt, found once: its opening and closing tags in order (`at`, `end`, `close`), for
+ * each the next closing and the next opening tag at or after it, and where each of its body patterns matches.
+ */
+type TagIndex = { at: number[]; end: number[]; close: boolean[]; nextClose: number[]; nextOpen: number[]; needs: { at: number[]; end: number[] }[] };
+
+function indexTag(text: string, tag: string): TagIndex {
+	const at: number[] = [];
+	const end: number[] = [];
+	const close: boolean[] = [];
+	for (const m of text.matchAll(new RegExp(`<${tag}(?:\\s[^<>]*)?>|</${tag}>`, "g"))) {
+		at.push(m.index);
+		end.push(m.index + m[0].length);
+		close.push(m[0][1] === "/");
+	}
+	const nextClose = Array<number>(at.length + 1).fill(at.length);
+	const nextOpen = Array<number>(at.length + 1).fill(at.length);
+	for (let i = at.length - 1; i >= 0; i--) {
+		nextClose[i] = close[i] ? i : nextClose[i + 1]!;
+		nextOpen[i] = close[i] ? nextOpen[i + 1]! : i;
+	}
+	const needs = HARNESS_BLOCKS[tag]!.map((pattern) => {
+		const found = { at: [] as number[], end: [] as number[] };
+		for (const m of text.matchAll(new RegExp(pattern.source, "g"))) {
+			found.at.push(m.index);
+			found.end.push(m.index + m[0].length);
+		}
+		return found;
+	});
+	return { at, end, close, nextClose, nextOpen, needs };
+}
+
+/** Whether the body from `body` to `until` holds a match of each of the tag's patterns (matches don't overlap, so ends are sorted too). */
+const bodyPasses = (tags: TagIndex, body: number, until: number) =>
+	tags.needs.every((found) => {
+		const i = lowerBound(found.at, body);
+		return i < found.at.length && found.end[i]! <= until;
+	});
+
+/**
+ * Where a block whose body starts at `body` may end, from the prompt's index of its tag: after its first closing tag (the
+ * lazy match) when its body passes; with `later`, after each closing tag up to the next opening tag of its name whose
+ * body passes. So a hand-back that quotes its own closing tag runs on to the real one, while a block of the same name
+ * after it, the pilot's words between, is never folded in. A body that passes up to one closing tag passes up to every
+ * later one, so the first that passes is found by halving, and the ends from it on are each the same for every block
+ * that reaches them: the caller stops at the first it has seen.
+ */
+function* blockEnds(tags: TagIndex, body: number, later: boolean): Generator<number> {
+	const first = tags.nextClose[lowerBound(tags.at, body)]!;
+	if (first === tags.at.length) return;
+	if (!later) {
+		if (bodyPasses(tags, body, tags.at[first]!)) yield tags.end[first]!;
+		return;
+	}
+	const stop = tags.nextOpen[first]!;
+	let lo = first;
+	let hi = stop;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (bodyPasses(tags, body, tags.at[mid]!)) hi = mid;
+		else lo = mid + 1;
+	}
+	for (let i = lo; i < stop; i++) yield tags.end[i]!;
 }
 
 /**
  * Whether the (trimmed) text is only the harness's blocks, nothing else but whitespace between them; with `later`, a block
- * may end at a later closing tag of its name (`blockEnds`). Each place a block may start is tried once.
+ * may end at a later closing tag of its name (`blockEnds`). Each place a block may start is tried once, and each end is
+ * reached once, so the parse is linear but for the halving.
  */
 function blocksOnly(text: string, later: boolean): boolean {
+	const index = new Map<string, TagIndex>();
 	const starts = [0];
 	const seen = new Set(starts);
 	while (starts.length) {
@@ -348,8 +398,10 @@ function blocksOnly(text: string, later: boolean): boolean {
 		LEADING_BLOCK.lastIndex = at;
 		const m = LEADING_BLOCK.exec(text);
 		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) continue;
-		for (const end of blockEnds(text, m[1]!, at + m[0].length, HARNESS_BLOCKS[m[1]!] ?? null, later)) {
-			if (seen.has(end)) continue;
+		const tag = m[1]!;
+		if (!index.has(tag)) index.set(tag, indexTag(text, tag));
+		for (const end of blockEnds(index.get(tag)!, at + m[0].length, later)) {
+			if (seen.has(end)) break;
 			seen.add(end);
 			starts.push(end);
 		}

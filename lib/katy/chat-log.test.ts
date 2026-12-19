@@ -285,6 +285,8 @@ test("hook user-prompt logs a prompt that may be the harness's or the pilot's, m
 		`${quoting}\n${reminder}`,
 		`${reminder}\n${quoting}`,
 		"<agent-message from=\"a\">done</agent-message> hold the merge; the tag is </agent-message>",
+		// A checked block runs on too, once its body passes.
+		"<task-notification><task-id>x</task-id><status>done</status> quotes </task-notification> b</task-notification>",
 	]) {
 		const result = await h.prompt(unsure);
 		assert.equal(result.recorded, true, unsure);
@@ -298,10 +300,11 @@ test("hook user-prompt logs a prompt that may be the harness's or the pilot's, m
 	assert.equal(promptSource("<agent-message>quotes `<agent-message from=\"x\">` and `</agent-message>`, then ends</agent-message>"), "unsure", "a quoted block, both tags");
 	assert.equal(promptSource("<system-reminder>see </system-reminder> here</system-reminder>"), "unsure", "any harness block");
 	assert.equal(promptSource(`${reminder}\n${reminder}`), "harness", "blocks that each end at their first closing tag");
-	assert.equal(promptSource("<task-notification><task-id>x</task-id><status>done</status> quotes </task-notification> b</task-notification>"), "pilot", "a checked block ends at its first closing tag");
+	assert.equal(promptSource("<task-notification><task-id>x</task-id> quotes </task-notification> <status>done</status></task-notification>"), "unsure", "a checked body passes once it runs on");
+	assert.equal(promptSource("<task-notification><task-id>x</task-id> quotes </task-notification> b</task-notification>"), "pilot", "a body that never passes its check");
 	// The apps' items carry no marker (nothing over rpc): brij shows each as a pilot message.
 	const items = fold(log(h.dir) as KatyEvent[]).items.filter((item) => item.kind === "message" && item.from === "pilot");
-	assert.equal(items.length, 4);
+	assert.equal(items.length, 5);
 	assert.ok(items.every((item) => !("attribution" in item)), "not on the apps' items");
 	// The pilot's text around a quoting block, or between two blocks, keeps the whole prompt the pilot's, unmarked.
 	for (const mixed of [
@@ -325,17 +328,22 @@ test("hook user-prompt logs a prompt that may be the harness's or the pilot's, m
 		assert.equal(logged.text, mixed, "logged whole, verbatim");
 		assert.equal(logged.attribution, undefined, "unmarked");
 	}
-	// Many quoted closing tags, or many blocks in a row, stay quick: each place a block may start is tried once, and no
-	// scan runs past the next block of its name.
+	// Many quoted closing tags, many blocks in a row, or many starts each opening a block that never closes (or that all
+	// share one closing tag) stay quick: each tag is indexed once per prompt, each place a block may start is tried once,
+	// and each end is reached once.
 	const many = `<agent-message>${"`</agent-message>` ".repeat(5000)}</agent-message>`;
 	const blocks = "<system-reminder>x</system-reminder>".repeat(100_000);
 	const notifications = `<task-notification><task-id>x</task-id>${"</task-notification>".repeat(100_000)}`;
+	const unclosed = `<agent-message>${"</agent-message><system-reminder>".repeat(100_000)}`;
+	const shared = `<agent-message>${"</agent-message><system-reminder>".repeat(20_000)}${"</system-reminder>".repeat(20_000)}`;
 	const started = Date.now();
 	assert.equal(promptSource(many), "unsure");
 	assert.equal(promptSource(`${many} b`), "pilot");
 	assert.equal(promptSource(blocks), "harness");
 	assert.equal(promptSource(`${blocks} b`), "pilot");
 	assert.equal(promptSource(notifications), "pilot");
+	assert.equal(promptSource(unclosed), "pilot");
+	assert.equal(promptSource(shared), "unsure");
 	assert.ok(Date.now() - started < 2000, "linear in the tags");
 });
 
