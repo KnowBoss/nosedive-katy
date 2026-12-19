@@ -240,23 +240,32 @@ test("home promotion: dropping or deleting the home passes it to the oldest foll
 });
 
 const EFFORT_ID = "01a28800-0000-7000-8000-0000000000ef";
-/** An effort root on the hero's trunk: its hero PR, and one scope listing `prs`. */
-function effortRoot(hero: string, prs: string[]) {
+/**
+ * An effort root on the hero's trunk: its current iteration, 2, with its hero PR and `prs` as its `work-prs`; iteration 1,
+ * merged, with `old` as its own (katy#340). Its scope keeps a work branch only.
+ */
+function effortRoot(hero: string, prs: string[], old: string[] = []) {
 	const path = join(hero, "efforts", "alpha", `${EFFORT_ID}.md`);
 	mkdirSync(join(hero, "efforts", "alpha"), { recursive: true });
-	writeFileSync(path, `---\nkind: katy:effort\nid: ${EFFORT_ID}\nname: alpha\ngist: "Alpha"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: https://github.com/o/hero/pull/1\nscopes:\n  - 01a28700-0000-7000-8000-000000000000:\n      prs:\n${prs.map((p) => `        - ${p}\n`).join("")}---\n\n# alpha\n`);
+	const list = (urls: string[]) => (urls.length ? `      work-prs:\n${urls.map((p) => `        - ${p}\n`).join("")}` : "");
+	writeFileSync(path, `---\nkind: katy:effort\nid: ${EFFORT_ID}\nname: alpha\ngist: "Alpha"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: https://github.com/o/hero/pull/1\n${list(prs)}    - n: 1\n      hero-pr: null\n      state: merged\n      closed: 2026-12-01\n${list(old)}scopes:\n  - 01a28700-0000-7000-8000-000000000000:\n      work-branch: work/alpha\n---\n\n# alpha\n`);
 	const git = (...args: string[]) => spawnSync("git", ["-C", hero, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
 	if (!readFileSync(join(hero, ".nosedive", "config.yaml"), "utf8").includes(EFFORT_ID)) appendFileSync(join(hero, ".nosedive", "config.yaml"), `  - efforts/alpha/${EFFORT_ID}.md\n`);
 	git("add", "-A");
 	git("commit", "-qm", "effort");
 }
 
-test("effortPrUrls: the effort root's hero PR and its scopes' prs, GitHub and Azure DevOps, canonical, an untrusted host left out", async () => {
+test("effortPrUrls: the current iteration's hero PR and work-prs, GitHub and Azure DevOps, canonical, an untrusted host left out; an earlier iteration's and scopes' prs: not followed", async () => {
 	const s = await setup({ mine: false });
-	effortRoot(s.hero, [PR7, `${PR7}/files`, "https://dev.azure.com/acme/web/_git/widgets/pullrequest/7", "https://evil.example.com/x/y/pull/3"]);
+	effortRoot(s.hero, [PR7, `${PR7}/files`, "https://dev.azure.com/acme/web/_git/widgets/pullrequest/7", "https://evil.example.com/x/y/pull/3"], [PR9]);
 	const prs = effortPrUrls(s.found, { ...process.env, KATY_GH_HOSTS: "" });
 	assert.deepEqual(await prs("alpha"), ["https://github.com/o/hero/pull/1", PR7, "https://dev.azure.com/acme/web/_git/widgets/pullrequest/7"]);
 	assert.equal(await prs("no-such-effort"), null);
+	// A root that keeps its PRs in a scope's prs: alone (katy's old form): only its hero PR is followed.
+	const path = join(s.hero, "efforts", "alpha", `${EFFORT_ID}.md`);
+	writeFileSync(path, readFileSync(path, "utf8").replace(/      work-prs:\n(?: {8}- .*\n)+/g, "").replace("      work-branch: work/alpha\n", `      prs:\n        - ${PR7}\n`));
+	spawnSync("git", ["-C", s.hero, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "old form"], { encoding: "utf8" });
+	assert.deepEqual(await prs("alpha"), ["https://github.com/o/hero/pull/1"]);
 });
 
 test("an effort thread follows its PRs: new ones join without being asked, dropped ones leave, closed ones end, every 5 minutes at most", async () => {

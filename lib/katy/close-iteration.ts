@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { worktreesOn } from "./push.ts";
-import { bookkeepingCommit, canMove, type Iteration, isSplit, setRecordTarget, withClosedIteration } from "./efforts.ts";
+import { bookkeepingCommit, canMove, frontOf, type Iteration, isSplit, iterationsOf, metaLines, setRecordTarget, withClosedIteration } from "./efforts.ts";
 import { git, must, out1, trunkOf, why } from "./gitx.ts";
 
 // katy:push --close-iteration (katy#238): an effort's iteration (`<effort branch>.<n>`) closes in one flow, run from it.
@@ -132,7 +132,7 @@ export async function pushIn(o: { main: string; effort: CloseEffort; iteration: 
 /** The next iteration of `it`: `<effort branch>.<n+1>`. */
 export const nextIteration = (effortBranch: string, it: Iteration): Iteration => ({ n: it.n + 1, branch: `${effortBranch}.${it.n + 1}` });
 
-export type Cut = { branch: string; n: number; local: string; base: string; commit: string; recorded: boolean; notes: string[] };
+export type Cut = { branch: string; n: number; local: string; base: string; commit: string; recorded: boolean; brings: string[]; notes: string[] };
 
 /**
  * Step 5, once the iteration's PR merged: the next iteration cut from origin's trunk, with a `root(<effort>): start
@@ -141,7 +141,8 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
  * `meta.current-iteration` set to it (withClosedIteration; a root still on the old keys alone is refused). Pushed plainly,
  * then the local branch `git reset --keep` onto it and set to record to it, as `push -u` does (a split checkout keeps its
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
- * behind), or origin already has the next iteration (the refusal says how to take it up).
+ * behind), or origin already has the next iteration (the refusal says how to take it up). `brings`: what the closed
+ * iteration brings, its entry's `work-prs` as the merged root lists them (katy#340), kept on it; n+1 starts with none.
  *
  * `merged`: the caller saw the PR merged. A host that deletes the source branch on completion (katy#299) leaves origin
  * without the effort's branch then: it is recreated at the trunk's merged tip, a plain push creating it (never a force
@@ -195,6 +196,7 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 		else notes.push(`${effort.branch} doesn't merge cleanly into ${trunk}: ${next.branch} is cut from ${trunk} alone, so closing it will ask to merge ${effort.branch} in by hand`);
 	}
 	const doc = await out1(main, ["show", `${base}:${effort.path}`]);
+	const brings = doc === null ? [] : (iterationsOf(metaLines(frontOf(doc)), iteration.n).entries.find((e) => e.n === iteration.n)?.workPrs ?? []);
 	let commit = base;
 	if (doc !== null) {
 		// The closed iteration's entry is marked merged and n+1's added with no PR, until katy:pr --ensure opens one
@@ -218,5 +220,5 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	const reset = await git(main, ["reset", "-q", "--keep", commit]);
 	if (reset.code !== 0) return stop(`${next.branch} is pushed, but ${local} couldn't move onto it: ${why(reset)}; ${adopt}`);
 	await setRecordTarget(main, local, next.branch, await isSplit(main, local));
-	return { branch: next.branch, n: next.n, local, base, commit, recorded: doc !== null, notes };
+	return { branch: next.branch, n: next.n, local, base, commit, recorded: doc !== null, brings, notes };
 }

@@ -958,7 +958,7 @@ test("withClosedIteration: a close marks the closed entry merged and adds n+1 wi
 	const stale = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, { id: "9", url: pr(9) }, "2026-12-18"), "p")!;
 	assert.deepEqual([stale.heroPr, stale.lastPr, stale.currentIteration], [null, { number: 9, url: pr(9), state: "merged", iteration: 3 }, 4]);
 	const other = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, { id: "9" }, "2026-12-18"), "p")!;
-	assert.deepEqual([other.heroPr, other.lastPr, other.iterations.find((e) => e.n === 3)], [null, null, { n: 3, heroPr: null, heroPrUrl: null, state: "merged", closed: "2026-12-18" }], "no URL for #9, and #7 isn't it: no PR kept");
+	assert.deepEqual([other.heroPr, other.lastPr, other.iterations.find((e) => e.n === 3)], [null, null, { n: 3, heroPr: null, heroPrUrl: null, state: "merged", closed: "2026-12-18", workPrs: [] }], "no URL for #9, and #7 isn't it: no PR kept");
 	const own = parseEffort(withClosedIteration(doc(on3(pr(7))), 3, 4, {}, "2026-12-18"), "p")!;
 	assert.deepEqual(own.lastPr, { number: 7, url: pr(7), state: "merged", iteration: 3 }, "no id given: the entry's own PR");
 	// The meta keys around the pair and the links stay as they were; a root with none gets the pair at meta's end.

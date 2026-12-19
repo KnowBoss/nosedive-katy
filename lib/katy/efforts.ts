@@ -11,7 +11,7 @@ import { type Category, type EffortRoot, frontOf, heroPrOf, type IterationEntry,
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, listItems, metaLines, prsOf, readEffortRoot, rewritable, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, currentWorkPrs, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, listItems, metaLines, prsOf, readEffortRoot, rewritable, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge
@@ -831,15 +831,15 @@ export function setMeta(text: string, key: string, value: string | null): string
 const ITERATION_KEYS = ["current-iteration", "iterations"] as const;
 
 /** A new, open iteration entry with no PR. */
-const openEntry = (n: number): IterationEntry => ({ n, heroPr: null, heroPrUrl: null, state: "open", closed: null });
+const openEntry = (n: number): IterationEntry => ({ n, heroPr: null, heroPrUrl: null, state: "open", closed: null, workPrs: [] });
 
 /** Whether two PR URLs name the same PR: the kind allows a trailing slash. */
 const samePr = (a: string | null, b: string | null) => !!a && !!b && a.replace(/\/$/, "") === b.replace(/\/$/, "");
 
 /**
  * An effort doc with its iterations written (katy#324): `meta.current-iteration: <current>` and `meta.iterations`, every
- * entry kept (no cap), newest first, each `n`, `hero-pr` (its URL, else null), `state` unless open, and `closed` when
- * known. The pair is rewritten whole, each key's line and its indented entries replaced where the first of them stood,
+ * entry kept (no cap), newest first, each `n`, `hero-pr` (its URL, else null), `state` unless open, `closed` when
+ * known, and `work-prs` (a block list, in order) when it lists any. The pair is rewritten whole, each key's line and its indented entries replaced where the first of them stood,
  * else added at meta's end; the old `iteration`, `hero-pr` and `past-prs` are left as they are. Refused (it throws) when
  * the reader and this writer could see different lists: a blank line inside the pair's lists, or a key of the pair the
  * meta block's line scan can't reach.
@@ -873,7 +873,7 @@ export function withIterations(text: string, current: number, entries: readonly 
 	for (const [at, end] of ranges) fm.splice(at, end - at);
 	const sorted = [...entries].sort((a, b) => b.n - a.n);
 	const list = sorted.length
-		? ["  iterations:", ...sorted.flatMap((e) => [`    - n: ${e.n}`, `      hero-pr: ${e.heroPrUrl ?? "null"}`, ...(e.state !== "open" ? [`      state: ${e.state}`] : []), ...(e.closed ? [`      closed: ${e.closed}`] : [])])]
+		? ["  iterations:", ...sorted.flatMap((e) => [`    - n: ${e.n}`, `      hero-pr: ${e.heroPrUrl ?? "null"}`, ...(e.state !== "open" ? [`      state: ${e.state}`] : []), ...(e.closed ? [`      closed: ${e.closed}`] : []), ...(e.workPrs.length ? ["      work-prs:", ...e.workPrs.map((u) => `        - ${u}`)] : [])])]
 		: ["  iterations: []"];
 	if (ranges.length) {
 		fm.splice(Math.min(...ranges.map(([at]) => at)), 0, `  current-iteration: ${current}`, ...list);
@@ -889,7 +889,8 @@ export const closedOn = (at: Date = new Date()): string => at.toISOString().slic
 
 /**
  * An effort doc once iteration `closed`'s PR merged and its close cuts `next` (katy#324): the closed entry gets `state:
- * merged` and `closed: <date>`, an entry for `next` is added with no PR, and `meta.current-iteration` points at it.
+ * merged` and `closed: <date>`, its `work-prs` kept as they are, an entry for `next` is added with no PR and no
+ * `work-prs`, and `meta.current-iteration` points at it.
  * Nothing moves from one field to another, and any other open entry still naming the merged PR (`next`'s included)
  * loses it, so a close can't leave a merged PR in the open slot. The merged PR is `merged` (`url` as the host gave it;
  * `id` its number), else the closed entry's own when its number is `merged.id` (or no id is known); else none.
@@ -902,7 +903,7 @@ export function withClosedIteration(text: string, closed: number, next: number, 
 	const id = merged.id ? Number(String(merged.id).replace(/^#/, "")) : null;
 	const own = was.heroPrUrl && (id === null || was.heroPr === id) ? was : null;
 	const pr = given.heroPrUrl ? given : own;
-	const done: IterationEntry = { n: closed, heroPr: pr?.heroPr ?? null, heroPrUrl: pr?.heroPrUrl ?? null, state: "merged", closed: was.state === "merged" && was.closed ? was.closed : date };
+	const done: IterationEntry = { n: closed, heroPr: pr?.heroPr ?? null, heroPrUrl: pr?.heroPrUrl ?? null, state: "merged", closed: was.state === "merged" && was.closed ? was.closed : date, workPrs: was.workPrs };
 	// Another open entry still naming the merged PR (the next one, or one the root never moved on from) no longer holds it.
 	const clear = (e: IterationEntry) => (e.state === "open" && samePr(e.heroPrUrl, done.heroPrUrl) ? { ...e, heroPr: null, heroPrUrl: null } : e);
 	const others = its.entries.filter((e) => e.n !== closed && e.n !== next).map(clear);

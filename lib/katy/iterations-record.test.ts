@@ -8,7 +8,7 @@ import { cutNext } from "./close-iteration.ts";
 import { runCommand } from "./commands.ts";
 import { doctor, type DoctorRun } from "./doctor.ts";
 import { createEffort, frontOf, iterationsOf, metaLines, parseEffort, switchEffort, withClosedIteration, withCurrentPr } from "./efforts.ts";
-import { rootIteration } from "./ensure.ts";
+import { rootIteration, withStates } from "./ensure.ts";
 import { findHero } from "./hero.ts";
 import { withHeroPr } from "./team.ts";
 import { tempDir } from "./test-hero.ts";
@@ -58,6 +58,64 @@ test("the effort kind's schema: crud accepts a new-form root and an old-form one
 	for (const key of ["iteration", "hero-pr", "past-prs"]) assert.match(kind, new RegExp(`^ {6}${key}:\\n {8}description: "Deprecated: [^"]*no longer read`, "m"), `${key} is marked deprecated and unread`);
 	assert.match(kind, /^- `meta\.current-iteration`/m, "the About documents current-iteration");
 	assert.match(kind, /^- `meta\.iterations`/m, "the About documents iterations");
+});
+
+const WORK = (n: number) => `https://github.com/o/tool/pull/${n}`;
+const ADO_WORK = "https://dev.azure.com/example-org/example-project/_git/app/pullrequest/7";
+
+test("work-prs (katy#340): crud accepts an entry listing PR URLs, and refuses a non-https URL, a URL that isn't a PR and a duplicate; the About documents it", async () => {
+	const check = await crudCheck();
+	const entry = (list: string) => ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n${list}`);
+	assert.deepEqual(check(entry(`        - ${WORK(3)}\n        - ${ADO_WORK}\n`)), [], "GitHub and Azure DevOps PR URLs");
+	assert.deepEqual(check(ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: []\n`)), [], "none");
+	assert.notDeepEqual(check(entry("        - http://github.com/o/tool/pull/3\n")), [], "not https");
+	assert.notDeepEqual(check(entry("        - https://github.com/o/tool/issues/3\n")), [], "not a PR");
+	assert.notDeepEqual(check(entry(`        - ${WORK(3)}\n        - ${WORK(3)}\n`)), [], "a duplicate");
+	assert.notDeepEqual(check(ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: ${WORK(3)}\n`)), [], "a URL, not a list");
+	const kind = readFileSync(join(repo, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8");
+	assert.match(kind, /^- `meta\.iterations`.*`work-prs` \(the PRs the iteration brings/m, "the About documents work-prs");
+	assert.match(kind, /Scopes' `prs:` .* are no longer read/, "and that scopes' prs: are not read");
+	// What katy writes, crud accepts.
+	const two = entry(`        - ${WORK(3)}\n        - ${ADO_WORK}\n`);
+	assert.deepEqual(check(withClosedIteration(two, 1, 2, {}, "2026-12-19")), []);
+});
+
+test("work-prs read in any layout (block, indentless, flow, quoted), kept by every rewrite; what they can't hold refuses one", () => {
+	const block = ROOT(`  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: null\n      work-prs:\n        - ${WORK(3)}\n        - "${ADO_WORK}"\n    - n: 1\n      hero-pr: ${PR(11)}\n      work-prs:\n      - ${WORK(1)}\n      state: merged\n`);
+	const e = parseEffort(block, "p")!;
+	assert.deepEqual(e.iterations.map((i) => [i.n, i.workPrs]), [[2, [WORK(3), ADO_WORK]], [1, [WORK(1)]]], "a block list, a quoted URL, an indentless list followed by another key");
+	const flow = ROOT(`  current-iteration: 1\n  iterations:\n    - work-prs: [${WORK(3)}, '${WORK(4)}']\n      n: 1\n`);
+	assert.deepEqual(parseEffort(flow, "p")!.iterations[0]!.workPrs, [WORK(3), WORK(4)], "a flow list, keys in any order");
+	// --ensure and --attach keep them; the rewrite writes a block list.
+	const attached = withCurrentPr(block, PR(13));
+	assert.deepEqual(parseEffort(attached, "p")!.iterations.map((i) => [i.n, i.heroPr, i.workPrs]), [[2, 13, [WORK(3), ADO_WORK]], [1, 11, [WORK(1)]]]);
+	assert.match(metaLines(frontOf(attached)), new RegExp(` {4}- n: 2\\n {6}hero-pr: ${PR(13).replace(/[./]/g, "\\$&")}\\n {6}work-prs:\\n {8}- ${WORK(3).replace(/[./]/g, "\\$&")}\\n {8}- ${ADO_WORK.replace(/[./]/g, "\\$&")}\\n`));
+	assert.deepEqual(parseEffort(withCurrentPr(flow, PR(13)), "p")!.iterations[0]!.workPrs, [WORK(3), WORK(4)]);
+	// A value katy can't hold: refused, never dropped.
+	const bad = (list: string) => ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n${list}`);
+	for (const [doc, why, label] of [
+		[bad("        - https://github.com/o/tool/issues/3\n"), /its work-prs "https:\/\/github\.com\/o\/tool\/issues\/3", not a PR URL/, "not a PR"],
+		[bad(`        - ${WORK(3)}\n        - ${WORK(3)}\n`), /listed twice/, "a duplicate"],
+		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: ${WORK(3)}\n`), /not a list/, "a URL, not a list"],
+		[ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      state:\n        - merged\n`), /its state, a list/, "a list under another key"],
+	] as const) {
+		refuses(() => withCurrentPr(doc, PR(13)), why, label);
+		refuses(() => withClosedIteration(doc, 1, 2), /isn't rewritten/, label);
+	}
+});
+
+test("a close of 2 -> 3 keeps 2's work-prs and starts 3 with none", () => {
+	const two = ROOT(`  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n      work-prs:\n        - ${WORK(3)}\n        - ${ADO_WORK}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n      work-prs:\n        - ${WORK(1)}\n`);
+	const closed = withClosedIteration(two, 2, 3, { id: "12", url: PR(12) }, "2026-12-18");
+	assert.equal(metaLines(frontOf(closed)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n      work-prs:\n        - ${WORK(3)}\n        - ${ADO_WORK}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n      work-prs:\n        - ${WORK(1)}\n  stage: implement\n`);
+	assert.deepEqual(parseEffort(closed, "p")!.iterations.map((i) => [i.n, i.workPrs]), [[3, []], [2, [WORK(3), ADO_WORK]], [1, [WORK(1)]]]);
+});
+
+test("withStates: what a closing iteration brings, each PR with its state where the host told", async () => {
+	const run = async (cmd: string, args: string[]) =>
+		cmd === "gh" && args[1] === "view" ? { code: 0, stdout: JSON.stringify(args[2] === WORK(3) ? { state: "MERGED", isDraft: false, mergedAt: "x" } : { state: "OPEN", isDraft: true, mergedAt: null }), stderr: "" } : { code: 1, stdout: "", stderr: "no" };
+	assert.deepEqual(await withStates([WORK(3), WORK(4), ADO_WORK, WORK(3)], run, 1000), [{ url: WORK(3), state: "merged" }, { url: WORK(4), state: "draft" }, { url: ADO_WORK }]);
+	assert.deepEqual(await withStates([], run), []);
 });
 
 test("reading: the new form only; the old keys are never read, and a root with both reads iterations alone", () => {
@@ -223,7 +281,7 @@ test("a close through cutNext records the iterations in its start-iteration comm
 		const m = join(t.root, "trunk");
 		sh(t.root, "clone", "-q", t.remote, m);
 		sh(m, "merge", "-q", "--ff-only", "origin/nosedive/effort/alpha");
-		writeFileSync(join(m, made.path), readFileSync(join(m, made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n`));
+		writeFileSync(join(m, made.path), readFileSync(join(m, made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n      work-prs:\n        - ${WORK(3)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n`));
 		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qam", "feat(alpha): iterations");
 		sh(m, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/nosedive/effort/alpha", "HEAD:refs/heads/nosedive/effort/alpha.2");
 		sh(o.main, "fetch", "-q", "origin");
@@ -234,7 +292,8 @@ test("a close through cutNext records the iterations in its start-iteration comm
 		assert.equal(sh(o.main, "log", "-1", "--format=%s", cut.commit), "root(alpha): start iteration 3");
 		assert.equal(sh(o.main, "show", "--format=", "--name-only", cut.commit), made.path, "the root alone, in the one commit");
 		const root = sh(o.main, "show", `${cut.commit}:${made.path}`);
-		assert.equal(metaLines(frontOf(root)), `  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-19\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha`);
+		assert.equal(metaLines(frontOf(root)), `  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-19\n      work-prs:\n        - ${WORK(3)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha`);
+		assert.deepEqual(cut.brings, [WORK(3)], "what iteration 2 brings (katy#340)");
 		const e = parseEffort(`${root}\n`, made.path)!;
 		assert.deepEqual([e.heroPr, e.lastPr, e.legacyIterations], [null, { number: 12, url: PR(12), state: "merged", iteration: 2 }, ["past-prs"]]);
 	} finally {
