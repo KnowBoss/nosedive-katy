@@ -53,6 +53,21 @@ why it stays:
 
 The setup check (harness and model) is local and sends nothing; see below.
 
+## Zerostars first
+
+A zerostar is one of the pilot's guiding principles: a doc whose id starts with `00000000` (the digits after it only
+sort it within its tier). A hero root, an effort root, a feat and a repo doc declare the zerostars they work under by
+scoping them (`scopes: [- <id>: {}]`), never by linking them. Katy reads them at the very top of its context, in this
+order: zerostar.io's (vendored into the hero by `katy:zerostars --refresh`, under `.nosedive/zerostars/`, in full), then
+the focused effort's and the hero's (name, link and gist). The block is the first field of `katy:onboard` and
+`katy:connect`, the first thing the compaction reminder prints, and comes back on an effort switch.
+
+Katy hands a subagent a feat, never anything else, and its brief opens with that feat's block,
+`katy:zerostars --feat <quid> --print`: zerostar.io's, then the feat's own and its repos' (in full), then the effort's
+and the hero's. Then the subagent runs `nosedive jump <quid>` when the hero wears nosedive-work or nosedive-legacy, or
+reads the feat's brief directly. `katy:zerostars` lists them with tier and source, and `katy:zerostars --migrate` turns
+old `zerostar` links into scopes (a `zerostar.feat` link stays a feat unless `--feats`).
+
 ## Tested setups and the doctor
 
 Katy has been tested on few setups, and on any other things may break: katy can't guarantee
