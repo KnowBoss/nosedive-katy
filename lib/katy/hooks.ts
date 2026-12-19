@@ -1327,7 +1327,10 @@ export async function permission(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	if ((done?.state === "expired" && done.by === "timeout") || pastDeadline) {
 		// The call is the hook's own (`card`); the recommendation is the last the card file carried, made while it waited.
 		const advice = done && done.id === card.id && done.recommendation ? { recommendation: done.recommendation, reason: done.reason ?? null, rule: done.rule ?? null, recommendedAt: done.recommendedAt ?? null, recommendedBy: done.recommendedBy ?? null } : {};
-		const kept = await keepExpiredAsk(channel, { ...card, ...advice, state: "expired", decidedAt: done?.decidedAt ?? card.expiresAt, by: "timeout" }).catch(() => null);
+		// The cwd is scrubbed as the command was (chatText, with the hero's known secrets) before the Decide, its record and
+		// the pick keep it; the card's digest stays the card's own.
+		const cwd = chatText(card.cwd, secretsOf(hero));
+		const kept = await keepExpiredAsk(channel, { ...card, ...advice, cwd, state: "expired", decidedAt: done?.decidedAt ?? card.expiresAt, by: "timeout" }).catch(() => null);
 		const waited = Date.parse(card.expiresAt) - Date.parse(card.at);
 		return { event: "permission", decision: "deny", printed: permissionAnswer("deny", expiredMessage(app.app, waited, Boolean(kept))), ...base, why: "timeout", ...(kept ? { kept: kept.question } : {}) };
 	}
