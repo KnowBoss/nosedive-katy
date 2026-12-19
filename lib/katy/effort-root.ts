@@ -110,26 +110,38 @@ export type LastPr = { number: number; url: string; state: "merged"; iteration: 
  * dashes may stand at any indent past the key's, an indentless list's at the key's own (`  - `), and an item's keys
  * come in any order, as YAML allows; a line that isn't `key: value` is kept in `odd`, so a writer can refuse what it
  * couldn't read. A value on the key's own line (a flow-style list, `key: [{...}]`) isn't read: it is `odd` too, unless
- * it is empty (`[]`, `null`, `~`). No list: none.
+ * it is empty (`[]`, `null`, `~`). An item's key with no value followed by its own block list (`- <value>` lines, at
+ * the key's indent or deeper) has those values in `lists`, the item's at the same index; its value in `items` is "".
+ * No list: none.
  */
-export function listItems(block: string, key: string): { items: Map<string, string>[]; odd: string[] } {
+export function listItems(block: string, key: string): { items: Map<string, string>[]; lists: Map<string, string[]>[]; odd: string[] } {
 	const lines = block.split("\n");
 	const at = lines.findIndex((l) => new RegExp(`^ {2}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(?:[ \\t]|$)`).test(l));
 	const items: Map<string, string>[] = [];
+	const lists: Map<string, string[]>[] = [];
 	const odd: string[] = [];
-	if (at < 0) return { items, odd };
+	if (at < 0) return { items, lists, odd };
 	const inline = lines[at]!.slice(key.length + 3).trim();
-	if (inline && !["[]", "null", "~"].includes(inline)) return { items, odd: [lines[at]!] };
+	if (inline && !["[]", "null", "~"].includes(inline)) return { items, lists, odd: [lines[at]!] };
 	let dash = -1;
+	// The item's key whose block list the lines below may hold: its name and indent.
+	let nested: { key: string; indent: number } | null = null;
 	for (let i = at + 1; i < lines.length; i++) {
 		const line = lines[i]!;
 		const indent = line.match(/^ */)![0].length;
 		if (!line.trim()) continue;
 		if (indent < 2 || (indent === 2 && !line.startsWith("  - "))) break;
 		const item = line.slice(indent).match(/^- (.*)$/);
+		if (nested && item && indent >= nested.indent && indent > dash) {
+			const list = lists[lists.length - 1]!;
+			list.set(nested.key, [...(list.get(nested.key) ?? []), unq(item[1]!.trim())]);
+			continue;
+		}
+		nested = null;
 		if (item && (dash < 0 || indent === dash)) {
 			dash = indent;
 			items.push(new Map());
+			lists.push(new Map());
 		} else if (dash < 0 || indent <= dash) {
 			odd.push(line);
 			continue;
@@ -137,10 +149,12 @@ export function listItems(block: string, key: string): { items: Map<string, stri
 		const text = item && indent === dash ? item[1]! : line.trim();
 		const kv = text.match(/^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/);
 		// A key given twice in one item: YAML would keep one of them, so neither is taken as read.
-		if (kv && !items[items.length - 1]!.has(kv[1]!)) items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
-		else odd.push(line);
+		if (kv && !items[items.length - 1]!.has(kv[1]!)) {
+			items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
+			if (!kv[2]) nested = { key: kv[1]!, indent: item && indent === dash ? dash + 2 : indent };
+		} else odd.push(line);
 	}
-	return { items, odd };
+	return { items, lists, odd };
 }
 
 /** An iteration's state in `meta.iterations`: `open` (written as no `state`), `merged`, or `closed` (its PR closed unmerged). */
@@ -149,9 +163,10 @@ export type IterationState = (typeof ITERATION_STATES)[number];
 
 /**
  * One `meta.iterations` entry: its number `n`, its PR (`hero-pr`, the URL, its number read from it; null for none), its
- * `state` and the date it `closed` (`YYYY-MM-DD`), else null.
+ * `state`, the date it `closed` (`YYYY-MM-DD`), else null, and `workPrs`, the PRs it brings in the scopes' repos
+ * (`work-prs`, each a PR URL, in the order written; none when it lists none).
  */
-export type IterationEntry = { n: number; heroPr: number | null; heroPrUrl: string | null; state: IterationState; closed: string | null };
+export type IterationEntry = { n: number; heroPr: number | null; heroPrUrl: string | null; state: IterationState; closed: string | null; workPrs: string[] };
 
 /**
  * The meta keys of the old iteration form (katy#324). Katy no longer reads or writes them: `katy:doctor` names a root
@@ -178,18 +193,47 @@ const posInt = (v: string | null | undefined): number | null => {
 	return /^\d+$/.test(s) && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-const ENTRY_KEYS = new Set(["n", "hero-pr", "state", "closed"]);
+const ENTRY_KEYS = new Set(["n", "hero-pr", "state", "closed", "work-prs"]);
+
+/** A PR URL as the kind's schema takes one (`hero-pr`'s and `work-prs`' pattern, case-sensitive). */
+const PR_URL = /^https:\/\/\S+\/(?:pull|pullrequest)\/[0-9]+\/?$/;
 
 /**
- * `meta.iterations`' entries (`n`, `hero-pr`, `state`, `closed`, in any order), as written. What an entry can't keep is
- * named in `unkept`: no valid `n`, a key the kind doesn't declare, a `hero-pr` that isn't a PR URL, a `state` not open,
- * merged or closed, a `closed` that isn't a date, or a line the list parser couldn't read.
+ * An entry's `work-prs`: its block list (`lists`), else a flow one on the key's line (`[<url>, <url>]`), else none
+ * (absent, `[]`, `null`, `~`). Each value unquoted; what isn't a PR URL, a value given twice or a value katy can't read
+ * is named in `unkept`, so a rewrite refuses rather than drops it.
+ */
+function workPrsOf(raw: string | undefined, list: string[] | undefined, what: string, unkept: string[]): string[] {
+	const v = (raw ?? "").trim();
+	let given: string[] = list ?? [];
+	if (!list && v && !["[]", "null", "~"].includes(v)) {
+		const flow = v.match(/^\[(.*)\]$/)?.[1];
+		if (flow === undefined) {
+			unkept.push(`${what}: its work-prs ${JSON.stringify(v)}, not a list`);
+			return [];
+		}
+		given = flow.trim() ? flow.split(",").map((s) => unq(s.trim())) : [];
+	}
+	const out: string[] = [];
+	for (const url of given) {
+		if (!PR_URL.test(url)) unkept.push(`${what}: its work-prs ${JSON.stringify(url)}, not a PR URL`);
+		else if (out.includes(url)) unkept.push(`${what}: its work-prs ${JSON.stringify(url)}, listed twice`);
+		else out.push(url);
+	}
+	return out;
+}
+
+/**
+ * `meta.iterations`' entries (`n`, `hero-pr`, `state`, `closed`, `work-prs`, in any order), as written. What an entry
+ * can't keep is named in `unkept`: no valid `n`, a key the kind doesn't declare, a `hero-pr` that isn't a PR URL, a
+ * `state` not open, merged or closed, a `closed` that isn't a date, a `work-prs` value that isn't a PR URL or is listed
+ * twice, or a line the list parser couldn't read.
  */
 function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept: string[] } {
-	const { items, odd } = listItems(block, "iterations");
+	const { items, lists, odd } = listItems(block, "iterations");
 	const entries: IterationEntry[] = [];
 	const unkept = odd.map((l) => `the line ${JSON.stringify(l.trim())} in meta.iterations`);
-	for (const fields of items) {
+	for (const [i, fields] of items.entries()) {
 		const n = posInt(fields.get("n"));
 		const what = `meta.iterations entry ${fields.get("n") ?? "with no n"}`;
 		if (!n) {
@@ -197,6 +241,9 @@ function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept:
 			continue;
 		}
 		for (const k of fields.keys()) if (!ENTRY_KEYS.has(k)) unkept.push(`${what}: its ${k}`);
+		// Only work-prs holds a list: a list under another key is a value katy can't read.
+		for (const k of lists[i]!.keys()) if (k !== "work-prs" && ENTRY_KEYS.has(k)) unkept.push(`${what}: its ${k}, a list`);
+		const workPrs = workPrsOf(fields.get("work-prs"), lists[i]!.get("work-prs"), what, unkept);
 		const raw = fields.get("hero-pr") ?? "";
 		const empty = raw === "" || raw === "null" || raw === "~";
 		const pr = heroPrOf(empty ? "" : raw);
@@ -207,7 +254,7 @@ function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept:
 		const closed = fields.get("closed");
 		const date = closed && DATE.test(closed) ? closed : null;
 		if (closed && !date && closed !== "null" && closed !== "~") unkept.push(`${what}: its closed ${JSON.stringify(closed)}, not a date`);
-		entries.push({ n, heroPr: pr.heroPrUrl ? pr.heroPr : null, heroPrUrl: pr.heroPrUrl, state, closed: date });
+		entries.push({ n, heroPr: pr.heroPrUrl ? pr.heroPr : null, heroPrUrl: pr.heroPrUrl, state, closed: date, workPrs });
 	}
 	return { entries, unkept };
 }
@@ -251,7 +298,17 @@ export function iterationsOf(block: string, fallback: number | null = null): Ite
  */
 export function rewritable(its: Pick<Iterations, "unkept" | "unconverted" | "legacy">, path = "the effort root"): void {
 	if (its.unconverted) throw new Error(`${path} keeps meta.${its.legacy.join(", meta.")} and no meta.iterations, so it isn't rewritten: katy no longer reads the old keys, and a new record beside them would disagree with them; convert it by hand first (meta.current-iteration, and one meta.iterations entry per iteration), as katy:doctor says`);
-	if (its.unkept.length) throw new Error(`${path} keeps what meta.iterations can't hold, so it isn't rewritten: ${its.unkept.join("; ")}; fix it by hand (one entry per iteration, each n, hero-pr as a PR URL or null, state, closed as YYYY-MM-DD)`);
+	if (its.unkept.length) throw new Error(`${path} keeps what meta.iterations can't hold, so it isn't rewritten: ${its.unkept.join("; ")}; fix it by hand (one entry per iteration, each n, hero-pr as a PR URL or null, state, closed as YYYY-MM-DD, work-prs as a list of PR URLs, each once)`);
+}
+
+/**
+ * The PRs the effort's current iteration brings in its scopes' repos: the `work-prs` of the `meta.iterations` entry
+ * `meta.current-iteration` names (else the newest), from a doc's text. None when the root has no such entry or it lists
+ * none. Scopes' `prs:` are never read (katy#340).
+ */
+export function currentWorkPrs(text: string): string[] {
+	const its = iterationsOf(metaLines(frontOf(text)));
+	return its.entries.find((e) => e.n === its.n)?.workPrs ?? [];
 }
 
 /** The current entry's PR (`heroPr`, `heroPrUrl`) unless it merged, and `lastPr`: the newest merged entry naming a PR. */

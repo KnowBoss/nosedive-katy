@@ -426,8 +426,8 @@ heads-down and for how long. Reply to every message, even if only "on it".
   renders no mermaid in a PR description: there \`--ensure\` uploads each diagram as an image (mermaid-cli,
   \`mmdc\`), and \`katy:pr --upload\` takes any other image; a video goes in as a link, never inline.
 - **An effort's PR description is its root doc.** \`katy:pr --ensure\` writes the effort root's body as it stands on
-  the pushed branch, relative links made absolute, then one line per scope with its PRs' counts by state; it lists no
-  commits (the host shows them). So write the effort's story in its root: every open PR or issue as a full link (its
+  the pushed branch, relative links made absolute, then one line per repo its current iteration's \`work-prs\` are in,
+  with their counts by state; it lists no commits (the host shows them). So write the effort's story in its root: every open PR or issue as a full link (its
   GitHub or Azure DevOps URL, never \`#<n>\` shorthand), merged work summarised by theme with no numbers, and checkboxes
   ticked as the work stands (the PR shows the root's own). Keep the root under the host's cap (3950 characters on Azure
   DevOps): over it, \`--ensure\` sends a summary (the sections that fit, kept whole) with a link to the full root on its

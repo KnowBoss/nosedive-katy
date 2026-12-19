@@ -3,7 +3,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MMDC_MISSING, mmdcRenderer } from "./diagram.ts";
-import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, scopePrs, summariseEffort } from "./ensure.ts";
+import { absoluteLinks, ADO_LIMIT, BODY_MAX, capOf, checkLength, compose, effortDescription, GITHUB_BODY_MAX, STATE_CONCURRENCY, STATE_DEADLINE_MS, STATE_LOOKUPS, diagramHash, diagramImages, ensurePr, featDocs, featPath, isRecord, OVERVIEW_CLOSE, OVERVIEW_OPEN, overviewOf, picturesOf, prStateOf, prStates, summariseEffort, workPrGroups } from "./ensure.ts";
+import { currentWorkPrs } from "./effort-root.ts";
 import { docLink, ghProvider, providerFor, type PrProvider, runCmd, type Runner } from "./pr.ts";
 import { fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
@@ -520,28 +521,39 @@ const GH_PR = "https://github.com/o/tool/pull/12";
 const GH_DRAFT = "https://github.com/o/tool/pull/13";
 const ADO_PR = "https://dev.azure.com/example-org/example-project/_git/app/pullrequest/77";
 
-/** An effort root with a gist, and optionally a `## Goals` body and scopes' `prs:` (one block list, one flow). */
+/** A PR of an earlier iteration: never counted in the current one's description. */
+const OLD_PR = "https://github.com/o/tool/pull/5";
+
+/**
+ * An effort root with a gist, and optionally a `## Goals` body and work PRs (katy#340): iteration 2, the current one,
+ * lists two GitHub PRs (one quoted) and an Azure DevOps one; iteration 1, merged, lists an older PR. Its scopes keep
+ * per-repo settings only.
+ */
 function rootDoc(o: { goals?: boolean; prs?: boolean } = {}) {
-	const scopes = o.prs ? `scopes:\n  - ${REPO_ID}:\n      mode: rw\n      prs:\n        - ${GH_PR}\n        - "${GH_DRAFT}"\n  - other-app: {prs: [${ADO_PR}]}\n  - no-prs-here: {}\n` : "";
+	const scopes = o.prs ? `scopes:\n  - ${REPO_ID}:\n      work-branch: work/devex\n  - no-prs-here: {}\n` : "";
+	const its = o.prs ? `  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: null\n      work-prs:\n        - ${GH_PR}\n        - "${GH_DRAFT}"\n        - ${ADO_PR}\n    - n: 1\n      hero-pr: null\n      state: merged\n      closed: 2026-12-01\n      work-prs: [${OLD_PR}]\n` : "";
 	const goals = o.goals ? "\n## Goals\n\n- [Faster proof](../../kb/01a2-proof.md): proof in one step\n  - [Preview](../../kb/01a2-preview.md): a preview per PR\n- Fewer prompts <!-- not hidden -->\n" : "";
-	return `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\n${scopes}meta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n---\n\n# Devex\n${goals}`;
+	return `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\n${scopes}meta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n${its}---\n\n# Devex\n${goals}`;
 }
 
-/** A fake gh and az for scope PR states: GitHub answers, Azure DevOps fails as a logged-out az does. */
+/** A fake gh and az for work PR states: GitHub answers, Azure DevOps fails as a logged-out az does. */
 const states: Runner = async (cmd, args) => {
 	if (cmd === "gh" && args[2] === GH_PR) return { code: 0, stdout: JSON.stringify({ state: "MERGED", isDraft: false, mergedAt: "2026-12-01T00:00:00Z" }), stderr: "" };
 	if (cmd === "gh" && args[2] === GH_DRAFT) return { code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: true, mergedAt: null }), stderr: "" };
 	return { code: 1, stdout: "", stderr: "ERROR: Please run 'az login' to setup account." };
 };
 
-test("scopePrs reads each scope entry's prs:, block or flow, and skips entries with none", () => {
-	const front = rootDoc({ prs: true }).split("---\n")[1]!;
-	assert.deepEqual(scopePrs(front), [
-		{ key: REPO_ID, prs: [GH_PR, GH_DRAFT] },
-		{ key: "other-app", prs: [ADO_PR] },
+test("the current iteration's work-prs, grouped by the repo each URL names: an earlier iteration's and scopes' prs: never read", () => {
+	assert.deepEqual(currentWorkPrs(rootDoc({ prs: true })), [GH_PR, GH_DRAFT, ADO_PR], "block list, a quoted URL unquoted");
+	assert.deepEqual(workPrGroups(currentWorkPrs(rootDoc({ prs: true }))), [
+		{ key: "github github.com/o/tool", repo: "tool", prs: [GH_PR, GH_DRAFT] },
+		{ key: "ado example-org/example-project/app", repo: "app", prs: [ADO_PR] },
 	]);
-	assert.deepEqual(scopePrs("kind: x\nscopes:\n- a:\n    prs: [https://x.test/1, not-a-url]\nmeta: {}\n"), [{ key: "a", prs: ["https://x.test/1"] }], "a list at column 0, a flow list, URLs only");
-	assert.deepEqual(scopePrs("kind: x\nmeta: {}\n"), []);
+	const flow = `---\nkind: katy:effort\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: [${GH_PR}, "${ADO_PR}"]\n---\n`;
+	assert.deepEqual(currentWorkPrs(flow), [GH_PR, ADO_PR], "a flow list");
+	const legacy = `---\nkind: katy:effort\nscopes:\n  - a:\n      prs: [${GH_PR}]\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n---\n`;
+	assert.deepEqual(currentWorkPrs(legacy), [], "scopes' prs: are not read");
+	assert.deepEqual(currentWorkPrs("---\nkind: x\nmeta: {}\n---\n"), []);
 });
 
 test("prStates asks every host in parallel and gives up after the timeout: the link goes alone", async () => {
@@ -555,13 +567,17 @@ test("prStates asks every host in parallel and gives up after the timeout: the l
 	assert.equal(await prStateOf(GH_PR, async () => assert.fail("never asked") as never).catch(() => "threw"), undefined, "a runner that throws is a plain link");
 });
 
-/** Commits the effort root (and its scope's repo doc) to the hero branch and pushes it. */
-function withRoot(a: { main: string }, doc: string) {
+/** A repo doc's front matter: its name, its url and its remotes (each a remote's name and URL). */
+const repoDoc = (id: string, name: string, url: string, remotes: Record<string, string> = {}) =>
+	`---\nkind: repo\nid: ${id}\nname: ${name}\nmeta:\n  url: ${url}\n  trunk: main\n${Object.keys(remotes).length ? `  remotes:\n${Object.entries(remotes).map(([k, v]) => `    ${k}: ${v}\n`).join("")}` : ""}---\n`;
+
+/** Commits the effort root (and the repo docs, by default the scope's own, `tool`) to the hero branch and pushes it. */
+function withRoot(a: { main: string }, doc: string, repos: Record<string, string> = { [REPO_ID]: repoDoc(REPO_ID, "tool", "https://github.com/o/tool") }) {
 	sh(a.main, "switch", "-q", "bridge");
 	mkdirSync(join(a.main, "efforts", "devex"), { recursive: true });
 	mkdirSync(join(a.main, ".nosedive", "repos"), { recursive: true });
 	writeFileSync(join(a.main, ROOT), doc);
-	writeFileSync(join(a.main, ".nosedive", "repos", `${REPO_ID}.md`), `---\nkind: repo\nid: ${REPO_ID}\nname: tool\n---\n`);
+	for (const [id, text] of Object.entries(repos)) writeFileSync(join(a.main, ".nosedive", "repos", `${id}.md`), text);
 	sh(a.main, "add", ".");
 	sh(a.main, "commit", "-q", "-m", "feat(devex): its root");
 	sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
@@ -577,8 +593,15 @@ test("compose caps a GitHub description at GitHub's limit, Azure DevOps's at its
 	assert.match(ado.body, new RegExp(`Trimmed to keep the description under ${ADO_LIMIT} characters`));
 });
 
-test("scope PRs: https only, nothing that breaks a link; repo names escaped in their count line", () => {
-	assert.deepEqual(scopePrs("scopes:\n  - a:\n      prs:\n        - http://example.test/1\n        - https://example.test/2)x\n        - https://example.test/<3>\n        - https://example.test/[4]\n        - https://example.test/5\n"), [{ key: "a", prs: ["https://example.test/5"] }]);
+test("work PRs: https only, nothing that breaks a link, each once; repo names escaped in their count line", () => {
+	assert.deepEqual(
+		workPrGroups(["http://github.com/o/a/pull/1", "https://github.com/o/a/pull/2)x", "https://github.com/o/a/pull/<3>", "https://github.com/o/a/pull/[4]", "https://github.com/o/a/pull/5", "https://github.com/o/a/pull/5", "https://example.test/x/y/pull/6"], { ...process.env, KATY_GH_HOSTS: "" }),
+		[
+			{ key: "github github.com/o/a", repo: "a", prs: ["https://github.com/o/a/pull/5"] },
+			{ key: "other example.test", repo: "example.test", prs: ["https://example.test/x/y/pull/6"] },
+		],
+		"a host parsePrUrl doesn't read is grouped by its name",
+	);
 	const body = effortDescription("# X\n", { root: ROOT, link: () => null, scopes: [{ repo: "a_b*[c]<d>", links: [{ url: GH_PR }] }] });
 	assert.equal(body, "# X\n\n**a\\_b\\*\\[c\\]\\<d\\>**: 1 PR");
 });
@@ -673,7 +696,7 @@ test("prStates gives up on them all after the overall deadline: what's unresolve
 	assert.equal(STATE_DEADLINE_MS, 30_000);
 });
 
-/** A synthetic effort's scope PRs: 15 in each of 7 scopes (the hero's own id among them), on GitHub and Azure DevOps. */
+/** A synthetic iteration's work PRs: 15 in each of 7 repos (the hero's own among them), on GitHub and Azure DevOps. */
 const SCOPES = [
 	{ key: REPO_ID, base: "https://github.com/o/tool/pull/" },
 	{ key: HERO_ID, base: "https://github.com/o/hero/pull/" },
@@ -684,9 +707,9 @@ const SCOPES = [
 	{ key: "mobile", base: "https://dev.azure.com/example-org/example-project/_git/mobile/pullrequest/" },
 ];
 const MANY = SCOPES.map((s, k) => ({ key: s.key, prs: Array.from({ length: 15 }, (_, i) => `${s.base}${100 * (k + 1) + i}`) }));
-/** Each PR's state on its host: per scope one open, one draft, the rest merged. */
+/** Each PR's state on its host: per repo one open, one draft, the rest merged. */
 const MANY_STATE = new Map(MANY.flatMap((s) => s.prs.map((u, i) => [u, i === 3 ? "open" : i === 9 ? "draft" : "merged"] as const)));
-const manyRoot = () => `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\nscopes:\n${MANY.map((s) => `  - ${s.key}:\n      prs:\n${s.prs.map((u) => `        - ${u}\n`).join("")}`).join("")}meta:\n  pilot: ${PILOT}\n---\n\n# Devex\n`;
+const manyRoot = () => `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\ngist: "Smoother day-to-day work"\nmeta:\n  pilot: ${PILOT}\n  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs:\n${MANY.flatMap((s) => s.prs).map((u) => `        - ${u}\n`).join("")}---\n\n# Devex\n`;
 
 /** A fake gh and az that know every synthetic PR: GitHub by GraphQL or one at a time, Azure DevOps by its active list or one at a time. */
 function manyHosts() {
@@ -726,19 +749,35 @@ test("prStates asks each repo once first, GitHub for every state and Azure DevOp
 	assert.deepEqual([p.get(GH_PR), p.get(GH_DRAFT)], ["merged", undefined], "a PR GraphQL can't find leaves the others' states");
 });
 
-test("a scope keyed by the hero's own id is named by its root doc, else \"hero\"", async () => {
+test("katy:pr --ensure counts the current iteration's work-prs, one line per repo (GitHub and Azure DevOps), named by the repo doc with that remote; an earlier iteration's never counted", async () => {
 	const { t, a } = hero();
 	try {
-		const doc = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nscopes:\n  - ${HERO_ID}:\n      prs: [${GH_PR}]\n---\n\n# Devex\n`;
-		withRoot(a, doc);
-		const named = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.equal(named.body, "# Devex\n\n**testhero**: 1 merged");
-		sh(a.main, "rm", "-q", `kb/${HERO_ID}.md`);
-		sh(a.main, "commit", "-q", "-m", "feat(devex): no root doc");
+		const ADO_OPEN = "https://dev.azure.com/example-org/example-project/_git/app/pullrequest/78";
+		const OTHER = "https://github.com/o/other/pull/9";
+		const doc = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nscopes:\n  - ${REPO_ID}:\n      work-branch: work/devex\nmeta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n      work-prs:\n        - ${GH_PR}\n        - ${ADO_PR}\n        - ${GH_DRAFT}\n        - ${ADO_OPEN}\n    - n: 2\n      hero-pr: null\n      state: merged\n      closed: 2026-12-10\n      work-prs:\n        - ${OLD_PR}\n        - ${OTHER}\n---\n\n# Devex\n`;
+		const APP_ID = "01a1eade-0000-7000-8000-000000000003";
+		withRoot(a, doc, {
+			[REPO_ID]: repoDoc(REPO_ID, "Tool app", "https://github.com/o/tool", { origin: "git@github.com:o/tool.git" }),
+			[APP_ID]: repoDoc(APP_ID, "App", "https://example-org.visualstudio.com/example-project/_git/app", { origin: "example-org@vs-ssh.visualstudio.com:v3/example-org/example-project/app" }),
+		});
+		const asked: string[] = [];
+		const run: Runner = async (cmd, args) => {
+			asked.push([cmd, ...args].join(" "));
+			if (cmd === "gh" && args[1] === "view") return { code: 0, stdout: JSON.stringify(args[2] === GH_DRAFT ? { state: "OPEN", isDraft: true, mergedAt: null } : { state: "MERGED", isDraft: false, mergedAt: "2026-12-01T00:00:00Z" }), stderr: "" };
+			if (cmd === "az" && args[2] === "list") return { code: 0, stdout: JSON.stringify([{ id: 78, isDraft: false }]), stderr: "" };
+			if (cmd === "az" && args[2] === "show") return { code: 0, stdout: '{"status":"completed","isDraft":false}', stderr: "" };
+			return { code: 1, stdout: "", stderr: "no" };
+		};
+		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(r.body, "# Devex\n\n**Tool app**: 1 merged · 1 draft\n\n**App**: 1 merged · 1 open");
+		assert.ok(!asked.some((c) => c.includes("/pull/5") || c.includes("o/other") || c.includes("name:\"other\"")), "iteration 2's work PRs are never asked about");
+		// A root that keeps its PRs in scopes' prs: alone (katy's old form) counts none: scopes are never read for PRs.
+		const old = `---\nkind: katy:effort\nid: 01a2675c-0000-7000-8000-000000000001\nname: devex\nscopes:\n  - ${REPO_ID}:\n      prs:\n        - ${GH_PR}\nmeta:\n  pilot: ${PILOT}\n  branch: ${BRANCH}\n---\n\n# Devex\n`;
+		writeFileSync(join(a.main, ROOT), old);
+		sh(a.main, "commit", "-q", "-am", "feat(devex): the old form");
 		sh(a.main, "push", "-q", "origin", `bridge:${BRANCH}`);
-		const bare = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run: states, provider: prov(GH, fakeHost().run), dryRun: true });
-		assert.equal(bare.body, "# Devex\n\n**hero**: 1 merged");
-		assert.ok(!bare.body!.includes(HERO_ID));
+		const none = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(GH, fakeHost().run), dryRun: true });
+		assert.equal(none.body, "# Devex");
 	} finally {
 		t.done();
 	}
@@ -789,7 +828,7 @@ const linkedRoot = () =>
 		"",
 	].join("\n");
 
-test("katy:pr --ensure renders an effort's PR description as its root's body, links made absolute, then a count line per scope", async () => {
+test("katy:pr --ensure renders an effort's PR description as its root's body, links made absolute, then a count line per repo its current iteration's work PRs are in", async () => {
 	const { t, a } = hero();
 	try {
 		withRoot(a, linkedRoot());
@@ -817,11 +856,11 @@ test("katy:pr --ensure renders an effort's PR description as its root's body, li
 			"",
 			"**tool**: 1 merged · 1 draft",
 			"",
-			"**other-app**: 1 PR",
+			"**app**: 1 PR",
 		].join("\n");
 		assert.equal(r.body, want);
 		assert.deepEqual([r.length, r.cap, r.cut], [want.length, GITHUB_BODY_MAX, 0]);
-		assert.equal(r.title, "effort devex: chat, state, devex", "the title still names the feats");
+		assert.equal(r.title, "Devex: iteration 2", "its current iteration titles it");
 		assert.ok(!/katy:pr|Updated by|Changes on|overview -->/.test(r.body!), "no footer, no changes, no overview");
 		assert.ok(!host.calls.some((c) => c.includes("create")), "a dry run creates nothing");
 		// On Azure DevOps the links open the doc's page on the effort branch.
@@ -1020,7 +1059,7 @@ test("absoluteLinks reads CRLF line endings as LF itself: fences and definitions
 	assert.equal(absoluteLinks("```\r\n[a](a.md)\r\n```\r\n[b](b.md)\r\n[r]: r.md", ROOT, LINK), `\`\`\`\n[a](a.md)\n\`\`\`\n[b](${P}efforts/devex/b.md)\n[r]: ${P}efforts/devex/r.md`);
 });
 
-test("katy:pr --ensure on Azure DevOps sums 105 PRs in 7 scopes to one count line each: no PR listed", async () => {
+test("katy:pr --ensure on Azure DevOps sums 105 work PRs in 7 repos to one count line each: no PR listed", async () => {
 	const { t, a } = hero();
 	try {
 		withRoot(a, manyRoot());
@@ -1028,7 +1067,7 @@ test("katy:pr --ensure on Azure DevOps sums 105 PRs in 7 scopes to one count lin
 		const r = await ensurePr({ main: a.main, branch: BRANCH, effort: "devex", root: ROOT, run, provider: prov(ADO, fakeHost().run), dryRun: true });
 		const lines = r.body!.split("\n\n");
 		assert.equal(lines[0], "# Devex");
-		assert.deepEqual(lines.slice(1).map((l) => l.replace(/^\*\*([^*]+)\*\*: .*$/, "$1")), ["tool", "testhero", "web", "api", "infra", "docs", "mobile"]);
+		assert.deepEqual(lines.slice(1).map((l) => l.replace(/^\*\*([^*]+)\*\*: .*$/, "$1")), ["tool", "hero", "web", "api", "infra", "docs", "mobile"]);
 		for (const l of lines.slice(1)) assert.match(l, /^\*\*[^*]+\*\*: \d+ merged · 1 open · 1 draft(?: · \d+ unknown)?$/, l);
 		assert.ok(!r.body!.includes("https://"), "no PR listed, no link");
 		assert.ok(r.cut === 0 && r.length! < 600, `${r.length}`);

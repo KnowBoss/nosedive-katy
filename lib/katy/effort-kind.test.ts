@@ -67,10 +67,10 @@ test("reading the canonical form: block and flow scopes; never warned of", () =>
 	assert.deepEqual(effortForm(`kind: effort\nscopes:\n  - ${KATY_CAPE_ID}: {canonical: true, version: abc, schema: ${TEST_PIN.schema}}\n`), { form: "canonical", stale: null });
 	assert.deepEqual(effortForm(`kind: effort\nscopes: [{${KATY_CAPE_ID}: {canonical: true, version: abc, schema: ${TEST_PIN.schema}}}]\n`), { form: "canonical", stale: null });
 	assert.deepEqual(effortForm(`kind: effort\nscopes:\n  - ${KATY_CAPE_ID}:\n      canonical: true\n`), { form: "canonical", stale: null }, "a scope with no digest isn't stale");
-	// A scope beside katy's (a repo's prs) doesn't hide it, before or after.
-	const prs = `  - 01a28a24-0000-7000-8000-0000000000f1:\n      prs:\n        - https://github.com/o/r/pull/1\n`;
-	assert.deepEqual(readEffortRoot(CRUD_WRITTEN(ID).replace("scopes:\n", `scopes:\n${prs}`), "a.md")!.form, { form: "canonical", stale: null });
-	assert.deepEqual(readEffortRoot(CRUD_WRITTEN(ID).replace("meta:\n", `${prs}meta:\n`), "a.md")!.form, { form: "canonical", stale: null });
+	// A scope beside katy's (a repo's work branch) doesn't hide it, before or after.
+	const sibling = `  - 01a28a24-0000-7000-8000-0000000000f1:\n      work-branch: work/alpha\n`;
+	assert.deepEqual(readEffortRoot(CRUD_WRITTEN(ID).replace("scopes:\n", `scopes:\n${sibling}`), "a.md")!.form, { form: "canonical", stale: null });
+	assert.deepEqual(readEffortRoot(CRUD_WRITTEN(ID).replace("meta:\n", `${sibling}meta:\n`), "a.md")!.form, { form: "canonical", stale: null });
 	assert.deepEqual(warned, []);
 });
 
@@ -95,7 +95,7 @@ test("a bare kind: effort with no canonical scope still reads, warned of once pe
 	assert.equal(rekindReason(bare.form)?.why, "bare");
 	// A scope that isn't a canonical one doesn't make a root katy's.
 	assert.deepEqual(effortForm(`kind: effort\nscopes:\n  - ${KATY_CAPE_ID}:\n      canonical: false\n`), { form: "bare" });
-	assert.deepEqual(effortForm(`kind: effort\nscopes:\n  - ${KATY_CAPE_ID}:\n      prs: [https://github.com/o/r/pull/1]\n`), { form: "bare" }, "katy's id with no canonical: true");
+	assert.deepEqual(effortForm(`kind: effort\nscopes:\n  - ${KATY_CAPE_ID}:\n      work-branch: work/alpha\n`), { form: "bare" }, "katy's id with no canonical: true");
 	readEffortRoot(BARE(OTHER, "scopes: []\n"), "x.md");
 	assert.equal(warned.length, 2, "another root is warned of on its own");
 });
@@ -103,7 +103,7 @@ test("a bare kind: effort with no canonical scope still reads, warned of once pe
 test("a bare kind: effort another cape owns canonically is foreign: still read, never warned of or named to re-kind", () => {
 	const warned = captureWarnings();
 	const owner = "01a1336b-c0b8-7cde-b7c6-285196062297";
-	const block = `scopes:\n  - 01a28a24-0000-7000-8000-0000000000f1:\n      prs: [https://github.com/o/r/pull/1]\n  - ${owner}:\n      canonical: true\n      version: abc\n`;
+	const block = `scopes:\n  - 01a28a24-0000-7000-8000-0000000000f1:\n      work-branch: work/alpha\n  - ${owner}:\n      canonical: true\n      version: abc\n`;
 	const foreign = readEffortRoot(BARE(ID, block), "a.md")!;
 	assert.deepEqual([foreign.name, foreign.form], ["alpha", { form: "foreign", owner }]);
 	assert.deepEqual(effortForm(`kind: effort\nscopes: [{"${owner}": {canonical: true}}]\n`), { form: "foreign", owner }, "the flow form");
@@ -111,7 +111,7 @@ test("a bare kind: effort another cape owns canonically is foreign: still read, 
 	assert.equal(rekindReason(foreign.form), null, "doctor never offers to take another cape's root");
 	assert.deepEqual(warned, []);
 	assert.deepEqual(scopeKeys(block), ["01a28a24-0000-7000-8000-0000000000f1", owner]);
-	assert.deepEqual(scopeKeys(`scopes: [{a: {prs: [x]}}, {"b": {canonical: true}}]`), ["a", "b"]);
+	assert.deepEqual(scopeKeys(`scopes: [{a: {work-branch: w}}, {"b": {canonical: true}}]`), ["a", "b"]);
 });
 
 test("the printed fix is safe to paste: a uuid id as is, anything else one quoted shell word, an owner id matched literally", () => {

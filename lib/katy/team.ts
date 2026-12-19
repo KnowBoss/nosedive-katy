@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
 import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, withCurrentPr } from "./efforts.ts";
-import { ensurePr, type EnsureResult } from "./ensure.ts";
+import { ensurePr, type EnsureResult, withStates } from "./ensure.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero, heroChannel } from "./hero.ts";
 import { armCloseWatch, CONTINUES_ENV } from "./close-continue.ts";
@@ -646,7 +646,9 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			const cut = await cutNext({ main: o.main, effort: { ...effort, path: c.effort.path }, iteration, local, source: mine.source ?? mine.old, remote, merged: true, mergedPr: { id: mine.pr ?? null, url: got?.ok ? got.pr.url : null } });
 			if ("why" in cut) return refuse(cut, [{ step: "merged", ok: true, pr }]);
 			clearPending(o.main);
-			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
+			// What the closed iteration brings (katy#340, katy-rpc 1.28.20): its work PRs, each with its state where the host told.
+			const brings = await withStates(cut.brings, t.run);
+			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut, brings }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
 		}
 		// Kept until the new close is planned: a refusal on the way leaves this one as it was.
 	} else if (mine) {

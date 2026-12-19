@@ -413,9 +413,9 @@ async function hostChecks(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv): P
 
 /**
  * The current effort's PR description, rendered from its root in the checkout (what `katy:pr --ensure` would write once
- * it is pushed): a warning when it is over the host's cap, since `--ensure` then refuses. Its scopes' PR states are asked
- * of gh or az within the doctor's budget; any not told count as unknown. Nothing without an effort, or an origin on
- * GitHub or Azure DevOps.
+ * it is pushed): a warning when it is over the host's cap, since `--ensure` then refuses. Its current iteration's work
+ * PRs' states are asked of gh or az within the doctor's budget; any not told count as unknown. Nothing without an
+ * effort, or an origin on GitHub or Azure DevOps.
  */
 async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
 	try {

@@ -62,7 +62,10 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		const { o, env } = h;
 		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
 		commit(o.main, "katy: say how an iteration closes", { "KATY.md": "# Katy\n\nClose with katy:push --close-iteration.\n" });
-		commit(o.main, "root(alpha): state of iteration 1", { [h.made.path]: `${readFileSync(join(o.main, h.made.path), "utf8")}\n## State of iteration 1\n` });
+		// Iteration 1 lists a PR it brings in another repo (katy#340).
+		const WORK = "https://github.com/o/tool/pull/3";
+		const withWork = readFileSync(join(o.main, h.made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n        - ${WORK}\n`);
+		commit(o.main, "root(alpha): state of iteration 1", { [h.made.path]: `${withWork}\n## State of iteration 1\n` });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
 		h.trunkWork("trunk.txt", "trunk work");
 		const before = { iter: h.remoteTip(ITER1), effort: h.remoteTip(EFFORT), local: sh(o.main, "rev-parse", "HEAD") };
@@ -133,7 +136,11 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		// Iteration 1's entry is merged and closed today, and 2's has no PR yet (katy#301, katy#324).
 		const root = readFileSync(join(o.main, h.made.path), "utf8");
 		assert.doesNotMatch(root, /^ {2}(hero-pr|past-prs|iteration):/m);
-		assert.match(root, new RegExp(`^ {2}current-iteration: 2\\n {2}iterations:\\n {4}- n: 2\\n {6}hero-pr: null\\n {4}- n: 1\\n {6}hero-pr: https://github\\.com/o/hero/pull/41\\n {6}state: merged\\n {6}closed: ${new Date().toISOString().slice(0, 10)}\\n`, "m"));
+		assert.match(root, new RegExp(`^ {2}current-iteration: 2\\n {2}iterations:\\n {4}- n: 2\\n {6}hero-pr: null\\n {4}- n: 1\\n {6}hero-pr: https://github\\.com/o/hero/pull/41\\n {6}state: merged\\n {6}closed: ${new Date().toISOString().slice(0, 10)}\\n {6}work-prs:\\n {8}- https://github\\.com/o/tool/pull/3\\n`, "m"), "1 keeps its work-prs, 2 starts with none");
+		// The close answers what iteration 1 brings: its work PRs, each with its state where the host told (katy-rpc 1.28.20).
+		const next = (done.steps as Record<string, any>[]).find((s) => s.step === "next")!;
+		assert.deepEqual(next.brings.map((b: { url: string }) => b.url), [WORK]);
+		assert.ok(next.brings.every((b: { state?: string }) => b.state === undefined || ["merged", "open", "draft", "closed"].includes(b.state)));
 		const lastPr = { number: 41, url: "https://github.com/o/hero/pull/41", state: "merged", iteration: 1 };
 		const row = ((await runCommand("efforts", {}, env)).efforts as Record<string, unknown>[]).find((e) => e.name === "alpha")!;
 		assert.deepEqual([row.heroPr, row.heroPrUrl, row.lastPr, "pastPrs" in row], [null, null, lastPr, false]);

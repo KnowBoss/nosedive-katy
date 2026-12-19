@@ -7,9 +7,8 @@ import { HIDDEN, ID, KatyError, openDecidesOf, plainLine, PR_REVIEW_OPTIONS, UNS
 import { chatText } from "./hooks.ts";
 import type { Hero } from "./hero.ts";
 import { cliHint, originUrl, parseOrigin, runCmd, type Runner } from "./pr.ts";
-import { frontOf } from "./effort-root.ts";
+import { currentWorkPrs } from "./effort-root.ts";
 import { readEfforts } from "./efforts.ts";
-import { scopePrs } from "./ensure.ts";
 import { out1 } from "./gitx.ts";
 import { assignments } from "./roster.ts";
 import { pilotByGitEmail, secretsOf } from "./state.ts";
@@ -1114,10 +1113,10 @@ async function claimDiscovery(dir: string, now: number, force: boolean): Promise
 
 /**
  * The PRs effort `name` lists, as katy:efforts reads the effort's root (HEAD first, then the trunk and the effort and
- * pilot branches): its `meta.hero-pr` link and each scope's `prs:` (as katy:pr --ensure reads them), read from HEAD where
- * it holds the root, else from the effort's branch on origin. Each goes through parsePrUrl, so only github.com, a
- * GitHub Enterprise host KATY_GH_HOSTS names and Azure DevOps are kept, by canonical URL, each once. Null when no effort
- * has that name or its root can't be read.
+ * pilot branches): its current iteration's `hero-pr` (unless it merged) and `work-prs` (as katy:pr --ensure reads them;
+ * katy#340), read from HEAD where it holds the root, else from the effort's branch on origin. Each goes through
+ * parsePrUrl, so only github.com, a GitHub Enterprise host KATY_GH_HOSTS names and Azure DevOps are kept, by canonical
+ * URL, each once. Null when no effort has that name or its root can't be read.
  */
 export function effortPrUrls(hero: Hero, env: NodeJS.ProcessEnv = process.env): EffortPrs {
 	return async (name) => {
@@ -1128,7 +1127,7 @@ export function effortPrUrls(hero: Hero, env: NodeJS.ProcessEnv = process.env): 
 			const text = (await out1(hero.dir, ["show", `HEAD:${e.path}`])) ?? (await out1(hero.dir, ["show", `origin/${e.branch}:${e.path}`]));
 			if (text === null) return null;
 			const urls = new Set<string>();
-			for (const url of [...(e.heroPrUrl ? [e.heroPrUrl] : []), ...scopePrs(frontOf(text)).flatMap((s) => s.prs)]) {
+			for (const url of [...(e.heroPrUrl ? [e.heroPrUrl] : []), ...currentWorkPrs(text)]) {
 				try {
 					urls.add(parsePrUrl(url, env).pr);
 				} catch { /* not a PR katy reads */ }

@@ -2,13 +2,16 @@ import { createHash } from "node:crypto";
 import { basename, posix } from "node:path";
 import { git, trunkOf, why } from "./gitx.ts";
 import { type DiagramRenderer, mmdcRenderer } from "./diagram.ts";
-import { docLink, docUrl, type Pr, type PrProvider, runCmd, type Runner } from "./pr.ts";
+import { docLink, docUrl, parseOrigin, type Pr, type PrProvider, runCmd, type Runner } from "./pr.ts";
+import { currentWorkPrs } from "./effort-root.ts";
+import { parsePrUrl } from "./pr-watch.ts";
 
 // katy:pr --ensure (ported from an earlier bridge cape's --ensure-pr): the current effort's PR into the trunk
 // exists, and its title and description say what the branch holds now. An effort's description is its root doc's body,
-// links made absolute, with a count line per scope, refused when over the host's cap (3950 characters on Azure DevOps,
-// 65486 on GitHub); a branch with no effort root gets the orchestrator's overview, kept between its markers, then the
-// branch's feats under nested headers along their parent chain, trimmed to the cap.
+// links made absolute, with a count line per repo its current iteration's work PRs are in, refused when over the host's
+// cap (3950 characters on Azure DevOps, 65486 on GitHub); a branch with no effort root gets the orchestrator's
+// overview, kept between its markers, then the branch's feats under nested headers along their parent chain, trimmed
+// to the cap.
 
 export type EnsureAction = "created" | "updated" | "unchanged" | "would-create" | "would-update" | "nothing-to-merge" | "hero-mode" | "refused" | "too-long" | "failed";
 export type EnsureResult = {
@@ -38,14 +41,14 @@ export type EnsureOpts = {
 	/** The branch the PR comes from, and the effort it is (the title names it); absent effort: the branch alone. */
 	branch: string;
 	effort?: string | null;
-	/** The effort root's path: its body (as on the pushed branch) and its scopes' PR counts are the description. */
+	/** The effort root's path: its body (as on the pushed branch) and its current iteration's work PR counts describe it. */
 	root?: string | null;
 	/**
 	 * The iteration the PR lands (the one the checkout records to, or the one being closed); else the root's
 	 * `meta.current-iteration`. With one and a root to read, the title is `<effort title>: iteration <n>` (`iterationTitle`).
 	 */
 	iteration?: number | null;
-	/** Runs gh and az for the scope PRs' states (tests pass a fake); else the real CLIs. */
+	/** Runs gh and az for the work PRs' states (tests pass a fake); else the real CLIs. */
 	run?: Runner;
 	/** The host, gh or az (tests pass a fake runner to one). */
 	provider: PrProvider;
@@ -242,53 +245,46 @@ function render(list: Entry[], d: Draw): Item[] {
 	return items;
 }
 
-/** A PR the effort drives in one of its scopes' repos: its URL, and its state where the host could tell. */
+/** A PR the effort drives in another repo (a work PR): its URL, and its state where the host could tell. */
 export type ScopePr = { url: string; state?: "merged" | "open" | "draft" | "closed" };
-/** How long a provider may take to say a scope PR's state before its link goes alone (the CLI is killed then). */
+/** How long a provider may take to say a work PR's state before its link goes alone (the CLI is killed then). */
 export const STATE_TIMEOUT_MS = 15_000;
-/** How many scope PRs' states are asked at once, and at most in all: the rest go as links alone. */
+/** How many work PRs' states are asked at once, and at most in all: the rest go as links alone. */
 export const STATE_CONCURRENCY = 6;
 export const STATE_LOOKUPS = 40;
-/** How long all the scope PRs' states may take together: any still unknown then goes as a link alone. */
+/** How long all the work PRs' states may take together: any still unknown then goes as a link alone. */
 export const STATE_DEADLINE_MS = 30_000;
 /** A URL the description links as it is: https, and nothing that would end or break a markdown link. */
 const SAFE_URL = /^https:\/\/[^\s()[\]<>]+$/;
 
+/** A PR URL's repo as a key: `github <host>/<owner>/<repo>` or `ado <org>/<project>/<repo>`, lowercased. */
+const repoKey = (o: { host: "github"; hostname?: string; owner: string; repo: string } | { host: "ado"; org: string; project: string; repo: string }) =>
+	(o.host === "github" ? `github ${o.hostname ?? "github.com"}/${o.owner}/${o.repo}` : `ado ${o.org}/${o.project}/${o.repo}`).toLowerCase();
+
 /**
- * Each scope entry's `prs:` (a front matter line parser: katy has no YAML library), in the order listed: a block list
- * (`prs:` then `- <url>` lines) or a flow one (`prs: [<url>, <url>]`, in the entry's own `{…}` too). Only https URLs
- * with no whitespace, parentheses, brackets or angle brackets.
+ * The current iteration's `work-prs` grouped by the repo each URL names (parsePrUrl), in the order first listed: each
+ * group's `key` (repoKey) and its repo's name from the URL (`repo`), each URL once and only https ones with nothing that
+ * would break a markdown link. A URL parsePrUrl doesn't take (a host it doesn't read) goes in a group of its host.
  */
-export function scopePrs(front: string): { key: string; prs: string[] }[] {
-	const lines = (front.replace(/\r\n/g, "\n").match(/^scopes:[ \t]*\n((?:[ \t-].*(?:\n|$))*)/m)?.[1] ?? "").split("\n");
-	const top = Math.min(...lines.filter((l) => /^\s*- /.test(l)).map((l) => l.search(/-/)));
-	const url = (s: string) => s.trim().replace(/^["']|["']$/g, "");
-	const flow = (s: string) => s.split(",").map(url).filter((u) => SAFE_URL.test(u));
-	const out: { key: string; prs: string[] }[] = [];
-	let at: number | null = null;
-	for (const l of lines) {
-		const indent = l.search(/\S/);
-		if (indent < 0) continue;
-		if (indent === top && l.trimStart().startsWith("- ")) {
-			const m = l.match(/^\s*- ["']?([^\s"':{}]+)["']?:\s*(.*)$/);
-			at = null;
-			if (!m) continue;
-			out.push({ key: m[1]!, prs: flow(m[2]!.match(/\bprs:\s*\[([^\]]*)\]/)?.[1] ?? "") });
-			continue;
+export function workPrGroups(urls: string[], env: NodeJS.ProcessEnv = process.env): { key: string; repo: string; prs: string[] }[] {
+	const groups = new Map<string, { key: string; repo: string; prs: string[] }>();
+	for (const url of new Set(urls)) {
+		if (!SAFE_URL.test(url)) continue;
+		let key: string;
+		let repo: string;
+		try {
+			const { ref } = parsePrUrl(url, env);
+			key = repoKey(ref.host === "ado" ? { host: "ado", org: ref.org, project: ref.project, repo: ref.repo } : { host: "github", hostname: ref.hostname, owner: ref.owner, repo: ref.repo });
+			repo = ref.repo;
+		} catch {
+			repo = new URL(url).hostname;
+			key = `other ${repo}`;
 		}
-		const entry = out.at(-1);
-		if (!entry || indent <= top) continue;
-		const p = l.match(/^\s*prs:\s*(.*)$/);
-		if (p) {
-			const f = p[1]!.match(/^\[([^\]]*)\]/);
-			if (f) entry.prs.push(...flow(f[1]!));
-			at = f ? null : indent;
-			continue;
-		}
-		if (at !== null && indent >= at && /^\s*- /.test(l)) entry.prs.push(...flow(l.replace(/^\s*- /, "")));
-		else at = null;
+		const g = groups.get(key) ?? { key, repo, prs: [] };
+		g.prs.push(url);
+		groups.set(key, g);
 	}
-	return out.filter((e) => e.prs.length);
+	return [...groups.values()];
 }
 
 /** A github.com PR URL's owner, repo and number. */
@@ -304,7 +300,7 @@ function adoPr(url: string): { org: string; project: string; repo: string; id: s
 	}
 }
 
-/** A host's word for a PR's state, as a scope PR's. */
+/** A host's word for a PR's state, as a work PR's. */
 const ghState = (j: { state?: string; isDraft?: boolean; mergedAt?: string | null } | null | undefined): ScopePr["state"] =>
 	!j ? undefined : j.mergedAt || j.state === "MERGED" ? "merged" : j.state === "CLOSED" ? "closed" : j.state === "OPEN" ? (j.isDraft ? "draft" : "open") : undefined;
 
@@ -433,34 +429,35 @@ export async function prStates(urls: string[], run: Runner, ms = STATE_TIMEOUT_M
 	return new Map(out);
 }
 
-/** A doc's `name:` on `rev`, its YAML scalar unquoted; undefined when there is no such doc or name. */
-async function nameAt(main: string, rev: string, path: string): Promise<string | undefined> {
-	const r = await git(main, ["show", `${rev}:${path}`]);
-	if (r.code !== 0) return undefined;
-	const front = r.stdout.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+/** A doc's front matter `name:`, its YAML scalar unquoted; undefined when it has none. */
+function nameOf(front: string): string | undefined {
 	const raw = front.match(/^name:[ \t]*(.+?)[ \t]*$/m)?.[1];
 	const name = raw && (/^".*"$/.test(raw) ? raw.slice(1, -1).replace(/\\"/g, '"') : /^'.*'$/.test(raw) ? raw.slice(1, -1).replace(/''/g, "'") : raw).trim();
 	return name || undefined;
 }
 
-const QUID_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
- * What a scope's PR group is called: its repo doc's `name` (`.nosedive/repos/<key>.md`); for the hero's own id, which
- * has no repo doc, the name of its root doc (`kb/<key>.md`, else the root the hero's config lists for it), else "hero";
- * else the key as written.
+ * The hero's repo docs on `rev` (`.nosedive/repos/*.md`) by the repos they name: each doc's `name`, keyed (repoKey) by
+ * every URL its front matter gives (`meta.url`, `meta.remotes`' values) that parseOrigin reads (github.com or Azure
+ * DevOps), the first doc winning. What a work PR group is called when its repo has a doc.
  */
-async function scopeName(main: string, rev: string, key: string): Promise<string> {
-	if (!QUID_KEY.test(key)) return key;
-	const named = (await nameAt(main, rev, `.nosedive/repos/${key}.md`)) ?? (await nameAt(main, rev, `kb/${key}.md`));
-	if (named) return named;
-	const config = await git(main, ["show", `${rev}:.nosedive/config.yaml`]);
-	if (config.code !== 0) return key;
-	const listed = config.stdout.match(new RegExp(`^[ \\t]*-[ \\t]*["']?([^\\s"'{},:\\[\\]]*${key}\\.md)`, "im"))?.[1];
-	const root = listed ? await nameAt(main, rev, listed.replace(/^\.\//, "")) : undefined;
-	if (root) return root;
-	const id = config.stdout.match(/^(["']?)id\1[ \t]*:[ \t]*(["']?)([^\s"'#]+)\2/m)?.[3];
-	return listed || id?.toLowerCase() === key.toLowerCase() ? "hero" : key;
+async function repoDocNames(main: string, rev: string): Promise<Map<string, string>> {
+	const out = new Map<string, string>();
+	const list = await git(main, ["ls-tree", "--name-only", `${rev}:.nosedive/repos`]);
+	if (list.code !== 0) return out;
+	for (const file of list.stdout.split("\n").filter((f) => f.endsWith(".md"))) {
+		const r = await git(main, ["show", `${rev}:.nosedive/repos/${file}`]);
+		if (r.code !== 0) continue;
+		const front = r.stdout.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
+		const name = nameOf(front);
+		if (!name) continue;
+		for (const m of front.matchAll(/^[ \t]+[\w.-]+:[ \t]*["']?((?:https?|ssh):\/\/[^\s"']+|[\w.-]+@[\w.-]+:[^\s"']+)["']?[ \t]*$/gm)) {
+			const o = parseOrigin(m[1]!);
+			const key = o && repoKey(o.host === "ado" ? o : { host: "github", owner: o.owner, repo: o.repo });
+			if (key && !out.has(key)) out.set(key, name);
+		}
+	}
+	return out;
 }
 
 /** A repo name as plain text in a bold label: markdown's own characters escaped. */
@@ -474,7 +471,7 @@ function repoHeader(repo: string, links: ScopePr[]): string {
 	return `**${mdText(repo)}**: ${counts.length ? counts.join(" · ") : `${links.length} PR${links.length === 1 ? "" : "s"}`}`;
 }
 
-/** A scope's line under an effort's description: its name, and its PRs with each one's state where the host told. */
+/** A repo's line under an effort's description: its name, and its PRs with each one's state where the host told. */
 export type ScopeCount = { repo: string; links: ScopePr[] };
 
 /** The cap a description is held to on a host: 50 below its limit (3950 on Azure DevOps, 65486 on GitHub). */
@@ -701,8 +698,9 @@ export function absoluteLinks(body: string, root: string, link: DocLink): string
 
 /**
  * An effort PR's description: the effort root's markdown body as written, its front matter dropped and its relative
- * links made absolute (`absoluteLinks`), then one line per scope that lists PRs, its name and its PRs' counts by state
- * (`**tool**: 31 merged · 4 open · 2 draft`). Nothing is trimmed and nothing added: `checkLength` says whether it fits.
+ * links made absolute (`absoluteLinks`), then one line per repo the current iteration's work PRs are in, its name and
+ * its PRs' counts by state (`**tool**: 31 merged · 4 open · 2 draft`). Nothing is trimmed and nothing added:
+ * `checkLength` says whether it fits.
  */
 export function effortDescription(doc: string, o: { root: string; link: DocLink; scopes?: ScopeCount[]; cap?: number; rootUrl?: string | null }): string {
 	const body = doc.replace(/\r\n/g, "\n").replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "").trim();
@@ -719,7 +717,7 @@ export const summaryNote = (root: string, rootUrl: string, left: string[]) =>
 /**
  * An effort root too long for the host's cap, summarised, never cut mid-line: its sections (`## ` headings, outside
  * fences) kept whole in order while they fit, the rest named in a closing note linking the full root on its branch, then
- * the scopes' count lines. An opening section that can't fit whole keeps its paragraphs while they fit.
+ * the repos' count lines. An opening section that can't fit whole keeps its paragraphs while they fit.
  */
 export function summariseEffort(body: string, counts: string[], o: { cap: number; root: string; rootUrl: string }): string {
 	const sections: string[][] = [[]];
@@ -756,19 +754,29 @@ export function summariseEffort(body: string, counts: string[], o: { cap: number
 }
 
 /**
- * Renders the effort root `doc` (the file at `root`) as its PR's description: its scopes' `prs:` asked of their hosts
- * (`prStates`, each call given up after `ms`, all after `deadline`), each scope named as `scopeName` says from `rev`.
+ * Renders the effort root `doc` (the file at `root`) as its PR's description: its current iteration's `work-prs`
+ * (katy#340; scopes' `prs:` are never read) grouped by the repo each URL names (workPrGroups), asked of their hosts
+ * (`prStates`, each call given up after `ms`, all after `deadline`), each group named by the repo doc on `rev` whose
+ * remote is that repo, else the repo's name from the URL.
  */
 export async function renderEffort(o: { main: string; rev: string; root: string; doc: string; link: DocLink; run?: Runner; ms?: number; deadline?: number; cap?: number; rootUrl?: string | null }): Promise<string> {
-	const front = o.doc.replace(/\r\n/g, "\n").match(/^---\n([\s\S]*?)\n---(\n|$)/)?.[1] ?? "";
-	const scopes = scopePrs(front);
-	// Asked a scope at a time, round the scopes, so the lookups left after each repo's own call reach every scope.
-	const longest = Math.max(0, ...scopes.map((s) => s.prs.length));
-	const states = scopes.length ? await prStates(Array.from({ length: longest }, (_, i) => scopes.flatMap((s) => s.prs[i] ?? [])).flat(), o.run ?? runCmd, o.ms, o.deadline) : new Map<string, ScopePr["state"]>();
-	const counted = await Promise.all(
-		scopes.map(async (s) => ({ repo: await scopeName(o.main, o.rev, s.key), links: [...new Set(s.prs)].map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) })),
-	);
+	const groups = workPrGroups(currentWorkPrs(o.doc));
+	// Asked a repo at a time, round the repos, so the lookups left after each repo's own call reach every repo.
+	const longest = Math.max(0, ...groups.map((g) => g.prs.length));
+	const states = groups.length ? await prStates(Array.from({ length: longest }, (_, i) => groups.flatMap((g) => g.prs[i] ?? [])).flat(), o.run ?? runCmd, o.ms, o.deadline) : new Map<string, ScopePr["state"]>();
+	const names = groups.length ? await repoDocNames(o.main, o.rev) : new Map<string, string>();
+	const counted = groups.map((g) => ({ repo: names.get(g.key) ?? g.repo, links: g.prs.map((url): ScopePr => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) })) }));
 	return effortDescription(o.doc, { root: o.root, link: o.link, scopes: counted, ...(o.cap ? { cap: o.cap } : {}), ...(o.rootUrl ? { rootUrl: o.rootUrl } : {}) });
+}
+
+/**
+ * What a closing iteration brings (katy#340): its `work-prs`, each with its state where the host told (prStates, within
+ * its timeouts), in the order listed.
+ */
+export async function withStates(urls: string[], run: Runner = runCmd, ms?: number, deadline?: number): Promise<ScopePr[]> {
+	if (!urls.length) return [];
+	const states = await prStates(urls, run, ms, deadline);
+	return [...new Set(urls)].map((url) => ({ url, ...(states.get(url) ? { state: states.get(url) } : {}) }));
 }
 
 /** What trimming took to keep the description under the cap. */
