@@ -304,7 +304,7 @@ async function commitRoot(main: string, e: Effort, edit: (doc: string) => string
  * Records PR `n` as the `hero-pr` of the effort's current iteration (`meta.current-iteration`'s entry; `iteration`, the
  * one the checkout records to, when the root names none), as its `url`: a commit on the local branch recording to the
  * effort's branch (commitRoot). A deprecated `meta.branch` is renamed `meta.hero-branch` in the same commit; the old
- * `iteration`, `hero-pr` and `past-prs` are left as they are. No URL from the host: nothing written, with why (an
+ * `iteration`, `hero-pr` and `past-prs` are left as they are, and a root on them alone is refused (rewritable). No URL from the host: nothing written, with why (an
  * iteration's `hero-pr` is a URL).
  */
 export async function setHeroPr(main: string, e: Effort, n: number, url?: string | null, iteration: number | null = null): Promise<{ written: boolean; commit?: string; hint?: string }> {

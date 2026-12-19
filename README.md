@@ -376,7 +376,8 @@ current one: `katy:pr --ensure` and `--attach` write the current entry's `hero-p
 answer it as `heroPr` and `heroPrUrl` unless it merged, the newest merged entry as `lastPr`. The deprecated
 `meta.branch` is still read, renamed the next time katy records the PR, and `katy:doctor` warns of it
 (`effort-meta:<name>`). The old `meta.iteration`, `meta.hero-pr` and `meta.past-prs` are no longer read or written:
-convert a root that keeps them by hand (`katy:doctor` names it, `effort-iterations:<name>`, and never rewrites it).
+convert a root that keeps them by hand (`katy:doctor` names it, `effort-iterations:<name>`, and never rewrites it;
+the close, `--ensure` and `--attach` refuse a root still on them alone, so no root holds two histories).
 Heroes that wear katy re-pin the effort kind's schema when they take a katy that changes it (`nosedive crud <root id>
 --kind katy:effort`, which `katy:doctor` names as `effort-kind:<name>`). A root holding what `meta.iterations` can't
 (a second entry for one iteration, a value or line katy can't read, an entry field the kind doesn't declare, a blank

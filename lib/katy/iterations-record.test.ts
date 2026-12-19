@@ -94,16 +94,21 @@ test("a close leaves no merged PR in an open slot: the next entry, or another st
 	assert.deepEqual(e.iterations.map((i) => [i.n, i.heroPr, i.state]), [[3, null, "open"], [2, 12, "merged"], [1, null, "open"]]);
 });
 
-test("katy:pr --ensure and --attach write hero-pr on the current entry only, leaving the old keys as they are", () => {
+test("katy:pr --ensure and --attach write hero-pr on the current entry only; a root still on the old keys alone is refused", () => {
 	const open = ROOT(`  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n`);
 	const set = withHeroPr(open, PR(13));
 	assert.equal(set, open.replace("    - n: 3\n      hero-pr: null\n", `    - n: 3\n      hero-pr: ${PR(13)}\n`), "the current entry alone");
 	assert.equal(withHeroPr(set, PR(13)), set, "the same PR: unchanged");
 	assert.equal(withHeroPr(set, `${PR(13)}/`), set, "the same PR with a trailing slash: unchanged");
-	// A root naming no iteration takes the one the checkout records to; the old keys stay, untouched and unread.
-	const old = withHeroPr(ROOT(`  iteration: 4\n  hero-pr: 13\n`), PR(13), 2);
-	assert.equal(metaLines(frontOf(old)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  iteration: 4\n  hero-pr: 13\n  stage: implement\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(13)}\n`);
-	assert.deepEqual([parseEffort(old, "p")!.heroPr, parseEffort(old, "p")!.legacyIterations], [13, ["iteration", "hero-pr"]]);
+	// A root naming no iteration takes the one the checkout records to.
+	assert.match(withHeroPr(ROOT(""), PR(13), 2), /^ {2}current-iteration: 2\n {2}iterations:\n {4}- n: 2\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/13\n/m);
+	// A converted root that still keeps an old key: written, the old key left untouched and unread.
+	const kept = withHeroPr(ROOT(`  hero-pr: 13\n  current-iteration: 4\n  iterations: []\n`), PR(14));
+	assert.equal(metaLines(frontOf(kept)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  hero-pr: 13\n  current-iteration: 4\n  iterations:\n    - n: 4\n      hero-pr: ${PR(14)}\n  stage: implement\n`);
+	// A root still on the old keys alone: refused, so no root holds two histories that disagree.
+	const old = ROOT(`  iteration: 4\n  hero-pr: ${PR(13)}\n`);
+	refuses(() => withHeroPr(old, PR(13), 4), /keeps meta\.iteration, meta\.hero-pr and no meta\.iterations, so it isn't rewritten: .*convert it by hand first/, "attach on an unconverted root");
+	refuses(() => withClosedIteration(old, 4, 5, { id: "13", url: PR(13) }), /convert it by hand first/, "close on an unconverted root");
 });
 
 test("rootIteration reads meta.current-iteration alone", () => {
@@ -132,6 +137,8 @@ test("what meta.iterations can't hold refuses a rewrite, never dropped: a flow l
 		[entry("      opened: 2026-12-01\n"), /its opened/, "an undeclared field"],
 		[entry("      closed: last week\n"), /its closed "last week", not a date/, "a closed that isn't a date"],
 		[entry(`    - n: 3\n      hero-pr: ${PR(9)}\n`), /a second meta\.iterations entry for 3/, "a second entry for one n"],
+		[entry(`      hero-pr: ${PR(9)}\n`), /the line "hero-pr: https:\/\/github\.com\/o\/hero\/pull\/9" in meta\.iterations/, "a field given twice in one entry"],
+		[ROOT("  current-iteration:\n    2\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: null\n"), /meta\.current-iteration's value on the line below it/, "the pointer's value on the next line"],
 	] as const) {
 		refuses(() => withCurrentPr(doc, PR(13)), why, label);
 		refuses(() => withClosedIteration(doc, 3, 4), /isn't rewritten/, label);
