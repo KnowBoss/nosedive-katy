@@ -298,8 +298,11 @@ const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | nul
 	"system-reminder": null,
 	"agent-message": null,
 };
-/** A block at the start of the text: its tag (attributes allowed on the opening tag), its body, up to its own closing tag. */
-const LEADING_BLOCK = /^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/;
+/**
+ * A block at the start of the text: its tag (attributes allowed on the opening tag, never a `<`, so a tag the pilot left
+ * unclosed can't swallow the next one), its body, up to its own closing tag.
+ */
+const LEADING_BLOCK = /^<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>([\s\S]*?)<\/\1>/;
 
 /**
  * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of

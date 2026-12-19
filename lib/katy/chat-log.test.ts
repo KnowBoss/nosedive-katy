@@ -262,6 +262,11 @@ test("hook user-prompt skips a subagent's <agent-message> hand-back, alone or wi
 	const mixed = `${handBack}\nthanks, now open the PR`;
 	assert.equal((await h.prompt(mixed)).recorded, true);
 	assert.equal(messages(h.dir).at(-1)!.text, mixed, "the pilot's text is kept, the block untouched");
+	// A tag the pilot left unclosed doesn't take the next block as its attributes.
+	const unclosed = `<agent-message is missing its bracket:\n${handBack}`;
+	assert.equal(harnessOnly(unclosed), false);
+	assert.equal((await h.prompt(unclosed)).recorded, true);
+	assert.equal(messages(h.dir).at(-1)!.text, unclosed, "logged whole, verbatim");
 	assert.equal(harnessOnly("<agent-message>no attributes</agent-message>"), true);
 	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-message> b"), false);
 	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-messages>"), false, "its own closing tag");
