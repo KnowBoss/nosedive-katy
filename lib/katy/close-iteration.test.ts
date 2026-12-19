@@ -130,10 +130,10 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "root(alpha): start iteration 2");
 		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), `origin/${ITER2}`, "pushed with -u: the local branch records to .2");
 		assert.equal(rootIteration(readFileSync(join(o.main, h.made.path), "utf8")), 2);
-		// The merged PR moved out of meta.hero-pr into meta.past-prs (katy#301): no PR for .2 yet, the last one merged.
+		// Iteration 1's entry is merged and closed today, and 2's has no PR yet (katy#301, katy#324).
 		const root = readFileSync(join(o.main, h.made.path), "utf8");
-		assert.doesNotMatch(root, /^ {2}hero-pr:/m);
-		assert.match(root, /^ {2}past-prs:\n {4}- url: https:\/\/github\.com\/o\/hero\/pull\/41\n {6}iteration: 1\n/m);
+		assert.doesNotMatch(root, /^ {2}(hero-pr|past-prs|iteration):/m);
+		assert.match(root, new RegExp(`^ {2}current-iteration: 2\\n {2}iterations:\\n {4}- n: 2\\n {6}hero-pr: null\\n {4}- n: 1\\n {6}hero-pr: https://github\\.com/o/hero/pull/41\\n {6}state: merged\\n {6}closed: ${new Date().toISOString().slice(0, 10)}\\n`, "m"));
 		const lastPr = { number: 41, url: "https://github.com/o/hero/pull/41", state: "merged", iteration: 1 };
 		const row = ((await runCommand("efforts", {}, env)).efforts as Record<string, unknown>[]).find((e) => e.name === "alpha")!;
 		assert.deepEqual([row.heroPr, row.heroPrUrl, row.lastPr, "pastPrs" in row], [null, null, lastPr, false]);

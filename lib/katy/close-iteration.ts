@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { worktreesOn } from "./push.ts";
-import { bookkeepingCommit, canMove, type Iteration, isSplit, setMeta, setRecordTarget, withPastPr } from "./efforts.ts";
+import { bookkeepingCommit, canMove, type Iteration, isSplit, setRecordTarget, withClosedIteration } from "./efforts.ts";
 import { git, must, out1, trunkOf, why } from "./gitx.ts";
 
 // katy:push --close-iteration (katy#238): an effort's iteration (`<effort branch>.<n>`) closes in one flow, run from it.
@@ -8,7 +8,7 @@ import { git, must, out1, trunkOf, why } from "./gitx.ts";
 //    checkout fast-forwarded and the iteration pushed plainly. 2. The effort's branch fast-forwarded to the iteration, a
 //    plain push. 3. The effort's branch compacted onto the trunk as katy:push does (planPush), the lease push printed for
 //    the pilot's word. 4. Once pushed, the PR described, titled `<effort title>: iteration <n>`. 5. Once merged, the next
-//    iteration cut from the trunk with the root's `meta.iteration` set to it, pushed with `-u`, the local branch on it.
+//    iteration cut from the trunk, recorded in the root's `meta.iterations` and `meta.current-iteration`, pushed with `-u`, the local branch on it.
 // An iteration is never force-pushed: every push here is plain, and only the effort's branch takes the lease push.
 
 export type CloseRefusal = { step: "check" | "merge" | "fast-forward" | "next"; why: string; items?: string[] };
@@ -136,7 +136,9 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
 
 /**
  * Step 5, once the iteration's PR merged: the next iteration cut from origin's trunk, with a `root(<effort>): start
- * iteration <n+1>` commit that sets the effort root's `meta.iteration` (when the trunk has the root), pushed plainly,
+ * iteration <n+1>` commit that records it in the effort root (when the trunk has the root): the closed iteration's
+ * `meta.iterations` entry merged and closed `closedOn` (today, UTC, by default), n+1's added and
+ * `meta.current-iteration` set to it, a root in the deprecated form rewritten (withClosedIteration). Pushed plainly,
  * then the local branch `git reset --keep` onto it and set to record to it, as `push -u` does (a split checkout keeps its
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
  * behind), or origin already has the next iteration (the refusal says how to take it up).
@@ -145,7 +147,7 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
  * without the effort's branch then: it is recreated at the trunk's merged tip, a plain push creating it (never a force
  * push), and a note says so. Without `merged`, a missing effort branch is refused as before.
  */
-export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string; merged?: boolean; mergedPr?: { id?: string | null; url?: string | null } }): Promise<Cut | CloseRefusal> {
+export async function cutNext(o: { main: string; effort: CloseEffort & { path: string }; iteration: Iteration; local: string; source: string; remote?: string; merged?: boolean; mergedPr?: { id?: string | null; url?: string | null }; closedOn?: string }): Promise<Cut | CloseRefusal> {
 	const { main, effort, iteration, local } = o;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
@@ -195,9 +197,9 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	const doc = await out1(main, ["show", `${base}:${effort.path}`]);
 	let commit = base;
 	if (doc !== null) {
-		// The closed iteration's PR merged: it moves out of meta.hero-pr into meta.past-prs, so the new iteration has no
-		// PR until katy:pr --ensure opens one (katy#301).
-		const text = `${setMeta(withPastPr(doc, iteration.n, o.mergedPr ?? {}), "iteration", String(next.n)).replace(/\n*$/, "")}\n`;
+		// The closed iteration's entry is marked merged and n+1's added with no PR, until katy:pr --ensure opens one
+		// (katy#301, katy#324); a root in the deprecated form is rewritten into meta.iterations by the same commit.
+		const text = `${withClosedIteration(doc, iteration.n, next.n, o.mergedPr ?? {}, o.closedOn).replace(/\n*$/, "")}\n`;
 		commit = await bookkeepingCommit(main, base, { files: new Map([[effort.path, text]]), message: `root(${effort.name}): start iteration ${next.n}\n` });
 	} else notes.push(`${trunk} has no ${effort.path}: the new iteration isn't recorded in the effort root`);
 	// Pushed first, so a failed push leaves the checkout as it was and a rerun cuts again; then the local branch moves onto

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./commands.ts";
-import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootEntryPath, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, PAST_PRS_KEPT, withPastPr, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
+import { addRootsLine, assignEfforts, heroPrOf, bookkeepingCommit, legacyLead, withLead, isEstablished, canMove, createEffort, dashEfforts, diverToken, dropRootsLine, effortName, effortOfFeat, findWorkFor, listEfforts, markerFile, matchEfforts, matchWords, modeOf, parseEffort, readEfforts, readMarker, retireEffort, retireEffortInto, rootEntryPath, rootRemoval, rootsOf, setMeta, STAGES, switchEffort, withClosedIteration, typoBudget, typoDistance, watchEffort, writeMarker } from "./efforts.ts";
 import { DIVE_BRANCH, trunkOf } from "./gitx.ts";
 import { effortDoc } from "./test-crud.ts";
 import { commit, EMAIL, sh, team } from "./test-team.ts";
@@ -448,7 +448,7 @@ test("a stale marker never overrides the pilot's own trunk effort: one from an o
 });
 
 test("findWorkFor: an effort's own list, its stage's defaults without one, tidy only in main mode", () => {
-	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", lead: "p", branch: "b", heroPr: 5, heroPrUrl: null, pastPrs: [], lastPr: null, deprecated: [], stage, findWork, goals: [], form: { form: "literal" as const, kind: "katy:effort" } });
+	const e = (findWork: { key: string; label: string; hint: string }[], stage: (typeof STAGES)[number] = "design") => ({ name: "x", id: "i", path: "p", kind: "katy:effort", gist: "g", lead: "p", branch: "b", heroPr: 5, heroPrUrl: null, lastPr: null, currentIteration: null, iterations: [], legacyIterations: [], deprecated: [], stage, findWork, goals: [], form: { form: "literal" as const, kind: "katy:effort" } });
 	const own = [{ key: "a", label: "A", hint: "h" }];
 	assert.deepEqual(findWorkFor({ mode: "effort", effort: e(own, "verify"), branch: "b" }), { effort: "x", heroPr: 5, heroPrUrl: null, stage: "verify", mode: "effort", categories: own }, "an own list wins over the stage's");
 	const keys = (stage: (typeof STAGES)[number]) => findWorkFor({ mode: "effort", effort: e([], stage), branch: "b" }).categories.map((c) => c.key);
@@ -803,7 +803,8 @@ test("katy declares the effort kind: lead (or its deprecated pilot) and hero-bra
 	assert.match(doc, /^- `meta\.lead`: /m, "the About names lead");
 	assert.match(fm, /hero-branch:\n\s+type: string\n/);
 	assert.match(fm, /branch:\n\s+description: "Deprecated: /);
-	assert.match(fm, /hero-pr:\n\s+anyOf:\n\s+- type: string\n\s+pattern: .*pullrequest.*\n\s+- description: "Deprecated: [^"]*"\n\s+type: integer\n/);
+	assert.match(fm, /\n {6}hero-pr:\n\s+description: "Deprecated: [^"]*"\n\s+anyOf:\n\s+- type: string\n\s+pattern: .*pullrequest.*\n\s+- description: "Deprecated: [^"]*"\n\s+type: integer\n/);
+	assert.match(fm, /\n {6}iterations:\n {8}type: array\n {8}items:\n {10}type: object\n {10}additionalProperties: false\n {10}required:\n {12}- n\n/, "katy#324: one entry per iteration");
 	for (const p of ["hero-pr:", "find-work:", "key:", "label:", "hint:"]) assert.ok(fm.includes(p), p);
 	assert.match(fm, /stage:\n\s+type: string\n\s+enum:\n\s+- design\n\s+- implement\n\s+- verify\n\s+- evaluate\n\s+default: design\n/);
 	assert.match(doc, /^## Drop when$/m);
@@ -944,30 +945,19 @@ test("an effort root's meta: hero-branch and hero-pr as a URL, and the deprecate
 	const pattern = new RegExp(readFileSync(join(capeDir, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8").match(/^ +pattern: (\^https:.*)$/m)![1]!);
 	for (const v of [gh, ado, `${gh}/`, "HTTPS://github.com/o/r/pull/1", "https://github.com/o/r/PULL/1", "https://dev.azure.com/o/p/_git/r/pullRequest/1", "https://example.test/x"]) assert.equal(heroPrOf(v).heroPrUrl !== null, pattern.test(v), v);
 	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n  stage: design\n"), gh);
-	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  hero-pr: ${gh}\\n  stage: design\\n`), "renamed and rewritten where they stand");
+	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  current-iteration: 1\\n  iterations:\\n    - n: 1\\n      hero-pr: ${gh}\\n  stage: design\\n`), "renamed, and the bare number rewritten as the current iteration's URL where it stood");
 	assert.deepEqual(parseEffort(upgraded, "p")!.deprecated, []);
 });
 
-test("withPastPr: an iteration's close moves the merged PR out of hero-pr into past-prs, newest first and capped; lastPr reads it (katy#301)", () => {
+test("withClosedIteration: a close marks the closed entry merged and adds n+1 with no PR; the host's PR wins, a bare number goes (katy#301, katy#324)", () => {
 	const doc = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000000ea\nname: alpha\ngist: "a"\nmeta:\n  lead: test-pilot\n  hero-branch: b\n${meta}links:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# Alpha\n`;
 	const pr = (n: number) => `https://github.com/example-owner/example-hero/pull/${n}`;
-	// The root's own hero-pr moves, with the iteration it closed; the rest of meta and the links stay as they were.
-	const moved = withPastPr(doc(`  hero-pr: ${pr(41)}\n  iteration: 1\n`), 1);
-	assert.equal(moved, doc(`  iteration: 1\n  past-prs:\n    - url: ${pr(41)}\n      iteration: 1\n`));
-	const e = parseEffort(moved, "p")!;
-	assert.deepEqual([e.heroPr, e.heroPrUrl, e.pastPrs, e.lastPr], [null, null, [{ url: pr(41), number: 41, iteration: 1 }], { number: 41, url: pr(41), state: "merged", iteration: 1 }]);
-	// The next close puts its PR first, the list replaced where it stands, and keeps the newest PAST_PRS_KEPT.
-	let text = moved.replace("  iteration: 1\n  past-prs:", `  hero-pr: ${pr(42)}\n  past-prs:`);
-	text = withPastPr(text, 2);
-	assert.deepEqual(parseEffort(text, "p")!.pastPrs.map((p) => [p.number, p.iteration]), [[42, 2], [41, 1]]);
-	assert.doesNotMatch(text, /hero-pr:/);
-	for (let n = 3; n <= 8; n++) text = withPastPr(withHeroPr(text, pr(40 + n)), n);
-	assert.deepEqual(parseEffort(text, "p")!.pastPrs.map((p) => p.number), [48, 47, 46, 45, 44].slice(0, PAST_PRS_KEPT));
-	assert.match(text, /^ {2}lead: test-pilot\n {2}hero-branch: b\n {2}past-prs:\n( {4}- url: \S+\n {6}iteration: \d+\n){5}links:\n/m, "the list stays in meta, ahead of links");
 	// The PR the host says merged wins over a stale hero-pr; a hero-pr of another number isn't kept as merged.
-	const stale = withPastPr(doc(`  hero-pr: ${pr(7)}\n`), 3, { id: "9", url: pr(9) });
-	assert.deepEqual(parseEffort(stale, "p")!.pastPrs, [{ url: pr(9), number: 9, iteration: 3 }]);
-	assert.deepEqual(parseEffort(withPastPr(doc(`  hero-pr: ${pr(7)}\n`), 3, { id: "9" }), "p")!.pastPrs, [], "no URL for #9, and #7 isn't it: hero-pr only removed");
-	assert.deepEqual(parseEffort(withPastPr(doc("  hero-pr: 12\n"), 1), "p")!.heroPr, null, "a bare number has no URL to keep: only removed");
-	assert.equal(withPastPr(doc("  stage: design\n"), 1), doc("  stage: design\n"), "nothing to move: as it was");
+	const stale = parseEffort(withClosedIteration(doc(`  hero-pr: ${pr(7)}\n`), 3, 4, { id: "9", url: pr(9) }, "2026-12-18"), "p")!;
+	assert.deepEqual([stale.heroPr, stale.lastPr, stale.currentIteration], [null, { number: 9, url: pr(9), state: "merged", iteration: 3 }, 4]);
+	const other = parseEffort(withClosedIteration(doc(`  hero-pr: ${pr(7)}\n`), 3, 4, { id: "9" }, "2026-12-18"), "p")!;
+	assert.deepEqual([other.heroPr, other.lastPr, other.iterations.find((e) => e.n === 3)], [null, null, { n: 3, heroPr: null, heroPrUrl: null, state: "merged", closed: "2026-12-18" }], "no URL for #9, and #7 isn't it: no PR kept");
+	assert.deepEqual(parseEffort(withClosedIteration(doc("  hero-pr: 12\n"), 1, 2, {}, "2026-12-18"), "p")!.lastPr, null, "a bare number has no URL to keep");
+	// The meta keys around the pair and the links stay as they were; a root with none gets the pair at meta's end.
+	assert.equal(withClosedIteration(doc("  stage: design\n"), 1, 2, {}, "2026-12-18"), doc("  stage: design\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: null\n    - n: 1\n      hero-pr: null\n      state: merged\n      closed: 2026-12-18\n"));
 });
