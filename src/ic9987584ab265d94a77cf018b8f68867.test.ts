@@ -35,5 +35,7 @@ test("approve-wait <seconds>", async () => {
 	assert.deepEqual([low.failed, low.json.approveWait.seconds, low.json.changed], [false, 5, false]);
 	const viaRpc = await runCommand("approve-wait", { seconds: "501" }, { cwd: hero, writer: { rpc: { app: "brij" } } });
 	assert.deepEqual([(viaRpc.approveWait as { seconds: number }).seconds, viaRpc.changed], [500, true]);
+	// However long the number, the top bound.
+	for (const big of ["1000000", "9".repeat(400)]) assert.equal((await runImpl(set, hero, { seconds: big }, app)).json.approveWait.seconds, 500, big.slice(0, 12));
 	assert.match(readFileSync(config, "utf8"), /approve-wait: 500\n/);
 });

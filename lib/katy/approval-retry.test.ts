@@ -275,6 +275,12 @@ test("a credential the summary's clip would cut in two is scrubbed first: neithe
 	assert.doesNotMatch(q!.approval!.summary, /hunter2/, "the summary");
 	assert.doesNotMatch(q!.text, /hunter2/, "the Decide");
 	assert.doesNotMatch(q!.approval!.command, /hunter2/, "the kept command");
+	// The agent's own description, clipped to 200, is scrubbed first too.
+	const { dir } = await setup();
+	const description = `${"a".repeat(180)} https://bob:hunter2hunter2@example.com/repo.git`;
+	const made = (await runCommand("approval-request", { tool: "Bash", cwd: dir, input: JSON.stringify({ command: "ls", description }) }, { cwd: dir })) as { approval: ApprovalCard };
+	assert.match(made.approval.hint, /The agent says: /);
+	assert.doesNotMatch(made.approval.hint, /hunter2/, "the hint");
 });
 
 test("a deleted thread drops its picks; the inbox hands the pick back in place of its answer and acks it", async () => {

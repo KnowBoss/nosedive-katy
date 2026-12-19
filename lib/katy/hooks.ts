@@ -1362,7 +1362,8 @@ export async function requestCard(hero: Hero, channel: KatyChannel, env: NodeJS.
 	const trusted = opts.trusted === true;
 	const description = typeof input.input.description === "string" ? plain(input.input.description) : "";
 	// The agent's own words on what it is doing are shown as its own, after katy's own note: never above it.
-	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}.` : "", description ? `The agent says: ${chatText(clip(description, 200), secrets)}` : ""].filter(Boolean).join(" ");
+	// Scrubbed before it is clipped, as the summary is: a secret the clip cuts in two would slip past the scrubber.
+	const hint = [askRule ? `Matches your ask rule ${plain(askRule)}.` : "", description ? `The agent says: ${clip(chatText(description, secrets), 200)}` : ""].filter(Boolean).join(" ");
 	const card = requestApproval(channel.dir, {
 		event: input.event, tool, command: chatText(command, secrets), summary: plain(chatText(summary, secrets)), label: tool, hint,
 		grade, askRule, asker: trusted ? who.long : "an unverified caller (katy:approval-request)", askerShort: trusted ? who.name : "an unverified caller", askerKind: trusted ? who.kind : "unverified", agent: trusted ? who.agent : null, cwd, session: input.session, agentId: input.agentId, agentType: input.agentType,
