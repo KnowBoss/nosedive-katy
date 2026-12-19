@@ -29,9 +29,9 @@ async function setup() {
 	const app = cardApp(dir, "brij");
 	await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, { cwd: dir });
 	setApprovalReview(hero, false);
-	const expire = async (command: string, extra: { agentId?: string; agentType?: string } = {}) => {
+	const expire = async (command: string, extra: { agentId?: string; agentType?: string; cwd?: string } = {}) => {
 		let t = Date.now();
-		return permission(hero, channel, { ...process.env, CLAUDE_CONFIG_DIR: dir }, { event: "PermissionRequest", session: "s1", tool: "Bash", input: { command }, cwd: dir, agentId: extra.agentId ?? null, agentType: extra.agentType ?? null, mode: null }, {
+		return permission(hero, channel, { ...process.env, CLAUDE_CONFIG_DIR: dir }, { event: "PermissionRequest", session: "s1", tool: "Bash", input: { command }, cwd: extra.cwd ?? dir, agentId: extra.agentId ?? null, agentType: extra.agentType ?? null, mode: null }, {
 			app: { app: "brij", pub: app.publicKey }, config: { waitMs: 5_000, grade: false, grader: null }, now: () => t, sleep: async (ms) => { t += ms; },
 		});
 	};
@@ -270,6 +270,23 @@ test("an allowed call whose command was kept with secrets redacted is never hand
 	const [item] = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
 	assert.match(String(item!.note), /re-run its own original step \(its command or cwd shows secrets as <redacted>: never run the text shown/);
 	assert.doesNotMatch(String(item!.note), /re-run exactly this step/);
+});
+
+test("a cwd that holds one of the hero's known tokens keeps it out of the Decide, its record and the pick; the card's digest stays its own", async () => {
+	const { hero, channel, expire, questions, wait, pick } = await setup();
+	// A known token with no credential shape: only the hero's own secrets list catches it.
+	const token = "plainknowntoken0123456789";
+	writeFileSync(join(hero.local, "bridge-token"), `${token}\n`);
+	const out = await expire("ls", { cwd: `/w/${token}/repo` });
+	const card = JSON.parse(readFileSync(join(channel.dir, "approvals", `${out.approval}.json`), "utf8")) as ApprovalCard;
+	const [q] = await questions();
+	assert.doesNotMatch(q!.text, new RegExp(token), "the Decide");
+	assert.equal(q!.approval!.cwd, "/w/<redacted>/repo", "the record");
+	assert.equal(q!.approval!.digest, card.digest, "the card's digest");
+	await pick(q!, "Allow");
+	const [item] = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
+	assert.equal(item!.cwd, "/w/<redacted>/repo", "the pick");
+	assert.match(String(item!.note), /re-run its own original step/);
 });
 
 test("a credential the summary's clip would cut in two is scrubbed first: neither the card's summary nor the Decide shows it", async () => {
