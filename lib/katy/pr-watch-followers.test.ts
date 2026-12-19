@@ -266,6 +266,15 @@ test("effortPrUrls: the current iteration's hero PR and work-prs, GitHub and Azu
 	writeFileSync(path, readFileSync(path, "utf8").replace(/      work-prs:\n(?: {8}- .*\n)+/g, "").replace("      work-branch: work/alpha\n", `      prs:\n        - ${PR7}\n`));
 	spawnSync("git", ["-C", s.hero, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qam", "old form"], { encoding: "utf8" });
 	assert.deepEqual(await prs("alpha"), ["https://github.com/o/hero/pull/1"]);
+	// The root only on the effort's own branch, not on HEAD (and no origin to read it from): the hero PR and the work PRs
+	// both come from the one read katy:efforts made of it, never from a second read that could miss it or see another.
+	const git = (...args: string[]) => spawnSync("git", ["-C", s.hero, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+	git("switch", "-q", "-c", "nosedive/effort/alpha");
+	effortRoot(s.hero, [PR9]);
+	git("switch", "-q", "-");
+	git("rm", "-q", path);
+	git("commit", "-qm", "the root off HEAD");
+	assert.deepEqual(await prs("alpha"), ["https://github.com/o/hero/pull/1", PR9]);
 });
 
 test("an effort thread follows its PRs: new ones join without being asked, dropped ones leave, closed ones end, every 5 minutes at most", async () => {

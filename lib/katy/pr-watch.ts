@@ -9,9 +9,7 @@ import type { Hero } from "./hero.ts";
 import { cliHint, originUrl, parseOrigin, parsePrUrl, type PrRef, runCmd, type Runner, trustedHosts } from "./pr.ts";
 // Read by a watch's callers and tests from here, as before parsePrUrl moved to pr.ts (katy#340).
 export { parsePrUrl, type PrRef, trustedHosts } from "./pr.ts";
-import { currentWorkPrs } from "./effort-root.ts";
 import { readEfforts } from "./efforts.ts";
-import { out1 } from "./gitx.ts";
 import { assignments } from "./roster.ts";
 import { pilotByGitEmail, secretsOf } from "./state.ts";
 
@@ -1062,9 +1060,9 @@ async function claimDiscovery(dir: string, now: number, force: boolean): Promise
 /**
  * The PRs effort `name` lists, as katy:efforts reads the effort's root (HEAD first, then the trunk and the effort and
  * pilot branches): its current iteration's `hero-pr` (unless it merged) and `work-prs` (as katy:pr --ensure reads them;
- * katy#340), read from HEAD where it holds the root, else from the effort's branch on origin. Each goes through
+ * katy#340), both from that one read of the root, so a follow never mixes two revisions' iterations. Each goes through
  * parsePrUrl, so only github.com, a GitHub Enterprise host KATY_GH_HOSTS names and Azure DevOps are kept, by canonical
- * URL, each once. Null when no effort has that name or its root can't be read.
+ * URL, each once. Null when no effort has that name.
  */
 export function effortPrUrls(hero: Hero, env: NodeJS.ProcessEnv = process.env): EffortPrs {
 	return async (name) => {
@@ -1072,10 +1070,10 @@ export function effortPrUrls(hero: Hero, env: NodeJS.ProcessEnv = process.env): 
 			const pilot = env.KATY_STATE_PILOT || (await pilotByGitEmail(hero, env).catch(() => null)) || "";
 			const e = (await readEfforts({ main: hero.dir, pilot })).find((one) => one.name === name);
 			if (!e) return null;
-			const text = (await out1(hero.dir, ["show", `HEAD:${e.path}`])) ?? (await out1(hero.dir, ["show", `origin/${e.branch}:${e.path}`]));
-			if (text === null) return null;
+			// The current entry, as iterationsOf picks it: meta.current-iteration's, else the newest (entries are newest first).
+			const current = e.currentIteration !== null ? e.iterations.find((i) => i.n === e.currentIteration) : e.iterations[0];
 			const urls = new Set<string>();
-			for (const url of [...(e.heroPrUrl ? [e.heroPrUrl] : []), ...currentWorkPrs(text)]) {
+			for (const url of [...(e.heroPrUrl ? [e.heroPrUrl] : []), ...(current?.workPrs ?? [])]) {
 				try {
 					urls.add(parsePrUrl(url, env).pr);
 				} catch { /* not a PR katy reads */ }

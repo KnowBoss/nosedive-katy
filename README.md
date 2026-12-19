@@ -469,7 +469,7 @@ every merge ask quotes it. It is required whatever else is true of the PR, a Pro
 Problem and Value go in the root doc, which is its description.
 
 An effort's PR description is its root doc: keep the root under the host's cap (3950 characters on Azure DevOps) by
-summarising rather than listing (katy adds each scope's PR counts, never the PRs or their commits): every open PR or
+summarising rather than listing (katy adds the PR counts per repo of the current iteration's `work-prs`, never the PRs or their commits): every open PR or
 issue a full link, never `#<n>` shorthand, merged work summarised by theme with no numbers, checkboxes as the work
 stands. Over the cap, `--ensure` sends a summary linking the full root instead of cutting it. A hero's CI can hold it there with
 `effortDescription` and `checkLength` from katy's `lib/katy/ensure.ts` (the paths below are from katy's checkout):
@@ -483,7 +483,7 @@ const body = effortDescription(doc, { root: "efforts/example/root.md", link: (pa
 const { length, cap, cut } = checkLength(body, origin.host); // cut > 0: too long by that much
 ```
 
-Given no `scopes`, it leaves out the count lines, a few dozen characters a scope; pass them (`{ repo, links }`) to count those too.
+Given no `scopes` (one `{ repo, links }` per repo the current iteration's `work-prs` are in), it leaves out the count lines, a few dozen characters a repo; pass them to count those too.
 
 Diagrams in the hero PR (a branch with no effort root): a feat doc's `## Diagram` (a mermaid block) goes under its heading. GitHub renders mermaid;
 Azure DevOps doesn't in a PR description, so there `katy:pr --ensure` draws each diagram that survives the cap to a PNG
@@ -1076,8 +1076,8 @@ twice and, with `--mine`, asked each review's Decide twice.
 effort lists; `--unfollow-effort <effort> --katy-thread <id>` stops it.
 
 - **Which PRs.** The effort root, read as `katy:efforts` reads it (HEAD first, then the trunk and the effort and pilot
-  branches): its `meta.hero-pr` link and each scope's `prs:`, read as `katy:pr --ensure` reads them, from HEAD where it
-  holds the root, else from the effort's branch on origin. Each goes through the same URL check as a watch: github.com,
+  branches): its current iteration's `hero-pr` (unless it merged) and `work-prs`, both from that one read of the root
+  (scopes' `prs:` are no longer read, katy#340). Each goes through the same URL check as a watch: github.com,
   a GitHub Enterprise host `KATY_GH_HOSTS` names, and Azure DevOps; any other host is never read. An effort katy:efforts
   doesn't know is `missing`; at most 10 efforts are followed (`too-many`) and 50 PRs taken up per effort.
 - **Joining and leaving.** At the poller's next round, then every 5 minutes at most (claimed under the store's lock, as
