@@ -16,7 +16,9 @@ test("hook session-start", async () => {
 	assert.deepEqual(await runHook(sessionStart, hero, input("s1")), []);
 	await runCommand("connect", { session: "s1", harness: "claude-code" }, { cwd: hero });
 	const out = (await runHook(sessionStart, hero, input("s1"))).join("\n");
-	assert.match(out, /^Your context was just compacted\. You are katy[^\n]*session s1[^\n]*`KATY_SESSION=s1 nosedive katy:onboard --session s1 --harness claude-code`[^\n]*Add `--model <id>`/, "as katy's own session, so onboard lists its handoffs; with no model in the hook input or a transcript, it asks for --model");
+	// Zerostars first: the re-onboarding opens with the Zerostars block, then the compaction line.
+	assert.match(out, /^## Zerostars\n/);
+	assert.match(out, /\n\nYour context was just compacted\. You are katy[^\n]*session s1[^\n]*`KATY_SESSION=s1 nosedive katy:onboard --session s1 --harness claude-code`[^\n]*Add `--model <id>`/, "as katy's own session, so onboard lists its handoffs; with no model in the hook input or a transcript, it asks for --model");
 	assert.match(out, /## Open with these\n\n- ask about the deploy/);
 	// Only the claimed session, and only after a compaction.
 	assert.deepEqual(await runHook(sessionStart, hero, input("s2")), []);
