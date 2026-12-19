@@ -308,24 +308,28 @@ const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | nul
 const LEADING_BLOCK = /<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/y;
 
 /**
- * Where a block whose body starts at `body` may end, in order: after each closing tag with its name that can close it.
- * The first one always can (the lazy match); a later one only when no opening tag of that name stands open before it.
- * So a body that quotes its own closing tag (a hand-back reporting on this hook) runs on to the real one, while a
- * second block after the pilot's text is never folded into the first.
+ * Where a block whose body starts at `body` may end: after its first closing tag (the lazy match), its body passing the
+ * block's check; and, for a block with no check, after each later closing tag, up to the next opening tag of its name.
+ * So a hand-back that quotes its own closing tag runs on to the real one, while a block of the same name after it, the
+ * pilot's words between, is never folded in (that prompt is logged), and no scan runs past the next such block. A
+ * checked block (a task notification) ends at its first closing tag.
  */
-function* blockEnds(text: string, tag: string, body: number): Generator<{ inner: string; end: number }> {
+function* blockEnds(text: string, tag: string, body: number, check: ((inner: string) => boolean) | null): Generator<number> {
 	const tags = new RegExp(`<${tag}(?:\\s[^<>]*)?>|</${tag}>`, "g");
 	tags.lastIndex = body;
-	let open = 0;
-	let first = true;
+	let closed = false;
 	for (let m = tags.exec(text); m; m = tags.exec(text)) {
 		if (m[0][1] !== "/") {
-			open++;
+			if (closed) return;
 			continue;
 		}
-		if (first || open === 0) yield { inner: text.slice(body, m.index), end: m.index + m[0].length };
-		first = false;
-		open = Math.max(0, open - 1);
+		const end = m.index + m[0].length;
+		if (check) {
+			if (check(text.slice(body, m.index))) yield end;
+			return;
+		}
+		yield end;
+		closed = true;
 	}
 }
 
@@ -333,6 +337,8 @@ function* blockEnds(text: string, tag: string, body: number): Generator<{ inner:
  * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
  * the pilot's, a block pasted among it included, is the pilot's whole, untouched. A block whose first closing tag
  * leaves text that isn't the harness's tries its later ones (`blockEnds`); each place a block may start is tried once.
+ * One case reads as the harness's though it may be the pilot's: their own text after a block that ends in that block's
+ * bare closing tag, the same text as a hand-back quoting it.
  */
 export function harnessOnly(prompt: string): boolean {
 	const text = prompt.trim();
@@ -346,9 +352,8 @@ export function harnessOnly(prompt: string): boolean {
 		LEADING_BLOCK.lastIndex = at;
 		const m = LEADING_BLOCK.exec(text);
 		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) continue;
-		const check = HARNESS_BLOCKS[m[1]!];
-		for (const { inner, end } of blockEnds(text, m[1]!, at + m[0].length)) {
-			if ((check && !check(inner)) || seen.has(end)) continue;
+		for (const end of blockEnds(text, m[1]!, at + m[0].length, HARNESS_BLOCKS[m[1]!] ?? null)) {
+			if (seen.has(end)) continue;
 			seen.add(end);
 			starts.push(end);
 		}
