@@ -577,11 +577,15 @@ very file (inode, length, mtime and ctime checked just before), else makes it ag
 append; a rewrite sweeps the temp files of a process that died before its rename. The lock names its owner (`owner`:
 pid and token), and its holder keeps it fresh while it works: a waiter takes it aside only when its owner's process is
 gone or it went untouched for 10 s, and puts back one it finds was not the stale lock it looked at. The lock is fair, so
-a writer is never starved by others that keep taking it: a process's own calls take it in the order they asked, and
-among processes the one that began waiting first goes first, by a ticket it keeps in `.nosedive/local/katy/log.queue`
-while it waits (a ticket whose process is gone, or untouched for 10 s, is swept). A waiter is refused `busy` (503) only
-when the lock stood still for 10 s, no holder letting go; a line that keeps moving is waited out. The refusal names the
-process that held the lock, for how long, and how many other processes waited.
+a writer is never starved by others that keep taking it: a process's own calls take it in the order they joined its
+line (a call that reads the log first joins once its read is done), and among processes the one that began waiting
+first goes first, by a ticket it keeps in `.nosedive/local/katy/log.queue` while it waits (a ticket whose process is
+gone, or untouched for 10 s, is swept; only regular files named as tickets count, and a `log.queue` that isn't a real
+directory is left alone). A reader's try that never waits is refused `busy` while the lock is held or others wait. A
+waiter is refused `busy` (503) only when the lock stood still for 10 s, no holder letting go; a line that keeps moving
+is waited out. The refusal says who held the lock and for how long, and how many other processes waited.
+`npm run stress` runs the lock and concurrency tests as parallel copies, for rounds, and prints each file's failure
+rate (at most 32 test processes at once).
 
 ## Subagents: the roster
 

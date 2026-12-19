@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createKatyChannel, type KatyChannel, type KatyInbound } from "./channel.ts";
@@ -327,6 +328,13 @@ test("a plain read that can't get the log's lock while a go is due answers what 
 	const threads = await channel.threads();
 	assert.equal(threads.find((each) => each.id === id)!.carried!.state, "holding", "read as it was; the next read gives the go");
 	rmdirSync(join(local, "katy", "log.lock"));
+	// The lock is free, but another process waits its turn for it (a live ticket): the read doesn't go ahead of it.
+	const queue = join(local, "katy", "log.queue");
+	const ticket = join(queue, `${String(Date.now()).padStart(15, "0")}-${process.ppid}-${randomUUID()}`);
+	mkdirSync(queue, { recursive: true });
+	writeFileSync(ticket, "");
+	assert.equal((await channel.threads()).find((each) => each.id === id)!.carried!.state, "holding", "a read never skips a waiting process");
+	rmSync(ticket);
 	assert.equal((await channel.threads()).find((each) => each.id === id)!.carried!.state, "going");
 });
 
