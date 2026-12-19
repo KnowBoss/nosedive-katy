@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, withCurrentPr, withMigratedIterations } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEffortRoot, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, withCurrentPr, withMigratedIterations } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero, heroChannel } from "./hero.ts";
@@ -260,9 +260,18 @@ export function withHeroPr(doc: string, url: string, iteration: number | null = 
 /**
  * The effort root edited by `edit` and committed as `message` on the local branch recording to the effort's branch: in
  * the main checkout when it has that branch out (that file only), else with plumbing on the branch (never one another
- * worktree has out). `what` names the change in a hint. Unchanged by the edit: nothing committed (`unchanged`).
+ * worktree has out). `what` names the change in a hint. Unchanged by the edit: nothing committed (`unchanged`). An
+ * edit that throws writes nothing: a KatyError (a refusal) is thrown on, any other error is the hint (rewritable's).
  */
 async function commitRoot(main: string, e: Effort, edit: (doc: string) => string, message: string, what: string): Promise<{ written: boolean; commit?: string; hint?: string; unchanged?: true }> {
+	const apply = (doc: string): { text: string } | { hint: string } => {
+		try {
+			return { text: edit(doc) };
+		} catch (err) {
+			if (err instanceof KatyError) throw err;
+			return { hint: (err as Error).message.replace("the effort root", e.path) };
+		}
+	};
 	const local = await localBranchOf(main, e);
 	if (!local) return { written: false, hint: `no local branch records to ${e.branch}: switch to ${e.name} and run it again to ${what}` };
 	if ((await headBranch(main)) === local) {
@@ -270,7 +279,9 @@ async function commitRoot(main: string, e: Effort, edit: (doc: string) => string
 		if (!existsSync(path)) return { written: false, hint: `${e.path} isn't on ${local}` };
 		if ((await out1(main, ["status", "--porcelain", "--", e.path])) !== "") return { written: false, hint: `${e.path} has uncommitted changes: couldn't ${what}` };
 		const doc = readFileSync(path, "utf8");
-		const next = edit(doc);
+		const edited = apply(doc);
+		if ("hint" in edited) return { written: false, hint: edited.hint };
+		const next = edited.text;
 		if (next === doc) return { written: false, unchanged: true };
 		writeFileSync(path, next);
 		const r = await git(main, ["commit", "-q", "-m", message, "--", e.path]);
@@ -282,7 +293,9 @@ async function commitRoot(main: string, e: Effort, edit: (doc: string) => string
 	const tip = await out1(main, ["rev-parse", "-q", "--verify", `refs/heads/${local}^{commit}`]);
 	const doc = tip ? await out1(main, ["show", `${tip}:${e.path}`]) : null;
 	if (!tip || doc === null) return { written: false, hint: `${e.path} isn't on ${local}` };
-	const next = `${edit(doc).replace(/\n*$/, "")}\n`;
+	const edited = apply(doc);
+	if ("hint" in edited) return { written: false, hint: edited.hint };
+	const next = `${edited.text.replace(/\n*$/, "")}\n`;
 	if (next === `${doc.replace(/\n*$/, "")}\n`) return { written: false, unchanged: true };
 	const commit = await bookkeepingCommit(main, tip, { files: new Map([[e.path, next]]), message });
 	const r = await git(main, ["update-ref", `refs/heads/${local}`, commit, tip]);
@@ -308,17 +321,28 @@ export async function setHeroPr(main: string, e: Effort, n: number, url?: string
  * `katy:effort --migrate <name>` (katy#324): the effort's root rewritten from the deprecated `meta.iteration`,
  * `meta.hero-pr` and `meta.past-prs` into `meta.current-iteration` and `meta.iterations`, as a commit on the local branch
  * recording to its branch (commitRoot), for the pilot to push with the branch; a root already migrated is a no-op. A
- * deprecated bare `hero-pr` number is refused: its URL can't be read from it, and `katy:pr --attach` records it.
+ * deprecated bare `hero-pr` number is refused: its URL can't be read from it, and `katy:pr --attach` records it. The
+ * lead and the bare number are checked on the root read, and again on the copy the commit edits, which may differ.
  */
 export async function migrateEffort(o: EffortOpts, name: string, dryRun: boolean): Promise<Record<string, unknown>> {
 	const e = (await readEfforts(o)).find((x) => x.name === name);
 	if (!e) throw new KatyError(`no effort named ${name}`, 404, "missing");
 	const iteration = (await iterationNow(o.main, e))?.n ?? null;
+	const bare = (root: Pick<Effort, "deprecated" | "heroPr">) => {
+		if (root.deprecated.includes("hero-pr")) throw new KatyRefusal(`can't migrate ${e.name}: its meta.hero-pr is the bare number ${root.heroPr}, deprecated, and an iteration's hero-pr is the PR's URL: record it with katy:pr --attach ${root.heroPr} --effort ${e.name}, which migrates the root too`, { effort: e.name, heroPr: root.heroPr }, "bare-hero-pr");
+	};
 	if (!e.legacyIterations.length) return { effort: e.name, migrated: false, already: true, currentIteration: e.currentIteration, iterations: e.iterations.length, then: `${e.path} keeps meta.current-iteration and meta.iterations already: nothing to migrate` };
-	if (e.deprecated.includes("hero-pr")) throw new KatyRefusal(`can't migrate ${e.name}: its meta.hero-pr is the bare number ${e.heroPr}, deprecated, and an iteration's hero-pr is the PR's URL: record it with katy:pr --attach ${e.heroPr} --effort ${e.name}, which migrates the root too`, { effort: e.name, heroPr: e.heroPr }, "bare-hero-pr");
+	bare(e);
 	if (dryRun) return { effort: e.name, migrated: false, dryRun: true, legacy: e.legacyIterations, then: `a real run commits ${e.path} with meta.current-iteration and meta.iterations, dropping meta.${e.legacyIterations.join(", meta.")}` };
 	refuseHelper(e, o.pilot, "katy:effort --migrate writes its root");
-	const r = await commitRoot(o.main, e, (doc) => withMigratedIterations(doc, iteration), `root(${e.name}): keep its iterations in meta.iterations\n`, "migrate its root");
+	const r = await commitRoot(o.main, e, (doc) => {
+		const root = readEffortRoot(doc, e.path);
+		if (root) {
+			refuseHelper(root, o.pilot, "katy:effort --migrate writes its root");
+			bare(root);
+		}
+		return withMigratedIterations(doc, iteration);
+	}, `root(${e.name}): keep its iterations in meta.iterations\n`, "migrate its root");
 	if (r.unchanged) return { effort: e.name, migrated: false, already: true, then: `the local branch's ${e.path} keeps meta.current-iteration and meta.iterations already: nothing to migrate` };
 	if (!r.written) throw new KatyRefusal(`can't migrate ${e.name}: ${r.hint ?? "the commit failed"}`, { effort: e.name }, "refused");
 	return { effort: e.name, migrated: true, commit: r.commit, legacy: e.legacyIterations, then: `push ${e.name}'s branch to publish it (katy:push compacts it into the effort's PR)` };

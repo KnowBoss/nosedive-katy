@@ -108,15 +108,47 @@ export type PastPr = { url: string; number: number; iteration: number | null };
  */
 export type LastPr = { number: number; url: string; state: "merged"; iteration: number | null };
 
-/** The deprecated `meta.past-prs`' entries (`- url: <PR URL>` with `iteration: <n>`), newest first; one with no PR URL is skipped. */
+/**
+ * The items of the block list under the direct meta key `key`, each its keys and values (unquoted), in order. A list's
+ * dashes may stand at any indent past the key's, an indentless list's at the key's own (`  - `), and an item's keys
+ * come in any order, as YAML allows; a line that isn't `key: value` is kept in `odd`, so a writer can refuse what it
+ * couldn't read. No list: none.
+ */
+export function listItems(block: string, key: string): { items: Map<string, string>[]; odd: string[] } {
+	const lines = block.split("\n");
+	const at = lines.findIndex((l) => new RegExp(`^ {2}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:[ \\t]*$`).test(l));
+	const items: Map<string, string>[] = [];
+	const odd: string[] = [];
+	if (at < 0) return { items, odd };
+	let dash = -1;
+	for (let i = at + 1; i < lines.length; i++) {
+		const line = lines[i]!;
+		const indent = line.match(/^ */)![0].length;
+		if (!line.trim()) continue;
+		if (indent < 2 || (indent === 2 && !line.startsWith("  - "))) break;
+		const item = line.slice(indent).match(/^- (.*)$/);
+		if (item && (dash < 0 || indent === dash)) {
+			dash = indent;
+			items.push(new Map());
+		} else if (dash < 0 || indent <= dash) {
+			odd.push(line);
+			continue;
+		}
+		const text = item && indent === dash ? item[1]! : line.trim();
+		const kv = text.match(/^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/);
+		if (kv) items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
+		else odd.push(line);
+	}
+	return { items, odd };
+}
+
+/** The deprecated `meta.past-prs`' entries (`url` with `iteration`, keys in any order), newest first; one with no PR URL is skipped. */
 export function pastPrsOf(block: string): PastPr[] {
-	const list = block.match(/^ {2}past-prs:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
 	const out: PastPr[] = [];
-	for (const m of list.matchAll(/^ {4}- url: (.+)\n(?: {6}iteration: (\d+)[ \t]*(?:\n|$))?/gm)) {
-		const pr = heroPrOf(unq(m[1]!.trim()));
+	for (const item of listItems(block, "past-prs").items) {
+		const pr = heroPrOf(item.get("url") ?? "");
 		if (!pr.heroPr || !pr.heroPrUrl) continue;
-		const n = m[2] ? Number(m[2]) : NaN;
-		out.push({ url: pr.heroPrUrl, number: pr.heroPr, iteration: Number.isSafeInteger(n) && n > 0 ? n : null });
+		out.push({ url: pr.heroPrUrl, number: pr.heroPr, iteration: posInt(item.get("iteration")) });
 	}
 	return out;
 }
@@ -137,9 +169,14 @@ export const LEGACY_ITERATION_KEYS = ["iteration", "hero-pr", "past-prs"] as con
 /**
  * An effort root's iterations, as read: `entries` newest first (by `n`), `n` the current entry's number and `current` the
  * number the root records (`meta.current-iteration`, else the deprecated `meta.iteration`; null when it names none).
- * `legacy` names the deprecated keys the root keeps, `bare` says its deprecated `meta.hero-pr` is a bare number.
+ * `legacy` names the deprecated keys the root keeps, `bare` says its deprecated `meta.hero-pr` is a bare number no
+ * merged PR accounts for. `unkept` says what the entries can't hold (a second entry or PR for one number, a URL-only PR
+ * with no number left for it, a line that isn't `key: value`): a rewrite would drop it, so writers refuse (rewritable).
  */
-export type Iterations = { n: number; current: number | null; entries: IterationEntry[]; legacy: string[]; bare: boolean };
+export type Iterations = { n: number; current: number | null; entries: IterationEntry[]; legacy: string[]; bare: boolean; unkept: string[] };
+
+/** The date pattern `meta.iterations` keeps `closed` in, the kind's schema's. */
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A positive integer from a meta value (quoted or not), else null. */
 const posInt = (v: string | null | undefined): number | null => {
@@ -148,32 +185,49 @@ const posInt = (v: string | null | undefined): number | null => {
 	return /^\d+$/.test(s) && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-/** `meta.iterations`' entries (`- n: <n>`, then `hero-pr`, `state`, `closed`), as written; one with no valid `n` is skipped. */
-function iterationEntriesOf(block: string): IterationEntry[] {
-	const list = block.match(/^ {2}iterations:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
-	const out: IterationEntry[] = [];
-	for (const item of list.split(/^ {4}- /m).slice(1)) {
-		const fields = new Map<string, string>();
-		for (const [i, line] of item.split("\n").entries()) {
-			// The first key rides the dash; the rest are the entry's own, six spaces in.
-			const m = (i === 0 ? line : /^ {6}\S/.test(line) ? line.slice(6) : "").match(/^([a-z-]+):[ \t]*(.*?)[ \t]*$/);
-			if (m) fields.set(m[1]!, unq(m[2]!));
-		}
+const ENTRY_KEYS = new Set(["n", "hero-pr", "state", "closed"]);
+
+/**
+ * `meta.iterations`' entries (`n`, `hero-pr`, `state`, `closed`, in any order), as written. What an entry can't keep is
+ * named in `unkept`: no valid `n`, a key the kind doesn't declare, a `hero-pr` that isn't a PR URL, a `state` not open,
+ * merged or closed, a `closed` that isn't a date, or a line the list parser couldn't read.
+ */
+function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept: string[] } {
+	const { items, odd } = listItems(block, "iterations");
+	const entries: IterationEntry[] = [];
+	const unkept = odd.map((l) => `the line ${JSON.stringify(l.trim())} in meta.iterations`);
+	for (const fields of items) {
 		const n = posInt(fields.get("n"));
-		if (!n) continue;
+		const what = `meta.iterations entry ${fields.get("n") ?? "with no n"}`;
+		if (!n) {
+			unkept.push(`${what}: no n`);
+			continue;
+		}
+		for (const k of fields.keys()) if (!ENTRY_KEYS.has(k)) unkept.push(`${what}: its ${k}`);
 		const raw = fields.get("hero-pr") ?? "";
-		const pr = heroPrOf(raw === "null" || raw === "~" ? "" : raw);
-		const state = (ITERATION_STATES as readonly string[]).includes(fields.get("state") ?? "") ? (fields.get("state") as IterationState) : "open";
+		const empty = raw === "" || raw === "null" || raw === "~";
+		const pr = heroPrOf(empty ? "" : raw);
+		if (!empty && !pr.heroPrUrl) unkept.push(`${what}: its hero-pr ${JSON.stringify(raw)}, not a PR URL`);
+		const given = fields.get("state");
+		const state = (ITERATION_STATES as readonly string[]).includes(given ?? "") ? (given as IterationState) : "open";
+		if (given !== undefined && state !== given) unkept.push(`${what}: its state ${JSON.stringify(given)}`);
 		const closed = fields.get("closed");
-		out.push({ n, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, state, closed: closed && closed !== "null" && closed !== "~" ? closed : null });
+		const date = closed && DATE.test(closed) ? closed : null;
+		if (closed && !date && closed !== "null" && closed !== "~") unkept.push(`${what}: its closed ${JSON.stringify(closed)}, not a date`);
+		entries.push({ n, heroPr: pr.heroPrUrl ? pr.heroPr : null, heroPrUrl: pr.heroPrUrl, state, closed: date });
 	}
-	return out;
+	return { entries, unkept };
 }
 
-/** Entries newest first by `n`, the first of each `n` kept. */
-const newestFirst = (list: IterationEntry[]): IterationEntry[] => {
+/** Entries newest first by `n`; a second entry for an `n` is named in `unkept`, never silently dropped. */
+const newestFirst = (list: IterationEntry[], unkept: string[]): IterationEntry[] => {
 	const seen = new Set<number>();
-	return list.filter((e) => (seen.has(e.n) ? false : (seen.add(e.n), true))).sort((a, b) => b.n - a.n);
+	const kept = list.filter((e) => {
+		if (!seen.has(e.n)) return seen.add(e.n), true;
+		unkept.push(`a second meta.iterations entry for ${e.n}`);
+		return false;
+	});
+	return kept.sort((a, b) => b.n - a.n);
 };
 
 /**
@@ -181,35 +235,53 @@ const newestFirst = (list: IterationEntry[]): IterationEntry[] => {
  * the newest entry) win and the deprecated keys are ignored, as `lead` wins over `pilot`. Without, they are built from
  * the deprecated keys: the current iteration (`meta.iteration`, else `fallback`, else one past the newest `past-prs`
  * entry, else 1) holding `meta.hero-pr`, then each `past-prs` entry as a merged iteration (one with no iteration takes
- * the number below the entry before it). A `hero-pr` that `past-prs` already holds is that merged PR, never the open one
- * (the drift a close by an older katy left behind: katy#324).
+ * the nearest free number below the entry before it). A `hero-pr` that `past-prs` already holds (its URL, or a bare
+ * number that is one of their numbers) is that merged PR, never the open one (the drift a close by an older katy left
+ * behind: katy#324). A PR with no entry of its own to hold it is named in `unkept`.
  */
 export function iterationsOf(block: string, fallback: number | null = null): Iterations {
 	const has = (k: string) => new RegExp(`^ {2}${k}:`, "m").test(block);
 	const meta = (k: string) => block.match(new RegExp(`^ {2}${k}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? "";
 	const legacy = LEGACY_ITERATION_KEYS.filter(has);
 	if (has("iterations")) {
-		const entries = newestFirst(iterationEntriesOf(block));
+		const read = iterationEntriesOf(block);
+		const entries = newestFirst(read.entries, read.unkept);
 		const current = posInt(meta("current-iteration"));
-		return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, bare: false };
+		return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, bare: false, unkept: read.unkept };
 	}
+	const unkept: string[] = [];
 	const pr = heroPrOf(unq(meta("hero-pr")));
 	const past = pastPrsOf(block);
 	const current = posInt(meta("current-iteration")) ?? posInt(meta("iteration"));
-	const n = current ?? fallback ?? Math.max(0, ...past.map((p) => p.iteration ?? 0)) + 1;
-	const merged = !!pr.heroPrUrl && past.some((p) => p.url === pr.heroPrUrl);
+	const n = current ?? fallback ?? Math.max(past.length, ...past.map((p) => p.iteration ?? 0)) + 1;
+	const merged = pr.heroPr !== null && past.some((p) => (pr.heroPrUrl ? p.url === pr.heroPrUrl : p.number === pr.heroPr));
 	const open: IterationEntry = { n, heroPr: merged ? null : pr.heroPr, heroPrUrl: merged ? null : pr.heroPrUrl, state: "open", closed: null };
 	const byN = new Map<number, IterationEntry>([[n, open]]);
 	let below = n;
 	for (const p of past) {
-		const at = p.iteration ?? Math.max(1, below - 1);
+		let at = p.iteration;
+		if (at === null) {
+			at = below - 1;
+			while (at >= 1 && byN.has(at) && byN.get(at)!.heroPrUrl !== p.url) at--;
+		}
+		const there = at >= 1 ? byN.get(at) : undefined;
+		if (at < 1 || (there && there.heroPrUrl !== p.url && !(there === open && !open.heroPrUrl))) {
+			unkept.push(`the merged PR ${p.url} in meta.past-prs${p.iteration ? `, a second PR for iteration ${p.iteration}` : ": no iteration number left for it"}`);
+			continue;
+		}
 		below = at;
-		const there = byN.get(at);
 		// The open entry gives way to a merged PR of its own number only when it holds no other PR.
-		if (there && !(there === open && (!open.heroPrUrl || open.heroPrUrl === p.url))) continue;
 		byN.set(at, { n: at, heroPr: p.number, heroPrUrl: p.url, state: "merged", closed: null });
 	}
-	return { n, current, entries: newestFirst([...byN.values()]), legacy, bare: pr.bare };
+	return { n, current, entries: newestFirst([...byN.values()], unkept), legacy, bare: pr.bare && !merged, unkept };
+}
+
+/**
+ * Throws, naming what it would drop, when rewriting `its` would lose something the root holds (`unkept`): fix the root
+ * by hand first. Every writer of `meta.iterations` calls it.
+ */
+export function rewritable(its: Pick<Iterations, "unkept">, path = "the effort root"): void {
+	if (its.unkept.length) throw new Error(`${path} keeps what meta.iterations can't hold, so it isn't rewritten: ${its.unkept.join("; ")}; fix it by hand (one entry per iteration, each n, hero-pr as a PR URL or null, state, closed as YYYY-MM-DD)`);
 }
 
 /** The current entry's PR (`heroPr`, `heroPrUrl`) unless it merged, and `lastPr`: the newest merged entry naming a PR. */
