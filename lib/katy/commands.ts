@@ -1473,7 +1473,8 @@ export const COMMANDS: Command[] = [
 			const value = param(params, "seconds");
 			if (!given(value)) return { approveWait: approveWaitView(hero) };
 			const text = String(value).trim();
-			const asked = /^\d{1,6}$/.test(text) ? Number(text) : NaN;
+			// Any whole number, however long: past the bounds it is the nearest bound (a huge one counts as past the top).
+			const asked = /^\d+$/.test(text) ? Math.min(Number(text), Number.MAX_SAFE_INTEGER) : NaN;
 			const { minSeconds, maxSeconds } = approveWaitView(hero);
 			if (!Number.isInteger(asked)) throw new KatyError(`The approve wait is a whole number of seconds (${minSeconds} to ${maxSeconds}), not ${JSON.stringify(value)}.`, 400, "invalid");
 			// Outside the bounds, the nearest bound: the answer's approveWait says what was set.
