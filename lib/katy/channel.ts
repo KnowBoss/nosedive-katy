@@ -228,7 +228,7 @@ export type KatyEvent =
 	| { kind: "connect"; at: string; session: string; harness: string; model?: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
-	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand } & Who)
+	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand; attribution?: "unsure" } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark; approval?: ApprovalAsk }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
@@ -2508,16 +2508,18 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		/**
 		 * A chat-mode turn's pilot message, as a harness hook records it (goal katy-chat-mode-threads): stored as `tell`
 		 * stores one, `via: chat`, in the claim's current thread (else "Chat (unsorted)"), and heard at once, so no wait
-		 * hands it over. `key` makes it once: a replayed hook finds the first and stores nothing.
+		 * hands it over. `key` makes it once: a replayed hook finds the first and stores nothing. `attribution: "unsure"` marks
+		 * a prompt that may be the harness's rather than the pilot's (the hook can't tell from its text), kept in the log
+		 * only: an app shows it as the pilot's message.
 		 */
-		async chatMessage(session: string, text: string, user: string, key: string) {
+		async chatMessage(session: string, text: string, user: string, key: string, mark: { attribution?: "unsure" } = {}) {
 			return locked(async () => {
 				const current = await holder(session);
 				const all = await events();
 				const first = all.find((event) => (event as { key?: string }).key === key);
 				if (first && "id" in first) return { id: first.id, thread: (first as { thread?: string }).thread ?? first.id, duplicate: true as const };
 				const thread = liveThread(foldOf(all), current.thread) ?? UNSORTED_THREAD;
-				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "pilot", text: cleanText(text, "a message"), thread, user, via: "chat", key };
+				const event: KatyEvent = { kind: "message", id: mint(), at: iso(), from: "pilot", text: cleanText(text, "a message"), thread, user, via: "chat", key, ...(mark.attribution ? { attribution: mark.attribution } : {}) };
 				await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session });
 				return { id: event.id, thread, duplicate: false as const };
 			});

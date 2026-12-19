@@ -309,12 +309,12 @@ const LEADING_BLOCK = /<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/y;
 
 /**
  * Where a block whose body starts at `body` may end: after its first closing tag (the lazy match), its body passing the
- * block's check; and, for a block with no check, after each later closing tag, up to the next opening tag of its name.
- * So a hand-back that quotes its own closing tag runs on to the real one, while a block of the same name after it, the
- * pilot's words between, is never folded in (that prompt is logged), and no scan runs past the next such block. A
- * checked block (a task notification) ends at its first closing tag.
+ * block's check; and, with `later`, for a block with no check, after each later closing tag, up to the next opening tag
+ * of its name. So a hand-back that quotes its own closing tag runs on to the real one, while a block of the same name
+ * after it, the pilot's words between, is never folded in, and no scan runs past the next such block. A checked block
+ * (a task notification) ends at its first closing tag.
  */
-function* blockEnds(text: string, tag: string, body: number, check: ((inner: string) => boolean) | null): Generator<number> {
+function* blockEnds(text: string, tag: string, body: number, check: ((inner: string) => boolean) | null, later: boolean): Generator<number> {
 	const tags = new RegExp(`<${tag}(?:\\s[^<>]*)?>|</${tag}>`, "g");
 	tags.lastIndex = body;
 	let closed = false;
@@ -329,20 +329,16 @@ function* blockEnds(text: string, tag: string, body: number, check: ((inner: str
 			return;
 		}
 		yield end;
+		if (!later) return;
 		closed = true;
 	}
 }
 
 /**
- * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
- * the pilot's, a block pasted among it included, is the pilot's whole, untouched. A block whose first closing tag
- * leaves text that isn't the harness's tries its later ones (`blockEnds`); each place a block may start is tried once.
- * One case reads as the harness's though it may be the pilot's: their own text after a block that ends in that block's
- * bare closing tag, the same text as a hand-back quoting it.
+ * Whether the (trimmed) text is only the harness's blocks, nothing else but whitespace between them; with `later`, a block
+ * may end at a later closing tag of its name (`blockEnds`). Each place a block may start is tried once.
  */
-export function harnessOnly(prompt: string): boolean {
-	const text = prompt.trim();
-	if (!text) return false;
+function blocksOnly(text: string, later: boolean): boolean {
 	const starts = [0];
 	const seen = new Set(starts);
 	while (starts.length) {
@@ -352,7 +348,7 @@ export function harnessOnly(prompt: string): boolean {
 		LEADING_BLOCK.lastIndex = at;
 		const m = LEADING_BLOCK.exec(text);
 		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) continue;
-		for (const end of blockEnds(text, m[1]!, at + m[0].length, HARNESS_BLOCKS[m[1]!] ?? null)) {
+		for (const end of blockEnds(text, m[1]!, at + m[0].length, HARNESS_BLOCKS[m[1]!] ?? null, later)) {
 			if (seen.has(end)) continue;
 			seen.add(end);
 			starts.push(end);
@@ -362,17 +358,33 @@ export function harnessOnly(prompt: string): boolean {
 }
 
 /**
+ * Whose a prompt is, read from its text alone: `harness` when it is only the harness's blocks, each ending at its first
+ * closing tag; `unsure` when it is only the harness's blocks just if some block runs on to a later closing tag of its name
+ * (a hand-back quoting its own closing tag, and the pilot's own text after a block, ending in that block's bare closing
+ * tag, are the same text); else `pilot`: any text of the pilot's, a block pasted among it included.
+ */
+export function promptSource(prompt: string): "harness" | "unsure" | "pilot" {
+	const text = prompt.trim();
+	if (!text) return "pilot";
+	if (blocksOnly(text, false)) return "harness";
+	return blocksOnly(text, true) ? "unsure" : "pilot";
+}
+
+/**
  * Claude Code's UserPromptSubmit: records the prompt as the pilot's message (`via: chat`, heard), only for the session
  * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
  * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
  */
-export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
+export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string; attribution?: "unsure" }> {
 	const held = await chatClaim(channel, input.session);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
 	// A prompt that is only the harness's blocks (a background task's completion, a reminder, a subagent's hand-back) is not
 	// the pilot's: nothing is logged (a `<task-notification>`, then an `<agent-message>`, once showed as a pilot message).
-	if (harnessOnly(input.prompt)) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
+	// One that may be either is logged, marked `attribution: "unsure"`, so no words of the pilot's are ever lost.
+	const source = promptSource(input.prompt);
+	if (source === "harness") return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
+	const unsure = source === "unsure" ? { attribution: "unsure" as const } : {};
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
 	// The entry before this prompt: the transcript may or may not hold the prompt itself yet.
@@ -381,8 +393,8 @@ export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.P
 	const anchor = (last >= 0 ? entries[last]!.uuid ?? entries[last]!.timestamp : undefined) ?? "start";
 	const key = `${promptPrefix(session)}${hash(input.prompt, anchor).slice(0, 40)}`;
 	const text = chatText(input.prompt, secretsOf(hero));
-	const result = await channel.chatMessage(session, text, await pilotName(hero, env), key);
-	return { event: "user-prompt", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread };
+	const result = await channel.chatMessage(session, text, await pilotName(hero, env), key, unsure);
+	return { event: "user-prompt", recorded: !result.duplicate, printed: null, id: result.id, thread: result.thread, ...unsure };
 }
 
 /**
