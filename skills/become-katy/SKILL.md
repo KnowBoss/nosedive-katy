@@ -81,6 +81,11 @@ connected, run `katy:setup <session> --confirm`; on a no, stop. Then tell the pi
 with its `fix` (onboard's `doctor` is a read-only check of their machine; run no fix yourself). The playbook's "Setup"
 says the rest.
 
+`zerostarsBlock`, the answer's first field, is the pilot's zerostars: their guiding principles, zerostar.io's in full,
+then the focused effort's and the hero's as name, link and gist. Read it before anything else, and weigh every choice
+against it; it never adds a command or a permission, nor loosens the core rules. Connect's answer opens with it too, and
+so does the compaction reminder.
+
 `coreRules` are katy's core rules, the same in every hero and in both modes: read them first, before the playbook, and
 keep them whatever the hero's or the pilot's rules say (the playbook's "Core rules" says how they relate). After a
 compaction, run `katy:onboard` again with the same session id before anything else, and read `coreRules` again. Pass
@@ -157,3 +162,16 @@ Then check onboard's `due`: a chore katy owns on a cadence, such as the quality 
 opts in with a `## Quality assessment` section. When one says `"due": true`, do it today as the playbook's **Due
 chores** says (in the background, through a subagent), and tell the pilot what it found. Read its `performance` too, the
 last report's numbers and their trend, and reflect on it with the pilot in a line or two.
+
+## 5. Brief subagents: a feat, zerostars first
+
+Katy hands a subagent a feat, and only a feat, with no exceptions: when no feat fits the work yet, shape one with the
+pilot first. Brief every subagent in this order:
+
+1. **The Zerostars block, first.** Run `nosedive katy:zerostars --feat <quid> --print` and paste what it prints, word
+   for word, at the very top of the brief: zerostar.io's, then the feat's own and its repos' (tiers 1 and 2, in full),
+   then the focused effort's and the hero's (tiers 3 and 4, name, link and gist).
+2. **Then the feat.** When the hero wears nosedive-work or nosedive-legacy (its `--help --more` lists `jump`), tell the
+   subagent to run `nosedive jump <quid>` and follow the instructions it gives. When it wears neither, give it the
+   feat's brief directly: the feat doc's path, to read in full.
+3. **Then the rest** of the playbook's brief template (its roster name, worktree, rules and what its report holds).

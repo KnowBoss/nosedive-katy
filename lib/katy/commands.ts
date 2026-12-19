@@ -8,6 +8,7 @@ import { type BrainEntry, type BrainRef, brainPath, describeClaim, nextClaim } f
 import { brainsOf, readBrain } from "./brains.ts";
 import { pilotKatyRules, resolvedSet, rulesDigest, wellFormed } from "./pilot-rules.ts";
 import { vendoredZerostars, ZEROSTARS_FILE, zerostarsBlock, zerostarsDigest } from "./zerostars.ts";
+import { gatherZerostars, katyZerostarsBlock, migrateZerostarLinks, refreshZerostars, zerostarRows, zerostarsText } from "./zerostar-tiers.ts";
 import { lastSignature, recordSignature, verifySignature } from "./signatures.ts";
 import { installAutoMode } from "./automode.ts";
 import { agentBrief, agentHookInput, agentStart, agentStop, chatHookInput, chatText, hookInput, installClaudeHooks, katyOnly, observeModel, permission, permissionHookInput, preCompact, requestCard, sessionStart, shellQuote, stop, userPrompt } from "./hooks.ts";
@@ -581,7 +582,10 @@ export const COMMANDS: Command[] = [
 			const apps = channel.apps();
 			// The pilot's zerostars, katy's vendored list: part of the core rules, the same for every session of this katy.
 			const zerostars = vendoredZerostars();
+			const effort = await effortNow(hero, env);
 			return {
+				// Zerostars first (goal zerostars-first): the pilot's guiding principles open the brief, before everything else.
+				zerostarsBlock: await katyZerostarsBlock(hero, effort, env.env),
 				hero: { id: hero.id, name: hero.name, title: hero.title, dir: hero.dir },
 				katy: presence,
 				you,
@@ -605,7 +609,7 @@ export const COMMANDS: Command[] = [
 				// What the session may run here: it runs this on onboard and after a compaction, and checks it before claiming a command.
 				help: helpAt(hero),
 				// The playbook, ending with the --at new docs are minted with while an effort is current.
-				playbook: playbookFor(await effortNow(hero, env)),
+				playbook: playbookFor(effort),
 				harness: harnessNotes(harness === "<harness>" ? "" : harness),
 				taught: existsSync(katyMd) ? readFileSync(katyMd, "utf8") : null,
 				// The pilot's rules: those signed as they are now carry from their last sign-off; the rest wait for their word.
@@ -646,7 +650,8 @@ export const COMMANDS: Command[] = [
 			}
 			const result = await channel.connect(session, str(params, "harness", false), takeOver, str(params, "mode", false), str(params, "model", false));
 			const state = await recordClaim(hero, channel, env, { session, harness: result.harness, mode: result.mode }, held && held.session !== session ? `take-over by ${session}` : `claim by ${session}`);
-			return { ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)), unhandled: await channel.unhandled() };
+			// Zerostars first: the connect answer opens with the block, as onboard's does.
+			return { zerostarsBlock: await katyZerostarsBlock(hero, await effortNow(hero, env), env.env), ...result, ...(held && held.session !== session ? { tookOver: held.session } : {}), state, setup: await setupView(channel, session, result.harness, result.model ?? ""), queue: queue(await channel.items(1000)), unhandled: await channel.unhandled() };
 		},
 	},
 	{
@@ -668,6 +673,30 @@ export const COMMANDS: Command[] = [
 			// The yes travels with the pilot's state (the conversation's `setup` event), as the sign-off does.
 			const state = recorded ? await recordClaim(hero, channel, env, { session, harness: claim.harness, mode: claim.mode ?? "chat" }, `setup confirmed by ${session}`) : null;
 			return { setup: await setupView(channel, session, claim.harness, claim.model ?? ""), recorded, ...(signoff ? { signoff, signature } : {}), ...(state ? { state } : {}) };
+		},
+	},
+	{
+		name: "zerostars", side: "both", usage: "zerostars [--feat <feat>] | zerostars --print [--feat <feat>] | zerostars --refresh | zerostars --migrate [--feats] [--dry-run]",
+		gist: "The pilot's zerostars in the order katy reads them (zerostar.io's, then a feat's, its repos', the focused effort's and the hero's), with tier and source; --print gives the block as injected, --refresh vendors zerostar.io's, --migrate turns zerostar links into scopes",
+		async run(params, env) {
+			const { hero } = open(env);
+			if (flag(params, "refresh")) {
+				const done = await refreshZerostars(hero.dir, env.fetch ?? fetch, new Date(env.now?.() ?? Date.now())).catch((error: Error) => {
+					throw new KatyError(`zerostar.io couldn't be vendored, and the copy stays as it was: ${error.message}`, 502, "refresh-failed");
+				});
+				return { ...done, next: `Commit ${done.dir}/ in the hero.` };
+			}
+			if (flag(params, "migrate")) {
+				const done = await migrateZerostarLinks(hero, { feats: flag(params, "feats"), dryRun: flag(params, "dry-run") });
+				return { ...done, ...(done.dryRun || !done.migrated.some((m) => m.scoped.length) ? {} : { next: "Review and commit the root docs it changed." }) };
+			}
+			const feat = str(params, "feat", false) || null;
+			const set = await gatherZerostars(hero, { feat, effort: await effortNow(hero, env), env: env.env ?? process.env }).catch((error: Error & { code?: string; status?: number }) => {
+				throw error.code === "no-feat" ? new KatyError(error.message, 404, "no-feat") : error;
+			});
+			const text = zerostarsText(set);
+			if (flag(params, "print")) return { markdown: text, text, feat: set.feat };
+			return { zerostars: zerostarRows(set), missing: set.missing, vendored: set.vendored, feat: set.feat, repos: set.repos, effort: set.effort, hero: set.hero };
 		},
 	},
 	{
@@ -1647,7 +1676,8 @@ export const COMMANDS: Command[] = [
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
 		run: (params, env) =>
-			effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(({ ok: _ok, ...r }) => r), async (from, to, dryRun) => {
+			// A switch re-reads the Zerostars block for the effort it lands on (goal zerostars-first).
+			effortCommand(params, env, (to, user) => runCommand("effort-switch", { to, pilot: user, via: "katy" }, env).then(async ({ ok: _ok, ...r }) => ({ ...r, zerostarsBlock: await katyZerostarsBlock(open(env).hero, await effortNow(open(env).hero, env), env.env) })), async (from, to, dryRun) => {
 				// --retire --into: the retired effort's threads (deleted ones aside) follow its work into the target.
 				const { channel } = open(env);
 				const ids = (await channel.threads()).filter((t) => t.effort === from && t.state !== "deleted").map((t) => t.id);

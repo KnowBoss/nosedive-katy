@@ -11,6 +11,7 @@ import type { KatyChannel, KatyEvent } from "./channel.ts";
 import { type Effort, effortAtText } from "./efforts.ts";
 import type { Hero } from "./hero.ts";
 import { brainFile } from "./live-state.ts";
+import { katyZerostarsBlock } from "./zerostar-tiers.ts";
 import { COMMAND_RULES } from "./playbook.ts";
 import { readStateClaim, redact, saveState, secretsOf, stateConfig } from "./state.ts";
 import { redactCredentials } from "./secrets.ts";
@@ -118,7 +119,7 @@ export function shellQuote(value: string): string {
  * hands on says them (a reconnect without --model leaves katy not knowing its model: katy issue #138); else it says to
  * give them.
  */
-export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}, review: readonly ApprovalCard[] = [], close: readonly string[] = []): string {
+export function reminder(session: string, brain: string | null, path: string, last: PreCompactRecord | null = null, runsOn: { harness?: string | null; model?: string | null } = {}, review: readonly ApprovalCard[] = [], close: readonly string[] = [], zerostars: string | null = null): string {
 	const who = shellQuote(session);
 	const harness = runsOn.harness && runsOn.harness !== "unknown" ? runsOn.harness : null;
 	const model = runsOn.model || null;
@@ -136,7 +137,8 @@ export function reminder(session: string, brain: string | null, path: string, la
 	if (close.length) lines.push("", ...close);
 	if (brain === null) lines.push("", `There is no BRAIN.md at ${path} yet: write it now from what you know.`);
 	else lines.push("", `Your live state, ${path}:`, "", trimEndOf(brain, /\n/));
-	return `${lines.join("\n")}\n`;
+	// Zerostars first (goal zerostars-first): the pilot's guiding principles open the re-onboarding, above everything else.
+	return `${zerostars ? `${trimEndOf(zerostars, /\n/)}\n\n` : ""}${lines.join("\n")}\n`;
 }
 
 /**
@@ -165,7 +167,12 @@ export async function sessionStart(hero: Hero, channel: KatyChannel, env: NodeJS
 	const close = closeReminder(await closeContinue(hero.dir, channel).catch(() => null));
 	// The pilot's picks on cards that ran out of time (katy-rpc 1.28.19), not handled yet: what katy:wait hands back.
 	const retries = retryReminder(await channel.events().then((events) => pendingRetries(events, input.session!)).catch(() => []));
-	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review, [...close, ...(close.length && retries.length ? [""] : []), ...retries]) };
+	// The Zerostars block for the effort katy is focused on now: what onboard's answer opens with too.
+	// team.ts reaches this module through pr-watch.ts, so it is imported when needed.
+	const { currentEffort, pilotOf } = await import("./team.ts");
+	const effort = await pilotOf(hero, env).catch(() => "").then((pilot) => currentEffort(hero.dir, pilot)).catch(() => null);
+	const zerostars = await katyZerostarsBlock(hero, effort, env);
+	return { event: "session-start", katy: true, printed: reminder(input.session, brain, path, report, runsOn, review, [...close, ...(close.length && retries.length ? [""] : []), ...retries], zerostars) };
 }
 
 // ---- chat mode: the pilot's messages and katy's replies into the conversation log (goal katy-chat-mode-threads)
