@@ -920,6 +920,14 @@ function cleanFollowUp(raw: unknown, at: number): FollowUpAsk {
 	return { ...(title ? { title } : {}), ...(text ? { text } : {}), ...(options ? { options } : {}), ...(from ? { from } : {}) };
 }
 
+/**
+ * A thread named as a link brij opens on a click, `[<title>](brij:thread/<id>)`, the form the playbook has Katy write: each
+ * `[`, `]` and `\` in the title escaped, so no title can end the link early or point it at another thread, and each line
+ * break written as a space, so a list's row stays one line.
+ */
+export const threadLink = (title: string, thread: string): string =>
+	`[${title.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[[\]\\]/g, "\\$&")}](brij:thread/${thread})`;
+
 /** A title as two threads are compared by: case and runs of spaces aside. */
 const sameTitle = (title: string): string => title.trim().toLowerCase().replace(/\s+/g, " ");
 
@@ -2629,7 +2637,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				}
 				const { events: threads, opened, tracked } = planFollowUps(session, folded, found, asks);
 				const listed = [
-					...(opened.length ? ["Opened for your input:", ...opened.map((each) => `- ${each.kind === "decide" ? "Decide: " : ""}${each.title}`)] : []),
+					...(opened.length ? ["Opened for your input:", ...opened.map((each) => `- ${each.kind === "decide" ? "Decide: " : ""}${threadLink(each.title, each.thread)}`)] : []),
 					...(tracked.length ? [`${opened.length ? "\n" : ""}Already open:`, ...tracked.map((each) => `- ${each.title}`)] : []),
 				].join("\n");
 				// The list always fits: katy's own words give way, clipped, so the finding stays within MAX_TEXT.
