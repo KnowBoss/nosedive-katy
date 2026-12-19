@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { UNSORTED_THREAD, UNSORTED_TITLE } from "./channel.ts";
+import { fold, type KatyEvent, UNSORTED_THREAD, UNSORTED_TITLE } from "./channel.ts";
 import { runCommand } from "./commands.ts";
 import { createEffort, switchEffort } from "./efforts.ts";
-import { finalReply, harnessOnly, jwtSpans, redactCredentials, transcriptEntries } from "./hooks.ts";
+import { finalReply, jwtSpans, promptSource, redactCredentials, transcriptEntries } from "./hooks.ts";
 import { PLAYBOOK } from "./playbook.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 import { commit, sh, team } from "./test-team.ts";
@@ -242,13 +242,13 @@ test("hook user-prompt skips a prompt that is only the harness's blocks (a task 
 	assert.equal((await h.prompt(pasted)).recorded, true);
 	assert.equal(messages(h.dir).at(-1)!.text, pasted, "a pasted sample is the pilot's");
 	// Only the real shapes count as the harness's.
-	assert.equal(harnessOnly("<task-notification>just a sample</task-notification>"), false, "no task-id or status: the pilot's");
-	assert.equal(harnessOnly("<task-notification><status>done</status></task-notification>"), false, "no task-id");
-	assert.equal(harnessOnly("a <system-reminder>y</system-reminder>"), false);
-	assert.equal(harnessOnly("<system-reminder>y</system-reminder> b"), false);
-	assert.equal(harnessOnly("  <system-reminder>y</system-reminder>\n"), true);
-	assert.equal(harnessOnly("<task-notification>sample</task-notification><task-notification><task-id>x</task-id><status>done</status></task-notification>"), false, "each block is checked on its own");
-	assert.equal(harnessOnly(""), false);
+	assert.equal(promptSource("<task-notification>just a sample</task-notification>"), "pilot", "no task-id or status: the pilot's");
+	assert.equal(promptSource("<task-notification><status>done</status></task-notification>"), "pilot", "no task-id");
+	assert.equal(promptSource("a <system-reminder>y</system-reminder>"), "pilot");
+	assert.equal(promptSource("<system-reminder>y</system-reminder> b"), "pilot");
+	assert.equal(promptSource("  <system-reminder>y</system-reminder>\n"), "harness");
+	assert.equal(promptSource("<task-notification>sample</task-notification><task-notification><task-id>x</task-id><status>done</status></task-notification>"), "pilot", "each block is checked on its own");
+	assert.equal(promptSource(""), "pilot");
 });
 
 test("hook user-prompt skips a subagent's <agent-message> hand-back, alone or with other harness blocks; the pilot's text beside one is logged whole", async () => {
@@ -264,30 +264,46 @@ test("hook user-prompt skips a subagent's <agent-message> hand-back, alone or wi
 	assert.equal(messages(h.dir).at(-1)!.text, mixed, "the pilot's text is kept, the block untouched");
 	// A tag the pilot left unclosed doesn't take the next block as its attributes.
 	const unclosed = `<agent-message is missing its bracket:\n${handBack}`;
-	assert.equal(harnessOnly(unclosed), false);
+	assert.equal(promptSource(unclosed), "pilot");
 	assert.equal((await h.prompt(unclosed)).recorded, true);
 	assert.equal(messages(h.dir).at(-1)!.text, unclosed, "logged whole, verbatim");
-	assert.equal(harnessOnly("<agent-message>no attributes</agent-message>"), true);
-	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-message> b"), false);
-	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-messages>"), false, "its own closing tag");
-	assert.equal(harnessOnly("<agent-messenger>x</agent-messenger>"), false, "only the listed tags");
-	assert.equal(harnessOnly("<div>x</div>"), false, "any other tag is the pilot's");
+	assert.equal(promptSource("<agent-message>no attributes</agent-message>"), "harness");
+	assert.equal(promptSource("<agent-message from=\"a\">x</agent-message> b"), "pilot");
+	assert.equal(promptSource("<agent-message from=\"a\">x</agent-messages>"), "pilot", "its own closing tag");
+	assert.equal(promptSource("<agent-messenger>x</agent-messenger>"), "pilot", "only the listed tags");
+	assert.equal(promptSource("<div>x</div>"), "pilot", "any other tag is the pilot's");
 });
 
-test("hook user-prompt skips a hand-back that quotes its own closing tag; the pilot's text around or between blocks is still logged whole (#338)", async () => {
+test("hook user-prompt logs a prompt that may be the harness's or the pilot's, marked unsure, never dropped; the pilot's text around or between blocks is logged unmarked (#338, #348)", async () => {
 	const h = await chatHero();
 	const quoting = "<agent-message from=\"some-agent\">\nFixed the hook: a body that quotes `</agent-message>` no longer ends the match early.\n</agent-message>";
 	const reminder = "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>";
-	const before = messages(h.dir).length;
-	assert.equal((await h.prompt(quoting)).why, "harness-only");
-	assert.equal((await h.prompt(`${quoting}\n${reminder}`)).why, "harness-only", "followed by another harness block");
-	assert.equal((await h.prompt(`${reminder}\n${quoting}\n`)).why, "harness-only", "after another harness block");
-	assert.equal(messages(h.dir).length, before, "nothing logged");
-	assert.equal(harnessOnly("<agent-message>a </agent-message> b </agent-message> c</agent-message>"), true, "several quoted closing tags");
-	assert.equal(harnessOnly("<agent-message>quotes `<agent-message from=\"x\">` and `</agent-message>`, then ends</agent-message>"), true, "a quoted block, both tags");
-	assert.equal(harnessOnly("<system-reminder>see </system-reminder> here</system-reminder>"), true, "any harness block");
-	assert.equal(harnessOnly("<task-notification><task-id>x</task-id><status>done</status> quotes </task-notification> b</task-notification>"), false, "a checked block ends at its first closing tag");
-	// The pilot's text around a quoting block, or between two blocks, keeps the whole prompt the pilot's.
+	// A hand-back quoting its own closing tag is the same text as a block, then the pilot's words ending in that tag: kept,
+	// marked unsure, alone or beside other harness blocks.
+	for (const unsure of [
+		quoting,
+		`${quoting}\n${reminder}`,
+		`${reminder}\n${quoting}`,
+		"<agent-message from=\"a\">done</agent-message> hold the merge; the tag is </agent-message>",
+	]) {
+		const result = await h.prompt(unsure);
+		assert.equal(result.recorded, true, unsure);
+		assert.equal(result.attribution, "unsure", unsure);
+		const logged = messages(h.dir).at(-1)!;
+		assert.equal(logged.text, unsure, "logged whole, verbatim");
+		assert.equal(logged.from, "pilot");
+		assert.equal(logged.attribution, "unsure", "marked in the log");
+	}
+	assert.equal(promptSource("<agent-message>a </agent-message> b </agent-message> c</agent-message>"), "unsure", "several quoted closing tags");
+	assert.equal(promptSource("<agent-message>quotes `<agent-message from=\"x\">` and `</agent-message>`, then ends</agent-message>"), "unsure", "a quoted block, both tags");
+	assert.equal(promptSource("<system-reminder>see </system-reminder> here</system-reminder>"), "unsure", "any harness block");
+	assert.equal(promptSource(`${reminder}\n${reminder}`), "harness", "blocks that each end at their first closing tag");
+	assert.equal(promptSource("<task-notification><task-id>x</task-id><status>done</status> quotes </task-notification> b</task-notification>"), "pilot", "a checked block ends at its first closing tag");
+	// The apps' items carry no marker (nothing over rpc): brij shows each as a pilot message.
+	const items = fold(log(h.dir) as KatyEvent[]).items.filter((item) => item.kind === "message" && item.from === "pilot");
+	assert.equal(items.length, 4);
+	assert.ok(items.every((item) => !("attribution" in item)), "not on the apps' items");
+	// The pilot's text around a quoting block, or between two blocks, keeps the whole prompt the pilot's, unmarked.
 	for (const mixed of [
 		`${quoting}\nthanks, now open the PR`,
 		`what does this mean?\n${quoting}`,
@@ -295,14 +311,19 @@ test("hook user-prompt skips a hand-back that quotes its own closing tag; the pi
 		"<agent-message from=\"a\">one</agent-message>\ncompare these two:\n<agent-message from=\"b\">two</agent-message>",
 		"<system-reminder>one</system-reminder> my words <system-reminder>two</system-reminder>",
 		"<agent-message from=\"a\">quotes </agent-message> and never closes",
-		// The pilot's words between two blocks, the second quoting its own closing tag: the same text as one hand-back,
-		// so it stays the pilot's.
+		// The pilot's words between two blocks, the second quoting its own closing tag.
 		"<agent-message from=\"a\">done</agent-message> hold the merge <agent-message from=\"b\">I quoted </agent-message> here</agent-message>",
 		"<system-reminder>one</system-reminder> my words <system-reminder>two </system-reminder> quoted</system-reminder>",
+		// A hand-back quoting a closing tag and then an opening tag reads as a block, the pilot's words, then a block.
+		"<agent-message>a </agent-message> b <agent-message from=\"x\"> c</agent-message>",
 	]) {
-		assert.equal(harnessOnly(mixed), false, mixed);
-		assert.equal((await h.prompt(mixed)).recorded, true, mixed);
-		assert.equal(messages(h.dir).at(-1)!.text, mixed, "logged whole, verbatim");
+		assert.equal(promptSource(mixed), "pilot", mixed);
+		const result = await h.prompt(mixed);
+		assert.equal(result.recorded, true, mixed);
+		assert.equal(result.attribution, undefined, mixed);
+		const logged = messages(h.dir).at(-1)!;
+		assert.equal(logged.text, mixed, "logged whole, verbatim");
+		assert.equal(logged.attribution, undefined, "unmarked");
 	}
 	// Many quoted closing tags, or many blocks in a row, stay quick: each place a block may start is tried once, and no
 	// scan runs past the next block of its name.
@@ -310,11 +331,11 @@ test("hook user-prompt skips a hand-back that quotes its own closing tag; the pi
 	const blocks = "<system-reminder>x</system-reminder>".repeat(100_000);
 	const notifications = `<task-notification><task-id>x</task-id>${"</task-notification>".repeat(100_000)}`;
 	const started = Date.now();
-	assert.equal(harnessOnly(many), true);
-	assert.equal(harnessOnly(`${many} b`), false);
-	assert.equal(harnessOnly(blocks), true);
-	assert.equal(harnessOnly(`${blocks} b`), false);
-	assert.equal(harnessOnly(notifications), false);
+	assert.equal(promptSource(many), "unsure");
+	assert.equal(promptSource(`${many} b`), "pilot");
+	assert.equal(promptSource(blocks), "harness");
+	assert.equal(promptSource(`${blocks} b`), "pilot");
+	assert.equal(promptSource(notifications), "pilot");
 	assert.ok(Date.now() - started < 2000, "linear in the tags");
 });
 

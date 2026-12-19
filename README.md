@@ -1519,7 +1519,10 @@ In chat mode every turn goes into katy's conversation log too, so a later "katy,
 shows the same threads and answers, and they save to the state ref like any other event:
 
 - `katy:hook user-prompt` (Claude Code's `UserPromptSubmit`) records the pilot's prompt as a pilot `message`
-  (`via: chat`, heard at once: no wait hands it over), and `katy:hook stop` (`Stop`) records katy's final reply of the
+  (`via: chat`, heard at once: no wait hands it over). A prompt that is only the harness's blocks (a task notification,
+  a reminder, a subagent's hand-back) is not logged. One that may be either, read from its text alone (a hand-back
+  quoting its own closing tag looks like the pilot's text ending in it), is logged, marked `attribution: "unsure"` in
+  the log, so the pilot's words are never lost. `katy:hook stop` (`Stop`) records katy's final reply of the
   turn, the last assistant text after the prompt, never tool calls, tool results or thinking, answering it. Both act only
   for the session katy's claim names and only in chat mode, store each turn once however often a hook runs, and redact
   credential shapes, link tokens and the hero's known secrets before writing. `katy:hook install` adds them (above).
