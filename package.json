@@ -7,7 +7,8 @@
 	"scripts": {
 		"core-types": "test -d ../nosedive-core || (git clone -q --depth 1 https://github.com/KnowBoss/nosedive-core.git ../nosedive-core && cd ../nosedive-core && npm ci --no-audit --no-fund && npm run build)",
 		"typecheck": "tsc",
-		"test": "node --test src/*.test.ts lib/katy/*.test.ts"
+		"test": "node --test src/*.test.ts lib/katy/*.test.ts",
+		"stress": "node scripts/stress.ts"
 	},
 	"devDependencies": {
 		"@types/node": "^24.0.0",

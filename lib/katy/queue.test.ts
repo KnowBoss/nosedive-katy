@@ -8,13 +8,21 @@ import { makeHero, startApp } from "./test-hero.ts";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-/** One katy command in its own process, as an app's separate calls would be. */
+/** One katy command in its own process, as an app's separate calls would be; one that printed no answer says why. */
 function cli(cwd: string, name: string, params: Record<string, unknown>): Promise<Record<string, any>> {
 	return new Promise((resolve) => {
 		const child = spawn(process.execPath, [join(repo, "lib", "katy", "cli-main.ts"), name, JSON.stringify(params)], { cwd, env: { ...process.env, NOSEDIVE_HERO: "" } });
 		let out = "";
+		let err = "";
 		child.stdout.on("data", (data) => (out += data));
-		child.on("close", () => resolve(JSON.parse(out.trim().split("\n").at(-1) ?? "{}")));
+		child.stderr.on("data", (data) => (err += data));
+		child.on("close", (code, signal) => {
+			try {
+				resolve(JSON.parse(out.trim().split("\n").at(-1) ?? ""));
+			} catch {
+				resolve({ ok: false, exit: code, signal, stdout: out, stderr: err });
+			}
+		});
 	});
 }
 
@@ -40,9 +48,11 @@ test("with no katy session, a resent item (same key) is stored once and answered
 test("nothing is lost when many app processes write at once with no katy connected", async () => {
 	const hero = makeHero();
 	const sent = await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "test-pilot", key: `k-${n}` })));
-	assert.ok(sent.every((reply) => reply.ok));
+	assert.deepEqual(sent.filter((reply) => !reply.ok), [], "every write answered ok; a refusal shows its cause");
 	// Resends race the originals' keys: still one each.
-	await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "test-pilot", key: `k-${n}` })));
+	const resent = await Promise.all(Array.from({ length: 16 }, (_, n) => cli(hero, "tell", { text: `message ${n}`, pilot: "test-pilot", key: `k-${n}` })));
+	assert.deepEqual(resent.filter((reply) => !reply.ok), [], "every resend answered ok");
+	assert.ok(resent.every((reply) => reply.duplicate === true), "each resend found its first");
 	startApp(hero);
 	await runCommand("connect", { session: "s1", mode: "hook" }, { cwd: hero });
 	const inbound = (await runCommand("wait", { session: "s1", timeout: 0 }, { cwd: hero })).inbound as { text: string }[];

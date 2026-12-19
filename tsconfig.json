@@ -15,5 +15,5 @@
 			"nosedive-core": ["../nosedive-core/dist/core.d.ts", "../core/dist/core.d.ts"]
 		}
 	},
-	"include": ["src", "lib"]
+	"include": ["src", "lib", "scripts"]
 }
