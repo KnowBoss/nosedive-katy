@@ -112,14 +112,17 @@ export type LastPr = { number: number; url: string; state: "merged"; iteration: 
  * The items of the block list under the direct meta key `key`, each its keys and values (unquoted), in order. A list's
  * dashes may stand at any indent past the key's, an indentless list's at the key's own (`  - `), and an item's keys
  * come in any order, as YAML allows; a line that isn't `key: value` is kept in `odd`, so a writer can refuse what it
- * couldn't read. No list: none.
+ * couldn't read. A value on the key's own line (a flow-style list, `key: [{...}]`) isn't read: it is `odd` too, unless
+ * it is empty (`[]`, `null`, `~`). No list: none.
  */
 export function listItems(block: string, key: string): { items: Map<string, string>[]; odd: string[] } {
 	const lines = block.split("\n");
-	const at = lines.findIndex((l) => new RegExp(`^ {2}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:[ \\t]*$`).test(l));
+	const at = lines.findIndex((l) => new RegExp(`^ {2}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(?:[ \\t]|$)`).test(l));
 	const items: Map<string, string>[] = [];
 	const odd: string[] = [];
 	if (at < 0) return { items, odd };
+	const inline = lines[at]!.slice(key.length + 3).trim();
+	if (inline && !["[]", "null", "~"].includes(inline)) return { items, odd: [lines[at]!] };
 	let dash = -1;
 	for (let i = at + 1; i < lines.length; i++) {
 		const line = lines[i]!;
@@ -249,7 +252,7 @@ export function iterationsOf(block: string, fallback: number | null = null): Ite
 		const current = posInt(meta("current-iteration"));
 		return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, bare: false, unkept: read.unkept };
 	}
-	const unkept: string[] = [];
+	const unkept = listItems(block, "past-prs").odd.map((l) => `the line ${JSON.stringify(l.trim())} in meta.past-prs`);
 	const pr = heroPrOf(unq(meta("hero-pr")));
 	const past = pastPrsOf(block);
 	const current = posInt(meta("current-iteration")) ?? posInt(meta("iteration"));
