@@ -44,6 +44,7 @@ import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, moveClose
 import { closeDueIn, closeHint, withClose } from "./close-continue.ts";
 import { type ApprovalRetry, retryDueIn, retryHint, withRetries } from "./approval-retry.ts";
 import { auditWorktrees } from "./worktrees.ts";
+import { delegateRuns, type StartDeps, startDelegate } from "./delegate.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -58,7 +59,7 @@ export type Params = Record<string, unknown>;
  * `defer`: runs a command's long work on after its answer (katy:rpc only; the CLI waits for it), as the effort switchover
  * does.
  */
-export type Env = { cwd: string; approvalSigner?: Signer; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void };
+export type Env = { cwd: string; approvalSigner?: Signer; env?: NodeJS.ProcessEnv; now?: () => number; key?: unknown; run?: Runner; fetch?: typeof fetch; writer?: Writer; gate?: () => Promise<void>; emit?: (event: Record<string, unknown>) => void; defer?: (job: Promise<unknown>) => void; delegate?: StartDeps };
 /**
  * Who runs a command: the session that is katy, the apps the pilot talks through, or either; `session`: any other session
  * in the hero (katy:handoff), never katy itself.
@@ -535,6 +536,8 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "hire": case "fire": return katySession(writer);
 		// --done and --waiting only say how a name's work stands.
 		case "agent": return !flag(params, "done") && (param(params, "waiting") === undefined || param(params, "waiting") === false);
+		// A delegate starts a subagent (an external harness's run); --status only reads.
+		case "delegate": return !flag(params, "status");
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
@@ -697,6 +700,25 @@ export const COMMANDS: Command[] = [
 			const text = zerostarsText(set);
 			if (flag(params, "print")) return { markdown: text, text, feat: set.feat };
 			return { zerostars: zerostarRows(set), missing: set.missing, vendored: set.vendored, feat: set.feat, repos: set.repos, effort: set.effort, hero: set.hero };
+		},
+	},
+	{
+		name: "delegate", side: "katy", usage: "delegate <feat> [--harness <harness>] [--model <id>] [--tree <path>] [--thread <id>] [--seat <name>] | delegate --status [<run>]",
+		gist: "Hands a feat to an external harness (opencode or codex) in one command: the brief built mechanically (Zerostars block, nosedive jump or the feat's brief, checks, commit rules, report), run detached in the feat's tree on a roster seat, usage limits slept off and resumed, the report in the run's folder; --status lists runs",
+		async run(params, env) {
+			const { hero, channel } = open(env);
+			if (flag(params, "status")) {
+				const run = str(params, "run", false) || (typeof param(params, "status") === "string" ? str(params, "status", false) : "") || null;
+				return { runs: delegateRuns(hero, run) };
+			}
+			const feat = str(params, "feat").trim().toLowerCase();
+			const started = await startDelegate(hero, {
+				feat, harness: str(params, "harness", false) || null, model: str(params, "model", false) || null, tree: str(params, "tree", false) || null,
+				thread: str(params, "thread", false) || null, seat: str(params, "seat", false) || null, threads: await channel.threads(), effort: await effortNow(hero, env), cwd: env.cwd, env: env.env ?? process.env, ...(env.now ? { now: env.now() } : {}),
+			}, env.delegate ?? {}).catch((error: Error & { code?: string; status?: number }) => {
+				throw error.code === "no-feat" && !(error instanceof KatyError) ? new KatyError(error.message, 404, "no-feat") : error;
+			});
+			return { delegated: started, next: `It runs in the background on seat ${started.seat}: katy:delegate --status ${started.run} shows it; audit ${started.dir}/report.md and the branch when it is done.` };
 		},
 	},
 	{
