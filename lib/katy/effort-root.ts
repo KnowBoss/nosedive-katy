@@ -202,6 +202,30 @@ const ENTRY_KEYS = new Set(["n", "hero-pr", "state", "closed", "work-prs"]);
 const PR_URL = /^https:\/\/\S+\/(?:pull|pullrequest)\/[0-9]+\/?$/;
 
 /**
+ * A flow list's items, split only at commas outside quotes, as YAML reads them (a plain item can't hold a comma in a flow
+ * list; a quoted one can). Each item trimmed, and a whole-quoted one unquoted; one whose quotes don't close is kept as
+ * written, so it fails the PR-URL check rather than being read as something else.
+ */
+function flowItems(flow: string): string[] {
+	const items: string[] = [];
+	let at = 0;
+	let quote: string | null = null;
+	for (let i = 0; i <= flow.length; i++) {
+		const c = flow[i];
+		if (quote) {
+			if (c === quote) quote = null;
+		} else if (c === '"' || c === "'") quote = c;
+		else if (c === "," || c === undefined) {
+			const item = flow.slice(at, i).trim();
+			items.push(/^(["']).*\1$/s.test(item) && item.length >= 2 ? item.slice(1, -1) : item);
+			at = i + 1;
+		}
+	}
+	if (quote) items.push(flow.slice(at).trim());
+	return items;
+}
+
+/**
  * An entry's `work-prs`: its block list (`lists`), else a flow one on the key's line (`[<url>, <url>]`), else none
  * (absent, `[]`, `null`, `~`). Each value unquoted; what isn't a PR URL, a value given twice or a value katy can't read
  * is named in `unkept`, so a rewrite refuses rather than drops it. A value written in quotes (`quoted`) is a YAML
@@ -220,7 +244,7 @@ function workPrsOf(raw: string | undefined, list: string[] | undefined, quoted: 
 			unkept.push(`${what}: its work-prs ${JSON.stringify(v)}, not a list`);
 			return [];
 		}
-		given = flow.trim() ? flow.split(",").map((s) => unq(s.trim())) : [];
+		given = flow.trim() ? flowItems(flow) : [];
 	}
 	const out: string[] = [];
 	for (const url of given) {

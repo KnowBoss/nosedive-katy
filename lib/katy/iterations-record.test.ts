@@ -81,12 +81,18 @@ test("work-prs (katy#340): crud accepts an entry listing PR URLs, and refuses a 
 	assert.deepEqual(check(withClosedIteration(two, 1, 2, {}, "2026-12-19")), []);
 });
 
-test("work-prs read in any layout (block, indentless, flow, quoted), kept by every rewrite; what they can't hold refuses one", () => {
+test("work-prs read in any layout (block, indentless, flow, quoted), kept by every rewrite; what they can't hold refuses one", async () => {
 	const block = ROOT(`  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: null\n      work-prs:\n        - ${WORK(3)}\n        - "${ADO_WORK}"\n    - n: 1\n      hero-pr: ${PR(11)}\n      work-prs:\n      - ${WORK(1)}\n      state: merged\n`);
 	const e = parseEffort(block, "p")!;
 	assert.deepEqual(e.iterations.map((i) => [i.n, i.workPrs]), [[2, [WORK(3), ADO_WORK]], [1, [WORK(1)]]], "a block list, a quoted URL, an indentless list followed by another key");
 	const flow = ROOT(`  current-iteration: 1\n  iterations:\n    - work-prs: [${WORK(3)}, '${WORK(4)}']\n      n: 1\n`);
 	assert.deepEqual(parseEffort(flow, "p")!.iterations[0]!.workPrs, [WORK(3), WORK(4)], "a flow list, keys in any order");
+	// A quoted flow item holding a comma is one value, as YAML reads it: never split into two PRs a rewrite would save.
+	const comma = `${WORK(3)},${WORK(4)}`;
+	const one = ROOT(`  current-iteration: 1\n  iterations:\n    - n: 1\n      work-prs: ["${comma}", '${WORK(5)}']\n`);
+	assert.deepEqual(parseEffort(one, "p")!.iterations[0]!.workPrs, [comma, WORK(5)], "split only at commas outside quotes");
+	assert.deepEqual(parseEffort(withCurrentPr(one, PR(13)), "p")!.iterations[0]!.workPrs, [comma, WORK(5)], "a rewrite keeps it one value");
+	assert.deepEqual((await crudCheck())(one), [], "and the schema reads it the same way: one string matching the PR-URL pattern");
 	// --ensure and --attach keep them; the rewrite writes a block list.
 	const attached = withCurrentPr(block, PR(13));
 	assert.deepEqual(parseEffort(attached, "p")!.iterations.map((i) => [i.n, i.heroPr, i.workPrs]), [[2, 13, [WORK(3), ADO_WORK]], [1, 11, [WORK(1)]]]);
