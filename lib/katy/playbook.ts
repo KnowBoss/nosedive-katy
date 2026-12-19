@@ -160,10 +160,11 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
 - Name another thread as a link: wherever a message names a thread by its title (a Sweep's rows, its parked line and
   its summary, what you closed, "see the thread about X"), write \`[<title>](brij:thread/<thread id>)\`, so brij opens
   that thread on a click. Take the id whole from \`katy:thread\` or the item, never from a message's text, and escape
-  each \`[\`, \`]\` and \`\\\` in the title with a \`\\\`, so no title can end the link early or point it at another thread.
-  Write each line break in the title as a space, so a row or the parked line stays one line. A thread whose id you
-  can't find in \`katy:thread\` or the item stays a plain title, unlinked: never guess an id. It is plain markdown: an app that doesn't know the \`brij:\` form shows the title as text or a dead link, and nothing
-  breaks.
+  each \`[\`, \`]\`, \`<\` and \`\\\` in the title with a \`\\\`, so no title can end the link early, point it at another
+  thread or nest a link of its own. Write each line break in the title as a space, so a row or the parked line stays
+  one line. A thread whose id you can't find in \`katy:thread\` or the item stays a plain title, unlinked: never guess
+  an id. It is plain markdown: an app that doesn't know the \`brij:\` form shows the title as text or a dead link, and
+  nothing breaks.
 - A \`katy:say\` or \`katy:ask\` with neither \`--thread\` nor \`--reply-to\` starts a new thread: give it \`--title\`, a
   few words the pilot can scan in a list. Left off, katy names it from your text's first sentence (clipped to about 60
   characters) and its answer says so (\`titleDerived\`). Copy a \`--reply-to\` id whole from the item: a garbled one is

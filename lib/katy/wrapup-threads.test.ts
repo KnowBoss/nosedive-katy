@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, threadLink, type KatyChannel, type KatyItem } from "./channel.ts";
+import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, type KatyChannel, type KatyItem } from "./channel.ts";
 import { tempDir } from "./test-hero.ts";
 
 /**
@@ -177,14 +177,19 @@ test("a long finding gives way to the list: the finding stays within MAX_TEXT an
 	assert.ok(text.endsWith(`Opened for your input:\n- [Who gets the beta](brij:thread/${closed.opened[0].thread})`));
 });
 
-test("the finding links each thread it opened, its title escaped and kept on one line, so no title breaks or redirects its link", async () => {
+test("the finding links each thread it opened, its title escaped and kept on one line, so no title breaks, redirects or nests a link", async () => {
 	const { channel, id, item } = await setup();
 	await channel.closeRequest(id, PILOT);
-	const title = "Pick [a] cache\\size](brij:thread/x)\nfor 0.4";
-	const closed = await channel.closeByKaty("s1", id, { finding: "Done.", followUps: [{ text: "Which cache size?", title }] }) as Record<string, any>;
-	assert.equal(closed.opened[0].title, title, "the thread keeps the title as given");
-	assert.equal((await item(closed.finding)).text, `Done.\n\nOpened for your input:\n- [Pick \\[a\\] cache\\\\size\\](brij:thread/x) for 0.4](brij:thread/${closed.opened[0].thread})`);
-	assert.equal(threadLink("one\r\n\ntwo", "t1"), "[one two](brij:thread/t1)", "a run of line breaks is one space");
+	const forged = "Pick [a] cache\\size](brij:thread/x)\nfor 0.4";
+	// An autolink or an HTML tag in a link's label renders as a link of its own (marked nests it), unless its `<` is escaped.
+	const nested = "See <https://example.org> or <a href=\"https://example.org\">this</a>\r\n\nnow";
+	const closed = await channel.closeByKaty("s1", id, { finding: "Done.", followUps: [{ text: "Which cache size?", title: forged }, { text: "Which site?", title: nested }] }) as Record<string, any>;
+	assert.deepEqual(closed.opened.map((each: { title: string }) => each.title), [forged, nested], "each thread keeps its title as given");
+	assert.equal((await item(closed.finding)).text, [
+		"Done.\n\nOpened for your input:",
+		`- [Pick \\[a\\] cache\\\\size\\](brij:thread/x) for 0.4](brij:thread/${closed.opened[0].thread})`,
+		`- [See \\<https://example.org> or \\<a href="https://example.org">this\\</a> now](brij:thread/${closed.opened[1].thread})`,
+	].join("\n"), "brackets, backslashes and every < escaped; a run of line breaks is one space");
 });
 
 test("more follow-ups than a close opens are refused before any is read", async () => {
