@@ -251,22 +251,29 @@ test("KATY_MMDC may hold a command with args, split without a shell; on Windows 
 	assert.match((await mmdcRenderer({ run, command: `mmdc "x` })("x") as { hint: string }).hint, /KATY_MMDC isn't a command katy can run/);
 });
 
-test("katy:pr --attach renames a deprecated meta.branch to hero-branch and records the PR on the current entry, leaving an old hero-pr as it is", async () => {
+test("katy:pr --attach renames a deprecated meta.branch to hero-branch and records the PR on the current entry; a root on the old hero-pr alone is refused", async () => {
 	const { t, o } = await onAlpha();
 	try {
 		const root = sh(o.main, "ls-files", "efforts");
-		const old = readFileSync(join(o.main, root), "utf8").replace("  hero-branch:", "  branch:").replace(/\n---\n/, "\n  hero-pr: 12\n---\n");
-		commit(o.main, "feat(alpha): an older root", { [root]: old });
-		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}branch: nosedive\/effort\/alpha\n {2}hero-pr: 12$/m);
+		const doc = readFileSync(join(o.main, root), "utf8");
 		const host = fakeHost([pr({ id: "12", branch: "nosedive/effort/alpha" })]);
 		const env = { cwd: o.main, run: host.run };
+		// Still on the old hero-pr alone: unread, and not written, with the hand conversion named.
+		commit(o.main, "feat(alpha): an older root", { [root]: doc.replace(/\n---\n/, "\n  hero-pr: 12\n---\n") });
+		const head = sh(o.main, "rev-parse", "HEAD");
+		const refused = await runCommand("pr", { attach: "12" }, env);
+		assert.equal((refused.heroPr as { written: boolean }).written, false);
+		assert.match((refused.heroPr as { hint: string }).hint, /keeps meta\.hero-pr and no meta\.iterations, so it isn't rewritten: .*convert it by hand first/);
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), head, "nothing committed");
+		// The deprecated branch alone: renamed, the PR recorded on the current entry.
+		commit(o.main, "feat(alpha): its branch the old way", { [root]: doc.replace("  hero-branch:", "  branch:") });
 		const before = await runCommand("efforts", {}, env);
 		const row = (before.efforts as { name: string; heroPr: number; heroPrUrl: string | null; deprecated: string[] }[]).find((e) => e.name === "alpha")!;
-		assert.deepEqual([row.heroPr, row.heroPrUrl, row.deprecated], [null, null, ["branch"]], "branch still read; the old hero-pr not");
+		assert.deepEqual([row.heroPr, row.heroPrUrl, row.deprecated], [null, null, ["branch"]], "branch still read");
 		const a = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((a.heroPr as { written: boolean }).written, true);
 		const now = readFileSync(join(o.main, root), "utf8");
-		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}hero-pr: 12\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the PR's URL on the current entry; the old key untouched");
+		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the PR's URL on the current entry");
 		assert.doesNotMatch(now, /^ {2}branch:/m);
 		const again = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((again.heroPr as { written: boolean }).written, false, "nothing left to rewrite");

@@ -136,7 +136,8 @@ export function listItems(block: string, key: string): { items: Map<string, stri
 		}
 		const text = item && indent === dash ? item[1]! : line.trim();
 		const kv = text.match(/^([A-Za-z0-9_-]+):[ \t]*(.*?)[ \t]*$/);
-		if (kv) items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
+		// A key given twice in one item: YAML would keep one of them, so neither is taken as read.
+		if (kv && !items[items.length - 1]!.has(kv[1]!)) items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
 		else odd.push(line);
 	}
 	return { items, odd };
@@ -161,11 +162,11 @@ export const LEGACY_ITERATION_KEYS = ["iteration", "hero-pr", "past-prs"] as con
 /**
  * An effort root's iterations, as read from `meta.current-iteration` and `meta.iterations` alone: `entries` newest first
  * (by `n`), `n` the current entry's number (`current`, else the newest entry, else `fallback`, else 1) and `current` the
- * number the root records (null when it names none). `legacy` names the old keys the root still keeps, unread.
+ * number the root records (null when it names none). `legacy` names the old keys the root still keeps, unread; `unconverted` says it keeps them and neither new key.
  * `unkept` says what the entries can't hold (a second entry for one number, a value or line katy can't read): a rewrite
  * would drop it, so writers refuse (rewritable).
  */
-export type Iterations = { n: number; current: number | null; entries: IterationEntry[]; legacy: string[]; unkept: string[] };
+export type Iterations = { n: number; current: number | null; entries: IterationEntry[]; legacy: string[]; unconverted: boolean; unkept: string[] };
 
 /** The date pattern `meta.iterations` keeps `closed` in, the kind's schema's. */
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -225,8 +226,9 @@ const newestFirst = (list: IterationEntry[], unkept: string[]): IterationEntry[]
 /**
  * An effort root's iterations from its `meta:` block: `meta.current-iteration` and `meta.iterations` alone. The old
  * `iteration`, `hero-pr` and `past-prs` are never read (`legacy` only names them): a root that keeps only those has no
- * iterations until it is converted by hand. A `current-iteration` katy can't read (a trailing comment, say) is named in
- * `unkept`, as is any entry it can't hold, so a rewrite refuses rather than drops it.
+ * iterations until it is converted by hand (`unconverted`: it keeps old keys and neither new one). A `current-iteration`
+ * katy can't read (a trailing comment, or its value on the next line) is named in `unkept`, as is any entry it can't
+ * hold, so a rewrite refuses rather than drops it.
  */
 export function iterationsOf(block: string, fallback: number | null = null): Iterations {
 	const has = (k: string) => new RegExp(`^ {2}${k}:`, "m").test(block);
@@ -235,16 +237,20 @@ export function iterationsOf(block: string, fallback: number | null = null): Ite
 	const read = has("iterations") ? iterationEntriesOf(block) : { entries: [], unkept: [] };
 	const raw = meta("current-iteration");
 	if (has("current-iteration") && !["", "null", "~"].includes(raw) && posInt(raw) === null) read.unkept.push(`meta.current-iteration: ${JSON.stringify(raw)}, which katy can't read`);
+	if (/^ {2}current-iteration:[ \t]*\n {3,}\S/m.test(block)) read.unkept.push("meta.current-iteration's value on the line below it, which katy can't read");
 	const entries = newestFirst(read.entries, read.unkept);
 	const current = posInt(raw);
-	return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, unkept: read.unkept };
+	const unconverted = legacy.length > 0 && !has("iterations") && !has("current-iteration");
+	return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, unconverted, unkept: read.unkept };
 }
 
 /**
- * Throws, naming what it would drop, when rewriting `its` would lose something the root holds (`unkept`): fix the root
- * by hand first. Every writer of `meta.iterations` calls it.
+ * Throws, naming why, when a writer of `meta.iterations` must not touch the root: it keeps what the entries can't hold
+ * (`unkept`), which a rewrite would drop; or it is `unconverted`, still on the old keys alone, where a new record beside
+ * them would disagree with them. Fix the root by hand first. Every writer of `meta.iterations` calls it.
  */
-export function rewritable(its: Pick<Iterations, "unkept">, path = "the effort root"): void {
+export function rewritable(its: Pick<Iterations, "unkept" | "unconverted" | "legacy">, path = "the effort root"): void {
+	if (its.unconverted) throw new Error(`${path} keeps meta.${its.legacy.join(", meta.")} and no meta.iterations, so it isn't rewritten: katy no longer reads the old keys, and a new record beside them would disagree with them; convert it by hand first (meta.current-iteration, and one meta.iterations entry per iteration), as katy:doctor says`);
 	if (its.unkept.length) throw new Error(`${path} keeps what meta.iterations can't hold, so it isn't rewritten: ${its.unkept.join("; ")}; fix it by hand (one entry per iteration, each n, hero-pr as a PR URL or null, state, closed as YYYY-MM-DD)`);
 }
 

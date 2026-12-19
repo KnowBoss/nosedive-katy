@@ -138,7 +138,7 @@ export type Cut = { branch: string; n: number; local: string; base: string; comm
  * Step 5, once the iteration's PR merged: the next iteration cut from origin's trunk, with a `root(<effort>): start
  * iteration <n+1>` commit that records it in the effort root (when the trunk has the root): the closed iteration's
  * `meta.iterations` entry merged and closed `closedOn` (today, UTC, by default), n+1's added and
- * `meta.current-iteration` set to it, a root in the deprecated form rewritten (withClosedIteration). Pushed plainly,
+ * `meta.current-iteration` set to it (withClosedIteration; a root still on the old keys alone is refused). Pushed plainly,
  * then the local branch `git reset --keep` onto it and set to record to it, as `push -u` does (a split checkout keeps its
  * push config, repointed). Refused when the checkout holds commits the closed iteration didn't (they would be left
  * behind), or origin already has the next iteration (the refusal says how to take it up).
@@ -198,7 +198,7 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	let commit = base;
 	if (doc !== null) {
 		// The closed iteration's entry is marked merged and n+1's added with no PR, until katy:pr --ensure opens one
-		// (katy#301, katy#324); a root in the deprecated form is rewritten into meta.iterations by the same commit.
+		// (katy#301, katy#324); a root still on the old keys alone, or holding what the entries can't, is refused.
 		// A root holding what the entries can't (rewritable) is refused before anything is pushed: nothing is dropped.
 		let edited: string;
 		try {
