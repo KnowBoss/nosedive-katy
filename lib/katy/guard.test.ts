@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { runCommand, type Env } from "./commands.ts";
+import { BY_NAME, COMMANDS, runCommand, type Command, type Env } from "./commands.ts";
+import { GUARDED, SESSION_FORM } from "./guard.ts";
 import { RPC_VERSION, serveRpc } from "./rpc.ts";
 import { makeHero, startApp } from "./test-hero.ts";
 
@@ -217,6 +218,22 @@ test("park and unpark as the pilot are guarded writes; katy's own <session> form
 	assert.equal(own.changed, true);
 	assert.equal(cli(hero, "park", { session: "s2", thread }).code, "taken-over");
 	assert.equal(cli(hero, "unpark", { session: "s2", thread }).code, "taken-over");
+});
+
+test("SESSION_FORM is exactly the guarded commands with both katy's <session> form and the pilot's --pilot form", () => {
+	const forms = (command: Command) => command.usage.split(" | ");
+	const sessionForm = (usage: string, name: string) => usage.startsWith(`${name} <session> `);
+	const pilotForm = (usage: string) => /(^| )--pilot <user>( |$)/.test(usage);
+	for (const name of SESSION_FORM) {
+		assert.ok(GUARDED.has(name), `${name} is guarded`);
+		const command = BY_NAME.get(name);
+		assert.ok(command, `katy has a command ${name}`);
+		assert.ok(forms(command).some((usage) => sessionForm(usage, name) && !pilotForm(usage)), `${name} has katy's <session> form`);
+		assert.ok(forms(command).some((usage) => pilotForm(usage) && !sessionForm(usage, name)), `${name} has the pilot's --pilot form`);
+	}
+	// A new dual-form command can't skip the set (and so be refused in katy's own form) or the guard (and so let a stray --pilot write).
+	const dual = COMMANDS.filter((command) => forms(command).some((usage) => sessionForm(usage, command.name)) && forms(command).some(pilotForm)).map((command) => command.name);
+	assert.deepEqual(dual.sort(), [...SESSION_FORM].sort(), "the dual-form commands are SESSION_FORM");
 });
 
 test("park checks katy's claim under the log's lock: a session taken over while it waited writes nothing", async () => {
