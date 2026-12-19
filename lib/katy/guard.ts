@@ -33,6 +33,14 @@ export const GUARDED = new Set([
 	"watch-pr",
 ]);
 
+/**
+ * The guarded commands that also have katy's own `<session>` form (`close <session> <thread>`, `thread-title <session>
+ * <thread> <title>`, `park <session> <thread>`, `unpark <session> <thread>`) beside the pilot's `--pilot` form. With no
+ * `--pilot`, the guard lets them through: the claim holds them to their session (`not-connected`, `taken-over`), as it
+ * does katy's other writes. A new dual-form command joins `GUARDED` and this set, and checks its session's claim itself.
+ */
+export const SESSION_FORM = new Set(["close", "thread-title", "park", "unpark"]);
+
 /** The writer the CLI states, from the environment: `KATY_SESSION` and `KATY_TOKEN`. */
 export function writerFromEnv(env: NodeJS.ProcessEnv): Writer {
 	const session = env.KATY_SESSION?.trim();
@@ -111,12 +119,8 @@ export function holdsRpc(katyDir: string, app: string, pid: number): boolean {
  */
 export async function guardWrite(name: string, params: Record<string, unknown>, writer: Writer, hero: Hero, channel: KatyChannel): Promise<void> {
 	if (!GUARDED.has(name)) return;
-	// close <session> <thread> is katy's own close, held to its session by the claim.
-	if (name === "close" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
-	// thread-title <session> <thread> <title> is katy's own retitle, held to its session by the claim, as close is.
-	if (name === "thread-title" && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
-	// park and unpark <session> <thread> are katy's own, held to its session by the claim, as close is.
-	if ((name === "park" || name === "unpark") && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
+	// A SESSION_FORM command with no --pilot is katy's own <session> form, held to its session by the claim.
+	if (SESSION_FORM.has(name) && (params.pilot === undefined || params.pilot === null || params.pilot === "")) return;
 	// presence with no value reads it: open to all.
 	const none = (value: unknown) => value === undefined || value === null || value === "" || value === false;
 	if (name === "presence" && none(params.presence) && none(params.active)) return;
