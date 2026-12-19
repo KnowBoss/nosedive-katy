@@ -2660,7 +2660,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				const { events: threads, opened, tracked } = planFollowUps(session, folded, found, asks, approvalAsks);
 				const listed = [
 					...(opened.length ? ["Opened for your input:", ...opened.map((each) => `- ${each.kind === "decide" ? "Decide: " : ""}${threadLink(each.title, each.thread)}`)] : []),
-					...(tracked.length ? [`${opened.length ? "\n" : ""}Already open:`, ...tracked.map((each) => `- ${each.title}`)] : []),
+					...(tracked.length ? [`${opened.length ? "\n" : ""}Already open:`, ...tracked.map((each) => `- ${threadLink(each.title, each.thread)}`)] : []),
 				].join("\n");
 				// The list always fits: katy's own words give way, clipped, so the finding stays within MAX_TEXT.
 				const room = MAX_TEXT - (listed ? listed.length + 2 : 0);
