@@ -186,6 +186,12 @@ test("an expired ask goes in the open thread on its feat", async () => {
 	assert.equal(q!.approval!.standing, undefined);
 	assert.match(decideText(card), /^ada-stone wants to run `make deploy`\n/);
 	assert.doesNotMatch(decideText(card), /Katy recommended/);
+	// Katy itself asking in ada-stone's worktree: the card's agent is the worktree's, but the asker is Katy.
+	const byKaty = { ...card, askerKind: "katy" as const, askerShort: "KATY", asker: "KATY" };
+	assert.match(decideText(byKaty), /^KATY wants to run `make deploy`\n/);
+	assert.doesNotMatch(decideText(byKaty), /ada-stone/);
+	// A cwd that holds a credential is scrubbed in the Decide.
+	assert.doesNotMatch(decideText({ ...card, cwd: "/w/https://bob:hunter2hunter2@example.com/repo" }), /hunter2/);
 	// Two open threads on the feat: which is the agent's is a guess, so the next one goes in the standing thread.
 	await runCommand("say", { session: "s1", text: "Another part of it.", title: "The feat, part two", feat }, { cwd: dir });
 	const next = await keepExpiredAsk(channel, { ...card, id: "0f0e0d0c-0b0a-4908-8706-050403020101" });
@@ -262,7 +268,7 @@ test("an allowed call whose command was kept with secrets redacted is never hand
 	assert.match(q!.approval!.command, /<redacted>/, "the card keeps no secret");
 	await pick(q!, "Allow");
 	const [item] = (await wait()).inbound.filter((i) => i.kind === "approval-retry");
-	assert.match(String(item!.note), /re-run its own original step \(its command shows secrets as <redacted>: never run the text shown/);
+	assert.match(String(item!.note), /re-run its own original step \(its command or cwd shows secrets as <redacted>: never run the text shown/);
 	assert.doesNotMatch(String(item!.note), /re-run exactly this step/);
 });
 
