@@ -129,6 +129,9 @@ export async function pushIn(o: { main: string; effort: CloseEffort; iteration: 
 	return { pushed };
 }
 
+/** What iteration `n` brings, as an effort root (`doc`, null for none) lists it: its entry's `work-prs` (katy#340). */
+export const broughtBy = (doc: string | null, n: number): string[] => (doc === null ? [] : (iterationsOf(metaLines(frontOf(doc)), n).entries.find((e) => e.n === n)?.workPrs ?? []));
+
 /** The next iteration of `it`: `<effort branch>.<n+1>`. */
 export const nextIteration = (effortBranch: string, it: Iteration): Iteration => ({ n: it.n + 1, branch: `${effortBranch}.${it.n + 1}` });
 
@@ -196,7 +199,7 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 		else notes.push(`${effort.branch} doesn't merge cleanly into ${trunk}: ${next.branch} is cut from ${trunk} alone, so closing it will ask to merge ${effort.branch} in by hand`);
 	}
 	const doc = await out1(main, ["show", `${base}:${effort.path}`]);
-	const brings = doc === null ? [] : (iterationsOf(metaLines(frontOf(doc)), iteration.n).entries.find((e) => e.n === iteration.n)?.workPrs ?? []);
+	const brings = broughtBy(doc, iteration.n);
 	let commit = base;
 	if (doc !== null) {
 		// The closed iteration's entry is marked merged and n+1's added with no PR, until katy:pr --ensure opens one

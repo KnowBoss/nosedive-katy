@@ -112,17 +112,18 @@ export type LastPr = { number: number; url: string; state: "merged"; iteration: 
  * couldn't read. A value on the key's own line (a flow-style list, `key: [{...}]`) isn't read: it is `odd` too, unless
  * it is empty (`[]`, `null`, `~`). An item's key with no value followed by its own block list (`- <value>` lines, at
  * the key's indent or deeper) has those values in `lists`, the item's at the same index; its value in `items` is "".
- * No list: none.
+ * `quoted` names, per item, the keys whose value was written in quotes: a YAML string, whatever it holds. No list: none.
  */
-export function listItems(block: string, key: string): { items: Map<string, string>[]; lists: Map<string, string[]>[]; odd: string[] } {
+export function listItems(block: string, key: string): { items: Map<string, string>[]; lists: Map<string, string[]>[]; quoted: Set<string>[]; odd: string[] } {
 	const lines = block.split("\n");
 	const at = lines.findIndex((l) => new RegExp(`^ {2}${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(?:[ \\t]|$)`).test(l));
 	const items: Map<string, string>[] = [];
 	const lists: Map<string, string[]>[] = [];
+	const quoted: Set<string>[] = [];
 	const odd: string[] = [];
-	if (at < 0) return { items, lists, odd };
+	if (at < 0) return { items, lists, quoted, odd };
 	const inline = lines[at]!.slice(key.length + 3).trim();
-	if (inline && !["[]", "null", "~"].includes(inline)) return { items, lists, odd: [lines[at]!] };
+	if (inline && !["[]", "null", "~"].includes(inline)) return { items, lists, quoted, odd: [lines[at]!] };
 	let dash = -1;
 	// The item's key whose block list the lines below may hold: its name and indent.
 	let nested: { key: string; indent: number } | null = null;
@@ -142,6 +143,7 @@ export function listItems(block: string, key: string): { items: Map<string, stri
 			dash = indent;
 			items.push(new Map());
 			lists.push(new Map());
+			quoted.push(new Set());
 		} else if (dash < 0 || indent <= dash) {
 			odd.push(line);
 			continue;
@@ -151,10 +153,11 @@ export function listItems(block: string, key: string): { items: Map<string, stri
 		// A key given twice in one item: YAML would keep one of them, so neither is taken as read.
 		if (kv && !items[items.length - 1]!.has(kv[1]!)) {
 			items[items.length - 1]!.set(kv[1]!, unq(kv[2]!));
+			if (/^["']/.test(kv[2]!)) quoted[quoted.length - 1]!.add(kv[1]!);
 			if (!kv[2]) nested = { key: kv[1]!, indent: item && indent === dash ? dash + 2 : indent };
 		} else odd.push(line);
 	}
-	return { items, lists, odd };
+	return { items, lists, quoted, odd };
 }
 
 /** An iteration's state in `meta.iterations`: `open` (written as no `state`), `merged`, or `closed` (its PR closed unmerged). */
@@ -201,10 +204,15 @@ const PR_URL = /^https:\/\/\S+\/(?:pull|pullrequest)\/[0-9]+\/?$/;
 /**
  * An entry's `work-prs`: its block list (`lists`), else a flow one on the key's line (`[<url>, <url>]`), else none
  * (absent, `[]`, `null`, `~`). Each value unquoted; what isn't a PR URL, a value given twice or a value katy can't read
- * is named in `unkept`, so a rewrite refuses rather than drops it.
+ * is named in `unkept`, so a rewrite refuses rather than drops it. A value written in quotes (`quoted`) is a YAML
+ * string, whatever it holds, never a list: it is named too, so katy never rewrites a string as a list.
  */
-function workPrsOf(raw: string | undefined, list: string[] | undefined, what: string, unkept: string[]): string[] {
+function workPrsOf(raw: string | undefined, list: string[] | undefined, quoted: boolean, what: string, unkept: string[]): string[] {
 	const v = (raw ?? "").trim();
+	if (quoted) {
+		unkept.push(`${what}: its work-prs ${JSON.stringify(v)}, a quoted string, not a list`);
+		return [];
+	}
 	let given: string[] = list ?? [];
 	if (!list && v && !["[]", "null", "~"].includes(v)) {
 		const flow = v.match(/^\[(.*)\]$/)?.[1];
@@ -230,7 +238,7 @@ function workPrsOf(raw: string | undefined, list: string[] | undefined, what: st
  * twice, or a line the list parser couldn't read.
  */
 function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept: string[] } {
-	const { items, lists, odd } = listItems(block, "iterations");
+	const { items, lists, quoted, odd } = listItems(block, "iterations");
 	const entries: IterationEntry[] = [];
 	const unkept = odd.map((l) => `the line ${JSON.stringify(l.trim())} in meta.iterations`);
 	for (const [i, fields] of items.entries()) {
@@ -243,7 +251,7 @@ function iterationEntriesOf(block: string): { entries: IterationEntry[]; unkept:
 		for (const k of fields.keys()) if (!ENTRY_KEYS.has(k)) unkept.push(`${what}: its ${k}`);
 		// Only work-prs holds a list: a list under another key is a value katy can't read.
 		for (const k of lists[i]!.keys()) if (k !== "work-prs" && ENTRY_KEYS.has(k)) unkept.push(`${what}: its ${k}, a list`);
-		const workPrs = workPrsOf(fields.get("work-prs"), lists[i]!.get("work-prs"), what, unkept);
+		const workPrs = workPrsOf(fields.get("work-prs"), lists[i]!.get("work-prs"), quoted[i]!.has("work-prs"), what, unkept);
 		const raw = fields.get("hero-pr") ?? "";
 		const empty = raw === "" || raw === "null" || raw === "~";
 		const pr = heroPrOf(empty ? "" : raw);
