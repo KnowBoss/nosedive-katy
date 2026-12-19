@@ -99,19 +99,16 @@ export function heroPrOf(raw: string): { heroPr: number | null; heroPrUrl: strin
 	return { heroPr, heroPrUrl: url && heroPr ? v : null, bare: !url && heroPr !== null };
 }
 
-/** How many merged PRs an effort root keeps in `meta.past-prs`, newest first. */
-export const PAST_PRS_KEPT = 5;
-
-/** One of an effort's merged PRs, as `meta.past-prs` keeps it: its URL, its number read from it, the iteration it closed. */
+/** One of an effort's merged PRs, as the deprecated `meta.past-prs` kept it: its URL, its number, the iteration it closed. */
 export type PastPr = { url: string; number: number; iteration: number | null };
 
 /**
- * The effort's last merged PR, as `katy:efforts` and `katy:pr` report it (`lastPr`): the newest of `meta.past-prs`,
- * which an iteration's close moves out of `meta.hero-pr` when it cuts the next iteration.
+ * The effort's last merged PR, as `katy:efforts` and `katy:pr` report it (`lastPr`): the newest `meta.iterations` entry
+ * whose state is `merged` and that names a PR, `iteration` its `n`.
  */
 export type LastPr = { number: number; url: string; state: "merged"; iteration: number | null };
 
-/** `meta.past-prs`' entries (`- url: <PR URL>` with `iteration: <n>`), newest first; an entry with no PR URL is skipped. */
+/** The deprecated `meta.past-prs`' entries (`- url: <PR URL>` with `iteration: <n>`), newest first; one with no PR URL is skipped. */
 export function pastPrsOf(block: string): PastPr[] {
 	const list = block.match(/^ {2}past-prs:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
 	const out: PastPr[] = [];
@@ -124,8 +121,104 @@ export function pastPrsOf(block: string): PastPr[] {
 	return out;
 }
 
-/** The last merged PR from `past-prs` (newest first), else null. */
-export const lastPrOf = (past: readonly PastPr[]): LastPr | null => (past[0] ? { number: past[0].number, url: past[0].url, state: "merged", iteration: past[0].iteration } : null);
+/** An iteration's state in `meta.iterations`: `open` (written as no `state`), `merged`, or `closed` (its PR closed unmerged). */
+export const ITERATION_STATES = ["open", "merged", "closed"] as const;
+export type IterationState = (typeof ITERATION_STATES)[number];
+
+/**
+ * One `meta.iterations` entry: its number `n`, its PR (`hero-pr`, the URL, its number read from it; null for none), its
+ * `state` and the date it `closed` (`YYYY-MM-DD`), else null.
+ */
+export type IterationEntry = { n: number; heroPr: number | null; heroPrUrl: string | null; state: IterationState; closed: string | null };
+
+/** The meta keys of the old iteration form, deprecated since `meta.current-iteration` and `meta.iterations` (katy#324). */
+export const LEGACY_ITERATION_KEYS = ["iteration", "hero-pr", "past-prs"] as const;
+
+/**
+ * An effort root's iterations, as read: `entries` newest first (by `n`), `n` the current entry's number and `current` the
+ * number the root records (`meta.current-iteration`, else the deprecated `meta.iteration`; null when it names none).
+ * `legacy` names the deprecated keys the root keeps, `bare` says its deprecated `meta.hero-pr` is a bare number.
+ */
+export type Iterations = { n: number; current: number | null; entries: IterationEntry[]; legacy: string[]; bare: boolean };
+
+/** A positive integer from a meta value (quoted or not), else null. */
+const posInt = (v: string | null | undefined): number | null => {
+	const s = unq((v ?? "").trim());
+	const n = Number(s);
+	return /^\d+$/.test(s) && Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+/** `meta.iterations`' entries (`- n: <n>`, then `hero-pr`, `state`, `closed`), as written; one with no valid `n` is skipped. */
+function iterationEntriesOf(block: string): IterationEntry[] {
+	const list = block.match(/^ {2}iterations:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
+	const out: IterationEntry[] = [];
+	for (const item of list.split(/^ {4}- /m).slice(1)) {
+		const fields = new Map<string, string>();
+		for (const [i, line] of item.split("\n").entries()) {
+			// The first key rides the dash; the rest are the entry's own, six spaces in.
+			const m = (i === 0 ? line : /^ {6}\S/.test(line) ? line.slice(6) : "").match(/^([a-z-]+):[ \t]*(.*?)[ \t]*$/);
+			if (m) fields.set(m[1]!, unq(m[2]!));
+		}
+		const n = posInt(fields.get("n"));
+		if (!n) continue;
+		const raw = fields.get("hero-pr") ?? "";
+		const pr = heroPrOf(raw === "null" || raw === "~" ? "" : raw);
+		const state = (ITERATION_STATES as readonly string[]).includes(fields.get("state") ?? "") ? (fields.get("state") as IterationState) : "open";
+		const closed = fields.get("closed");
+		out.push({ n, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, state, closed: closed && closed !== "null" && closed !== "~" ? closed : null });
+	}
+	return out;
+}
+
+/** Entries newest first by `n`, the first of each `n` kept. */
+const newestFirst = (list: IterationEntry[]): IterationEntry[] => {
+	const seen = new Set<number>();
+	return list.filter((e) => (seen.has(e.n) ? false : (seen.add(e.n), true))).sort((a, b) => b.n - a.n);
+};
+
+/**
+ * An effort root's iterations from its `meta:` block. With `meta.iterations`, those (and `meta.current-iteration`, else
+ * the newest entry) win and the deprecated keys are ignored, as `lead` wins over `pilot`. Without, they are built from
+ * the deprecated keys: the current iteration (`meta.iteration`, else `fallback`, else one past the newest `past-prs`
+ * entry, else 1) holding `meta.hero-pr`, then each `past-prs` entry as a merged iteration (one with no iteration takes
+ * the number below the entry before it). A `hero-pr` that `past-prs` already holds is that merged PR, never the open one
+ * (the drift a close by an older katy left behind: katy#324).
+ */
+export function iterationsOf(block: string, fallback: number | null = null): Iterations {
+	const has = (k: string) => new RegExp(`^ {2}${k}:`, "m").test(block);
+	const meta = (k: string) => block.match(new RegExp(`^ {2}${k}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? "";
+	const legacy = LEGACY_ITERATION_KEYS.filter(has);
+	if (has("iterations")) {
+		const entries = newestFirst(iterationEntriesOf(block));
+		const current = posInt(meta("current-iteration"));
+		return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, bare: false };
+	}
+	const pr = heroPrOf(unq(meta("hero-pr")));
+	const past = pastPrsOf(block);
+	const current = posInt(meta("current-iteration")) ?? posInt(meta("iteration"));
+	const n = current ?? fallback ?? Math.max(0, ...past.map((p) => p.iteration ?? 0)) + 1;
+	const merged = !!pr.heroPrUrl && past.some((p) => p.url === pr.heroPrUrl);
+	const open: IterationEntry = { n, heroPr: merged ? null : pr.heroPr, heroPrUrl: merged ? null : pr.heroPrUrl, state: "open", closed: null };
+	const byN = new Map<number, IterationEntry>([[n, open]]);
+	let below = n;
+	for (const p of past) {
+		const at = p.iteration ?? Math.max(1, below - 1);
+		below = at;
+		const there = byN.get(at);
+		// The open entry gives way to a merged PR of its own number only when it holds no other PR.
+		if (there && !(there === open && (!open.heroPrUrl || open.heroPrUrl === p.url))) continue;
+		byN.set(at, { n: at, heroPr: p.number, heroPrUrl: p.url, state: "merged", closed: null });
+	}
+	return { n, current, entries: newestFirst([...byN.values()]), legacy, bare: pr.bare };
+}
+
+/** The current entry's PR (`heroPr`, `heroPrUrl`) unless it merged, and `lastPr`: the newest merged entry naming a PR. */
+export function prsOf(its: Pick<Iterations, "n" | "entries">): { heroPr: number | null; heroPrUrl: string | null; lastPr: LastPr | null } {
+	const cur = its.entries.find((e) => e.n === its.n);
+	const open = cur && cur.state !== "merged" ? cur : null;
+	const last = its.entries.find((e) => e.state === "merged" && e.heroPr !== null && e.heroPrUrl !== null);
+	return { heroPr: open?.heroPr ?? null, heroPrUrl: open?.heroPrUrl ?? null, lastPr: last ? { number: last.heroPr!, url: last.heroPrUrl!, state: "merged", iteration: last.n } : null };
+}
 
 /**
  * Where katy warns of an effort root that names its lead by the deprecated `meta.pilot` alone: stderr, once per doc (by
@@ -142,13 +235,15 @@ export function warnLegacyLead(doc: string, path = doc): void {
 
 /**
  * An effort root as read from its doc: `lead` is its meta.lead (else the deprecated meta.pilot; lead wins when both are
- * set); `branch` its meta.hero-branch (else the deprecated meta.branch); `heroPr` and `heroPrUrl` from meta.hero-pr (a
- * bare number, deprecated, gives no URL); `deprecated` names the meta keys written in a deprecated form (`pilot`,
- * `branch`, `hero-pr`); `pastPrs` its merged PRs (`meta.past-prs`, newest first) and `lastPr` the newest of them;
- * `findWork` its own `meta.find-work` list; `goals` the docs it links `goals.feat`; `form` how
- * its kind is written (canonical, maybe stale; literal; bare).
+ * set); `branch` its meta.hero-branch (else the deprecated meta.branch); `iterations` its `meta.iterations` (newest
+ * first; built from the deprecated meta.iteration, meta.hero-pr and meta.past-prs when it has none: iterationsOf),
+ * `currentIteration` the iteration it records (`meta.current-iteration`, else meta.iteration), `heroPr` and `heroPrUrl`
+ * the current iteration's PR unless it merged (a bare number, deprecated, gives no URL) and `lastPr` the newest merged
+ * one; `deprecated` names the meta keys written in a deprecated form (`pilot`, `branch`, a bare `hero-pr`) and
+ * `legacyIterations` the deprecated iteration keys it keeps; `findWork` its own `meta.find-work` list; `goals` the docs it
+ * links `goals.feat`; `form` how its kind is written (canonical, maybe stale; literal; bare).
  */
-export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; pastPrs: PastPr[]; lastPr: LastPr | null; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[]; form: Exclude<KindForm, { form: "none" }> };
+export type EffortRoot = { name: string; id: string; kind: string; gist: string; lead: string; branch: string; heroPr: number | null; heroPrUrl: string | null; lastPr: LastPr | null; currentIteration: number | null; iterations: IterationEntry[]; legacyIterations: string[]; deprecated: string[]; stage: Stage; findWork: Category[]; goals: string[]; form: Exclude<KindForm, { form: "none" }> };
 
 /**
  * An effort root's front matter (`path`: where it lives, for the deprecation warning), or null when the doc isn't one:
@@ -167,16 +262,16 @@ export function readEffortRoot(text: string, path: string): EffortRoot | null {
 	const branch = meta("hero-branch") || meta("branch");
 	const lead = meta("lead") || meta("pilot");
 	if (!name || !branch || !lead) return null;
-	const pr = heroPrOf(meta("hero-pr"));
-	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(pr.bare ? ["hero-pr"] : [])];
+	const its = iterationsOf(block);
+	const prs = prsOf(its);
+	const deprecated = [...(!meta("lead") ? ["pilot"] : []), ...(!meta("hero-branch") ? ["branch"] : []), ...(its.bare ? ["hero-pr"] : [])];
 	if (!meta("lead")) warnLegacyLead(top("id") || path, path || top("id"));
 	warnEffortKind(fm, path, form);
 	const findWork: Category[] = [];
 	// Only `meta.find-work`'s own rows: its lines run until the next direct meta key.
 	const list = block.match(/^  find-work:[ \t]*\n((?: {3,}.*(?:\n|$))*)/m)?.[1] ?? "";
 	for (const m of list.matchAll(/^ {4}- key: (.+)\n {6}label: (.+)\n {6}hint: (.+)$/gm)) findWork.push({ key: unq(m[1]!.trim()), label: unq(m[2]!.trim()), hint: unq(m[3]!.trim()) });
-	const pastPrs = pastPrsOf(block);
 	const goals: string[] = [];
 	for (const m of fm.matchAll(/^ {2}- (\S+\.md):\n {6}rel: goals\.feat\s*$/gm)) goals.push(m[1]!);
-	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, pastPrs, lastPr: lastPrOf(pastPrs), deprecated, stage: stageOf(meta("stage")), findWork, goals, form };
+	return { name, id: top("id"), kind: top("kind"), gist: top("gist").replace(/\\"/g, '"'), lead, branch, ...prs, currentIteration: its.current, iterations: its.entries, legacyIterations: its.legacy, deprecated, stage: stageOf(meta("stage")), findWork, goals, form };
 }

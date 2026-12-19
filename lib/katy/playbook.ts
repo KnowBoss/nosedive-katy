@@ -433,10 +433,13 @@ heads-down and for how long. Reply to every message, even if only "on it".
   DevOps): over it, \`--ensure\` sends a summary (the sections that fit, kept whole) with a link to the full root on its
   branch, never a cut one, and \`katy:doctor\` warns. An effort in iterations has its PR titled
   \`<effort title>: iteration <n>\`.
-- **An effort root names its PR by URL and its branch as \`hero-branch\`.** \`meta.hero-pr\` is the PR's full URL and
-  \`meta.hero-branch\` the branch it comes from; \`katy:pr --ensure\` and \`--attach\` write both. \`meta.branch\` and a bare
-  \`hero-pr\` number are deprecated forms, still read: when \`katy:doctor\` warns of one, run \`katy:pr --attach\` on that
-  effort (or \`--ensure\`), which rewrites both; never write the old forms in a new root. Its owner is \`meta.lead\`, the one
+- **An effort root keeps one \`meta.iterations\` entry per iteration and names its branch as \`hero-branch\`.** Each
+  entry's \`hero-pr\` is that iteration's PR as its full URL, \`meta.current-iteration\` points at the current entry, and
+  \`meta.hero-branch\` is the branch the PR comes from; \`katy:pr --ensure\` and \`--attach\` write the current entry's PR
+  and the branch, and an iteration's close marks its entry merged and adds the next. \`meta.branch\`, a bare \`hero-pr\`
+  number, and the old \`meta.iteration\`, \`meta.hero-pr\` and \`meta.past-prs\` are deprecated forms, still read: when
+  \`katy:doctor\` warns of one, run \`katy:effort --migrate <name>\` (or \`katy:pr --attach\` for a bare number or
+  \`meta.branch\`), whose commit goes up with the effort's branch; never write the old forms in a new root. Its owner is \`meta.lead\`, the one
   accountable for it (any pilot may help on it); \`meta.pilot\` is the deprecated name, still read and warned of: a
   handover (\`katy:effort --assign\`) renames it, or rename it by hand in the hero's own PR.
 - **Public tool PRs carry nothing from the pilot's hero.** A public tool repo is a KnowBoss nosedive-* repo that is

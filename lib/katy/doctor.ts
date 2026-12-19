@@ -445,7 +445,8 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 
 /**
  * Each effort root katy reads that keeps a deprecated meta form: `pilot` (now `lead`), `branch` (now `hero-branch`)
- * or a bare `hero-pr` number (now the PR's URL); and each whose kind needs re-kinding to the canonical form (`bare`,
+ * or a bare `hero-pr` number (now the PR's URL); each keeping the old iteration form (`iteration`, `hero-pr`,
+ * `past-prs`, now `current-iteration` and `iterations`); and each whose kind needs re-kinding to the canonical form (`bare`,
  * `stale` or `literal`: see rekindReason), fixed by core's crud. Read still, so a warning, never failing.
  */
 async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
@@ -456,6 +457,17 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 			const why = rekindReason(e.form);
 			return why ? [{ id: `effort-kind:${e.name}`, what: `${e.name}'s root`, detail: `${e.path} is of ${why.detail}: re-kind it to katy's canonical form (the bare kind effort and katy's scope)`, fix: rekindFix(e.id || e.path, "effort") }] : [];
 		});
+		// The old iteration form (katy#324), as meta.pilot became meta.lead: read still, through a fallback a later katy drops.
+		const iterations = efforts.flatMap((e) =>
+			e.legacyIterations.length
+				? [{
+					id: `effort-iterations:${e.name}`,
+					what: `${e.name}'s root`,
+					detail: `${e.path} keeps meta.${e.legacyIterations.join(", meta.")}, deprecated: an effort root keeps meta.current-iteration and one meta.iterations entry per iteration now (a later katy drops the fallback)`,
+					fix: e.deprecated.includes("hero-pr") ? `katy:pr --attach ${e.heroPr} --effort ${e.name} records its PR's URL and rewrites it; or the next close does` : `katy:effort --migrate ${e.name} or the next close rewrites it`,
+				}]
+				: [],
+		);
 		return efforts
 			.filter((e) => e.deprecated.length)
 			.map((e) => {
@@ -468,7 +480,7 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 					fix: fix.filter(Boolean).join("; "),
 				};
 			})
-			.concat(rekind);
+			.concat(iterations, rekind);
 	} catch {
 		return [];
 	}
