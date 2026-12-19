@@ -7,13 +7,16 @@ import { fileURLToPath } from "node:url";
  * The stress check for tests that must hold on a busy machine (#330): runs each test file as `copies` parallel copies at
  * once, all files together, for `rounds` rounds, and prints how often each failed, with the first lines of each failure.
  * Exits 1 when any copy failed. The copies are the load: with the defaults, 20 test processes at once, each with the
- * processes it starts itself.
+ * processes it starts itself (queue.test.ts starts 16 at a time). Copies times files is capped at `MAX_PROCESSES` test
+ * processes at once, so a slip in the arguments can't swamp the machine.
  *
  *     node scripts/stress.ts                                  # the lock and concurrency tests, 5 copies, 10 rounds
  *     node scripts/stress.ts --copies 8 --rounds 3 lib/katy/log-lock.test.ts
  */
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_FILES = ["lib/katy/rotate.test.ts", "lib/katy/log-lock.test.ts", "lib/katy/queue.test.ts", "lib/katy/approvals.test.ts"];
+/** The most test processes a round starts at once. */
+const MAX_PROCESSES = 32;
 
 function parse(args: string[]): { copies: number; rounds: number; files: string[] } {
 	let copies = 5;
@@ -28,7 +31,9 @@ function parse(args: string[]): { copies: number; rounds: number; files: string[
 			else rounds = value;
 		} else files.push(arg);
 	}
-	return { copies, rounds, files: (files.length ? files : DEFAULT_FILES).map((file) => resolve(repo, file)) };
+	const chosen = (files.length ? files : DEFAULT_FILES).map((file) => resolve(repo, file));
+	if (copies * chosen.length > MAX_PROCESSES) throw new Error(`${copies} copies of ${chosen.length} files is ${copies * chosen.length} test processes at once, over the cap of ${MAX_PROCESSES}: use fewer copies or files`);
+	return { copies, rounds, files: chosen };
 }
 
 /** One copy of a test file: whether it passed, and its failing tests' lines when it didn't. */

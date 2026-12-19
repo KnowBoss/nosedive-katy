@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
@@ -367,7 +367,7 @@ test("a waiter waits out a lock that keeps changing hands, however long; one hel
 	writeFileSync(join(lock, "owner"), `${process.ppid} stuck`);
 	await assert.rejects(createKatyChannel(local, { apps: () => [], lockWaitMs: 300 }).tell("never", PILOT), (error: Error & { code?: string; status?: number }) => {
 		assert.deepEqual([error.code, error.status], ["busy", 503]);
-		assert.match(error.message, new RegExp(`^Katy's log is locked by another process; try again\\. Held by process ${process.ppid} for \\d+\\.\\d s; 0 other processes waiting\\.$`));
+		assert.match(error.message, new RegExp(`^Katy's log is locked by another process \\(pid ${process.ppid}, held \\d+\\.\\d s\\), and nothing has moved for 0\\.3 s; 0 other processes are waiting\\. Try again shortly\\.$`));
 		return true;
 	});
 	rmSync(lock, { recursive: true });
@@ -396,6 +396,57 @@ test("a waiter's ticket left by a process that is gone, or untouched for the sta
 	assert.ok(Date.now() - started < 5_000, "not held up by the old tickets");
 	assert.deepEqual(texts(log), ["held", "past the old tickets"]);
 	assert.deepEqual(readdirSync(queue), [], "both swept");
+});
+
+test("only regular files named as tickets are tickets: anything else in the queue is neither waited on nor swept, and a linked queue is never read through", async () => {
+	const { local, log } = hero();
+	const queue = join(local, KATY_DIR, "log.queue");
+	mkdirSync(queue);
+	// Sorted before any ticket, fresh or old: a stray file, a stray directory, and a directory named like a ticket.
+	const old = Date.now() / 1000 - 60;
+	writeFileSync(join(queue, ".DS_Store"), "");
+	writeFileSync(join(queue, ".old-note"), "");
+	utimesSync(join(queue, ".old-note"), old, old);
+	mkdirSync(join(queue, ".stray"));
+	const dirTicket = `000000000000001-${process.ppid}-${randomUUID()}`;
+	mkdirSync(join(queue, dirTicket));
+	const held = holder(local);
+	await held.has;
+	const told = createKatyChannel(local, { apps: () => [], lockWaitMs: 1_000 }).tell("past the strays", PILOT);
+	await sleep(50);
+	held.release();
+	await Promise.all([held.done, told]);
+	assert.deepEqual(texts(log), ["held", "past the strays"], "not held up by them");
+	assert.deepEqual(readdirSync(queue).sort(), [".DS_Store", ".old-note", ".stray", dirTicket].sort(), "none of them swept");
+
+	// A queue that is a link: what it points at is never read as tickets, swept or written to.
+	const elsewhere = tempDir("katy-log-lock-elsewhere-");
+	const oldTicket = `000000000000001-${await deadPid()}-${randomUUID()}`;
+	writeFileSync(join(elsewhere, oldTicket), "");
+	utimesSync(join(elsewhere, oldTicket), old, old);
+	rmSync(queue, { recursive: true });
+	symlinkSync(elsewhere, queue);
+	const again = holder(local);
+	await again.has;
+	const linked = createKatyChannel(local, { apps: () => [], lockWaitMs: 1_000 }).tell("past a linked queue", PILOT);
+	await sleep(50);
+	again.release();
+	await Promise.all([again.done, linked]);
+	assert.deepEqual(texts(log), ["held", "past the strays", "held", "past a linked queue"]);
+	assert.deepEqual(readdirSync(elsewhere), [oldTicket], "the linked directory is untouched");
+});
+
+test("a waiter that gives up leaves the line: the one behind it goes next once the holder lets go", async () => {
+	const { local, log } = hero();
+	const held = holder(local);
+	await held.has;
+	const quitter = createKatyChannel(local, { apps: () => [], lockWaitMs: 200 }).tell("gave up", PILOT).then(() => "written", (error: { code?: string }) => error.code);
+	await sleep(20);
+	const patient = createKatyChannel(local, { apps: () => [] }).tell("waited", PILOT);
+	assert.equal(await quitter, "busy");
+	held.release();
+	await Promise.all([held.done, patient]);
+	assert.deepEqual(texts(log), ["held", "waited"]);
 });
 
 test("a rewrite sweeps the temp files of a process that died before its rename, a minute on", async () => {

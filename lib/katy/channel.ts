@@ -4,7 +4,7 @@ import { signoffDigest } from "./signatures.ts";
 import { checkSetup, confirms, describeSetup, drifted, modelKey, ranBefore, workingModel, type ModelUnknown, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { appendFile, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DEFAULT_APP, processAlive, runningApps, START_HINT, type RunningApp } from "./apps.ts";
 import { readHoldWindow, type HoldWindow } from "./hold-window.ts";
@@ -1176,11 +1176,19 @@ const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const holding = new AsyncLocalStorage<Set<string>>();
 /**
  * This process's calls for a log's lock, in line: each waits for the one before it to let go, so they take the lock in
- * the order they asked, and only the first contends with other processes. `size` counts the calls in line, holder
- * included; `movedAt` is when it last moved (a holder let go, or its first saw the lock or the queue move in another process).
+ * the order they joined the line, and only the first contends with other processes. `queue` holds the calls in line,
+ * the first (the holder, or the one taking the lock) included; a waiter that gives up leaves it. `movedAt` is when it
+ * last moved (a holder let go, or its first saw the lock or the tickets ahead change in another process).
  */
-type LockLine = { tail: Promise<void>; size: number; movedAt: number };
+type LockLine = { queue: { wake: () => void }[]; movedAt: number };
 const lockLines = new Map<string, LockLine>();
+/** A waiter's ticket in `log.queue`: when it began to wait (ms, 15 digits), its pid and a uuid. Nothing else there is a ticket. */
+const TICKET = /^\d{15}-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A file system call's answer, or `undefined` when what it names isn't there; any other error is thrown. */
+function unlessAbsent(error: NodeJS.ErrnoException): undefined {
+	if (error.code === "ENOENT") return undefined;
+	throw error;
+}
 
 /** The log file as one read found it: a rewrite before the rename checks nothing changed since. */
 type LogStat = { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number };
@@ -1422,9 +1430,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 */
 	/**
 	 * The lock is fair, so no writer is starved by others that keep taking it: this process's calls take it in the order
-	 * they asked (its line), and the first of them waits its turn among other processes' by a ticket (`takeLock`). A
-	 * waiter is refused `busy` only when its line stood still for `lockWait`, and the refusal says who held the lock and
-	 * for how long.
+	 * they joined its line (after the read above, so not always the order they were made), and the first of them waits
+	 * its turn among other processes' by a ticket (`takeLock`). A waiter is refused `busy` only when its line stood still
+	 * for `lockWait`, and the refusal says who held the lock and for how long.
 	 */
 	async function locked<T>(work: () => Promise<T>, { once = false, readsLog = true }: { once?: boolean; readsLog?: boolean } = {}): Promise<T> {
 		const held = holding.getStore();
@@ -1456,37 +1464,39 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	}
 
 	/**
-	 * Takes this call's place at the end of this process's line for the lock and waits until those ahead of it are done.
-	 * `leave` gives the place up: `moved` when it held the lock, which moves the line on. A `once` try finding a line is
-	 * refused at once.
+	 * Takes this call's place at the end of this process's line for the lock and waits until it is first. `leave` gives
+	 * the place up and wakes the next: `moved` when it held the lock, which moves the line on. A waiter refused `busy`
+	 * leaves the line, so nothing of it is kept. A `once` try finding a line is refused at once.
 	 */
 	async function joinLine(once: boolean): Promise<{ line: LockLine; leave: (moved: boolean) => void }> {
 		let line = lockLines.get(lockPath);
-		if (once && line) throw await busyError();
-		if (!line) lockLines.set(lockPath, line = { tail: Promise.resolve(), size: 0, movedAt: Date.now() });
+		if (once && line) throw await busyError(false);
+		if (!line) lockLines.set(lockPath, line = { queue: [], movedAt: Date.now() });
 		const own = line;
-		const ahead = own.tail;
-		let go!: () => void;
-		const turn = new Promise<void>((resolve) => { go = resolve; });
-		own.tail = ahead.then(() => turn);
-		own.size++;
+		let wake!: () => void;
+		const turn = new Promise<void>((resolve) => { wake = resolve; });
+		const me = { wake };
+		own.queue.push(me);
+		if (own.queue[0] === me) wake();
 		let left = false;
 		const leave = (moved: boolean) => {
 			if (left) return;
 			left = true;
+			const at = own.queue.indexOf(me);
+			if (at >= 0) own.queue.splice(at, 1);
 			if (moved) own.movedAt = Date.now();
-			go();
-			if (--own.size === 0 && lockLines.get(lockPath) === own) lockLines.delete(lockPath);
+			if (at === 0) own.queue[0]?.wake();
+			if (own.queue.length === 0 && lockLines.get(lockPath) === own) lockLines.delete(lockPath);
 		};
 		const joined = Date.now();
 		try {
 			for (;;) {
 				const wait = Math.max(joined, own.movedAt) + lockWait - Date.now();
-				if (wait <= 0) throw await busyError();
+				if (wait <= 0) throw await busyError(true);
 				let timer: NodeJS.Timeout | undefined;
-				const done = await Promise.race([ahead.then(() => true), new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), wait); })]);
+				const first = await Promise.race([turn.then(() => true), new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), wait); })]);
 				clearTimeout(timer);
-				if (done) return { line: own, leave };
+				if (first) return { line: own, leave };
 			}
 		} catch (error) {
 			leave(false);
@@ -1500,39 +1510,43 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	 * takes the lock only once no live ticket is older: the oldest waiter goes first. A ticket whose process is gone, or
 	 * that went untouched for `lockStale`, is swept. Tickets only order the waiters; the directory alone keeps them apart.
 	 * The line moves when the lock's owner or the tickets ahead change; one that stands still for `lockWait` is `busy`.
+	 * A `once` try never waits: it is refused `busy` when the lock is held or another process waits for it.
 	 */
 	async function takeLock(token: string, once: boolean, line: LockLine) {
 		const since = Date.now();
 		const ticket = `${String(since).padStart(15, "0")}-${process.pid}-${randomUUID()}`;
 		let ticketed = false;
+		let tried = false;
 		let beat: NodeJS.Timeout | undefined;
 		let last: string | undefined;
 		try {
 			for (let attempt = 0; ; attempt++) {
-				const ahead = once ? [] : await ticketsAhead(ticketed ? ticket : undefined);
+				const ahead = await ticketsAhead(ticketed ? ticket : undefined);
 				if (ahead.length === 0 && await tryLock(token)) return;
 				const seen = await lockSeen();
 				if (seen?.stale) {
 					await takeAside(seen);
 					continue;
 				}
-				if (once) throw await busyError();
-				if (!ticketed) {
-					await writeTicket(ticket);
-					ticketed = true;
-					beat = setInterval(() => void utimes(join(queuePath, ticket), new Date(), new Date()).catch(() => undefined), Math.max(10, lockStale / 4));
-					beat.unref();
+				if (once) throw await busyError(false);
+				if (!tried) {
+					tried = true;
+					ticketed = await writeTicket(ticket);
+					if (ticketed) {
+						beat = setInterval(() => void utimes(join(queuePath, ticket), new Date(), new Date()).catch(() => undefined), Math.max(10, lockStale / 4));
+						beat.unref();
+					}
 				}
 				const state = `${seen?.owner ?? ""} ${ahead.join(" ")}`;
 				if (last !== undefined && state !== last) line.movedAt = Date.now();
 				last = state;
-				if (Date.now() - Math.max(since, line.movedAt) > lockWait) throw await busyError();
+				if (Date.now() - Math.max(since, line.movedAt) > lockWait) throw await busyError(true);
 				// Next in turn, it looks often, so the lock never stands free long; further back, it backs off.
 				await new Promise((resolve) => setTimeout(resolve, ahead.length === 0 ? 5 : Math.min(50, 5 + attempt * 5)));
 			}
 		} finally {
 			clearInterval(beat);
-			if (ticketed) await rm(join(queuePath, ticket), { force: true }).catch(() => undefined);
+			if (ticketed) await unlink(join(queuePath, ticket)).catch(() => undefined);
 		}
 	}
 
@@ -1551,41 +1565,66 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		});
 	}
 
-	async function writeTicket(name: string) {
-		await mkdir(queuePath, { recursive: true });
+	/**
+	 * Whether `log.queue` can hold tickets: a real directory, made when `make` and missing. A link or a file there is left
+	 * alone, never read through or swept, and the lock goes on without tickets (unordered among processes, still exclusive).
+	 */
+	async function queueUsable(make: boolean): Promise<boolean> {
+		const info = await lstat(queuePath).catch(unlessAbsent);
+		if (info) return info.isDirectory();
+		if (!make) return false;
+		await mkdir(queuePath).catch((error: NodeJS.ErrnoException) => { if (error.code !== "EEXIST") throw error; });
+		return (await lstat(queuePath)).isDirectory();
+	}
+
+	/** Writes this waiter's ticket; false when `log.queue` can't hold one. */
+	async function writeTicket(name: string): Promise<boolean> {
+		if (!await queueUsable(true)) return false;
 		await writeFile(join(queuePath, name), "", { mode: 0o600 });
+		return true;
 	}
 
 	/**
-	 * The live tickets older than `mine` (every live one, with none), oldest first. One whose process is gone, or untouched
-	 * for `lockStale`, is swept; `mine`, swept by a waiter that took it for stale, is made again in its place.
+	 * The live tickets older than `mine` (every live one, with none), oldest first. Only a regular file named as a ticket
+	 * is one: anything else in `log.queue` is neither waited on nor swept. A ticket whose process is gone, or untouched for
+	 * `lockStale`, is swept; `mine`, swept by a waiter that took it for stale, is made again in its place. A queue that
+	 * can't be read is an error, never an empty queue.
 	 */
 	async function ticketsAhead(mine: string | undefined): Promise<string[]> {
-		const names = (await readdir(queuePath).catch(() => [] as string[])).sort();
+		if (!await queueUsable(false)) return [];
+		const names = ((await readdir(queuePath).catch(unlessAbsent)) ?? []).filter((name) => TICKET.test(name)).sort();
 		if (mine && !names.includes(mine)) await writeTicket(mine);
 		const ahead: string[] = [];
 		for (const name of names) {
 			if (mine && name >= mine) break;
+			const path = join(queuePath, name);
+			const info = await lstat(path).catch(unlessAbsent);
+			if (!info?.isFile()) continue;
 			const pid = Number(name.split("-")[1]);
-			const dead = Number.isInteger(pid) && pid > 0 && pid !== process.pid && !processAlive(pid);
-			const info = await stat(join(queuePath, name)).catch(() => undefined);
-			if (!info) continue;
-			if (dead || Date.now() - info.mtimeMs > lockStale) await rm(join(queuePath, name), { force: true }).catch(() => undefined);
+			const dead = pid > 0 && pid !== process.pid && !processAlive(pid);
+			if (dead || Date.now() - info.mtimeMs > lockStale) await unlink(path).catch(() => undefined);
 			else ahead.push(name);
 		}
 		return ahead;
 	}
 
-	/** `busy`, saying which process holds the lock and for how long, and how many other processes wait for it. */
-	async function busyError(): Promise<KatyError> {
+	/**
+	 * `busy`, saying who holds the lock and for how long, how many other processes wait for it, and, for a waiter
+	 * (`waited`), that its line stood still for `lockWait`.
+	 */
+	async function busyError(waited: boolean): Promise<KatyError> {
 		const lock = await stat(lockPath).catch(() => undefined);
 		const owner = await ownerOf(lockPath);
 		const since = await stat(join(lockPath, "owner")).then((info) => info.mtimeMs, () => undefined);
-		const waiting = (await readdir(queuePath).catch(() => [] as string[])).filter((name) => name.split("-")[1] !== String(process.pid)).length;
+		const names = await queueUsable(false).then((usable) => usable ? readdir(queuePath) : [], () => [] as string[]).catch(() => [] as string[]);
+		const waiting = names.filter((name) => TICKET.test(name) && name.split("-")[1] !== String(process.pid)).length;
 		const pid = Number(owner?.split(" ")[0]);
-		const who = Number.isInteger(pid) && pid > 0 ? `process ${pid}${pid === process.pid ? " (this one)" : ""}` : lock ? "a process that hadn't named itself yet" : "no one, as those ahead hadn't taken it";
-		const held = since === undefined ? "" : ` for ${((Date.now() - since) / 1000).toFixed(1)} s`;
-		return new KatyError(`Katy's log is locked by another process; try again. Held by ${who}${held}; ${waiting} other process${waiting === 1 ? "" : "es"} waiting.`, 503, "busy");
+		const held = since === undefined ? "" : `, held ${((Date.now() - since) / 1000).toFixed(1)} s`;
+		const state = Number.isInteger(pid) && pid > 0
+			? pid === process.pid ? `Katy's log is locked by another call in this process (pid ${pid}${held})` : `Katy's log is locked by another process (pid ${pid}${held})`
+			: lock ? "Katy's log is locked by a process that hasn't named itself yet" : "Katy's log lock is free, but those waiting ahead haven't taken it";
+		const stood = waited ? `, and nothing has moved for ${(lockWait / 1000).toFixed(lockWait % 1000 ? 1 : 0)} s` : "";
+		return new KatyError(`${state}${stood}; ${waiting} other process${waiting === 1 ? " is" : "es are"} waiting. Try again shortly.`, 503, "busy");
 	}
 
 	async function ownerOf(path: string): Promise<string | undefined> {
