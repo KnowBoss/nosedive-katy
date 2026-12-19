@@ -222,18 +222,34 @@ test("park and unpark as the pilot are guarded writes; katy's own <session> form
 
 test("SESSION_FORM is exactly the guarded commands with both katy's <session> form and the pilot's --pilot form", () => {
 	const forms = (command: Command) => command.usage.split(" | ");
-	const sessionForm = (usage: string, name: string) => usage.startsWith(`${name} <session> `);
-	const pilotForm = (usage: string) => /(^| )--pilot <user>( |$)/.test(usage);
+	// Any <session> argument and any --pilot flag, whatever else the usage says, so a reworded usage can't slip past.
+	const sessionForm = (usage: string) => /(^| )\[?<session>\]?( |$)/.test(usage);
+	const pilotForm = (usage: string) => /(^| )\[?--pilot( |$)/.test(usage);
 	for (const name of SESSION_FORM) {
 		assert.ok(GUARDED.has(name), `${name} is guarded`);
 		const command = BY_NAME.get(name);
 		assert.ok(command, `katy has a command ${name}`);
-		assert.ok(forms(command).some((usage) => sessionForm(usage, name) && !pilotForm(usage)), `${name} has katy's <session> form`);
-		assert.ok(forms(command).some((usage) => pilotForm(usage) && !sessionForm(usage, name)), `${name} has the pilot's --pilot form`);
+		assert.ok(forms(command).some((usage) => sessionForm(usage) && !pilotForm(usage)), `${name} has katy's <session> form`);
+		assert.ok(forms(command).some((usage) => pilotForm(usage) && !sessionForm(usage)), `${name} has the pilot's --pilot form`);
 	}
 	// A new dual-form command can't skip the set (and so be refused in katy's own form) or the guard (and so let a stray --pilot write).
-	const dual = COMMANDS.filter((command) => forms(command).some((usage) => sessionForm(usage, command.name)) && forms(command).some(pilotForm)).map((command) => command.name);
+	const dual = COMMANDS.filter((command) => forms(command).some(sessionForm) && forms(command).some(pilotForm)).map((command) => command.name);
 	assert.deepEqual(dual.sort(), [...SESSION_FORM].sort(), "the dual-form commands are SESSION_FORM");
+});
+
+test("every SESSION_FORM command's <session> form, from a session that doesn't hold the claim, is refused taken-over and writes nothing", async () => {
+	const hero = await claimed();
+	const thread = ((await runCommand("tell", { text: "a thread to act on", ...PILOT }, { cwd: hero })) as { thread: string }).thread;
+	// The <session> form's params past session and thread, per command: a new SESSION_FORM entry fails here until it has its own.
+	const extra: Record<string, Record<string, unknown>> = { close: {}, "thread-title": { title: "Not yours" }, park: {}, unpark: {} };
+	const before = log(hero);
+	for (const name of SESSION_FORM) {
+		assert.ok(extra[name], `${name} has its <session> form's params in this test`);
+		// The guard lets it through (no --pilot); the claim refuses it, with no KATY_SESSION and with the wrong one.
+		assert.equal(cli(hero, name, { session: "s2", thread, ...extra[name] }).code, "taken-over", `${name} <session> from a stray process`);
+		assert.equal(cli(hero, name, { session: "s2", thread, ...extra[name] }, { KATY_SESSION: "s2" }).code, "taken-over", `${name} <session> as another session`);
+	}
+	assert.equal(log(hero), before, "nothing was written");
 });
 
 test("park checks katy's claim under the log's lock: a session taken over while it waited writes nothing", async () => {
