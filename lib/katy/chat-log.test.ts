@@ -251,6 +251,24 @@ test("hook user-prompt skips a prompt that is only the harness's blocks (a task 
 	assert.equal(harnessOnly(""), false);
 });
 
+test("hook user-prompt skips a subagent's <agent-message> hand-back, alone or with other harness blocks; the pilot's text beside one is logged whole", async () => {
+	const h = await chatHero();
+	const handBack = "<agent-message from=\"some-agent\">\n[Subagent hand-back] Built it; tests are green.\n</agent-message>";
+	const reminder = "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>";
+	const before = messages(h.dir).length;
+	assert.equal((await h.prompt(handBack)).why, "harness-only");
+	assert.equal((await h.prompt(`${reminder}\n${handBack}\n`)).why, "harness-only", "with a reminder, nothing else");
+	assert.equal(messages(h.dir).length, before, "nothing logged");
+	const mixed = `${handBack}\nthanks, now open the PR`;
+	assert.equal((await h.prompt(mixed)).recorded, true);
+	assert.equal(messages(h.dir).at(-1)!.text, mixed, "the pilot's text is kept, the block untouched");
+	assert.equal(harnessOnly("<agent-message>no attributes</agent-message>"), true);
+	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-message> b"), false);
+	assert.equal(harnessOnly("<agent-message from=\"a\">x</agent-messages>"), false, "its own closing tag");
+	assert.equal(harnessOnly("<agent-messenger>x</agent-messenger>"), false, "only the listed tags");
+	assert.equal(harnessOnly("<div>x</div>"), false, "any other tag is the pilot's");
+});
+
 /** redactCredentials as it was, every shape a regex: what the linear JWT finder must agree with. */
 const regexRedact = (text: string) =>
 	text

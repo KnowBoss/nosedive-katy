@@ -284,19 +284,22 @@ async function pilotName(hero: Hero, env: NodeJS.ProcessEnv): Promise<string> {
 	}
 }
 
-/**
- * Claude Code's UserPromptSubmit: records the prompt as the pilot's message (`via: chat`, heard), only for the session
- * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
- * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
- */
-/**
- * Blocks Claude Code injects as a prompt of their own, never the pilot's words: a `<task-notification>` (a background
- * command or agent finished; it carries `<task-id>` and `<status>`) and a `<system-reminder>`.
- */
-const TASK_NOTIFICATION = /^<task-notification>([\s\S]*?)<\/task-notification>/;
-const SYSTEM_REMINDER = /^<system-reminder>[\s\S]*?<\/system-reminder>/;
 /** A task notification's own children, as Claude Code writes them. */
 const isTaskNotification = (inner: string) => /<task-id>[^<]+<\/task-id>/.test(inner) && /<status>[^<]+<\/status>/.test(inner);
+
+/**
+ * The blocks Claude Code injects as a prompt of their own, never the pilot's words, by tag, each with the check its body
+ * must pass (`null`: any body): a `<task-notification>` (a background command or agent finished; it carries `<task-id>`
+ * and `<status>`), a `<system-reminder>` and an `<agent-message from="…">` (a subagent's hand-back). A new block is one
+ * line here.
+ */
+const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | null>> = {
+	"task-notification": isTaskNotification,
+	"system-reminder": null,
+	"agent-message": null,
+};
+/** A block at the start of the text: its tag (attributes allowed on the opening tag), its body, up to its own closing tag. */
+const LEADING_BLOCK = /^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/;
 
 /**
  * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
@@ -306,20 +309,26 @@ export function harnessOnly(prompt: string): boolean {
 	let rest = prompt.trim();
 	if (!rest) return false;
 	while (rest) {
-		const task = TASK_NOTIFICATION.exec(rest);
-		const m = task && isTaskNotification(task[1]!) ? task : SYSTEM_REMINDER.exec(rest);
-		if (!m) return false;
+		const m = LEADING_BLOCK.exec(rest);
+		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) return false;
+		const check = HARNESS_BLOCKS[m[1]!];
+		if (check && !check(m[2]!)) return false;
 		rest = rest.slice(m[0].length).trimStart();
 	}
 	return true;
 }
 
+/**
+ * Claude Code's UserPromptSubmit: records the prompt as the pilot's message (`via: chat`, heard), only for the session
+ * katy's claim names and only in chat mode. Keyed by the session, the prompt's hash and the transcript entry before it,
+ * so a replayed hook stores nothing new. Silent and writing nothing otherwise.
+ */
 export async function userPrompt(hero: Hero, channel: KatyChannel, env: NodeJS.ProcessEnv, input: ChatHookInput): Promise<{ event: "user-prompt"; recorded: boolean; printed: null; id?: string; thread?: string; why?: string }> {
 	const held = await chatClaim(channel, input.session);
 	if (!held.ok) return { event: "user-prompt", recorded: false, printed: null, why: held.why };
 	if (!input.prompt?.trim()) return { event: "user-prompt", recorded: false, printed: null, why: "no-prompt" };
-	// A prompt that is only the harness's blocks (a background task's completion, a reminder) is not the pilot's: nothing is logged
-	// (a `<task-notification>` once showed as a pilot message).
+	// A prompt that is only the harness's blocks (a background task's completion, a reminder, a subagent's hand-back) is not
+	// the pilot's: nothing is logged (a `<task-notification>`, then an `<agent-message>`, once showed as a pilot message).
 	if (harnessOnly(input.prompt)) return { event: "user-prompt", recorded: false, printed: null, why: "harness-only" };
 	const session = input.session!;
 	const entries = transcriptEntries(input.transcript);
