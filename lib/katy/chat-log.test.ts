@@ -274,6 +274,41 @@ test("hook user-prompt skips a subagent's <agent-message> hand-back, alone or wi
 	assert.equal(harnessOnly("<div>x</div>"), false, "any other tag is the pilot's");
 });
 
+test("hook user-prompt skips a hand-back that quotes its own closing tag; the pilot's text around or between blocks is still logged whole (#338)", async () => {
+	const h = await chatHero();
+	const quoting = "<agent-message from=\"some-agent\">\nFixed the hook: a body that quotes `</agent-message>` no longer ends the match early.\n</agent-message>";
+	const reminder = "<system-reminder>\nThe task tools haven't been used recently.\n</system-reminder>";
+	const before = messages(h.dir).length;
+	assert.equal((await h.prompt(quoting)).why, "harness-only");
+	assert.equal((await h.prompt(`${quoting}\n${reminder}`)).why, "harness-only", "followed by another harness block");
+	assert.equal((await h.prompt(`${reminder}\n${quoting}\n`)).why, "harness-only", "after another harness block");
+	assert.equal(messages(h.dir).length, before, "nothing logged");
+	assert.equal(harnessOnly("<agent-message>a </agent-message> b </agent-message> c</agent-message>"), true, "several quoted closing tags");
+	assert.equal(harnessOnly("<agent-message>quotes `<agent-message from=\"x\">` and `</agent-message>`, then ends</agent-message>"), true, "a quoted block, both tags");
+	assert.equal(harnessOnly("<system-reminder>see </system-reminder> here</system-reminder>"), true, "any harness block");
+	assert.equal(harnessOnly("<task-notification><task-id>x</task-id>quotes </task-notification><status>done</status></task-notification>"), true, "the whole body passes the check");
+	assert.equal(harnessOnly("<task-notification><task-id>x</task-id></task-notification> b </task-notification>"), false, "a body failing its check, however long");
+	// The pilot's text around a quoting block, or between two blocks, keeps the whole prompt the pilot's.
+	for (const mixed of [
+		`${quoting}\nthanks, now open the PR`,
+		`what does this mean?\n${quoting}`,
+		`${quoting}\nwhy is </agent-message> in there?`,
+		"<agent-message from=\"a\">one</agent-message>\ncompare these two:\n<agent-message from=\"b\">two</agent-message>",
+		"<system-reminder>one</system-reminder> my words <system-reminder>two</system-reminder>",
+		"<agent-message from=\"a\">quotes </agent-message> and never closes",
+	]) {
+		assert.equal(harnessOnly(mixed), false, mixed);
+		assert.equal((await h.prompt(mixed)).recorded, true, mixed);
+		assert.equal(messages(h.dir).at(-1)!.text, mixed, "logged whole, verbatim");
+	}
+	// A prompt of many quoted closing tags is still quick: each place a block may start is tried once.
+	const many = `<agent-message>${"`</agent-message>` ".repeat(5000)}</agent-message>`;
+	const started = Date.now();
+	assert.equal(harnessOnly(many), true);
+	assert.equal(harnessOnly(`${many} b`), false);
+	assert.ok(Date.now() - started < 2000, "linear in the closing tags");
+});
+
 /** redactCredentials as it was, every shape a regex: what the linear JWT finder must agree with. */
 const regexRedact = (text: string) =>
 	text

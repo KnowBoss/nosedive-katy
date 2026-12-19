@@ -302,26 +302,58 @@ const HARNESS_BLOCKS: Readonly<Record<string, ((inner: string) => boolean) | nul
 	"agent-message": null,
 };
 /**
- * A block at the start of the text: its tag (attributes allowed on the opening tag, never a `<`, so a tag the pilot left
- * unclosed can't swallow the next one), its body, up to its own closing tag.
+ * A block's opening tag where the last one ended (sticky): its tag, attributes allowed, never a `<`, so a tag the pilot
+ * left unclosed can't swallow the next one.
  */
-const LEADING_BLOCK = /^<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>([\s\S]*?)<\/\1>/;
+const LEADING_BLOCK = /<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/y;
+
+/**
+ * Where a block whose body starts at `body` may end, in order: after each closing tag with its name that can close it.
+ * The first one always can (the lazy match); a later one only when no opening tag of that name stands open before it.
+ * So a body that quotes its own closing tag (a hand-back reporting on this hook) runs on to the real one, while a
+ * second block after the pilot's text is never folded into the first.
+ */
+function* blockEnds(text: string, tag: string, body: number): Generator<{ inner: string; end: number }> {
+	const tags = new RegExp(`<${tag}(?:\\s[^<>]*)?>|</${tag}>`, "g");
+	tags.lastIndex = body;
+	let open = 0;
+	let first = true;
+	for (let m = tags.exec(text); m; m = tags.exec(text)) {
+		if (m[0][1] !== "/") {
+			open++;
+			continue;
+		}
+		if (first || open === 0) yield { inner: text.slice(body, m.index), end: m.index + m[0].length };
+		first = false;
+		open = Math.max(0, open - 1);
+	}
+}
 
 /**
  * Whether a prompt is only the harness's blocks, nothing else but whitespace between them. A prompt with any text of
- * the pilot's, a block pasted among it included, is the pilot's whole, untouched.
+ * the pilot's, a block pasted among it included, is the pilot's whole, untouched. A block whose first closing tag
+ * leaves text that isn't the harness's tries its later ones (`blockEnds`); each place a block may start is tried once.
  */
 export function harnessOnly(prompt: string): boolean {
-	let rest = prompt.trim();
-	if (!rest) return false;
-	while (rest) {
-		const m = LEADING_BLOCK.exec(rest);
-		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) return false;
+	const text = prompt.trim();
+	if (!text) return false;
+	const starts = [0];
+	const seen = new Set(starts);
+	while (starts.length) {
+		let at = starts.pop()!;
+		while (at < text.length && /\s/.test(text[at]!)) at++;
+		if (at === text.length) return true;
+		LEADING_BLOCK.lastIndex = at;
+		const m = LEADING_BLOCK.exec(text);
+		if (!m || !Object.hasOwn(HARNESS_BLOCKS, m[1]!)) continue;
 		const check = HARNESS_BLOCKS[m[1]!];
-		if (check && !check(m[2]!)) return false;
-		rest = rest.slice(m[0].length).trimStart();
+		for (const { inner, end } of blockEnds(text, m[1]!, at + m[0].length)) {
+			if ((check && !check(inner)) || seen.has(end)) continue;
+			seen.add(end);
+			starts.push(end);
+		}
 	}
-	return true;
+	return false;
 }
 
 /**
