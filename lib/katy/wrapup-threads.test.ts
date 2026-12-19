@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, type KatyChannel, type KatyItem } from "./channel.ts";
+import { createKatyChannel, MAX_FOLLOW_UPS, MAX_TEXT, threadLink, type KatyChannel, type KatyItem } from "./channel.ts";
 import { tempDir } from "./test-hero.ts";
 
 /**
@@ -82,11 +82,11 @@ test("Wrap up on a thread with two open questions opens one Decide and one conve
 	}
 	assert.equal((await thread(decide.thread)).new, true, "the Decide is New");
 
-	// The finding: katy's words, then the threads it opened, as the reply to the Wrap up.
+	// The finding: katy's words, then the threads it opened, each a link brij opens, as the reply to the Wrap up.
 	const finding = await item(closed.finding);
 	assert.equal(finding.thread, id);
 	assert.equal(finding.replyTo, request.id);
-	assert.equal(finding.text, "The release notes and the version bump are done.\n\nOpened for your input:\n- Decide: Pick the 0.4 cache size\n- Who gets the 0.4 beta first");
+	assert.equal(finding.text, `The release notes and the version bump are done.\n\nOpened for your input:\n- Decide: [Pick the 0.4 cache size](brij:thread/${decide.thread})\n- [Who gets the 0.4 beta first](brij:thread/${talk.thread})`);
 });
 
 test("an item an open thread a close opened already tracks is not opened again: by its item, by its title, or twice in one close", async () => {
@@ -104,7 +104,7 @@ test("an item an open thread a close opened already tracks is not opened again: 
 	}) as Record<string, any>;
 	assert.deepEqual(first.opened.map((each: { title: string }) => each.title), ["Pick the 0.4 cache size", "Who gets the 0.4 beta first"]);
 	assert.deepEqual(first.tracked.map((each: { thread: string; title: string }) => [each.thread, each.title]), [[first.opened[0].thread, "Pick the 0.4 cache size"]], "the same item twice in one close opens once");
-	assert.match((await item(first.finding)).text, /Opened for your input:\n- Decide: Pick the 0.4 cache size\n- Who gets the 0.4 beta first\n\nAlready open:\n- Pick the 0.4 cache size$/);
+	assert.ok((await item(first.finding)).text.endsWith(`Opened for your input:\n- Decide: [Pick the 0.4 cache size](brij:thread/${first.opened[0].thread})\n- [Who gets the 0.4 beta first](brij:thread/${first.opened[1].thread})\n\nAlready open:\n- Pick the 0.4 cache size`));
 
 	// The pilot reopens it and wraps it up again: the cache size by its item, the beta by its title (case and spaces aside).
 	await channel.reopen(id, PILOT);
@@ -174,7 +174,17 @@ test("a long finding gives way to the list: the finding stays within MAX_TEXT an
 	const closed = await channel.closeByKaty("s1", id, { finding: "x".repeat(MAX_TEXT), followUps: [{ text: "Who gets the beta?", title: "Who gets the beta" }] }) as Record<string, any>;
 	const text = (await item(closed.finding)).text as string;
 	assert.ok(text.length <= MAX_TEXT);
-	assert.ok(text.endsWith("Opened for your input:\n- Who gets the beta"));
+	assert.ok(text.endsWith(`Opened for your input:\n- [Who gets the beta](brij:thread/${closed.opened[0].thread})`));
+});
+
+test("the finding links each thread it opened, its title escaped and kept on one line, so no title breaks or redirects its link", async () => {
+	const { channel, id, item } = await setup();
+	await channel.closeRequest(id, PILOT);
+	const title = "Pick [a] cache\\size](brij:thread/x)\nfor 0.4";
+	const closed = await channel.closeByKaty("s1", id, { finding: "Done.", followUps: [{ text: "Which cache size?", title }] }) as Record<string, any>;
+	assert.equal(closed.opened[0].title, title, "the thread keeps the title as given");
+	assert.equal((await item(closed.finding)).text, `Done.\n\nOpened for your input:\n- [Pick \\[a\\] cache\\\\size\\](brij:thread/x) for 0.4](brij:thread/${closed.opened[0].thread})`);
+	assert.equal(threadLink("one\r\n\ntwo", "t1"), "[one two](brij:thread/t1)", "a run of line breaks is one space");
 });
 
 test("more follow-ups than a close opens are refused before any is read", async () => {
