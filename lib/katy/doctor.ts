@@ -444,10 +444,10 @@ async function effortPrCheck(hero: Hero, run: DoctorRun, env: NodeJS.ProcessEnv)
 }
 
 /**
- * Each effort root katy reads that keeps a deprecated meta form: `pilot` (now `lead`), `branch` (now `hero-branch`)
- * or a bare `hero-pr` number (now the PR's URL); each keeping the old iteration form (`iteration`, `hero-pr`,
- * `past-prs`, now `current-iteration` and `iterations`); and each whose kind needs re-kinding to the canonical form (`bare`,
- * `stale` or `literal`: see rekindReason), fixed by core's crud. Read still, so a warning, never failing.
+ * Each effort root katy reads that keeps a deprecated meta form: `pilot` (now `lead`) or `branch` (now `hero-branch`);
+ * each keeping the old iteration keys (`iteration`, `hero-pr`, `past-prs`), which katy no longer reads or rewrites, to
+ * convert by hand to `current-iteration` and `iterations`; and each whose kind needs re-kinding to the canonical form
+ * (`bare`, `stale` or `literal`: see rekindReason), fixed by core's crud. A warning, never failing; the doctor writes nothing.
  */
 async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<DoctorWarning[]> {
 	try {
@@ -457,26 +457,25 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 			const why = rekindReason(e.form);
 			return why ? [{ id: `effort-kind:${e.name}`, what: `${e.name}'s root`, detail: `${e.path} is of ${why.detail}: re-kind it to katy's canonical form (the bare kind effort and katy's scope)`, fix: rekindFix(e.id || e.path, "effort") }] : [];
 		});
-		// The old iteration form (katy#324), as meta.pilot became meta.lead: read still, through a fallback a later katy drops.
+		// The old iteration keys (katy#324): never read or rewritten, so their PRs show nowhere until converted by hand.
 		const iterations = efforts.flatMap((e) =>
 			e.legacyIterations.length
 				? [{
 					id: `effort-iterations:${e.name}`,
 					what: `${e.name}'s root`,
-					detail: `${e.path} keeps meta.${e.legacyIterations.join(", meta.")}, deprecated: an effort root keeps meta.current-iteration and one meta.iterations entry per iteration now (a later katy drops the fallback); a root that keeps meta.iterations too reads those alone, so an old key there is an older katy's write it ignores: take this katy on every machine that writes the root`,
-					fix: e.deprecated.includes("hero-pr") ? `katy:pr --attach ${e.heroPr} --effort ${e.name} records its PR's URL and rewrites it; or the next close does` : `katy:effort --migrate ${e.name} or the next close rewrites it`,
+					detail: `${e.path} keeps meta.${e.legacyIterations.join(", meta.")}, which katy no longer reads: its iterations and PRs show only once they are meta.current-iteration and meta.iterations`,
+					fix: `convert ${e.path} by hand: meta.current-iteration, and one meta.iterations entry per iteration (n, hero-pr, state, closed), as the effort kind's About says; then drop the old keys`,
 				}]
 				: [],
 		);
 		return efforts
 			.filter((e) => e.deprecated.length)
 			.map((e) => {
-				const pr = e.deprecated.includes("branch") || e.deprecated.includes("hero-pr");
-				const fix = [e.deprecated.includes("pilot") ? `rename meta.pilot to meta.lead in ${e.path} (a handover, katy:effort --assign, renames it too)` : "", pr ? `katy:pr --attach <number> --effort ${e.name} (or katy:pr --ensure on it) rewrites branch and hero-pr; or edit ${e.path}` : ""];
+				const fix = [e.deprecated.includes("pilot") ? `rename meta.pilot to meta.lead in ${e.path} (a handover, katy:effort --assign, renames it too)` : "", e.deprecated.includes("branch") ? `katy:pr --attach <number> --effort ${e.name} (or katy:pr --ensure on it) rewrites branch; or edit ${e.path}` : ""];
 				return {
 					id: `effort-meta:${e.name}`,
 					what: `${e.name}'s root`,
-					detail: [e.deprecated.includes("pilot") ? "meta.pilot is deprecated: it is meta.lead now" : "", e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : "", e.deprecated.includes("hero-pr") ? "meta.hero-pr holds a bare number, deprecated: it is the PR's URL now" : ""].filter(Boolean).join("; "),
+					detail: [e.deprecated.includes("pilot") ? "meta.pilot is deprecated: it is meta.lead now" : "", e.deprecated.includes("branch") ? "meta.branch is deprecated: it is meta.hero-branch now" : ""].filter(Boolean).join("; "),
 					fix: fix.filter(Boolean).join("; "),
 				};
 			})

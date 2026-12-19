@@ -335,7 +335,6 @@ redacted. The state save runs the same scrubber on every event again before the 
 | `katy:effort <name>\|main` | both | Switches the main checkout to an effort's branch, or the trunk, through [the switchover](#the-effort-switchover) as `katy:effort-switch` runs it (its thread, the lock, `nosedive.hero`); refuses a dirty or mid-rebase checkout, a dive on deck, or a switch already under way; an effort another pilot leads is switched to as its helper (`helper: true`; it stays theirs, and only a handover, `--assign`, changes its lead; one worked on the trunk is current for that helper alone while their helper marker names it; `katy:push`, `pr --ensure` and `pr --attach` stay its lead's, refused `helper`); in Rest it is allowed only once Safe to switch is posted (it pushes only the pilot's own state) (katy-rpc 1.26.67); while katy is claimed, guarded as `effort-switch` is (katy's session states `KATY_SESSION`) |
 | `katy:effort --new <name> [--branch] [--lead] [--from <effort>]` | both | Makes an effort root (minted by core's `crud katy:effort`, so in the canonical form crud writes: the bare `kind: effort` and katy's scope) and its branch; `--lead` names its lead (`meta.lead`; default the pilot asking); `--pilot` is `--lead`'s older alias, still taken |
 | `katy:effort --assign <dash> [--dry-run]` / `--retire <name> [--into <effort>] [--dry-run]` | both | A dash's handovers (each writes the effort's `meta.lead`, renaming a deprecated `meta.pilot` where it stands), or the retirement of an effort whose PR merged (or, `--into`, whose branch another effort's holds whole: its threads move there), as commits and the plain pushes for a subagent to run with the pilot's word; a retire never pushes the trunk: its commit goes up on `nosedive/katy/retire/<name>` and a second run opens its PR into the trunk |
-| `katy:effort --migrate <name> [--dry-run]` | both | Rewrites an effort root from the deprecated `meta.iteration`, `meta.hero-pr` and `meta.past-prs` into `meta.current-iteration` and `meta.iterations`, one commit on its branch; a no-op on a migrated root |
 | `katy:effort --check <dive>` | both | design-read-only, for a land gate: no work branch and no code in a design effort's dive, and no dive moves a stage |
 | `katy:pr [--refresh]` | both | The current effort's PR, through gh or az by origin (cached 5 minutes), with `heroPr` (the current iteration's PR, null once it merged, until `--ensure` opens the next) and `lastPr`, the last merged one (katy-rpc 1.28.17) |
 | `katy:pr --ensure [--dry-run] [--overview <file>]` | both | Makes the effort's PR a draft when missing, or describes it. An effort's description is its root doc's body as written (front matter dropped, relative links, `href` and `src` made the doc's URL on the effort branch, images its raw file on GitHub; mermaid stays a code block, shown as code on Azure DevOps), then one line per scope with its PRs' counts by state (`**tool**: 31 merged · 4 open · 2 draft`); nothing trimmed or added. Over the cap (3950 characters on Azure DevOps, 65486 on GitHub) the root is summarised: its sections kept whole while they fit, then a note linking the full root on the effort branch and naming the rest (never cut mid-line). An effort in iterations is titled `<effort title>: iteration <n>`. With no effort root: overview kept, feats as `##` to `####` headings by parent (deeper, bold bullets), each with its commits, its doc's `## Diagram` (an uploaded image on Azure DevOps, by `mmdc`) and `## Proof`, trimmed to the cap (commit lines first, then gists, then diagrams become links); `--dry-run` answers the `body`; records `hero-pr` |
@@ -375,17 +374,15 @@ crud command. Its `meta.hero-branch` is the branch its hero PR comes from. Its i
 `meta.iterations` (katy#324), newest first and never capped, each entry `n`, `hero-pr` (that iteration's PR URL, or
 null), `state` (`merged` or `closed`; absent is open) and `closed` (a date), with `meta.current-iteration` naming the
 current one: `katy:pr --ensure` and `--attach` write the current entry's `hero-pr`, and `katy:efforts` and `katy:pr`
-answer it as `heroPr` and `heroPrUrl` unless it merged, the newest merged entry as `lastPr`. The deprecated forms,
-`meta.branch`, a bare `hero-pr` number, and the old `meta.iteration`, `meta.hero-pr` and `meta.past-prs`, are still
-read (the iterations built from them in memory; a root with both reads `iterations`). katy rewrites them the next time
-it records the PR or closes an iteration, `katy:effort --migrate <name>` rewrites a root on demand as a commit on its
-branch, and `katy:doctor` warns of each (`effort-meta:<name>`, `effort-iterations:<name>`). Heroes that wear katy
-re-pin the effort kind's schema when they take a katy that changes it (`nosedive crud <root id> --kind katy:effort`,
-which `katy:doctor` names as `effort-kind:<name>`), and take that katy on every machine that writes an effort root
-before migrating one: an older katy writes only the old keys, which a migrated root ignores. A root holding what
-`meta.iterations` can't (a second entry or PR for one iteration, a line that isn't `key: value`, an entry field the
-kind doesn't declare) is never rewritten: the close, `--ensure`, `--attach` and `--migrate` refuse it, naming what,
-so nothing is dropped. The current effort is
+answer it as `heroPr` and `heroPrUrl` unless it merged, the newest merged entry as `lastPr`. The deprecated
+`meta.branch` is still read, renamed the next time katy records the PR, and `katy:doctor` warns of it
+(`effort-meta:<name>`). The old `meta.iteration`, `meta.hero-pr` and `meta.past-prs` are no longer read or written:
+convert a root that keeps them by hand (`katy:doctor` names it, `effort-iterations:<name>`, and never rewrites it).
+Heroes that wear katy re-pin the effort kind's schema when they take a katy that changes it (`nosedive crud <root id>
+--kind katy:effort`, which `katy:doctor` names as `effort-kind:<name>`). A root holding what `meta.iterations` can't
+(a second entry for one iteration, a value or line katy can't read, an entry field the kind doesn't declare, a blank
+line inside the list) is never rewritten: the close, `--ensure` and `--attach` refuse it, naming what, so nothing is
+dropped. The current effort is
 the one the main checkout's branch records to; on the trunk there is none: the hero mode ("Focus on the hero": no effort, no PR, kb cleanup only; `katy:effort hero`, and `main`, its name before katy-rpc 1.26.22, still works), unless
 the pilot has an effort of their own whose branch is the trunk, or switched to another pilot's such effort as its helper (the marker names it on the trunk, and it wins over their own): otherwise another pilot's such effort never makes the trunk theirs. Threads
 are tagged with an effort (null: the hero) when they start, from the app's `effort` param or the current effort, and katy
@@ -418,8 +415,8 @@ iteration n, closes it in one flow, its state kept in `.nosedive/local/katy/push
 4. Run again once the pilot merged that PR (until then it answers `waiting`, changing nothing): it cuts iteration n+1
    from the trunk (with the effort's branch merged in when the PR merged by rebase, so the next close fast-forwards it
    again), commits `root(<effort>): start iteration <n+1>`, which marks the closed iteration's `meta.iterations` entry
-   `state: merged` with its `closed` date, adds `n+1` with `hero-pr: null` and sets `meta.current-iteration` (a root in
-   the deprecated form is rewritten into `meta.iterations` by the same commit), pushes it plainly, then
+   `state: merged` with its `closed` date, adds `n+1` with `hero-pr: null` and sets `meta.current-iteration` (any other open
+   entry still naming the merged PR loses it), pushes it plainly, then
    moves the local branch onto it (`git reset --keep`) recording to it, as `push -u` sets. Origin holding n+1 already
    is refused with the commands that take it up. A host that deleted the effort's branch when the PR merged ("delete
    source branch") is fine: the close recreates it at the trunk's merged tip with a plain push and says so in the
@@ -447,7 +444,7 @@ replaces the earlier compaction on the effort's branch. While a close waits for 
 that would overwrite push.json is refused (`pending`). A `--dry-run` during a close says what the next run does.
 Only the effort's branch is ever force-pushed (the lease push, on the pilot's word); every iteration push is plain.
 `katy:pr --ensure` titles an effort's PR `<effort title>: iteration <n>` too, whenever an iteration is known: the one the
-checkout records to, else the root's `meta.current-iteration` (else its deprecated `meta.iteration`); with none, the
+checkout records to, else the root's `meta.current-iteration`; with none, the
 title names the branch's feats as before.
 
 The PR provider follows origin's raw URL: `gh` for GitHub, `az repos` for Azure DevOps; set `katy:` `pr-provider: gh|az`

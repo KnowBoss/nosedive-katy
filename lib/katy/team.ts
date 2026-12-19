@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
 import { checkDive } from "./design-gate.ts";
-import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEffortRoot, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, withCurrentPr, withMigratedIterations } from "./efforts.ts";
+import { assignEfforts, BRAIN_MIGRATION, bookkeepingCommit, createEffort, type Effort, effortAt, type EffortOpts, findWorkFor, type Iteration, iterationOf, listEfforts, localBranchOf, matchEfforts, matchWords, modeOf, retiredCtx, retiredWhy, readEfforts, renderEfforts, readSwitching, retireEffort, retireEffortInto, withCurrentPr } from "./efforts.ts";
 import { ensurePr, type EnsureResult } from "./ensure.ts";
 import { branchOfRef, git, headBranch, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { docOfText, findHero, type Hero, heroChannel } from "./hero.ts";
@@ -153,14 +153,12 @@ export type Switchover = (name: string, pilot: string) => Promise<Record<string,
 export type Retag = (from: string, to: string, dryRun: boolean) => Promise<string[]>;
 
 /**
- * `katy:effort`: switch, `--new`, `--assign`, `--retire` (`--into` another effort), `--migrate` or `--check`, by which param it has. A switch goes through
+ * `katy:effort`: switch, `--new`, `--assign`, `--retire` (`--into` another effort) or `--check`, by which param it has. A switch goes through
  * `switchover`, the one path that moves the main checkout (the switch-in-flight lock, `nosedive.hero`, its thread).
  */
 export async function effortCommand(p: Record<string, unknown>, t: TeamEnv, switchover?: Switchover, retag?: Retag) {
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
-	const migrating = text(p, "migrate");
-	if (migrating) return { migration: await migrateEffort(o, migrating, dryRun) };
 	const made = text(p, "new");
 	if (made) {
 		const c = await createEffort(o, made, { branch: text(p, "branch"), lead: text(p, "lead"), pilot: text(p, "pilot"), from: text(p, "from") }).catch(fail);
@@ -248,9 +246,9 @@ async function lookup(hero: Hero, t: TeamEnv, branch: string, trunk: string, ref
 }
 
 /**
- * An effort doc with `url` (the PR's URL) as its current iteration's `hero-pr` (withCurrentPr: the root rewritten into
- * `meta.iterations` when it was in the deprecated form), and a deprecated `meta.branch` renamed `meta.hero-branch`
- * where it stands. `iteration`: the current iteration when the root names none.
+ * An effort doc with `url` (the PR's URL) as its current iteration's `hero-pr` (withCurrentPr), and a deprecated
+ * `meta.branch` renamed `meta.hero-branch` where it stands. `iteration`: the current iteration when the root names
+ * none.
  */
 export function withHeroPr(doc: string, url: string, iteration: number | null = null): string {
 	const set = withCurrentPr(doc, url, iteration);
@@ -305,47 +303,16 @@ async function commitRoot(main: string, e: Effort, edit: (doc: string) => string
 /**
  * Records PR `n` as the `hero-pr` of the effort's current iteration (`meta.current-iteration`'s entry; `iteration`, the
  * one the checkout records to, when the root names none), as its `url`: a commit on the local branch recording to the
- * effort's branch (commitRoot). A root in the deprecated form is rewritten into `meta.iterations`, and a deprecated
- * `meta.branch` renamed `meta.hero-branch`, in the same commit. No URL from the host: nothing written, with why (an
- * iteration's `hero-pr` is a URL; the bare number is deprecated).
+ * effort's branch (commitRoot). A deprecated `meta.branch` is renamed `meta.hero-branch` in the same commit; the old
+ * `iteration`, `hero-pr` and `past-prs` are left as they are. No URL from the host: nothing written, with why (an
+ * iteration's `hero-pr` is a URL).
  */
 export async function setHeroPr(main: string, e: Effort, n: number, url?: string | null, iteration: number | null = null): Promise<{ written: boolean; commit?: string; hint?: string }> {
 	if (!url) return { written: false, hint: `the host gave no URL for PR ${n}: not recorded (an iteration's hero-pr is the PR's URL)` };
-	if (e.heroPrUrl === url && !e.legacyIterations.length && !e.deprecated.includes("branch")) return { written: false };
+	if (e.heroPrUrl === url && !e.deprecated.includes("branch")) return { written: false };
 	const r = await commitRoot(main, e, (doc) => withHeroPr(doc, url, iteration), `feat(${e.name}): record its hero PR ${n}\n`, `record PR ${n}`);
 	const { unchanged: _u, ...rest } = r;
 	return rest;
-}
-
-/**
- * `katy:effort --migrate <name>` (katy#324): the effort's root rewritten from the deprecated `meta.iteration`,
- * `meta.hero-pr` and `meta.past-prs` into `meta.current-iteration` and `meta.iterations`, as a commit on the local branch
- * recording to its branch (commitRoot), for the pilot to push with the branch; a root already migrated is a no-op. A
- * deprecated bare `hero-pr` number is refused: its URL can't be read from it, and `katy:pr --attach` records it. The
- * lead and the bare number are checked on the root read, and again on the copy the commit edits, which may differ.
- */
-export async function migrateEffort(o: EffortOpts, name: string, dryRun: boolean): Promise<Record<string, unknown>> {
-	const e = (await readEfforts(o)).find((x) => x.name === name);
-	if (!e) throw new KatyError(`no effort named ${name}`, 404, "missing");
-	const iteration = (await iterationNow(o.main, e))?.n ?? null;
-	const bare = (root: Pick<Effort, "deprecated" | "heroPr">) => {
-		if (root.deprecated.includes("hero-pr")) throw new KatyRefusal(`can't migrate ${e.name}: its meta.hero-pr is the bare number ${root.heroPr}, deprecated, and an iteration's hero-pr is the PR's URL: record it with katy:pr --attach ${root.heroPr} --effort ${e.name}, which migrates the root too`, { effort: e.name, heroPr: root.heroPr }, "bare-hero-pr");
-	};
-	if (!e.legacyIterations.length) return { effort: e.name, migrated: false, already: true, currentIteration: e.currentIteration, iterations: e.iterations.length, then: `${e.path} keeps meta.current-iteration and meta.iterations already: nothing to migrate` };
-	bare(e);
-	if (dryRun) return { effort: e.name, migrated: false, dryRun: true, legacy: e.legacyIterations, then: `a real run commits ${e.path} with meta.current-iteration and meta.iterations, dropping meta.${e.legacyIterations.join(", meta.")}` };
-	refuseHelper(e, o.pilot, "katy:effort --migrate writes its root");
-	const r = await commitRoot(o.main, e, (doc) => {
-		const root = readEffortRoot(doc, e.path);
-		if (root) {
-			refuseHelper(root, o.pilot, "katy:effort --migrate writes its root");
-			bare(root);
-		}
-		return withMigratedIterations(doc, iteration);
-	}, `root(${e.name}): keep its iterations in meta.iterations\n`, "migrate its root");
-	if (r.unchanged) return { effort: e.name, migrated: false, already: true, then: `the local branch's ${e.path} keeps meta.current-iteration and meta.iterations already: nothing to migrate` };
-	if (!r.written) throw new KatyRefusal(`can't migrate ${e.name}: ${r.hint ?? "the commit failed"}`, { effort: e.name }, "refused");
-	return { effort: e.name, migrated: true, commit: r.commit, legacy: e.legacyIterations, then: `push ${e.name}'s branch to publish it (katy:push compacts it into the effort's PR)` };
 }
 
 /** Ensures the PR in context: creates or describes it, and records its number on the effort. */
@@ -354,7 +321,7 @@ export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts:
 	if (c.mode === "hero") return { status: "none", action: "hero-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
 	const chosen = await heroProvider(hero, t);
 	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
-	// The iteration it lands: the one being closed, else the one the checkout records to (else the root's meta.iteration).
+	// The iteration it lands: the one being closed, else the one the checkout records to (else the root's meta.current-iteration).
 	const iteration = opts.iteration ?? c.iteration?.n ?? null;
 	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, root: c.effort?.path ?? null, iteration, ...(t.run ? { run: t.run } : {}), provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
 	if (r.action !== "failed" && r.action !== "refused" && r.action !== "too-long" && !opts.dryRun) {
@@ -616,7 +583,7 @@ function planSteps(plan: Plan, effort: { name: string; branch: string }): Record
  *    fast-forwards the effort's branch to it, a plain push; compacts the effort's branch as katy:push does and prints the
  *    lease push for a subagent to run with the pilot's word. `--dry-run` merges in memory and plans, pushing nothing.
  * 2. Once origin has the compacted tip: realigns, and describes the PR, titled `<effort title>: iteration <n>`.
- * 3. Once that PR merged: cuts iteration n+1 from the trunk, its root's `meta.iteration` set, pushed with `-u`, the local
+ * 3. Once that PR merged: cuts iteration n+1 from the trunk, its root's `meta.iterations` and `meta.current-iteration` recorded, pushed with `-u`, the local
  *    branch on it. Until it merges, says so and changes nothing. With `--done` (kept in push.json from the run that gave
  *    it) it cuts nothing: the effort is done, and katy retires it.
  * Never force-pushes an iteration: only the effort's branch takes the lease push.

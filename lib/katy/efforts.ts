@@ -11,7 +11,7 @@ import { type Category, type EffortRoot, frontOf, heroPrOf, type IterationEntry,
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, listItems, metaLines, type PastPr, pastPrsOf, prsOf, readEffortRoot, rewritable, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, listItems, metaLines, prsOf, readEffortRoot, rewritable, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge
@@ -494,27 +494,10 @@ export async function readEfforts(o: EffortOpts): Promise<Effort[]> {
 	const tips = await sources(o.main, o.pilot);
 	const at = await effortsOfCommits(o.main, tips);
 	const seen = new Map<string, Effort>();
-	const versions = new Map<string, Effort[]>();
 	for (const sha of tips) {
-		for (const e of at.get(sha) ?? []) {
-			if (!seen.has(e.name)) seen.set(e.name, e);
-			versions.set(e.name, [...(versions.get(e.name) ?? []), e]);
-		}
+		for (const e of at.get(sha) ?? []) if (!seen.has(e.name)) seen.set(e.name, e);
 	}
-	return copyOf([...seen.values()].map((e) => settleMergedPr(e, versions.get(e.name) ?? [])).sort((a, b) => a.name.localeCompare(b.name)));
-}
-
-/**
- * An effort root as the first tip holds it (`chosen`), its current PR read against the other versions of the same root
- * the tips hold: a PR another version's iterations record as merged (an iteration's close cut on another branch, the
- * trunk still naming it open) reads as merged, `heroPr` null and `iterations` and `lastPr` that version's, so what katy
- * answers doesn't depend on which branch the checkout is on (katy#301). Kept while an old root on another tip may still
- * name a merged PR as its open one; entries are compared by their PR, whatever form each version is in (katy#324).
- */
-export function settleMergedPr<E extends EffortRoot>(chosen: E, versions: readonly E[]): E {
-	if (!chosen.heroPrUrl) return chosen;
-	const moved = versions.find((v) => v.iterations.some((i) => i.state === "merged" && i.heroPrUrl === chosen.heroPrUrl));
-	return moved ? { ...chosen, heroPr: null, heroPrUrl: null, iterations: moved.iterations, lastPr: moved.lastPr } : chosen;
+	return copyOf([...seen.values()].sort((a, b) => a.name.localeCompare(b.name)));
 }
 
 /**
@@ -844,27 +827,47 @@ export function setMeta(text: string, key: string, value: string | null): string
 	return `---\n${fm.join("\n")}${rest}`;
 }
 
-/** The iteration meta keys: the current pair, then the deprecated ones it replaces. Writing the pair drops them all. */
-const ITERATION_KEYS = ["current-iteration", "iterations", "iteration", "hero-pr", "past-prs"] as const;
+/** The iteration meta keys katy writes. The old `iteration`, `hero-pr` and `past-prs` are never touched. */
+const ITERATION_KEYS = ["current-iteration", "iterations"] as const;
 
 /** A new, open iteration entry with no PR. */
 const openEntry = (n: number): IterationEntry => ({ n, heroPr: null, heroPrUrl: null, state: "open", closed: null });
 
+/** Whether two PR URLs name the same PR: the kind allows a trailing slash. */
+const samePr = (a: string | null, b: string | null) => !!a && !!b && a.replace(/\/$/, "") === b.replace(/\/$/, "");
+
 /**
- * An effort doc with its iterations written in the current form (katy#324): `meta.current-iteration: <current>` and
- * `meta.iterations`, every entry kept (no cap), newest first, each `n`, `hero-pr` (its URL, else null), `state` unless
- * open, and `closed` when known. The deprecated `iteration`, `hero-pr` and `past-prs` go, and the pair is rewritten
- * whole: each key's line and its indented entries removed, the new pair put where the first of them stood, else at
- * meta's end.
+ * An effort doc with its iterations written (katy#324): `meta.current-iteration: <current>` and `meta.iterations`, every
+ * entry kept (no cap), newest first, each `n`, `hero-pr` (its URL, else null), `state` unless open, and `closed` when
+ * known. The pair is rewritten whole, each key's line and its indented entries replaced where the first of them stood,
+ * else added at meta's end; the old `iteration`, `hero-pr` and `past-prs` are left as they are. Refused (it throws) when
+ * the reader and this writer could see different lists: a blank line inside the pair's lists, or a key of the pair the
+ * meta block's line scan can't reach.
  */
 export function withIterations(text: string, current: number, entries: readonly IterationEntry[]): string {
 	const { fm, rest } = splitFront(text);
-	const ranges = ITERATION_KEYS.map((key) => metaIndex(fm, key))
+	const listLine = (l: string | undefined) => l !== undefined && (/^ {3,}\S/.test(l) || /^ {2}- /.test(l));
+	const refuse = (why: string) => {
+		throw new Error(`the effort root keeps what meta.iterations can't hold, so it isn't rewritten: ${why}; fix it by hand`);
+	};
+	const found = ITERATION_KEYS.map((key) => metaIndex(fm, key));
+	ITERATION_KEYS.forEach((key, i) => {
+		if (found[i]! < 0 && fm.some((l) => l.startsWith(`  ${key}:`))) refuse(`meta.${key} past a blank line in meta`);
+	});
+	const ranges = found
 		.filter((at) => at >= 0)
 		.sort((a, b) => b - a)
 		.map((at) => {
 			let end = at + 1;
-			while (end < fm.length && (/^ {3,}\S/.test(fm[end]!) || /^ {2}- /.test(fm[end]!))) end++;
+			for (;;) {
+				if (listLine(fm[end])) end++;
+				else if (end < fm.length && !fm[end]!.trim()) {
+					let k = end;
+					while (k < fm.length && !fm[k]!.trim()) k++;
+					if (listLine(fm[k])) refuse(`a blank line inside meta.${fm[at]!.trim().replace(/:.*$/, "")}`);
+					break;
+				} else break;
+			}
 			return [at, end] as const;
 		});
 	for (const [at, end] of ranges) fm.splice(at, end - at);
@@ -886,11 +889,10 @@ export const closedOn = (at: Date = new Date()): string => at.toISOString().slic
 
 /**
  * An effort doc once iteration `closed`'s PR merged and its close cuts `next` (katy#324): the closed entry gets `state:
- * merged` and `closed: <date>`, an entry for `next` is added with no PR, and `meta.current-iteration` points at it, all
- * in the current form, so a root still in the deprecated one is rewritten by the same edit (its `past-prs` kept as
- * merged entries). Nothing moves from one field to another, so a close can't leave a merged PR in the open slot. The
- * merged PR is `merged` (`url` as the host gave it; `id` its number), else the closed entry's own when its number is
- * `merged.id` (or no id is known); none (a deprecated bare number has no URL to keep): `hero-pr: null`.
+ * merged` and `closed: <date>`, an entry for `next` is added with no PR, and `meta.current-iteration` points at it.
+ * Nothing moves from one field to another, and any other open entry still naming the merged PR (`next`'s included)
+ * loses it, so a close can't leave a merged PR in the open slot. The merged PR is `merged` (`url` as the host gave it;
+ * `id` its number), else the closed entry's own when its number is `merged.id` (or no id is known); else none.
  */
 export function withClosedIteration(text: string, closed: number, next: number, merged: { id?: string | null; url?: string | null } = {}, date: string = closedOn()): string {
 	const its = iterationsOf(metaLines(frontOf(text)), closed);
@@ -901,36 +903,24 @@ export function withClosedIteration(text: string, closed: number, next: number, 
 	const own = was.heroPrUrl && (id === null || was.heroPr === id) ? was : null;
 	const pr = given.heroPrUrl ? given : own;
 	const done: IterationEntry = { n: closed, heroPr: pr?.heroPr ?? null, heroPrUrl: pr?.heroPrUrl ?? null, state: "merged", closed: was.state === "merged" && was.closed ? was.closed : date };
-	// An older entry still naming the merged PR as open (an iteration the root never moved on from) no longer holds it.
-	const others = its.entries.filter((e) => e.n !== closed && e.n !== next).map((e) => (e.state === "open" && done.heroPrUrl && e.heroPrUrl === done.heroPrUrl ? { ...e, heroPr: null, heroPrUrl: null } : e));
-	return withIterations(text, next, [its.entries.find((e) => e.n === next) ?? openEntry(next), done, ...others]);
+	// Another open entry still naming the merged PR (the next one, or one the root never moved on from) no longer holds it.
+	const clear = (e: IterationEntry) => (e.state === "open" && samePr(e.heroPrUrl, done.heroPrUrl) ? { ...e, heroPr: null, heroPrUrl: null } : e);
+	const others = its.entries.filter((e) => e.n !== closed && e.n !== next).map(clear);
+	return withIterations(text, next, [clear(its.entries.find((e) => e.n === next) ?? openEntry(next)), done, ...others]);
 }
 
 /**
  * An effort doc with `url` as its current iteration's PR (`katy:pr --ensure` and `--attach`): only the
- * `meta.current-iteration` entry changes (a new one when it has none), in the current form, so a root in the deprecated
- * one is rewritten by the same edit. `fallback`: the current iteration when the root names none (the one the checkout
- * records to). A PR other than the entry's own reopens it (`state` open, no `closed`).
+ * `meta.current-iteration` entry changes (a new one when it has none). `fallback`: the current iteration when the root
+ * names none (the one the checkout records to). A PR other than the entry's own reopens it (`state` open, no `closed`).
  */
 export function withCurrentPr(text: string, url: string, fallback: number | null = null): string {
 	const its = iterationsOf(metaLines(frontOf(text)), fallback);
 	rewritable(its);
 	const cur = its.entries.find((e) => e.n === its.n) ?? openEntry(its.n);
 	const pr = heroPrOf(url);
-	const set: IterationEntry = cur.heroPrUrl === pr.heroPrUrl ? cur : { ...cur, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, state: "open", closed: null };
+	const set: IterationEntry = samePr(cur.heroPrUrl, pr.heroPrUrl) ? cur : { ...cur, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, state: "open", closed: null };
 	return withIterations(text, its.n, [set, ...its.entries.filter((e) => e.n !== its.n)]);
-}
-
-/**
- * An effort doc in the current iteration form (`katy:effort --migrate`): a root keeping any deprecated key (`iteration`,
- * `hero-pr`, `past-prs`) is rewritten with the iterations read from them (`meta.iterations` winning when it has both);
- * one with none is returned as it was.
- */
-export function withMigratedIterations(text: string, fallback: number | null = null): string {
-	const its = iterationsOf(metaLines(frontOf(text)), fallback);
-	if (!its.legacy.length) return text;
-	rewritable(its);
-	return withIterations(text, its.n, its.entries);
 }
 
 /**

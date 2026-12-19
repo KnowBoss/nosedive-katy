@@ -251,7 +251,7 @@ test("KATY_MMDC may hold a command with args, split without a shell; on Windows 
 	assert.match((await mmdcRenderer({ run, command: `mmdc "x` })("x") as { hint: string }).hint, /KATY_MMDC isn't a command katy can run/);
 });
 
-test("katy:pr --attach rewrites a root in the deprecated forms: meta.branch becomes hero-branch, a bare hero-pr the PR's URL", async () => {
+test("katy:pr --attach renames a deprecated meta.branch to hero-branch and records the PR on the current entry, leaving an old hero-pr as it is", async () => {
 	const { t, o } = await onAlpha();
 	try {
 		const root = sh(o.main, "ls-files", "efforts");
@@ -262,12 +262,11 @@ test("katy:pr --attach rewrites a root in the deprecated forms: meta.branch beco
 		const env = { cwd: o.main, run: host.run };
 		const before = await runCommand("efforts", {}, env);
 		const row = (before.efforts as { name: string; heroPr: number; heroPrUrl: string | null; deprecated: string[] }[]).find((e) => e.name === "alpha")!;
-		assert.deepEqual([row.heroPr, row.heroPrUrl, row.deprecated], [12, null, ["branch", "hero-pr"]], "still read");
+		assert.deepEqual([row.heroPr, row.heroPrUrl, row.deprecated], [null, null, ["branch"]], "branch still read; the old hero-pr not");
 		const a = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((a.heroPr as { written: boolean }).written, true);
 		const now = readFileSync(join(o.main, root), "utf8");
-		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the bare number now the current entry's URL");
-		assert.doesNotMatch(now, /^ {2}hero-pr:/m);
+		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}hero-pr: 12\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the PR's URL on the current entry; the old key untouched");
 		assert.doesNotMatch(now, /^ {2}branch:/m);
 		const again = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((again.heroPr as { written: boolean }).written, false, "nothing left to rewrite");

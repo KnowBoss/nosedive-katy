@@ -42,7 +42,7 @@ export type EnsureOpts = {
 	root?: string | null;
 	/**
 	 * The iteration the PR lands (the one the checkout records to, or the one being closed); else the root's
-	 * `meta.current-iteration` (else its deprecated `meta.iteration`). With one and a root to read, the title is `<effort title>: iteration <n>` (`iterationTitle`).
+	 * `meta.current-iteration`. With one and a root to read, the title is `<effort title>: iteration <n>` (`iterationTitle`).
 	 */
 	iteration?: number | null;
 	/** Runs gh and az for the scope PRs' states (tests pass a fake); else the real CLIs. */
@@ -945,12 +945,12 @@ export function effortTitle(doc: string, name?: string | null): string {
 }
 
 /**
- * The iteration an effort root records: `meta.current-iteration`, else the deprecated `meta.iteration` (katy#324), a
- * positive integer; else null.
+ * The iteration an effort root records: `meta.current-iteration` (katy#324), a positive integer; else null. The old
+ * `meta.iteration` is no longer read.
  */
 export function rootIteration(doc: string): number | null {
 	const { fm } = splitDoc(doc);
-	for (const key of ["current-iteration", "iteration"]) {
+	for (const key of ["current-iteration"]) {
 		const v = fm.match(new RegExp(`^ {2}${key}:\\s*["']?(\\d+)["']?\\s*$`, "m"))?.[1];
 		const n = v ? Number(v) : NaN;
 		if (Number.isSafeInteger(n) && n > 0) return n;

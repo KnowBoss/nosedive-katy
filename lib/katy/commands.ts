@@ -1642,8 +1642,8 @@ export const COMMANDS: Command[] = [
 	},
 	{
 		name: "effort", side: "both",
-		usage: "effort <name> | effort --new <name> [--branch <branch>] [--lead <lead>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --migrate <name> [--dry-run] | effort --check <dive>",
-		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, moves its root to meta.iterations, or checks a dive against its effort's stage",
+		usage: "effort <name> | effort --new <name> [--branch <branch>] [--lead <lead>] [--pilot <pilot>] [--from <effort>] | effort --assign <dash> [--dry-run] | effort --retire <name> [--dry-run] | effort --retire <name> --into <effort> [--dry-run] | effort --check <dive>",
+		gist: "Switches to an effort or the hero (no effort; main still works), makes one, hands efforts over by a dash, retires one whose PR merged, or checks a dive against its effort's stage",
 		// A switch is the switchover, as katy:effort-switch runs it (the lock, nosedive.hero, the Switching thread), and it
 		// writes the conversation, so it is guarded as effort-switch is: katy's session states KATY_SESSION.
 		run: (params, env) =>
