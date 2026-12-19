@@ -298,6 +298,21 @@ test("a flow-style list, valid YAML katy's line parser doesn't read, refuses a r
 	assert.match(withMigratedIterations(ROOT("  iteration: 2\n  past-prs: []\n")), /^ {2}current-iteration: 2\n {2}iterations:\n {4}- n: 2\n {6}hero-pr: null\n/m);
 });
 
+test("a legacy value katy can't read, such as one with a trailing comment, refuses a rewrite rather than being dropped", () => {
+	for (const meta of [
+		`  iteration: 2\n  past-prs:\n    - url: ${PR(7)} # merged\n      iteration: 1\n`,
+		`  iteration: 2\n  past-prs:\n    - url: ${PR(7)}\n      iteration: 1 # the first\n`,
+		`  iteration: 2 # now\n  hero-pr: ${PR(8)}\n`,
+		`  iteration: 2\n  hero-pr: ${PR(8)} # open\n`,
+	]) {
+		const doc = ROOT(meta);
+		assert.throws(() => withMigratedIterations(doc), /which katy can't read/, meta);
+		assert.throws(() => withClosedIteration(doc, 2, 3), /isn't rewritten/, meta);
+		assert.throws(() => withCurrentPr(doc, PR(9)), /isn't rewritten/, meta);
+	}
+	assert.throws(() => withCurrentPr(ROOT("  current-iteration: 2 # now\n  iterations:\n    - n: 2\n      hero-pr: null\n"), PR(9)), /meta\.current-iteration: "2 # now"/);
+});
+
 test("a bare hero-pr number that past-prs holds as merged reads as merged, never as the current PR", () => {
 	const drifted = ROOT(`  iteration: 3\n  hero-pr: 12\n  past-prs:\n    - url: ${PR(12)}\n      iteration: 2\n`);
 	const e = parseEffort(drifted, "p")!;
