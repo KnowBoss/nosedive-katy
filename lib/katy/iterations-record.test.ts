@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { cutNext } from "./close-iteration.ts";
 import { runCommand } from "./commands.ts";
 import { doctor, type DoctorRun } from "./doctor.ts";
-import { createEffort, iterationsOf, metaLines, parseEffort, frontOf, settleMergedPr, switchEffort, withClosedIteration, withMigratedIterations } from "./efforts.ts";
+import { createEffort, iterationsOf, metaLines, parseEffort, frontOf, settleMergedPr, switchEffort, withClosedIteration, withCurrentPr, withMigratedIterations } from "./efforts.ts";
 import { rootIteration } from "./ensure.ts";
 import { findHero } from "./hero.ts";
 import { withHeroPr } from "./team.ts";
@@ -255,6 +255,64 @@ test("a close of a root still in the old form rewrites it into meta.iterations i
 		assert.equal(metaLines(frontOf(root)), `  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-19\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha`);
 		const e = parseEffort(`${root}\n`, made.path)!;
 		assert.deepEqual([e.heroPr, e.lastPr, e.legacyIterations], [null, { number: 12, url: PR(12), state: "merged", iteration: 2 }, []]);
+	} finally {
+		t.done();
+	}
+});
+
+test("lists in any valid layout read whole: an indentless list, keys in any order; a rewrite keeps every entry", () => {
+	// An indentless meta.iterations list, its keys out of order: read whole, and a rewrite keeps it all.
+	const flat = ROOT(`  current-iteration: 3\n  iterations:\n  - hero-pr: null\n    n: 3\n  - state: merged\n    n: 2\n    closed: 2026-12-18\n    hero-pr: ${PR(12)}\n`);
+	assert.deepEqual(parseEffort(flat, "p")!.iterations.map((i) => [i.n, i.heroPr, i.state, i.closed]), [[3, null, "open", null], [2, 12, "merged", "2026-12-18"]]);
+	assert.deepEqual(parseEffort(withHeroPr(flat, PR(13)), "p")!.iterations.map((i) => [i.n, i.heroPr, i.state]), [[3, 13, "open"], [2, 12, "merged"]], "the attach keeps 2");
+	// past-prs with iteration before url, and indentless: still both PRs, with their iterations.
+	const old = ROOT(`  iteration: 3\n  past-prs:\n  - iteration: 2\n    url: ${PR(12)}\n  - url: ${PR(11)}\n    iteration: 1\n`);
+	assert.deepEqual(parseEffort(withMigratedIterations(old), "p")!.iterations.map((i) => [i.n, i.heroPr, i.state]), [[3, null, "open"], [2, 12, "merged"], [1, 11, "merged"]]);
+});
+
+test("no legacy PR is dropped: URL-only past PRs take distinct numbers, and one with none left (or a second PR for an iteration) refuses the rewrite", () => {
+	const numbered = parseEffort(withMigratedIterations(ROOT(`  iteration: 3\n  past-prs:\n    - url: ${PR(12)}\n    - url: ${PR(11)}\n`)), "p")!;
+	assert.deepEqual(numbered.iterations.map((i) => [i.n, i.heroPr]), [[3, null], [2, 12], [1, 11]]);
+	const crowded = ROOT(`  iteration: 1\n  past-prs:\n    - url: ${PR(12)}\n    - url: ${PR(11)}\n`);
+	assert.throws(() => withMigratedIterations(crowded), /meta\.past-prs: no iteration number left for it/);
+	assert.throws(() => withClosedIteration(crowded, 1, 2), /isn't rewritten/, "the close refuses too");
+	assert.throws(() => withCurrentPr(crowded, PR(13)), /isn't rewritten/, "and the attach");
+	const twice = ROOT(`  iteration: 3\n  past-prs:\n    - url: ${PR(12)}\n      iteration: 2\n    - url: ${PR(10)}\n      iteration: 2\n`);
+	assert.throws(() => withMigratedIterations(twice), /a second PR for iteration 2/);
+	// Still read: what the root says reads as before.
+	assert.equal(parseEffort(crowded, "p")!.currentIteration, 1);
+	assert.deepEqual(parseEffort(withMigratedIterations(ROOT(`  past-prs:\n    - url: ${PR(12)}\n    - url: ${PR(11)}\n`)), "p")!.iterations.map((i) => [i.n, i.heroPr]), [[3, null], [2, 12], [1, 11]], "with no iteration named, room is left for each");
+});
+
+test("a bare hero-pr number that past-prs holds as merged reads as merged, never as the current PR", () => {
+	const drifted = ROOT(`  iteration: 3\n  hero-pr: 12\n  past-prs:\n    - url: ${PR(12)}\n      iteration: 2\n`);
+	const e = parseEffort(drifted, "p")!;
+	assert.deepEqual([e.heroPr, e.heroPrUrl, e.lastPr?.number, e.deprecated], [null, null, 12, []]);
+	assert.deepEqual(parseEffort(withMigratedIterations(drifted), "p")!.iterations.map((i) => [i.n, i.heroPr, i.state]), [[3, null, "open"], [2, 12, "merged"]]);
+});
+
+test("an entry meta.iterations can't hold refuses a rewrite: an undeclared field, a closed that isn't a date, a second entry for an n", () => {
+	for (const [extra, why] of [["      opened: 2026-12-01\n", /its opened/], ["      closed: last week\n", /its closed "last week", not a date/], [`    - n: 3\n      hero-pr: ${PR(9)}\n`, /a second meta\.iterations entry for 3/]] as const) {
+		const doc = ROOT(`  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n${extra}`);
+		assert.throws(() => withCurrentPr(doc, PR(13)), why);
+		assert.equal(parseEffort(doc, "p")!.currentIteration, 3, "still read");
+	}
+});
+
+test("katy:effort --migrate checks the copy it commits: a bare number there is refused, though the root it read had none", async () => {
+	const t = team(1);
+	try {
+		const o = t.machines[0]!;
+		const made = await createEffort(o, "alpha");
+		// The local alpha (recording to the effort's branch) holds a bare hero-pr; HEAD, another branch, an old root with a URL.
+		sh(o.main, "switch", "-q", "alpha");
+		const doc = readFileSync(join(o.main, made.path), "utf8");
+		commit(o.main, "feat(alpha): a bare number", { [made.path]: doc.replace(/\nmeta:\n/, "\nmeta:\n  iteration: 2\n  hero-pr: 12\n") });
+		sh(o.main, "switch", "-q", "-c", "other", "HEAD~1");
+		commit(o.main, "feat(alpha): an older root", { [made.path]: doc.replace(/\nmeta:\n/, `\nmeta:\n  iteration: 2\n  hero-pr: ${PR(12)}\n`) });
+		const before = sh(o.main, "rev-parse", "alpha");
+		await assert.rejects(runCommand("effort", { migrate: "alpha" }, { cwd: o.main }), /the bare number 12/);
+		assert.equal(sh(o.main, "rev-parse", "alpha"), before, "nothing committed");
 	} finally {
 		t.done();
 	}

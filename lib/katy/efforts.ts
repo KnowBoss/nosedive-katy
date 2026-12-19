@@ -7,11 +7,11 @@ import { renameBusySync } from "./busy-rename.ts";
 import { catFileBatch } from "./catfile.ts";
 import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { effortMint } from "./effort-mint.ts";
-import { type Category, type EffortRoot, frontOf, heroPrOf, type IterationEntry, iterationsOf, metaLines, readEffortRoot, type Stage, unq } from "./effort-root.ts";
+import { type Category, type EffortRoot, frontOf, heroPrOf, type IterationEntry, iterationsOf, metaLines, readEffortRoot, rewritable, type Stage, unq } from "./effort-root.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
 
 // The effort root's parser and what it reads with, shared with find-work.ts, kept importable from here.
-export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, metaLines, type PastPr, pastPrsOf, prsOf, readEffortRoot, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
+export { bareEffortMessage, type Category, EFFORT, effortForm, effortKindWarn, type EffortRoot, frontOf, heroPrOf, type IterationEntry, type Iterations, iterationsOf, ITERATION_STATES, type IterationState, LEGACY_ITERATION_KEYS, type LastPr, legacyLead, listItems, metaLines, type PastPr, pastPrsOf, prsOf, readEffortRoot, rewritable, rekindReason, type Stage, STAGES, stageOf, staleEffortMessage, warnEffortKind, warnLegacyLead } from "./effort-root.ts";
 
 // Efforts (goal katy-efforts, ported from an earlier bridge cape): an effort is a root of the hero, any `roots:`
 // entry whose doc is of katy's effort kind (`effort` with katy's canonical scope; the literal `katy:effort` and the bridge
@@ -894,6 +894,7 @@ export const closedOn = (at: Date = new Date()): string => at.toISOString().slic
  */
 export function withClosedIteration(text: string, closed: number, next: number, merged: { id?: string | null; url?: string | null } = {}, date: string = closedOn()): string {
 	const its = iterationsOf(metaLines(frontOf(text)), closed);
+	rewritable(its);
 	const was = its.entries.find((e) => e.n === closed) ?? openEntry(closed);
 	const given = heroPrOf(merged.url ?? "");
 	const id = merged.id ? Number(String(merged.id).replace(/^#/, "")) : null;
@@ -913,6 +914,7 @@ export function withClosedIteration(text: string, closed: number, next: number, 
  */
 export function withCurrentPr(text: string, url: string, fallback: number | null = null): string {
 	const its = iterationsOf(metaLines(frontOf(text)), fallback);
+	rewritable(its);
 	const cur = its.entries.find((e) => e.n === its.n) ?? openEntry(its.n);
 	const pr = heroPrOf(url);
 	const set: IterationEntry = cur.heroPrUrl === pr.heroPrUrl ? cur : { ...cur, heroPr: pr.heroPr, heroPrUrl: pr.heroPrUrl, state: "open", closed: null };
@@ -926,7 +928,9 @@ export function withCurrentPr(text: string, url: string, fallback: number | null
  */
 export function withMigratedIterations(text: string, fallback: number | null = null): string {
 	const its = iterationsOf(metaLines(frontOf(text)), fallback);
-	return its.legacy.length ? withIterations(text, its.n, its.entries) : text;
+	if (!its.legacy.length) return text;
+	rewritable(its);
+	return withIterations(text, its.n, its.entries);
 }
 
 /**

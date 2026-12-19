@@ -199,7 +199,14 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	if (doc !== null) {
 		// The closed iteration's entry is marked merged and n+1's added with no PR, until katy:pr --ensure opens one
 		// (katy#301, katy#324); a root in the deprecated form is rewritten into meta.iterations by the same commit.
-		const text = `${withClosedIteration(doc, iteration.n, next.n, o.mergedPr ?? {}, o.closedOn).replace(/\n*$/, "")}\n`;
+		// A root holding what the entries can't (rewritable) is refused before anything is pushed: nothing is dropped.
+		let edited: string;
+		try {
+			edited = withClosedIteration(doc, iteration.n, next.n, o.mergedPr ?? {}, o.closedOn);
+		} catch (e) {
+			return stop(`${next.branch} not cut: ${(e as Error).message.replace("the effort root", `${trunk}'s ${effort.path}`)}`);
+		}
+		const text = `${edited.replace(/\n*$/, "")}\n`;
 		commit = await bookkeepingCommit(main, base, { files: new Map([[effort.path, text]]), message: `root(${effort.name}): start iteration ${next.n}\n` });
 	} else notes.push(`${trunk} has no ${effort.path}: the new iteration isn't recorded in the effort root`);
 	// Pushed first, so a failed push leaves the checkout as it was and a rerun cuts again; then the local branch moves onto

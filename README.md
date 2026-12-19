@@ -381,7 +381,11 @@ read (the iterations built from them in memory; a root with both reads `iteratio
 it records the PR or closes an iteration, `katy:effort --migrate <name>` rewrites a root on demand as a commit on its
 branch, and `katy:doctor` warns of each (`effort-meta:<name>`, `effort-iterations:<name>`). Heroes that wear katy
 re-pin the effort kind's schema when they take a katy that changes it (`nosedive crud <root id> --kind katy:effort`,
-which `katy:doctor` names as `effort-kind:<name>`). The current effort is
+which `katy:doctor` names as `effort-kind:<name>`), and take that katy on every machine that writes an effort root
+before migrating one: an older katy writes only the old keys, which a migrated root ignores. A root holding what
+`meta.iterations` can't (a second entry or PR for one iteration, a line that isn't `key: value`, an entry field the
+kind doesn't declare) is never rewritten: the close, `--ensure`, `--attach` and `--migrate` refuse it, naming what,
+so nothing is dropped. The current effort is
 the one the main checkout's branch records to; on the trunk there is none: the hero mode ("Focus on the hero": no effort, no PR, kb cleanup only; `katy:effort hero`, and `main`, its name before katy-rpc 1.26.22, still works), unless
 the pilot has an effort of their own whose branch is the trunk, or switched to another pilot's such effort as its helper (the marker names it on the trunk, and it wins over their own): otherwise another pilot's such effort never makes the trunk theirs. Threads
 are tagged with an effort (null: the hero) when they start, from the app's `effort` param or the current effort, and katy

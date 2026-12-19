@@ -463,7 +463,7 @@ async function effortMetaCheck(hero: Hero, env: NodeJS.ProcessEnv): Promise<Doct
 				? [{
 					id: `effort-iterations:${e.name}`,
 					what: `${e.name}'s root`,
-					detail: `${e.path} keeps meta.${e.legacyIterations.join(", meta.")}, deprecated: an effort root keeps meta.current-iteration and one meta.iterations entry per iteration now (a later katy drops the fallback)`,
+					detail: `${e.path} keeps meta.${e.legacyIterations.join(", meta.")}, deprecated: an effort root keeps meta.current-iteration and one meta.iterations entry per iteration now (a later katy drops the fallback); a root that keeps meta.iterations too reads those alone, so an old key there is an older katy's write it ignores: take this katy on every machine that writes the root`,
 					fix: e.deprecated.includes("hero-pr") ? `katy:pr --attach ${e.heroPr} --effort ${e.name} records its PR's URL and rewrites it; or the next close does` : `katy:effort --migrate ${e.name} or the next close rewrites it`,
 				}]
 				: [],
