@@ -246,13 +246,24 @@ export function iterationsOf(block: string, fallback: number | null = null): Ite
 	const has = (k: string) => new RegExp(`^ {2}${k}:`, "m").test(block);
 	const meta = (k: string) => block.match(new RegExp(`^ {2}${k}:[ \\t]*(.*)$`, "m"))?.[1]?.trim() ?? "";
 	const legacy = LEGACY_ITERATION_KEYS.filter(has);
+	// A value the parser can't read (a trailing comment, say) would be lost by a rewrite: named, so writers refuse.
+	const blank = (v: string) => v === "" || v === "null" || v === "~";
+	const unreadable = (k: string, ok: (v: string) => boolean) => (has(k) && !blank(meta(k)) && !ok(meta(k)) ? [`meta.${k}: ${JSON.stringify(meta(k))}, which katy can't read`] : []);
+	const intOk = (v: string) => posInt(v) !== null;
 	if (has("iterations")) {
 		const read = iterationEntriesOf(block);
+		read.unkept.push(...unreadable("current-iteration", intOk));
 		const entries = newestFirst(read.entries, read.unkept);
 		const current = posInt(meta("current-iteration"));
 		return { n: current ?? entries[0]?.n ?? fallback ?? 1, current, entries, legacy, bare: false, unkept: read.unkept };
 	}
 	const unkept = listItems(block, "past-prs").odd.map((l) => `the line ${JSON.stringify(l.trim())} in meta.past-prs`);
+	unkept.push(...unreadable("current-iteration", intOk), ...unreadable("iteration", intOk), ...unreadable("hero-pr", (v) => heroPrOf(unq(v)).heroPr !== null));
+	for (const item of listItems(block, "past-prs").items) {
+		const url = item.get("url") ?? "";
+		const it = item.get("iteration");
+		if (!heroPrOf(url).heroPrUrl || (it !== undefined && !blank(it) && posInt(it) === null)) unkept.push(`the meta.past-prs entry ${JSON.stringify(url || [...item].map(([k, v]) => `${k}: ${v}`).join(", "))}, which katy can't read`);
+	}
 	const pr = heroPrOf(unq(meta("hero-pr")));
 	const past = pastPrsOf(block);
 	const current = posInt(meta("current-iteration")) ?? posInt(meta("iteration"));
