@@ -41,9 +41,9 @@ async function behind(t: ReturnType<typeof team>, file: string) {
 	const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
 	await createEffort(a, "alpha");
 	sh(b.main, "fetch", "-q", "origin");
-	sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
+	sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/katy/effort/alpha");
 	commit(b.main, "adds a file", { [file]: "theirs\n" });
-	sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+	sh(b.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 	return { a, b };
 }
 
@@ -168,10 +168,10 @@ test("already on the effort, behind, with an edit in the way: ready, not fast-fo
 		const { a, b } = await behind(t, "y.txt");
 		sh(a.main, "switch", "-q", "alpha");
 		commit(b.main, "changes y", { "y.txt": "theirs again\n" });
-		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		sh(a.main, "pull", "-q", "--ff-only");
 		commit(b.main, "and again", { "y.txt": "third\n" });
-		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		writeFileSync(join(a.main, "y.txt"), "mine\n");
 		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.equal(r.state, "ready");
@@ -530,7 +530,7 @@ test("a refused switch puts back a local branch it repointed (and its tracking),
 		await createEffort(a, "alpha");
 		sh(a.main, "switch", "-q", "alpha");
 		commit(a.main, "adds x", { "x.txt": "theirs\n" });
-		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(a.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		sh(a.main, "switch", "-q", "main");
 		sh(b.main, "fetch", "-q", "origin");
 		writeFileSync(join(b.main, "x.txt"), "mine, untracked\n");
@@ -558,7 +558,7 @@ test("a refused switch from a split home leaves its push refspecs as they were (
 		await createEffort(a, "alpha");
 		sh(a.main, "switch", "-q", "alpha");
 		commit(a.main, "adds x", { "x.txt": "theirs\n" });
-		sh(a.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(a.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		sh(a.main, "switch", "-q", "main");
 		sh(b.main, "fetch", "-q", "origin");
 		sh(b.main, "switch", "-q", "-c", "home");

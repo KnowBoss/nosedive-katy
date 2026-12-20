@@ -15,7 +15,7 @@ test("effort --retire <name> --into <effort> [--dry-run]", async () => {
 		const early = await runImpl(impl, o.main, { retire: "alpha", into: "bravo", dryRun: true });
 		assert.deepEqual([early.failed, early.json.code], [true, "not-merged"]);
 		// Brought whole into bravo, it retires there with no PR of its own.
-		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/katy/effort/alpha:refs/heads/nosedive/katy/effort/bravo");
 		const r = await runImpl(impl, o.main, { retire: "alpha", into: "bravo", dryRun: true });
 		assert.equal(r.failed, false, JSON.stringify(r.json));
 		assert.deepEqual([r.json.retired.effort, r.json.retired.into.effort, r.json.retired.commit, r.json.retired.threads], ["alpha", "bravo", null, []]);

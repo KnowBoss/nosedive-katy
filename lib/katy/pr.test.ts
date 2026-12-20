@@ -93,7 +93,7 @@ async function onAlpha() {
 	await createEffort(o, "alpha");
 	await switchEffort(o, "alpha");
 	commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
-	sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha");
+	sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/katy/effort/alpha");
 	return { t, o };
 }
 
@@ -110,7 +110,7 @@ test("katy:pr --ensure makes the effort's PR on gh and records it as the effort'
 		assert.equal(host.prs[0]!.title, "effort alpha: alpha, chat");
 		const root = sh(o.main, "ls-files", "efforts");
 		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/41$/m, "the PR's URL, on the current iteration's entry");
-		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-branch: nosedive\/effort\/alpha$/m, "a new effort's hero-branch");
+		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-branch: nosedive\/katy\/effort\/alpha$/m, "a new effort's hero-branch");
 		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "feat(alpha): record its hero PR 41");
 		assert.equal(sh(o.main, "status", "--porcelain"), "", "only that file, committed");
 		const n = host.calls.length;
@@ -131,7 +131,7 @@ test("katy:pr --ensure describes an effort root too long for the host as a summa
 	try {
 		const root = sh(o.main, "ls-files", "efforts");
 		commit(o.main, "feat(alpha): its story", { [root]: `${readFileSync(join(o.main, root), "utf8")}\n${"x".repeat(70_000)}\n` });
-		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha");
+		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/katy/effort/alpha");
 		const host = fakeHost();
 		const env = { cwd: o.main, run: host.run };
 		const made = await runCommand("pr", { ensure: true }, env);
@@ -139,7 +139,7 @@ test("katy:pr --ensure describes an effort root too long for the host as a summa
 		const body = host.prs[0]!.body;
 		assert.ok(body.length <= 65486, `${body.length}`);
 		assert.ok(!body.includes("xxxx"), "the paragraph too long to fit is left out whole");
-		assert.ok(body.includes(`This is a summary, to fit the host's limit: the full effort root is [${root.split("/").pop()}](https://github.com/o/hero/blob/nosedive/effort/alpha/${root})`), body);
+		assert.ok(body.includes(`This is a summary, to fit the host's limit: the full effort root is [${root.split("/").pop()}](https://github.com/o/hero/blob/nosedive/katy/effort/alpha/${root})`), body);
 	} finally {
 		t.done();
 	}
@@ -148,9 +148,9 @@ test("katy:pr --ensure describes an effort root too long for the host as a summa
 test("katy:pr --attach records an existing PR from the effort's branch, refusing one from another branch; --list adds the feats' work-branch PRs", async () => {
 	const { t, o } = await onAlpha();
 	try {
-		const host = fakeHost([pr({ id: "12", branch: "nosedive/effort/alpha" }), pr({ id: "13", branch: "elsewhere" }), pr({ id: "3", branch: "work/chat", target: "main" })]);
+		const host = fakeHost([pr({ id: "12", branch: "nosedive/katy/effort/alpha" }), pr({ id: "13", branch: "elsewhere" }), pr({ id: "3", branch: "work/chat", target: "main" })]);
 		const env = { cwd: o.main, run: host.run };
-		await assert.rejects(runCommand("pr", { attach: "13" }, env), /PR 13 comes from elsewhere, not alpha's branch nosedive\/effort\/alpha/);
+		await assert.rejects(runCommand("pr", { attach: "13" }, env), /PR 13 comes from elsewhere, not alpha's branch nosedive\/katy\/effort\/alpha/);
 		await assert.rejects(runCommand("pr", { attach: "99" }, env), /no PR 99/);
 		const a = await runCommand("pr", { attach: "#12", effort: "alpha" }, env);
 		assert.deepEqual([a.effort, a.pr, (a.heroPr as { written: boolean }).written], ["alpha", "12", true]);
@@ -163,7 +163,7 @@ test("katy:pr --attach records an existing PR from the effort's branch, refusing
 		});
 		const l = await runCommand("pr", { list: true }, env);
 		const prs = l.prs as { kind: string; id?: string; repo?: string; branch: string; status: string }[];
-		assert.deepEqual(prs.map((p) => [p.kind, p.repo ?? null, p.branch, p.status, p.id ?? null]), [["hero", null, "nosedive/effort/alpha", "open", "12"], ["feat", "sub", "work/chat", "open", "3"]], "a landed dive's branch isn't asked about");
+		assert.deepEqual(prs.map((p) => [p.kind, p.repo ?? null, p.branch, p.status, p.id ?? null]), [["hero", null, "nosedive/katy/effort/alpha", "open", "12"], ["feat", "sub", "work/chat", "open", "3"]], "a landed dive's branch isn't asked about");
 	} finally {
 		t.done();
 	}
@@ -188,13 +188,13 @@ test("katy:pr through the real CLI path: a fake gh on PATH answers, and katy rea
 	const { t, o } = await onAlpha();
 	const saved = process.env.PATH;
 	try {
-		const fake = fakeGhOnPath(t.root, [pr({ id: "77", branch: "nosedive/effort/alpha", title: "effort alpha" })]);
+		const fake = fakeGhOnPath(t.root, [pr({ id: "77", branch: "nosedive/katy/effort/alpha", title: "effort alpha" })]);
 		process.env.PATH = fake.path;
 		const r = await runCommand("pr", { refresh: true }, { cwd: o.main });
 		const got = r.pr as { status: string; id: string; provider: string; url: string };
 		assert.deepEqual([got.status, got.id, got.provider, got.url], ["open", "77", "gh", "https://github.com/o/hero/pull/77"]);
 		const calls = JSON.parse(readFileSync(fake.state, "utf8")).calls as string[][];
-		assert.deepEqual(calls[0]!.slice(0, 8), ["pr", "list", "--repo", "o/hero", "--head", "nosedive/effort/alpha", "--base", "main"]);
+		assert.deepEqual(calls[0]!.slice(0, 8), ["pr", "list", "--repo", "o/hero", "--head", "nosedive/katy/effort/alpha", "--base", "main"]);
 		writeFileSync(join(o.main, ".nosedive", "local", "config.yaml"), "katy:\n  pr-provider: az\n");
 		const az = await runCommand("pr", { refresh: true }, { cwd: o.main });
 		assert.match(String((az.pr as { hint: string }).hint), /isn't an Azure DevOps URL az can use/, "the config overrides origin's choice");
@@ -207,7 +207,7 @@ test("katy:pr through the real CLI path: a fake gh on PATH answers, and katy rea
 test("docUrl opens a file on a branch: GitHub's blob view (Enterprise too), Azure DevOps's file view", () => {
 	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero" }, "nosedive/pilot/test-pilot", "kb/a b.md"), "https://github.com/o/hero/blob/nosedive/pilot/test-pilot/kb/a%20b.md");
 	assert.equal(docUrl({ host: "github", owner: "o", repo: "hero", hostname: "git.example.test" }, "main", "/kb/x.md"), "https://git.example.test/o/hero/blob/main/kb/x.md");
-	assert.equal(docUrl({ host: "ado", org: "example-org", project: "example-project Team", repo: "nosedive" }, "nosedive/effort/x", "kb/x.md"), "https://dev.azure.com/example-org/example-project%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Feffort%2Fx");
+	assert.equal(docUrl({ host: "ado", org: "example-org", project: "example-project Team", repo: "nosedive" }, "nosedive/katy/effort/x", "kb/x.md"), "https://dev.azure.com/example-org/example-project%20Team/_git/nosedive?path=%2Fkb%2Fx.md&version=GBnosedive%2Fkaty%2Feffort%2Fx");
 });
 
 test("mmdcRenderer runs mermaid-cli on the source to a PNG, its sandbox kept unless asked, and says why when it can't", async () => {
@@ -256,7 +256,7 @@ test("katy:pr --attach renames a deprecated meta.branch to hero-branch and recor
 	try {
 		const root = sh(o.main, "ls-files", "efforts");
 		const doc = readFileSync(join(o.main, root), "utf8");
-		const host = fakeHost([pr({ id: "12", branch: "nosedive/effort/alpha" })]);
+		const host = fakeHost([pr({ id: "12", branch: "nosedive/katy/effort/alpha" })]);
 		const env = { cwd: o.main, run: host.run };
 		// Still on the old hero-pr alone: unread, and not written, with the hand conversion named.
 		commit(o.main, "feat(alpha): an older root", { [root]: doc.replace(/\n---\n/, "\n  hero-pr: 12\n---\n") });
@@ -273,7 +273,7 @@ test("katy:pr --attach renames a deprecated meta.branch to hero-branch and recor
 		const a = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((a.heroPr as { written: boolean }).written, true);
 		const now = readFileSync(join(o.main, root), "utf8");
-		assert.match(now, /^ {2}hero-branch: nosedive\/effort\/alpha\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the PR's URL on the current entry");
+		assert.match(now, /^ {2}hero-branch: nosedive\/katy\/effort\/alpha\n {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/12$/m, "the PR's URL on the current entry");
 		assert.doesNotMatch(now, /^ {2}branch:/m);
 		const again = await runCommand("pr", { attach: "12" }, env);
 		assert.equal((again.heroPr as { written: boolean }).written, false, "nothing left to rewrite");

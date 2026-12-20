@@ -93,7 +93,7 @@ test("an effort whose roots line is `capes: inherit` is listed by efforts and fi
 		const plain = sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`);
 		const inherit = commit(o.main, "alpha wears the hero's capes", { ".nosedive/config.yaml": addRootsLine(dropRootsLine(plain, c.path), c.path, { inherit: true }) });
 		assert.match(sh(o.main, "show", `${inherit}:.nosedive/config.yaml`), /\n {2}- \{ root: efforts\/alpha\/[0-9a-f-]+\.md, capes: inherit \}$/);
-		sh(o.main, "push", "-q", "-f", "origin", `${inherit}:refs/heads/nosedive/effort/alpha`, `${inherit}:refs/heads/main`);
+		sh(o.main, "push", "-q", "-f", "origin", `${inherit}:refs/heads/nosedive/katy/effort/alpha`, `${inherit}:refs/heads/main`);
 		sh(o.main, "switch", "-q", "-C", "alpha", inherit);
 		sh(o.main, "fetch", "-q", "origin");
 		assert.deepEqual((await listEfforts(o)).efforts.map((e) => e.name), ["alpha"]);
@@ -145,19 +145,19 @@ test("--new makes the root, its roots line and the branch; takes --branch, --pil
 	try {
 		const o = t.machines[0]!;
 		const c = await createEffort(o, "alpha");
-		assert.equal(c.branch, "nosedive/effort/alpha");
+		assert.equal(c.branch, "nosedive/katy/effort/alpha");
 		assert.ok(c.pushed);
-		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], c.commit);
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0], c.commit);
 		assert.match(sh(o.main, "show", `${c.commit}:.nosedive/config.yaml`), /roots:\n {2}- kb\/[0-9a-f-]+\.md\n {2}- efforts\/alpha\/[0-9a-f-]+\.md/);
 		assert.match(sh(o.main, "show", `${c.commit}:${c.path}`), /^---\nkind: effort\n[^]*\n      canonical: true\n/, "minted canonical");
 		const e = (await listEfforts(o)).efforts;
-		assert.deepEqual(e.map((x) => [x.name, x.lead, x.pilot, x.branch, x.local, x.heroPr]), [["alpha", o.pilot, o.pilot, "nosedive/effort/alpha", "alpha", null]], "a row has its lead, and pilot, the same, for apps reading the older field");
+		assert.deepEqual(e.map((x) => [x.name, x.lead, x.pilot, x.branch, x.local, x.heroPr]), [["alpha", o.pilot, o.pilot, "nosedive/katy/effort/alpha", "alpha", null]], "a row has its lead, and pilot, the same, for apps reading the older field");
 		assert.equal(sh(o.main, "rev-parse", "alpha@{upstream}"), c.commit);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], sh(o.main, "rev-parse", "origin/main"), "the trunk is untouched");
 		await assert.rejects(createEffort(o, "alpha"), /already an effort named alpha/);
 		await assert.rejects(createEffort(o, "Bad Name"), /isn't an effort name/);
 		await assert.rejects(createEffort(o, "beta", { branch: "main" }), /is the trunk/);
-		await assert.rejects(createEffort(o, "beta", { branch: "nosedive/effort/alpha" }), /already has the branch/);
+		await assert.rejects(createEffort(o, "beta", { branch: "nosedive/katy/effort/alpha" }), /already has the branch/);
 		// Any branch: an existing origin branch is built on and not pushed.
 		sh(o.main, "push", "-q", t.remote, "origin/main:refs/heads/nosedive/pilot/test-pilot");
 		const b = await createEffort(o, "beta", { branch: "nosedive/pilot/test-pilot" });
@@ -180,11 +180,11 @@ test("the picker lists effort roots and main only: a root of another kind, or a 
 		const o = t.machines[0]!;
 		// A bare effort-looking branch with no root on it: never a row: no effort (main), or a root pointing to an effort
 		// kind.
-		sh(o.main, "push", "-q", t.remote, "main:refs/heads/nosedive/effort/ghost");
+		sh(o.main, "push", "-q", t.remote, "main:refs/heads/nosedive/katy/effort/ghost");
 		// A root that isn't an effort, and an effort root outside efforts/.
 		commit(o.main, "roots", {
 			"kb/memo-root.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000aaaa\nname: not-an-effort\n---\n",
-			"teams/omega/01a25000-0000-7000-8000-00000000bbbb.md": "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-00000000bbbb\nname: omega\ngist: \"o\"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/effort/omega\n---\n",
+			"teams/omega/01a25000-0000-7000-8000-00000000bbbb.md": "---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-00000000bbbb\nname: omega\ngist: \"o\"\nmeta:\n  pilot: test-pilot\n  branch: nosedive/katy/effort/omega\n---\n",
 			".nosedive/config.yaml": `${readFileSync(join(o.main, ".nosedive", "config.yaml"), "utf8")}  - kb/memo-root.md\n  - teams/omega/01a25000-0000-7000-8000-00000000bbbb.md\n`,
 		});
 		sh(o.main, "fetch", "-q", "origin");
@@ -251,7 +251,7 @@ test("a switch refuses a local branch of the effort's name that records elsewher
 		const s = await switchEffort(o, "alpha");
 		assert.equal(s.branch, "alpha");
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), c.commit);
-		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), "origin/nosedive/effort/alpha");
+		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), "origin/nosedive/katy/effort/alpha");
 	} finally {
 		t.done();
 	}
@@ -273,7 +273,7 @@ test("an effort of another pilot is switched to as its helper, writing nothing; 
 		const helped = await switchEffort(b, "alpha");
 		assert.deepEqual([helped.to, helped.branch, helped.switched, helped.helper], ["alpha", "alpha", true, true]);
 		assert.equal(readMarker(b.main)?.effort, "alpha");
-		assert.equal(sh(b.main, "rev-parse", "HEAD"), sh(b.main, "rev-parse", "origin/nosedive/effort/alpha"), "no commit: the effort's root (its pilot) is as origin has it");
+		assert.equal(sh(b.main, "rev-parse", "HEAD"), sh(b.main, "rev-parse", "origin/nosedive/katy/effort/alpha"), "no commit: the effort's root (its pilot) is as origin has it");
 		assert.equal(sh(b.main, "status", "--porcelain", "--untracked-files=no"), "");
 		await switchEffort(b, "main");
 		assert.equal((await listEfforts(b)).efforts[0]!.lead, "someone-else", "alpha is still someone-else's");
@@ -283,7 +283,7 @@ test("an effort of another pilot is switched to as its helper, writing nothing; 
 		const s = await switchEffort(b, "beta");
 		assert.equal(s.branch, "beta");
 		assert.equal(s.helper, false, "b's own effort");
-		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/effort/beta");
+		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "beta@{upstream}"), "origin/nosedive/katy/effort/beta");
 	} finally {
 		t.done();
 	}
@@ -469,13 +469,13 @@ test("--assign applies a dash's meta.efforts: one commit per effort whose lead d
 		await createEffort(o, "beta");
 		commit(o.main, "dash", { "kb/dash.md": "---\nkind: memo\nid: 01a25000-0000-7000-8000-00000000da5h\nname: dash-week-50\nmeta:\n  efforts:\n    alpha: someone-else\n    beta: test-pilot\n    nope: x\n---\n" });
 		assert.deepEqual([...dashEfforts(readFileSync(join(o.main, "kb", "dash.md"), "utf8"))], [["alpha", "someone-else"], ["beta", "test-pilot"], ["nope", "x"]]);
-		const before = sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0];
+		const before = sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0];
 		const dry = await assignEfforts(o, "dash-week-50", true);
 		assert.deepEqual(dry.assigned.map((a) => [a.effort, a.from, a.to, a.commit]), [["alpha", "test-pilot", "someone-else", null], ["nope", "", "x", null]]);
 		const r = await assignEfforts(o, "kb/dash.md");
 		const a = r.assigned[0]!;
-		assert.match(a.command!, new RegExp(`^git -C \\S+ push origin ${a.commit}:refs/heads/nosedive/effort/alpha$`));
-		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "nothing pushed");
+		assert.match(a.command!, new RegExp(`^git -C \\S+ push origin ${a.commit}:refs/heads/nosedive/katy/effort/alpha$`));
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0], before, "nothing pushed");
 		const path = (await readEfforts(o)).find((e) => e.name === "alpha")!.path;
 		const handed = sh(o.main, "show", `${a.commit}:${path}`);
 		assert.match(handed, /^ {2}lead: someone-else$/m, "a handover writes meta.lead");
@@ -510,7 +510,7 @@ test("--retire needs a merged PR and the root on the trunk; it builds the retire
 		sh(o.main, "push", "-q", "origin", `${r.commit}:refs/heads/${r.via}`);
 		const again = await retireEffort(o, "alpha", { merged: true, pr: "7" });
 		assert.deepEqual([again.commit, again.pushed], [r.commit, true]);
-		assert.deepEqual(again.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.deepEqual(again.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]);
 		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/main").split(/\s/)[0], before, "the trunk is never pushed");
 		// A branch by that name off the trunk, still holding the root, isn't a retire commit: refused, named.
 		const off = sh(o.main, "commit-tree", "-p", before, "-m", "not a retire", sh(o.main, "rev-parse", `${before}^{tree}`));
@@ -527,14 +527,14 @@ test("--retire needs a merged PR and the root on the trunk; it builds the retire
 		const done = await retireEffort(o, "alpha", { merged: true, pr: "7" });
 		assert.deepEqual([done.landed, done.pushed], [true, true]);
 		assert.match(done.then, /^main already retired alpha: its root is gone from it, so there is no PR to open/);
-		assert.deepEqual(done.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/alpha", "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.deepEqual(done.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/alpha", "push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]);
 		// The retire branch deleted after its merge: the trunk retired it already, not "bring the merge in".
 		sh(t.remote, "update-ref", "-d", `refs/heads/${r.via}`);
 		const gone = await retireEffort(o, "alpha", { merged: true, pr: "7" });
-		assert.deepEqual([gone.landed, gone.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [true, ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]]);
+		assert.deepEqual([gone.landed, gone.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [true, ["push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]]);
 		// The name reused: a new alpha, its PR not merged (the provider still finds the old one merged). The old retire on
 		// the trunk was another effort's: nothing landed for this one, and no delete of its unmerged branch.
-		sh(t.remote, "update-ref", "-d", "refs/heads/nosedive/effort/alpha");
+		sh(t.remote, "update-ref", "-d", "refs/heads/nosedive/katy/effort/alpha");
 		sh(o.main, "branch", "-D", "alpha");
 		sh(o.main, "fetch", "-q", "--prune", "origin");
 		const reborn = await createEffort(o, "alpha");
@@ -634,7 +634,7 @@ test("--retire after the trunk took a rewritten copy of the retire commit (rebas
 		sh(o.main, "push", "-q", "origin", `${copy}:refs/heads/main`);
 		const after = await retireEffort(o, "bravo", { merged: true, pr: "9" });
 		assert.deepEqual([after.landed, after.commit], [true, copy]);
-		assert.deepEqual(after.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/bravo", "push origin --delete nosedive/effort/bravo", "branch -D bravo"]);
+		assert.deepEqual(after.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/retire/bravo", "push origin --delete nosedive/katy/effort/bravo", "branch -D bravo"]);
 	} finally {
 		t.done();
 	}
@@ -653,37 +653,37 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 		await createEffort(o, "bravo");
 		// alpha starts at bravo's tip, as trial-effort started at example-effort's.
 		await createEffort(o, "alpha", { from: "bravo" });
-		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/bravo").split(/\s/)[0];
+		const bravoTip = () => sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/katy/effort/bravo").split(/\s/)[0];
 		await code(retireEffortInto(o, "alpha", "main"), "invalid", /main, the hero mode, which isn't an effort/);
 		await code(retireEffortInto(o, "alpha", "alpha"), "invalid", /alpha itself/);
 		await code(retireEffortInto(o, "nope", "bravo"), "missing", /no effort named nope/);
 		await code(retireEffortInto(o, "alpha", "nope"), "missing", /no effort named nope to retire alpha into/);
-		await code(retireEffortInto(o, "alpha", "bravo"), "not-merged", /nosedive\/effort\/alpha isn't in nosedive\/effort\/bravo on origin: 1 of its commits/);
+		await code(retireEffortInto(o, "alpha", "bravo"), "not-merged", /nosedive\/katy\/effort\/alpha isn't in nosedive\/katy\/effort\/bravo on origin: 1 of its commits/);
 		// alpha's branch brought whole into bravo's (a fast-forward on origin).
-		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/katy/effort/alpha:refs/heads/nosedive/katy/effort/bravo");
 		sh(o.main, "checkout", "-q", "alpha");
 		await code(retireEffortInto(o, "alpha", "bravo"), "current", /alpha is the current effort/);
 		sh(o.main, "checkout", "-q", "main");
 		const before = bravoTip();
 		const dry = await retireEffortInto(o, "alpha", "bravo", true);
-		assert.deepEqual([dry.commit, dry.into, dry.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [null, { effort: "bravo", branch: "nosedive/effort/bravo", tip: before }, ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]]);
+		assert.deepEqual([dry.commit, dry.into, dry.commands.map((x) => x.replace(/^git -C \S+ /, ""))], [null, { effort: "bravo", branch: "nosedive/katy/effort/bravo", tip: before }, ["push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]]);
 		const r = await retireEffortInto(o, "alpha", "bravo");
 		assert.equal(sh(o.main, "rev-parse", `${r.commit}^`), before, "built on the target's tip");
-		assert.match(sh(o.main, "log", "-1", "--format=%s", r.commit!), /^root\(alpha\): retire the alpha effort into bravo, its branch merged into nosedive\/effort\/bravo$/);
+		assert.match(sh(o.main, "log", "-1", "--format=%s", r.commit!), /^root\(alpha\): retire the alpha effort into bravo, its branch merged into nosedive\/katy\/effort\/bravo$/);
 		const files = sh(o.main, "ls-tree", "-r", "--name-only", r.commit!);
 		assert.equal(files.includes("efforts/alpha/"), false, "its directory goes");
 		assert.equal(files.includes("efforts/bravo/"), true, "the target's stays");
 		assert.doesNotMatch(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\/alpha\//, "and its roots line");
 		assert.match(sh(o.main, "show", `${r.commit}:.nosedive/config.yaml`), /efforts\/bravo\//);
-		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/nosedive/effort/bravo`, "push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), [`push origin ${r.commit}:refs/heads/nosedive/katy/effort/bravo`, "push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]);
 		assert.equal(bravoTip(), before, "nothing pushed");
 		// Once that commit is on bravo, alpha's root is gone from it: nothing left to retire there.
-		sh(o.main, "push", "-q", t.remote, `${r.commit}:refs/heads/nosedive/effort/bravo`);
+		sh(o.main, "push", "-q", t.remote, `${r.commit}:refs/heads/nosedive/katy/effort/bravo`);
 		await code(retireEffortInto(o, "alpha", "bravo"), "not-on-target", /doesn't hold alpha's root/);
 		// A target whose branch is gone from origin is retired.
 		await createEffort(o, "gamma", { from: "bravo" });
-		sh(o.main, "push", "-q", t.remote, "--delete", "nosedive/effort/bravo");
-		await code(retireEffortInto(o, "gamma", "bravo"), "retired", /bravo's branch nosedive\/effort\/bravo is gone from origin: bravo is retired/);
+		sh(o.main, "push", "-q", t.remote, "--delete", "nosedive/katy/effort/bravo");
+		await code(retireEffortInto(o, "gamma", "bravo"), "retired", /bravo's branch nosedive\/katy\/effort\/bravo is gone from origin: bravo is retired/);
 	} finally {
 		t.done();
 	}
@@ -702,7 +702,7 @@ test("rootRemoval deletes an effort's own directory only, never kb/ or efforts/ 
 		// A legacy root kept in kb/, as the bridge cape's bridge:effort roots were.
 		const base = sh(o.main, "rev-parse", "origin/main");
 		const path = "kb/01a25000-0000-7000-8000-0000000000e1.md";
-		const c = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000e1", name: "kb", lead: "test-pilot", branch: "nosedive/effort/kb", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "legacy root\n" });
+		const c = await bookkeepingCommit(o.main, base, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000e1", name: "kb", lead: "test-pilot", branch: "nosedive/katy/effort/kb", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "legacy root\n" });
 		sh(o.main, "push", "-q", t.remote, `${c}:refs/heads/main`);
 		const r = await retireEffort(o, "kb", { merged: true, pr: "7" });
 		const files = sh(o.main, "ls-tree", "-r", "--name-only", r.commit!).split("\n");
@@ -720,18 +720,18 @@ test("--retire --into refuses two efforts on one branch (it would delete the tar
 		const o = t.machines[0]!;
 		await createEffort(o, "bravo");
 		// delta's root names bravo's branch: a second effort on it.
-		const tip = sh(o.main, "rev-parse", "origin/nosedive/effort/bravo");
+		const tip = sh(o.main, "rev-parse", "origin/nosedive/katy/effort/bravo");
 		const path = "efforts/delta/01a25000-0000-7000-8000-0000000000d1.md";
-		const c = await bookkeepingCommit(o.main, tip, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000d1", name: "delta", lead: "test-pilot", branch: "nosedive/effort/bravo", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "delta\n" });
-		sh(o.main, "push", "-q", t.remote, `${c}:refs/heads/nosedive/effort/bravo`);
+		const c = await bookkeepingCommit(o.main, tip, { files: new Map([[path, effortDoc({ id: "01a25000-0000-7000-8000-0000000000d1", name: "delta", lead: "test-pilot", branch: "nosedive/katy/effort/bravo", gist: "g" })]]), config: (x) => addRootsLine(x, path), message: "delta\n" });
+		sh(o.main, "push", "-q", t.remote, `${c}:refs/heads/nosedive/katy/effort/bravo`);
 		sh(o.main, "fetch", "-q", "origin");
 		const e = (await retireEffortInto(o, "delta", "bravo").then(() => null, (x: unknown) => x)) as { code: string; message: string };
 		assert.equal(e.code, "invalid");
-		assert.match(e.message, /both on nosedive\/effort\/bravo: retiring delta into it would delete bravo's own branch/);
+		assert.match(e.message, /both on nosedive\/katy\/effort\/bravo: retiring delta into it would delete bravo's own branch/);
 		await createEffort(o, "alpha", { from: "bravo" });
 		const far = (await retireEffortInto({ ...o, remote: join(t.root, "nowhere.git") }, "alpha", "bravo").then(() => null, (x: unknown) => x)) as { code: string; message: string };
 		assert.equal(far.code, "unreachable", far.message);
-		assert.match(far.message, /can't read nosedive\/effort\/bravo from /);
+		assert.match(far.message, /can't read nosedive\/katy\/effort\/bravo from /);
 	} finally {
 		t.done();
 	}
@@ -743,10 +743,10 @@ test("--retire --into deletes the idle local branches recording to the retired b
 		const o = t.machines[0]!;
 		await createEffort(o, "bravo");
 		await createEffort(o, "alpha", { from: "bravo" });
-		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/katy/effort/alpha:refs/heads/nosedive/katy/effort/bravo");
 		const track = (b: string) => {
 			sh(o.main, "config", `branch.${b}.remote`, "origin");
-			sh(o.main, "config", `branch.${b}.merge`, "refs/heads/nosedive/effort/alpha");
+			sh(o.main, "config", `branch.${b}.merge`, "refs/heads/nosedive/katy/effort/alpha");
 		};
 		// brij: idle, all in bravo. A feat home in a worktree, as dev-workflow's is. A branch with work bravo lacks.
 		sh(o.main, "branch", "--no-track", "brij", "alpha");
@@ -760,10 +760,10 @@ test("--retire --into deletes the idle local branches recording to the retired b
 		track("ahead");
 		sh(o.main, "update-ref", "refs/heads/ahead", sh(o.main, "commit-tree", "-p", "refs/heads/ahead", "-m", "local work", sh(o.main, "rev-parse", "refs/heads/ahead^{tree}")));
 		const r = await retireEffortInto(o, "alpha", "bravo", true);
-		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/effort/alpha", "branch -D alpha", "branch -D brij"]);
+		assert.deepEqual(r.commands.map((x) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/effort/alpha", "branch -D alpha", "branch -D brij"]);
 		assert.equal(r.warnings.length, 2, JSON.stringify(r.warnings));
-		assert.match(r.warnings[0]!, /^01a25000-0000-7000-8000-0000000000f1 records to nosedive\/effort\/alpha and is checked out at .*feat-wt/);
-		assert.match(r.warnings[1]!, /^ahead records to nosedive\/effort\/alpha and has 1 commit\(s\) bravo's branch lacks/);
+		assert.match(r.warnings[0]!, /^01a25000-0000-7000-8000-0000000000f1 records to nosedive\/katy\/effort\/alpha and is checked out at .*feat-wt/);
+		assert.match(r.warnings[1]!, /^ahead records to nosedive\/katy\/effort\/alpha and has 1 commit\(s\) bravo's branch lacks/);
 		assert.match(r.run, /^A dry run: no commit and no push yet, so run none of these\. A real run builds the commit and puts its push to the target first/);
 		assert.match((await retireEffortInto(o, "alpha", "bravo")).run, /^Run the commands in order and stop at the first failure: the push to the target first/);
 	} finally {
@@ -871,7 +871,7 @@ test("matchEfforts: a real word is no typo of another, numbers match exactly, an
 });
 
 test("an effort's lead: meta.lead, else the deprecated meta.pilot (warned of once per doc); lead wins when both are set", () => {
-	const doc = (id: string, meta: string) => `---\nkind: katy:effort\nid: ${id}\nname: alpha\ngist: "a"\nmeta:\n${meta}  hero-branch: nosedive/effort/alpha\n---\n\n# Alpha\n`;
+	const doc = (id: string, meta: string) => `---\nkind: katy:effort\nid: ${id}\nname: alpha\ngist: "a"\nmeta:\n${meta}  hero-branch: nosedive/katy/effort/alpha\n---\n\n# Alpha\n`;
 	const warned: string[] = [];
 	const sink = legacyLead.warn;
 	legacyLead.warn = (line) => void warned.push(line);
@@ -901,8 +901,8 @@ test("an effort's lead: meta.lead, else the deprecated meta.pilot (warned of onc
 });
 
 test("writers emit meta.lead: a new root, and a handover renames a deprecated meta.pilot where it stands", () => {
-	const made = effortDoc({ id: "i", name: "alpha", lead: "alex", branch: "nosedive/effort/alpha", gist: "g" });
-	assert.match(made, /^meta:\n {2}lead: alex\n {2}hero-branch: nosedive\/effort\/alpha$/m);
+	const made = effortDoc({ id: "i", name: "alpha", lead: "alex", branch: "nosedive/katy/effort/alpha", gist: "g" });
+	assert.match(made, /^meta:\n {2}lead: alex\n {2}hero-branch: nosedive\/katy\/effort\/alpha$/m);
 	assert.doesNotMatch(made, /^ {2}pilot:/m);
 	const old = "---\nkind: katy:effort\nid: x\nname: alpha\nmeta:\n  pilot: alex\n  hero-branch: b\n---\n\n# Alpha\n\n  pilot: in the body\n";
 	assert.equal(withLead(old, "sam"), "---\nkind: katy:effort\nid: x\nname: alpha\nmeta:\n  lead: sam\n  hero-branch: b\n---\n\n# Alpha\n\n  pilot: in the body\n", "renamed in place; the body untouched");
@@ -931,12 +931,12 @@ test("an effort root's meta: hero-branch and the current iteration's hero-pr as 
 	const gh = "https://github.com/example-owner/example-hero/pull/41";
 	const ado = "https://dev.azure.com/example-org/example-project/_git/hero/pullrequest/77";
 	const its = (url: string) => `  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: ${url}\n`;
-	const now = parseEffort(doc(`  hero-branch: nosedive/effort/alpha\n${its(gh)}`), "p")!;
-	assert.deepEqual([now.branch, now.heroPr, now.heroPrUrl, now.deprecated], ["nosedive/effort/alpha", 41, gh, []]);
+	const now = parseEffort(doc(`  hero-branch: nosedive/katy/effort/alpha\n${its(gh)}`), "p")!;
+	assert.deepEqual([now.branch, now.heroPr, now.heroPrUrl, now.deprecated], ["nosedive/katy/effort/alpha", 41, gh, []]);
 	const az = parseEffort(doc(`  hero-branch: b\n${its(`"${ado}"`)}`), "p")!;
 	assert.deepEqual([az.heroPr, az.heroPrUrl], [77, ado]);
-	const old = parseEffort(doc("  branch: nosedive/effort/alpha\n  hero-pr: 12\n"), "p")!;
-	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl, old.deprecated, old.legacyIterations], ["nosedive/effort/alpha", null, null, ["branch"], ["hero-pr"]], "the old hero-pr is no longer read");
+	const old = parseEffort(doc("  branch: nosedive/katy/effort/alpha\n  hero-pr: 12\n"), "p")!;
+	assert.deepEqual([old.branch, old.heroPr, old.heroPrUrl, old.deprecated, old.legacyIterations], ["nosedive/katy/effort/alpha", null, null, ["branch"], ["hero-pr"]], "the old hero-pr is no longer read");
 	const both = parseEffort(doc("  hero-branch: new\n  branch: old\n"), "p")!;
 	assert.deepEqual([both.branch, both.heroPr, both.deprecated], ["new", null, []], "hero-branch wins; no PR yet");
 	assert.equal(parseEffort(doc("  hero-pr: 3\n"), "p"), null, "no branch at all: not an effort");
@@ -945,8 +945,8 @@ test("an effort root's meta: hero-branch and the current iteration's hero-pr as 
 	// The same case-sensitive pattern as the kind's schema, so what katy reads as a URL is what the schema accepts.
 	const pattern = new RegExp(readFileSync(join(capeDir, ".nosedive", "kinds", "01a25bfc-3708-7610-a3e8-ba64a97a03b1.md"), "utf8").match(/^ +pattern: (\^https:.*)$/m)![1]!);
 	for (const v of [gh, ado, `${gh}/`, "HTTPS://github.com/o/r/pull/1", "https://github.com/o/r/PULL/1", "https://dev.azure.com/o/p/_git/r/pullRequest/1", "https://example.test/x"]) assert.equal(heroPrOf(v).heroPrUrl !== null, pattern.test(v), v);
-	const upgraded = withHeroPr(doc("  branch: nosedive/effort/alpha\n  stage: design\n"), gh);
-	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/effort/alpha\\n  stage: design\\n  current-iteration: 1\\n  iterations:\\n    - n: 1\\n      hero-pr: ${gh}\\n`), "branch renamed where it stands, the PR on the current entry");
+	const upgraded = withHeroPr(doc("  branch: nosedive/katy/effort/alpha\n  stage: design\n"), gh);
+	assert.match(upgraded, new RegExp(`meta:\\n  lead: test-pilot\\n  hero-branch: nosedive/katy/effort/alpha\\n  stage: design\\n  current-iteration: 1\\n  iterations:\\n    - n: 1\\n      hero-pr: ${gh}\\n`), "branch renamed where it stands, the PR on the current entry");
 	assert.deepEqual(parseEffort(upgraded, "p")!.deprecated, []);
 });
 

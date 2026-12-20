@@ -985,7 +985,7 @@ export function rootIteration(doc: string): number | null {
 export const iterationTitle = (title: string, n: number) => `${title}: iteration ${n}`;
 
 /**
- * Another shared branch (`nosedive/pilot/*`, `nosedive/effort/*`) that holds most of this branch's commits the trunk
+ * Another shared branch (`nosedive/pilot/*`, `nosedive/katy/effort/*`, `nosedive/effort/*`) that holds most of this branch's commits the trunk
  * lacks: a teammate who branched from it. Its own PR already carries them, so a PR from this branch would duplicate it.
  * Null when none holds more than half. Fetches those branches into `refs/remotes/origin/`.
  */
@@ -993,7 +993,7 @@ export async function mostlyOther(o: { main: string; remote: string; target: str
 	const range = `origin/${o.target}..origin/${o.branch}`;
 	const total = Number((await git(o.main, ["rev-list", "--count", "--no-merges", range])).stdout.trim()) || 0;
 	if (!total) return null;
-	const heads = (await git(o.main, ["ls-remote", "--heads", o.remote, "refs/heads/nosedive/pilot/*", "refs/heads/nosedive/effort/*"])).stdout
+	const heads = (await git(o.main, ["ls-remote", "--heads", o.remote, "refs/heads/nosedive/pilot/*", "refs/heads/nosedive/katy/effort/*", "refs/heads/nosedive/effort/*"])).stdout
 		.split("\n")
 		.map((l) => l.split(/\s+/)[1] ?? "")
 		.map((r) => r.replace(/^refs\/heads\//, ""))

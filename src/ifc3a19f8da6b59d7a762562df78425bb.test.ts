@@ -9,9 +9,9 @@ test("effort --new <name> [--branch <branch>] [--lead <lead>] [--pilot <pilot>] 
 	try {
 		const o = t.machines[0]!;
 		const r = await runImpl(impl, o.main, { new: "alpha" });
-		assert.deepEqual([r.json.ok, r.json.created.branch, r.json.created.pushed], [true, "nosedive/effort/alpha", true]);
-		const b = await runImpl(impl, o.main, { new: "beta", branch: "nosedive/effort/b", pilot: "someone", from: "alpha" });
-		assert.deepEqual([b.json.created.branch, b.json.created.pilot, b.json.created.base], ["nosedive/effort/b", "someone", r.json.created.commit]);
+		assert.deepEqual([r.json.ok, r.json.created.branch, r.json.created.pushed], [true, "nosedive/katy/effort/alpha", true]);
+		const b = await runImpl(impl, o.main, { new: "beta", branch: "nosedive/katy/effort/b", pilot: "someone", from: "alpha" });
+		assert.deepEqual([b.json.created.branch, b.json.created.pilot, b.json.created.base], ["nosedive/katy/effort/b", "someone", r.json.created.commit]);
 		assert.equal((await runImpl(impl, o.main, { new: "alpha" })).json.code, "refused");
 		// --lead names the lead; --pilot, its older alias, still does (above); both naming different leads is refused.
 		const g = await runImpl(impl, o.main, { new: "gamma", lead: "sam" });

@@ -27,7 +27,7 @@ test("effort --retire never pushes the trunk: the retire commit goes up on its o
 		const c = await createEffort(o, "alpha");
 		sh(o.main, "push", "-q", "origin", `${c.commit}:refs/heads/main`);
 		const trunk = sh(t.remote, "rev-parse", "main");
-		const host = fakeHost([{ id: "7", title: "alpha", body: "", draft: false, branch: "nosedive/effort/alpha", target: "main", state: "merged" }]);
+		const host = fakeHost([{ id: "7", title: "alpha", body: "", draft: false, branch: "nosedive/katy/effort/alpha", target: "main", state: "merged" }]);
 		const env = { cwd: o.main, env: { ...process.env, KATY_STATE_PILOT: o.pilot }, run: host.run };
 		const first = ((await effortCommand({ retire: "alpha" }, env)) as Record<string, any>).retired;
 		assert.deepEqual([first.pushed, first.via, first.pr], [false, "nosedive/katy/retire/alpha", "7"]);
@@ -40,7 +40,7 @@ test("effort --retire never pushes the trunk: the retire commit goes up on its o
 		const pr = host.prs.find((p) => p.branch === "nosedive/katy/retire/alpha")!;
 		assert.deepEqual([pr.target, pr.draft, pr.title], ["main", true, "root(alpha): retire the alpha effort"]);
 		assert.match(pr.body, /rebase and fast-forward/);
-		assert.deepEqual(second.commands.map((x: string) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/effort/alpha", "branch -D alpha"]);
+		assert.deepEqual(second.commands.map((x: string) => x.replace(/^git -C \S+ /, "")), ["push origin --delete nosedive/katy/effort/alpha", "branch -D alpha"]);
 		const third = ((await effortCommand({ retire: "alpha" }, env)) as Record<string, any>).retired;
 		assert.equal(third.retirePr.action, "found", "a rerun finds the open PR, opens no second");
 		assert.equal(host.prs.filter((p) => p.branch === "nosedive/katy/retire/alpha").length, 1);

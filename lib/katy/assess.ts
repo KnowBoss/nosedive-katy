@@ -844,7 +844,7 @@ export async function qualityOf(heroDir: string, trunk?: string): Promise<Qualit
 export async function targetOf(heroDir: string, config: QualityConfig, trunk: string): Promise<{ branch: string; effort: string | null }> {
 	const want = config.reportsTo;
 	if (!want || want === trunk) return { branch: trunk, effort: null };
-	const effortRefs = (await out1(heroDir, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/effort/"]))?.split("\n").filter(Boolean) ?? [];
+	const effortRefs = (await out1(heroDir, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/katy/effort/", "refs/remotes/origin/nosedive/effort/"]))?.split("\n").filter(Boolean) ?? [];
 	for (const rev of ["HEAD", `refs/remotes/origin/${trunk}`, ...effortRefs]) {
 		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`])).code !== 0) continue;
 		const hit = (await effortsAt(heroDir, rev).catch(() => [])).find((e) => e.name === want);

@@ -12,7 +12,7 @@ import { commit, EMAIL, fakeHost, sh, team } from "./test-team.ts";
 // katy:push --close-iteration (katy#238). Every remote is a temp bare repo and gh is a fake: the lease push it prints is
 // run against that temp remote only, as a subagent would run it with the pilot's word.
 
-const EFFORT = "nosedive/effort/alpha";
+const EFFORT = "nosedive/katy/effort/alpha";
 const ITER1 = `${EFFORT}.1`;
 const ITER2 = `${EFFORT}.2`;
 
@@ -216,7 +216,7 @@ test("the host deleted the effort's branch when its PR merged (katy#299): the cl
 		runPrinted(String(first.command));
 		const described = await runCommand("push", { "close-iteration": true }, env);
 		assert.equal(described.step, "described");
-		assert.match(String(described.then), /deleting its source branch on merge is fine: the close recreates it when it cuts nosedive\/effort\/alpha\.2/, "said before the merge too");
+		assert.match(String(described.then), /deleting its source branch on merge is fine: the close recreates it when it cuts nosedive\/katy\/effort\/alpha\.2/, "said before the merge too");
 		const compacted = h.remoteTip(EFFORT);
 		const drop = () => sh(h.t.remote, "update-ref", "-d", `refs/heads/${EFFORT}`);
 
@@ -260,7 +260,7 @@ test("cutNext: a missing effort branch is refused unless the PR merged; a presen
 		const refused = await cutNext({ main: o.main, effort, iteration, local: "alpha", source });
 		assert.ok("why" in refused);
 		assert.equal(refused.step, "next");
-		assert.match(refused.why, /couldn't fetch main and nosedive\/effort\/alpha/);
+		assert.match(refused.why, /couldn't fetch main and nosedive\/katy\/effort\/alpha/);
 		assert.deepEqual([h.remoteTip(EFFORT), h.remoteTip(ITER2)], ["", ""], "nothing recreated or cut");
 		// Merged, but the cut's own push fails after the recreate: the refusal says origin already changed.
 		const hook = join(h.t.remote, "hooks", "pre-receive");
@@ -268,7 +268,7 @@ test("cutNext: a missing effort branch is refused unless the PR merged; a presen
 		chmodSync(hook, 0o755);
 		const half = await cutNext({ main: o.main, effort, iteration, local: "alpha", source, merged: true });
 		assert.ok("why" in half);
-		assert.match(half.why, /^couldn't push nosedive\/effort\/alpha\.2 \(a plain push\): .*\(origin had no nosedive\/effort\/alpha \(deleted when its PR merged\): recreated at main's merged tip [0-9a-f]{12}, a plain push\)$/s);
+		assert.match(half.why, /^couldn't push nosedive\/katy\/effort\/alpha\.2 \(a plain push\): .*\(origin had no nosedive\/katy\/effort\/alpha \(deleted when its PR merged\): recreated at main's merged tip [0-9a-f]{12}, a plain push\)$/s);
 		assert.equal(h.remoteTip(EFFORT), h.remoteTip("main"), "recreated before the refusal");
 		rmSync(hook);
 		// Present: no recreate note, the branch untouched.
@@ -324,7 +324,7 @@ test("katy:push --close-iteration refuses off an iteration, and on a conflict me
 		const before = { iter: h.remoteTip(ITER1), effort: h.remoteTip(EFFORT), local: sh(o.main, "rev-parse", "HEAD") };
 		const e = (await runCommand("push", { "close-iteration": true }, env).catch((x: unknown) => x)) as { code: string; message: string; details: { steps: { step: string; refusals: { items?: string[] }[] }[] } };
 		assert.equal(e.code, "refused");
-		assert.match(e.message, /main doesn't merge cleanly into nosedive\/effort\/alpha\.1/);
+		assert.match(e.message, /main doesn't merge cleanly into nosedive\/katy\/effort\/alpha\.1/);
 		assert.deepEqual(e.details.steps.at(-1)!.refusals[0]!.items, ["same.txt"]);
 		assert.deepEqual([h.remoteTip(ITER1), h.remoteTip(EFFORT), sh(o.main, "rev-parse", "HEAD")], [before.iter, before.effort, before.local]);
 		assert.equal(sh(o.main, "status", "--porcelain", "--untracked-files=no"), "");
@@ -367,7 +367,7 @@ test("katy:push --close-iteration fails closed and keeps its state: a plan refus
 		writeFileSync(join(wt, "chat.txt"), "dirty\n");
 		before = tips();
 		const dirty = await refusal({ "close-iteration": true });
-		assert.match(dirty!.message, /a worktree recording to nosedive\/effort\/alpha\.1 holds work the close would leave out/);
+		assert.match(dirty!.message, /a worktree recording to nosedive\/katy\/effort\/alpha\.1 holds work the close would leave out/);
 		assert.ok(dirty!.details.steps.at(-1)!.refusals![0]!.items!.some((i) => i.startsWith(wt) && i.endsWith("uncommitted changes")));
 		assert.deepEqual(tips(), before);
 		sh(o.main, "worktree", "remove", "--force", wt);
@@ -400,7 +400,7 @@ test("katy:push --close-iteration fails closed and keeps its state: a plan refus
 		const head = sh(o.main, "rev-parse", "HEAD");
 		const exists = await refusal({ "close-iteration": true });
 		assert.equal(exists?.code, "not-cut");
-		assert.match(exists!.message, /origin already has nosedive\/effort\/alpha\.2: take it up by hand: .*reset --keep origin\/nosedive\/effort\/alpha\.2/);
+		assert.match(exists!.message, /origin already has nosedive\/katy\/effort\/alpha\.2: take it up by hand: .*reset --keep origin\/nosedive\/katy\/effort\/alpha\.2/);
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), head);
 		assert.equal(sh(o.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), `origin/${ITER1}`);
 	} finally {

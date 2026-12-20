@@ -17,7 +17,7 @@ import { i4b6fd1a099e95a01bc8ec5f378f62a6f as sessionStart } from "../../src/i4b
 // merge, and katy's wait hands back a close-continue item once the PR merged, until the close moves on. Every remote is a
 // temp bare repo and gh a fake: no test reaches GitHub.
 
-const EFFORT = "nosedive/effort/alpha";
+const EFFORT = "nosedive/katy/effort/alpha";
 const ITER1 = `${EFFORT}.1`;
 const ITER2 = `${EFFORT}.2`;
 const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
@@ -175,7 +175,7 @@ test("katy:wait and katy:inbox hand the item back on every wait, and the compact
 	try {
 		const printed = (await runHook(sessionStart, h.hero, JSON.stringify({ session_id: "s1", source: "compact" }))).join("\n");
 		assert.match(printed, /A close-continue item is pending/);
-		assert.match(printed, /run KATY_CLOSE_CONTINUES=\S+ nosedive katy:push --close-iteration now, from nosedive\/effort\/alpha\.3/);
+		assert.match(printed, /run KATY_CLOSE_CONTINUES=\S+ nosedive katy:push --close-iteration now, from nosedive\/katy\/effort\/alpha\.3/);
 	} finally {
 		delete process.env.KATY_STATE_PILOT;
 	}

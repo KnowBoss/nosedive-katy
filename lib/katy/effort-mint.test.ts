@@ -14,7 +14,7 @@ import { sh, team } from "./test-team.ts";
 // <lead, hero-branch>` wrote in a hero wearing katy. Set KATY_CORE_HERO to such a hero to mint with the real core too.
 
 /** What core's crud wrote, in a real run, for an effort root (its id aside). */
-const CRUD_TEXT = (id: string, name = "alpha", lead = "test-pilot", branch = `nosedive/effort/${name}`) =>
+const CRUD_TEXT = (id: string, name = "alpha", lead = "test-pilot", branch = `nosedive/katy/effort/${name}`) =>
 	`---\nkind: effort\nid: ${id}\nname: ${name}\ngist: "The ${name} effort: say what it is for"\nscopes:\n  - ${KATY_CAPE_ID}:\n      canonical: true\n      version: 43f3d82673395e183237dc36dbd04dacc806cafb\n      schema: af9d30edd980\nmeta:\n  lead: ${lead}\n  hero-branch: ${branch}\n---\n\n# ${name[0]!.toUpperCase()}${name.slice(1).replace(/-/g, " ")}\n`;
 
 type Call = { cmd: string; args: string[]; cwd: string; env: Record<string, string>; meta: unknown };
@@ -42,14 +42,14 @@ test("coreMint runs core's crud katy:effort into a scratch repo, its meta from a
 	try {
 		const o = t.machines[0]!;
 		const calls: Call[] = [];
-		const root = await coreMint(fakeCrud(calls))(o.main, { name: "alpha-two", gist: "The alpha-two effort: say what it is for", lead: "yes", branch: "nosedive/effort/alpha-two" });
+		const root = await coreMint(fakeCrud(calls))(o.main, { name: "alpha-two", gist: "The alpha-two effort: say what it is for", lead: "yes", branch: "nosedive/katy/effort/alpha-two" });
 		assert.equal(calls.length, 1);
 		const [call] = calls;
 		const at = call!.args[call!.args.indexOf("--at") + 1]!;
 		assert.deepEqual(call!.args.slice(call!.args.indexOf("crud")), ["crud", "katy:effort", "The alpha-two effort: say what it is for", "--name", "alpha-two", "--meta", call!.args.at(-1)!], "crud katy:effort <gist> --name <name> --meta <file>");
 		assert.equal([call!.cmd, ...call!.args.slice(0, call!.args.indexOf("--at"))].join(" "), "npx -y nosedive@dev", "katy's nosedive");
 		assert.ok(at.startsWith(join(o.main, ".nosedive", "local", "katy", "mint-")), "a scratch repo in the hero's machine-local dir");
-		assert.deepEqual(call!.meta, { lead: "yes", "hero-branch": "nosedive/effort/alpha-two" }, "meta from JSON: a lead of yes stays a string");
+		assert.deepEqual(call!.meta, { lead: "yes", "hero-branch": "nosedive/katy/effort/alpha-two" }, "meta from JSON: a lead of yes stays a string");
 		assert.equal(call!.env.NOSEDIVE_HERO, o.main);
 		assert.equal(call!.cwd, o.main);
 		assert.equal(call!.env.GIT_AUTHOR_EMAIL, "katy@nosedive.invalid", "the scratch commit needs no git identity of the pilot's");
@@ -74,9 +74,9 @@ test("katy:effort --new commits the root crud minted, as crud wrote it, at effor
 		const id = "01a28a5a-0000-7000-8000-000000000001";
 		assert.equal(c.path, `efforts/alpha/${id}.md`, "the id crud gave it");
 		assert.equal(sh(o.main, "show", `${c.commit}:${c.path}`) + "\n", CRUD_TEXT(id, "alpha", o.pilot), "exactly what crud wrote");
-		assert.deepEqual(calls[0]!.meta, { lead: o.pilot, "hero-branch": "nosedive/effort/alpha" });
+		assert.deepEqual(calls[0]!.meta, { lead: o.pilot, "hero-branch": "nosedive/katy/effort/alpha" });
 		const e = parseEffort(CRUD_TEXT(id, "alpha", o.pilot), c.path)!;
-		assert.deepEqual([e.name, e.lead, e.branch, e.form], ["alpha", o.pilot, "nosedive/effort/alpha", { form: "canonical", stale: null }]);
+		assert.deepEqual([e.name, e.lead, e.branch, e.form], ["alpha", o.pilot, "nosedive/katy/effort/alpha", { form: "canonical", stale: null }]);
 	} finally {
 		effortMint.mint = was;
 		t.done();
@@ -90,7 +90,7 @@ test("when crud refuses, katy:effort --new says core's words and makes nothing",
 		const o = t.machines[0]!;
 		effortMint.mint = coreMint(fakeCrud([], () => ({ code: 1, stdout: "", stderr: "nosedive: katy:effort names no kind: `nosedive crud` lists the kinds there are\n" })));
 		await assert.rejects(createEffort(o, "alpha"), /^Error: nosedive crud katy:effort didn't mint the root: katy:effort names no kind/);
-		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/effort/alpha"), "", "no branch pushed");
+		assert.equal(sh(o.main, "ls-remote", t.remote, "refs/heads/nosedive/katy/effort/alpha"), "", "no branch pushed");
 		assert.equal(sh(o.main, "branch", "--list", "alpha"), "", "no local branch");
 		effortMint.mint = coreMint(fakeCrud([], () => ({ code: 0, stdout: "kb/elsewhere.md\n", stderr: "" })));
 		await assert.rejects(createEffort(o, "alpha"), /minted kb\/elsewhere\.md, not in its scratch repo/);
@@ -122,7 +122,7 @@ test("crud runs with none of git's repository pointers, and on Windows only with
 
 test("the tests' stand-in for crud writes what the real core's crud writes", { skip: !process.env.KATY_CORE_HERO && "set KATY_CORE_HERO to a hero wearing katy to mint with the real core" }, async () => {
 	const hero = process.env.KATY_CORE_HERO!;
-	const seed = { name: "alpha-two", gist: "The alpha-two effort: say what it is for", lead: "test-pilot", branch: "nosedive/effort/alpha-two" };
+	const seed = { name: "alpha-two", gist: "The alpha-two effort: say what it is for", lead: "test-pilot", branch: "nosedive/katy/effort/alpha-two" };
 	const root = await coreMint()(hero, seed);
 	const scope = scopeOf(root.text.split("\n---\n")[0]!, KATY_CAPE_ID)!;
 	assert.equal(scope.canonical, "true");
