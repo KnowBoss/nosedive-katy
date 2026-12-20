@@ -137,9 +137,15 @@ test("landing a dive: rebased onto the work branch and pushed as a fast-forward,
 	spawnSync("git", ["clone", "-q", remote, seed]);
 	sh(seed, "commit", "-q", "--allow-empty", "-m", "init");
 	sh(seed, "push", "-q", "origin", "HEAD:main");
+	// Each checkout has its own identity: landing rebases, and a CI runner has none of its own.
+	const clone = (d: string) => {
+		spawnSync("git", ["clone", "-q", remote, d]);
+		sh(d, "config", "user.name", "Pilot");
+		sh(d, "config", "user.email", "pilot@example.com");
+	};
 	const dive = (name: string) => {
 		const d = join(root, name);
-		spawnSync("git", ["clone", "-q", remote, d]);
+		clone(d);
 		sh(d, "checkout", "-q", "-b", `dive-${name}`);
 		writeFileSync(join(d, `${name}.txt`), name);
 		sh(d, "add", "-A");
@@ -157,11 +163,16 @@ test("landing a dive: rebased onto the work branch and pushed as a fast-forward,
 	assert.deepEqual(log.split("\n"), ["feat: b", "feat: a", "init"], "fast-forward: a's commit kept under b's");
 	// A conflict is refused and aborted, never forced.
 	const c = join(root, "c");
-	spawnSync("git", ["clone", "-q", remote, c]);
+	clone(c);
 	sh(c, "checkout", "-q", "-b", "dive-c", "origin/main");
 	writeFileSync(join(c, "a.txt"), "other");
 	sh(c, "add", "-A");
 	sh(c, "commit", "-q", "-m", "feat: c");
 	await assert.rejects(landOnWorkBranch({ dir: c, branch: "bugfix/1-x" }), /rebase cleanly/);
+	assert.equal(sh(seed, "--git-dir", remote, "rev-parse", "bugfix/1-x"), second.head);
+	// No git identity: said so, not mistaken for a conflict.
+	const d = dive("d");
+	sh(d, "config", "user.name", "");
+	await assert.rejects(landOnWorkBranch({ dir: d, branch: "bugfix/1-x" }), (e: Error) => /no git identity/.test(e.message) && !/rebase cleanly/.test(e.message));
 	assert.equal(sh(seed, "--git-dir", remote, "rev-parse", "bugfix/1-x"), second.head);
 });

@@ -362,6 +362,9 @@ export async function landOnWorkBranch(o: { dir: string; branch: string; remote?
 			if (f.code !== 0) throw new KatyError(`couldn't fetch ${o.branch} from ${remote}: ${why(f)}`, 502, "fetch-failed");
 			const behind = (await git(o.dir, ["merge-base", "--is-ancestor", tracking, "HEAD"])).code !== 0;
 			if (behind) {
+				// A rebase writes commits: with no git identity it fails, and that isn't a conflict.
+				const ident = await git(o.dir, ["var", "GIT_COMMITTER_IDENT"]);
+				if (ident.code !== 0) throw new KatyError(`the dive's checkout has no git identity, so it can't be rebased onto ${o.branch}: set user.name and user.email (git config) in ${o.dir}, then land again (${why(ident)})`, 400, "no-identity");
 				const r = await git(o.dir, ["-c", "core.editor=true", "rebase", "-q", tracking]);
 				if (r.code !== 0) {
 					await git(o.dir, ["rebase", "--abort"]);
