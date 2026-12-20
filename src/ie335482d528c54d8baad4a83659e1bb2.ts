@@ -10,6 +10,6 @@ import { cli } from "../lib/katy/cli.ts";
  * @param ctx Where it runs, and how it prints.
  * @returns Nothing.
  */
-export async function i9a4fdb3c2650604b04fe5f81ea056208(args: Args, ctx: Ctx): Promise<void> {
+export async function ie335482d528c54d8baad4a83659e1bb2(args: Args, ctx: Ctx): Promise<void> {
 	return cli("work-branch", args, ctx);
 }

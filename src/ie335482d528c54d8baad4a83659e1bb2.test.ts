@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { makeHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { katyHandle } from "../lib/katy/work-branch.ts";
-import { i9a4fdb3c2650604b04fe5f81ea056208 as resolve } from "./i9a4fdb3c2650604b04fe5f81ea056208.ts";
+import { ie335482d528c54d8baad4a83659e1bb2 as resolve } from "./ie335482d528c54d8baad4a83659e1bb2.ts";
 
 const REPO = "01a25000-0000-7000-8000-0000000000a1";
 const FEAT = "01a25000-0000-7000-8000-0000000000f1";
