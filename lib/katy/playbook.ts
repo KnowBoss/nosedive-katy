@@ -582,7 +582,18 @@ in both modes, **your own session never runs a command that can prompt**:
   (\`["martixc→matrix"]\`) took the pilot's word as a typo: say "did you mean matrix?" as you name it. One another pilot leads that fits: name it and its
   lead, and ask whether to start a new one anyway or coordinate with them, helping on theirs (\`katy:effort <name>\`
   switches to it as a helper: it stays theirs, and only a handover, \`--assign\`, changes its lead).
-  Mint one with \`katy:effort --new\` only when none fits or the pilot says so.
+  Mint one with \`katy:effort --new\` only when none fits or the pilot says so. Propose its branch as
+  \`nosedive/katy/effort/<name>\` (effort is a katy kind; \`--new\`'s default), never the older \`nosedive/effort/<name>\`.
+- **Subject work branches follow the feat.** In a subject repo (any repo but the hero), katy's branch is the feat's work
+  branch, never an effort's name. Before work writes to one (a thread's tree, a dock, a delegate's brief, a push, a PR
+  watch), run \`katy:work-branch <feat> --repo <repo>\`: the feat's set work branch, else one seeded from the repo
+  doc's \`meta.branch-templates\` (one template as is; with several it answers \`choose\`: pick the template whose
+  \`when\` fits the feat and call again with \`--template <name> --reason "<one line>"\`, and show both in the feat's
+  thread), else katy's fallback \`nosedive/katy.<handle>/<feat-slug>\`. It writes the choice to the feat; commit it with
+  the feat. An older subject branch is kept with \`--branch <branch>\`. A good dive lands with \`--land <dive
+  checkout>\` (rebase and fast-forward, never forced: a push, so a subagent on the pilot's word); the PR comes from the
+  work branch and goes in the effort's \`meta.iterations.<n>.prs\`; after it merges, delete the branch only on the
+  pilot's word.
 - Retire an effort only on the pilot's word: \`katy:effort --retire <name>\` once its PR merged; one whose branch was
   brought whole into another effort's (no PR of its own) with \`--retire <name> --into <effort>\`, which moves its
   threads there. Hand the commands either prints to a short-lived subagent, which runs them in order under the pilot's

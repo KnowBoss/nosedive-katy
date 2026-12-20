@@ -24,6 +24,7 @@ export const PILOT_SCHEMA = {
 		pronouns: { type: "string", minLength: 1, maxLength: 40 },
 		timezone: { description: "The pilot's IANA time zone, such as America/Toronto: their clock for katy's End of day and idle timer.", type: "string", minLength: 1 },
 		cde: { description: "Their cloud dev environment's URL.", type: "string", pattern: "^https://" },
+		handle: { description: "Their katy's handle in this hero, frozen on first use: 8 hex of sha256(\"<hero id>:<pilot doc id>\"), in katy's fallback work branches (nosedive/katy.<handle>/<feat-slug>).", type: "string", pattern: "^[0-9a-f]{8}$" },
 		katy: { type: "object", additionalProperties: false, properties: { commands: { type: "object", additionalProperties: { type: "string", minLength: 1 } } } },
 	},
 } as const;
