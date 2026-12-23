@@ -268,6 +268,9 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   Check each thread before acting (\`katy:thread\`): what you already did there stands; anything you say in its thread,
   or \`katy:ack\`, takes it off the list. One word of yours clears every item in its thread, so before you reply in a
   thread, check every item listed in it and answer each. Only a \`--no-ack\` wait is \`redelivered\` after a reconnect.
+  A thread \`katy:thread\` lists with \`draft: true\` (and \`draftAt\`) is one an app stored for the pilot to send:
+  your wait never hands it over and it is not yours yet. Read it if you must, but never reply, ask, act or close there
+  until it is sent (\`sentAt\`): its message then comes through your wait like any other.
 - A \`message\` with \`command: sweep\` is the pilot's Sweep (an app's button): its instruction lists threads for you
   to propose keep or close for. Where its instruction says otherwise, follow this. Nothing closes until the pilot agrees.
   This layout applies to every sweep, from an app's button or asked for in chat. Post the proposal in the Sweep thread
@@ -281,7 +284,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   (\`parked: true\` in \`katy:thread\`: ideas and specs kept for later) are no rows: the instruction names them in one
   line at its end, \`Parked (N): <title>, <title>, …\`; write that line just above the last line, its titles in the
   same order, each linked to its thread as in the rows, and review none of them. From chat, list them that way
-  yourself. Review parked threads row by row only in a sweep of parked threads: the pilot asks for one, or its
+  yourself. Draft threads (\`draft: true\`) are no rows either: carry the instruction's \`Drafts (N): …\` line as it
+  is, just above the Parked line, and act on none of them. Review parked threads row by row only in a sweep of parked threads: the pilot asks for one, or its
   instruction says it is one and lists them as its rows. End with the line \`Close N, keep M.\`:
   \`\`\`
   ✅ Close (1)

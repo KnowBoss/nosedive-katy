@@ -104,6 +104,9 @@ test("the playbook's Sweep: rows grouped by action under headers that explain th
 	assert.ok(flat.includes("`Parked (N): <title>, <title>, …`; write that line just above the last line, its titles in the same order, each linked to its thread as in the rows, and review none of them"));
 	assert.ok(!flat.includes("copy it as it is"), "the parked line is linked, never copied plain");
 	assert.ok(flat.includes("Review parked threads row by row only in a sweep of parked threads"));
+	// Draft threads (katy-rpc 1.29.0): no rows, their line carried as it is, and katy acts on none until sent.
+	assert.ok(flat.includes("Draft threads (`draft: true`) are no rows either: carry the instruction's `Drafts (N): …` line as it is, just above the Parked line, and act on none of them"));
+	assert.ok(PLAYBOOK.replace(/\s+/g, " ").includes("never reply, ask, act or close there until it is sent (`sentAt`)"), "katy sees drafts but acts on none");
 	assert.ok(sweep.includes("  Parked (2): [Dark mode idea](brij:thread/01a28000-0000-7000-8000-000000000003), [Offline sync spec](brij:thread/01a28000-0000-7000-8000-000000000004)\n  Close 1, keep 1.\n"), "the example: the linked Parked line just above the last");
 	assert.ok(flat.includes("Park each row kept as a parked idea or spec, `katy:park <session> <thread>`"));
 	assert.match(PLAYBOOK, /Label each\n {2}option with what will happen, in the imperative \("Apply as proposed", "Hold off"\), never "I'll …"/);
