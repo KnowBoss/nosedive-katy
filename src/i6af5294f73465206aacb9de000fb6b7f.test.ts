@@ -68,7 +68,7 @@ test("brain <brain>", async () => {
 		const doc = join(o.main, made.path);
 		writeFileSync(doc, readFileSync(doc, "utf8").replace(/^name: alpha$/m, "name: alpha-renamed"));
 		sh(o.main, "commit", "-qam", "rename alpha");
-		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha");
+		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/katy/effort/alpha");
 		await switchTo("main");
 		await switchTo("alpha-renamed");
 		assert.match(readFileSync(brain, "utf8"), /katy, on alpha/, "the renamed effort's brain is alpha's");

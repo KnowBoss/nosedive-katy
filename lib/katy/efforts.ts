@@ -463,7 +463,7 @@ export async function effortsAt(main: string, rev: string): Promise<Effort[]> {
 async function sources(main: string, pilot: string): Promise<string[]> {
 	const [trunk, head] = await Promise.all([trunkOf(main), out1(main, ["rev-parse", "-q", "--verify", "HEAD^{commit}"])]);
 	const trunkRef = `refs/remotes/origin/${trunk}`;
-	const patterns = ["refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`];
+	const patterns = ["refs/heads/", "refs/remotes/origin/nosedive/katy/effort/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`];
 	// for-each-ref's match: the whole name, or a prefix up to a slash. The trunk's pattern only finds the trunk's tip.
 	const branchRef = (ref: string) => patterns.some((p) => ref === p || ref.startsWith(p.endsWith("/") ? p : `${p}/`));
 	const listed = await out1(main, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)", trunkRef, ...patterns]);
@@ -966,7 +966,7 @@ export type Created = { effort: string; branch: string; local: string; base: str
 /**
  * Makes an effort: its root (`efforts/<name>/<id>.md`, of katy's effort kind, minted by core's crud: effort-mint.ts) and its sorted `roots:` line in one
  * bookkeeping commit built with plumbing on its branch's base, and a local branch recording to the effort's branch.
- * `branch` defaults to `nosedive/effort/<name>`: a new branch starts at the trunk's tip (or `from`'s effort's tip) and is
+ * `branch` defaults to `nosedive/katy/effort/<name>` (effort is a katy kind; `nosedive/effort/<name>` before): a new branch starts at the trunk's tip (or `from`'s effort's tip) and is
  * pushed (a create, never forced); an existing origin branch is built on and not pushed (the pilot pushes it). Never
  * switches to it, never touches the trunk.
  */
@@ -983,7 +983,7 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	const trunk = await trunkOf(o.main);
 	// The pilot asking leads it by default.
 	const lead = named || alias || o.pilot;
-	const remoteBranch = opts.branch?.trim() || `nosedive/effort/${name}`;
+	const remoteBranch = opts.branch?.trim() || `nosedive/katy/effort/${name}`;
 	if (remoteBranch === trunk) throw new Error(`${trunk} is the trunk: an effort's branch is one its PR comes from`);
 	if ((await git(o.main, ["check-ref-format", "--branch", remoteBranch])).code !== 0) throw new Error(`"${remoteBranch}" isn't a branch name`);
 	if (DIVE_BRANCH.test(remoteBranch)) throw new Error(`"${remoteBranch}" is a dive branch's shape`);

@@ -52,7 +52,7 @@ test("heroPilots lists each pilot doc in kb/ by name, with its pronouns or they/
 // with the hero wearing katy at this kind's commit: crud kept the kind bare and wrote katy's canonical scope.
 const ADA = "01a289cd-0000-7000-8000-0000000000a1";
 const BO = "01a289cd-0000-7000-8000-0000000000b2";
-const CRUD_WRITTEN = (id: string, name: string, email: string, schema = "bc5e653ae191") =>
+const CRUD_WRITTEN = (id: string, name: string, email: string, schema = "9b27877fab95") =>
 	`---\nkind: pilot\nid: ${id}\nname: ${name}\ngist: "Reviews the tools."\nscopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n      version: bf458b707d6112c7675ad22cc4b47b6c39b32050\n      schema: ${schema}\nmeta:\n  git-name: ${name}\n  git-email: ${email}\n  pronouns: they/them\n  timezone: Asia/Kolkata\n---\n\n# ${name}\n`;
 const HERO_OWN = (id: string, name: string, email: string) => `---\nkind: pilot\nid: ${id}\nname: ${name}\ngist: A pilot\nmeta:\n  git-name: ${name}\n  git-email: ${email}\n  pronouns: he/him\n---\n\n# ${name}\n`;
 const captureWarnings = () => {
@@ -69,7 +69,7 @@ const heroWith = (email: string, docs: Record<string, string>) => {
 };
 
 test("the pilot kind's schema in code is its kind doc's, and its digest is the one crud pins", async () => {
-	assert.equal(PILOT_SCHEMA_DIGEST, "bc5e653ae191", "the digest crud wrote for this schema");
+	assert.equal(PILOT_SCHEMA_DIGEST, "9b27877fab95", "the digest crud wrote for this schema");
 	const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 	const yamlJs = [join(repo, "..", "nosedive-core", "node_modules", "yaml", "dist", "index.js"), join(repo, "..", "core", "node_modules", "yaml", "dist", "index.js")].find((path) => existsSync(path));
 	assert.ok(yamlJs, "nosedive-core is installed next to this checkout: run `npm run core-types`");
@@ -84,7 +84,7 @@ test("a crud-written katy pilot (kind: pilot with katy's canonical scope) resolv
 	const warned = captureWarnings();
 	const { dir, hero, env } = heroWith("BO@example.com", { [BO]: CRUD_WRITTEN(BO, "bo", "bo@example.com"), feat: "---\nkind: feat\nname: bo\nmeta:\n  git-email: bo@example.com\n---\n\n# Not a pilot\n" });
 	assert.deepEqual(pilotForm(CRUD_WRITTEN(BO, "bo", "bo@example.com")), { form: "canonical", stale: null });
-	assert.deepEqual(scopeOf(CRUD_WRITTEN(BO, "bo", "bo@example.com"), KATY_CAPE_ID), { canonical: "true", version: "bf458b707d6112c7675ad22cc4b47b6c39b32050", schema: "bc5e653ae191" });
+	assert.deepEqual(scopeOf(CRUD_WRITTEN(BO, "bo", "bo@example.com"), KATY_CAPE_ID), { canonical: "true", version: "bf458b707d6112c7675ad22cc4b47b6c39b32050", schema: "9b27877fab95" });
 	assert.equal((await stateConfig(hero, env)).pilot, "bo");
 	assert.equal(await currentPilotDoc(hero, env), join(dir, "kb", `${BO}.md`));
 	assert.deepEqual(heroPilots(dir).map((p) => p.name), ["bo"], "a feat with a pilot's meta is no pilot");
@@ -136,11 +136,11 @@ test("a katy pilot pinning a stale schema still reads, warned of once; doctor na
 	assert.equal((await stateConfig(hero, env)).pilot, "bo");
 	heroPilots(dir);
 	assert.deepEqual(warned, [stalePilotMessage(join("kb", `${BO}.md`), "000000000000", BO)]);
-	assert.match(warned[0]!, /pins katy's pilot schema 000000000000, not the current bc5e653ae191: re-pin it \(nosedive crud 01a289cd-0000-7000-8000-0000000000b2 --kind katy:pilot\)/);
+	assert.match(warned[0]!, /pins katy's pilot schema 000000000000, not the current 9b27877fab95: re-pin it \(nosedive crud 01a289cd-0000-7000-8000-0000000000b2 --kind katy:pilot\)/);
 	assert.deepEqual(barePilotDocs(dir), [{ path: join("kb", `${BO}.md`), id: BO, name: "bo", issue: "stale", pinned: "000000000000" }]);
 	const checked = await doctor(hero, { env: { ...env, KATY_DOCTOR_RUN: "off" } });
 	const warning = checked.warnings?.find((w) => w.id === "pilot-kind:bo");
-	assert.match(warning?.detail ?? "", /pins katy's pilot schema 000000000000, not the current bc5e653ae191/);
+	assert.match(warning?.detail ?? "", /pins katy's pilot schema 000000000000, not the current 9b27877fab95/);
 	assert.equal(warning?.fix, `nosedive crud ${BO} --kind katy:pilot`);
 });
 

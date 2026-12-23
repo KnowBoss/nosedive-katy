@@ -315,7 +315,7 @@ test("effort --retire --into moves the retired effort's threads to the target, a
 		const o = t.machines[0]!;
 		await createEffort(o, "bravo");
 		await createEffort(o, "alpha", { from: "bravo" });
-		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
+		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/katy/effort/alpha:refs/heads/nosedive/katy/effort/bravo");
 		startApp(o.main);
 		const env = { cwd: o.main };
 		await runCommand("connect", { session: "s1", harness: "claude-code", model: "claude-opus-5-5", mode: "hook" }, env);
@@ -333,7 +333,7 @@ test("effort --retire --into moves the retired effort's threads to the target, a
 
 		const r = (await runCommand("effort", { retire: "alpha", into: "bravo" }, env)).retired as { threads: string[]; commit: string; into: { effort: string }; threadsNote: string };
 		assert.deepEqual([r.into.effort, [...r.threads].sort()], ["bravo", [a1, a2].sort()]);
-		assert.match(r.threadsNote, /retagged to bravo already, before the pushes: if the push to nosedive\/effort\/bravo fails, retag them back/);
+		assert.match(r.threadsNote, /retagged to bravo already, before the pushes: if the push to nosedive\/katy\/effort\/bravo fails, retag them back/);
 		assert.deepEqual([await effortOf(a1), await effortOf(a2), await effortOf(m)], ["bravo", "bravo", null]);
 		await assert.rejects(runCommand("effort", { into: "bravo" }, env), /--into goes with --retire/);
 	} finally {

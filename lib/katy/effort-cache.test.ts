@@ -28,7 +28,7 @@ async function legacyEffortsAt(main: string, rev: string): Promise<Effort[]> {
 async function legacyReadEfforts(o: EffortOpts): Promise<Effort[]> {
 	const trunk = await trunkOf(o.main);
 	const revs = ["HEAD", `refs/remotes/origin/${trunk}`];
-	const listed = await out1(o.main, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${o.pilot}`, `refs/remotes/origin/nosedive/pilot/${o.pilot}/`]);
+	const listed = await out1(o.main, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/origin/nosedive/katy/effort/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${o.pilot}`, `refs/remotes/origin/nosedive/pilot/${o.pilot}/`]);
 	for (const r of (listed ?? "").split("\n").filter(Boolean)) if (!DIVE_BRANCH.test(r.replace(/^refs\/heads\//, ""))) revs.push(r);
 	const shas = new Set<string>();
 	const seen = new Map<string, Effort>();
@@ -179,4 +179,23 @@ test("parseBatch reads cat-file's answer, missing objects and multi-byte text in
 		["t", { type: "tree", text: "" }],
 	]);
 	assert.equal(parseBatch(Buffer.from("abc blob 99\nshort\n"), ["a"]), null, "a cut answer doesn't parse");
+});
+
+test("discovery scans the hero's origin nosedive/katy/effort/ branches (katy#369): an effort only there is found", async () => {
+	const t = team(1);
+	const o = t.machines[0]!;
+	try {
+		const m = o.main;
+		sh(m, "switch", "-q", "-c", "gamma");
+		addEffort(m, "gamma", doc("gamma", "The gamma effort", "test-pilot", "nosedive/katy/effort/gamma"));
+		sh(m, "push", "-q", "origin", "gamma:nosedive/katy/effort/gamma");
+		sh(m, "switch", "-q", "main");
+		sh(m, "branch", "-q", "-D", "gamma");
+		sh(m, "fetch", "-q", "origin");
+		clearEffortCache();
+		const found = (await readEfforts(o)).find((e) => e.name === "gamma");
+		assert.equal(found?.branch, "nosedive/katy/effort/gamma", "found on refs/remotes/origin/nosedive/katy/effort/");
+	} finally {
+		t.done();
+	}
 });

@@ -44,6 +44,7 @@ import { addWatch, dropWatch, effortPrUrls, followEffort, listWatches, moveClose
 import { closeDueIn, closeHint, withClose } from "./close-continue.ts";
 import { type ApprovalRetry, retryDueIn, retryHint, withRetries } from "./approval-retry.ts";
 import { auditWorktrees } from "./worktrees.ts";
+import { featWorkBranch, landOnWorkBranch, repoDocOf } from "./work-branch.ts";
 
 /**
  * Katy's command surface: one table both the CLI (`nosedive katy:<name>`) and `katy:rpc` (JSON lines over stdio) serve,
@@ -1651,6 +1652,33 @@ export const COMMANDS: Command[] = [
 			const feat = given.toLowerCase() === "none" ? null : await featDoc(hero.dir, given);
 			const set = await channel.setFeat(thread, feat, session);
 			return { thread: set.thread, feat, changed: set.changed };
+		},
+	},
+	{
+		name: "work-branch", side: "both",
+		usage: "work-branch <feat> --repo <repo> [--template <template>] [--reason <reason>] [--issue <issue>] [--workitem <workitem>] [--dry-run] | work-branch <feat> --repo <repo> --branch <branch> | work-branch <feat> --repo <repo> --land <dir>",
+		gist: "A feat's work branch in a subject repo: its own, else seeded from the repo's best-fitting branch template (katy picks by its when, with a reason), else katy's fallback nosedive/katy.<handle>/<feat-slug>, written to the feat; --land pushes a dive onto it, rebased and fast-forward, never forced",
+		async run(params, env) {
+			const { hero } = open(env);
+			const pilotDoc = await currentPilotDoc(hero, env.env ?? process.env).catch(() => null);
+			const pilotName = pilotDoc ? /^name:\s*["']?([^"'\s]+)/m.exec(readFileSync(pilotDoc, "utf8"))?.[1] ?? null : null;
+			const template = str(params, "template", false);
+			const land = str(params, "land", false);
+			const answer = featWorkBranch({
+				heroDir: hero.dir, heroId: hero.id, feat: str(params, "feat"), repo: str(params, "repo"), pilotDoc, pilot: pilotName,
+				branch: str(params, "branch", false) || null,
+				pick: template ? { template, reason: str(params, "reason", false) } : null,
+				issue: str(params, "issue", false) || null, workitem: str(params, "workitem", false) || null,
+				dryRun: flag(params, "dry-run"),
+			});
+			if ("choose" in answer) {
+				if (land) throw new KatyError(`${answer.feat.name} has no work branch on ${answer.repo.name} yet, and the repo has ${answer.choose.length} branch templates: pick one first (katy:work-branch ${answer.feat.id} --repo ${answer.repo.name} --template <name> --reason <why>)`, 409, "choose-template");
+				return { ...answer, next: `pick the template whose when fits ${answer.feat.name}: katy:work-branch ${answer.feat.id} --repo ${answer.repo.name} --template <name> --reason "<one line>"` };
+			}
+			if (!land) return answer;
+			const dir = isAbsolute(land) ? land : resolve(env.cwd, land);
+			const trunk = /^ {2}trunk:\s*(\S+)/m.exec(repoDocOf(hero.dir, answer.repo.id).text)?.[1] ?? null;
+			return { ...answer, landed: await landOnWorkBranch({ dir, branch: answer.branch, trunk }) };
 		},
 	},
 	{

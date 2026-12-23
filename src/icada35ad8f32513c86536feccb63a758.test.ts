@@ -19,7 +19,7 @@ test("efforts --match <words>: the roots whose name matches, best first, an effo
 		assert.equal(r.json.ok, true);
 		assert.deepEqual(r.json.matches.map((m: { name: string; score: number; words: string[] }) => [m.name, m.score, m.words]), [["billing-dashboards", 6, ["billing", "dashboard"]], ["billing-api", 3, ["billing"]]]);
 		const top = r.json.matches[0];
-		assert.deepEqual([top.branch, top.mine, top.current, typeof top.gist], ["nosedive/effort/billing-dashboards", true, false, "string"]);
+		assert.deepEqual([top.branch, top.mine, top.current, typeof top.gist], ["nosedive/katy/effort/billing-dashboards", true, false, "string"]);
 		// The usual answer is all there too.
 		assert.deepEqual([r.json.mode, r.json.efforts.map((e: { name: string }) => e.name)], [HERO_MODE, ["billing-api", "billing-dashboards", "onboarding"]]);
 		const none = await runImpl(impl, b.main, { match: "telemetry" });
@@ -52,7 +52,7 @@ test("efforts --match leaves retired roots out and lists them apart: merged with
 		sh(o.main, "push", "-q", t.remote, `${done.commit}:refs/heads/main`);
 		const r2 = await retireEffort(o, "billing-done", { merged: true, pr: "8" });
 		sh(o.main, "push", "-q", t.remote, `${r2.commit}:refs/heads/main`);
-		sh(o.main, "push", "-q", "origin", "--delete", "nosedive/effort/billing-done");
+		sh(o.main, "push", "-q", "origin", "--delete", "nosedive/katy/effort/billing-done");
 		await createEffort(o, "billing-live");
 		sh(o.main, "fetch", "-q", "--prune", "origin");
 		const res = await runImpl(impl, o.main, { match: "billing" });
@@ -63,8 +63,8 @@ test("efforts --match leaves retired roots out and lists them apart: merged with
 		// A branch whose tip on origin no longer holds the root, with no live local branch; the trunk's own effort and the
 		// current one are never retired.
 		const ctx = await retiredCtx(o.main, "main");
-		assert.equal(await retiredWhy(o.main, { name: "billing-live", branch: "nosedive/effort/billing-live", path: "efforts/billing-live/gone.md", local: null }, ctx, null), "root-gone");
-		assert.equal(await retiredWhy(o.main, { name: "billing-done", branch: "nosedive/effort/billing-done", path: "x", local: null }, ctx, "billing-done"), null, "the current effort");
+		assert.equal(await retiredWhy(o.main, { name: "billing-live", branch: "nosedive/katy/effort/billing-live", path: "efforts/billing-live/gone.md", local: null }, ctx, null), "root-gone");
+		assert.equal(await retiredWhy(o.main, { name: "billing-done", branch: "nosedive/katy/effort/billing-done", path: "x", local: null }, ctx, "billing-done"), null, "the current effort");
 		assert.equal(await retiredWhy(o.main, { name: "trunk-work", branch: "main", path: "x", local: null }, ctx, null), null, "an effort on the trunk");
 	} finally {
 		t.done();
@@ -82,7 +82,7 @@ test("efforts --match keeps live efforts whose work is only local: a root not pu
 		await createEffort(o, "billing-pilot", { branch: "nosedive/pilot/test-pilot" });
 		// billing-old: its branch deleted on origin, its local branch (named for the effort, not the branch) still ahead of the trunk.
 		await createEffort(o, "billing-old");
-		sh(o.main, "push", "-q", "origin", "--delete", "nosedive/effort/billing-old");
+		sh(o.main, "push", "-q", "origin", "--delete", "nosedive/katy/effort/billing-old");
 		sh(o.main, "fetch", "-q", "--prune", "origin");
 		const res = await runImpl(impl, o.main, { match: "billing" });
 		assert.equal(res.json.ok, true);
@@ -92,7 +92,7 @@ test("efforts --match keeps live efforts whose work is only local: a root not pu
 		const ctx = await retiredCtx(o.main, "main");
 		const pilot = res.json.efforts.find((e: { name: string }) => e.name === "billing-pilot");
 		assert.equal(await retiredWhy(o.main, { ...pilot, local: null }, ctx, null), "root-gone");
-		assert.equal(await retiredWhy(o.main, { name: "billing-old", branch: "nosedive/effort/billing-old", path: "x", local: null }, ctx, null), "branch-gone");
+		assert.equal(await retiredWhy(o.main, { name: "billing-old", branch: "nosedive/katy/effort/billing-old", path: "x", local: null }, ctx, null), "branch-gone");
 		// Validation reads words as matching does: 2-letter words only as an effort name's segment.
 		const short = await runImpl(impl, o.main, { match: "do it" });
 		assert.deepEqual([short.json.ok, short.json.code], [false, "invalid"]);

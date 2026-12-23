@@ -14,7 +14,7 @@ test("effort --assign <dash> [--dry-run]", async () => {
 		const dry = await runImpl(impl, o.main, { assign: "kb/dash.md", dryRun: true });
 		assert.deepEqual(dry.json.assigned.map((a: { effort: string; to: string; commit: null }) => [a.effort, a.to, a.commit]), [["alpha", "other-pilot", null]]);
 		const r = await runImpl(impl, o.main, { assign: "kb/dash.md" });
-		assert.match(r.json.assigned[0].command, /push origin [0-9a-f]{40}:refs\/heads\/nosedive\/effort\/alpha$/);
+		assert.match(r.json.assigned[0].command, /push origin [0-9a-f]{40}:refs\/heads\/nosedive\/katy\/effort\/alpha$/);
 	} finally {
 		t.done();
 	}

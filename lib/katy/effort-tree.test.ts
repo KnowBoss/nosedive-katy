@@ -30,7 +30,7 @@ const links = (...l: [string, string][]) => `links:\n${l.map(([id, rel]) => `  -
 function seed(main: string, rootPath: string, rootId: string, goalRel: "packed" | "landed", more: Record<string, string> = {}) {
 	sh(main, "switch", "-q", "alpha");
 	commit(main, "the tree", {
-		[rootPath]: doc("katy:effort", rootId, "alpha", "Make the widgets load in under a second", `meta:\n  pilot: test-pilot\n  branch: nosedive/effort/alpha\n  stage: implement\n${links([GOAL, "goals.feat"])}`),
+		[rootPath]: doc("katy:effort", rootId, "alpha", "Make the widgets load in under a second", `meta:\n  pilot: test-pilot\n  branch: nosedive/katy/effort/alpha\n  stage: implement\n${links([GOAL, "goals.feat"])}`),
 		[`kb/${GOAL}.md`]: doc("goal", GOAL, "widget-speed", "Widgets load fast", links([DIVE, `${goalRel}.dive`])),
 		[`kb/${CHILD}.md`]: doc("goal", CHILD, "widget-cache", "Cache widget data", `meta:\n  owner: ada-stone\n${links([GOAL, "parent.feat"], [OLD_DIVE, "landed.dive"])}`),
 		[`kb/${DIVE}.md`]: doc("dive", DIVE, "d1.widget-speed", "Profile the widget load", `meta:\n  feat: ${GOAL}\n  diver: ada@example.com#0123456789ab\n`),
@@ -62,7 +62,7 @@ test("a switch to a fresh effort opens BRAIN.md with its summary; back to the he
 		assert.equal(lines[1], `## alpha: what katy read on the switch (${new Date().toISOString().slice(0, 10)})`);
 		assert.doesNotMatch(fresh, /Since you were last here/);
 		// Purpose, stage, the root linked.
-		assert.match(fresh, new RegExp(`- Root: \\[alpha\\]\\(\\.\\./\\.\\./${made.path}\\) \`${rootId}\`, stage implement, branch \`nosedive/effort/alpha\`, no PR yet: Make the widgets load in under a second`));
+		assert.match(fresh, new RegExp(`- Root: \\[alpha\\]\\(\\.\\./\\.\\./${made.path}\\) \`${rootId}\`, stage implement, branch \`nosedive/katy/effort/alpha\`, no PR yet: Make the widgets load in under a second`));
 		// Open feats: the goal and its child (owner, parent); never the memo.
 		assert.match(fresh, /- Open feats \(2\):/);
 		assert.match(fresh, new RegExp(`  - \\[widget-speed\\]\\(\\.\\./\\.\\./kb/${GOAL}\\.md\\) \`${GOAL}\` goal\n`));
@@ -125,7 +125,7 @@ test("a switch to a fresh effort opens BRAIN.md with its summary; back to the he
 
 const BETA: EffortTree = {
 	at: "2026-12-11T10:00:00.000Z",
-	root: { id: "01a26000-0000-7000-8000-000000000001", name: "beta", path: "efforts/beta/x.md", gist: "Beta", stage: "design", branch: "nosedive/effort/beta", heroPr: 7 },
+	root: { id: "01a26000-0000-7000-8000-000000000001", name: "beta", path: "efforts/beta/x.md", gist: "Beta", stage: "design", branch: "nosedive/katy/effort/beta", heroPr: 7 },
 	feats: [{ id: GOAL, name: "g", kind: "goal", path: `kb/${GOAL}.md`, parent: null, owner: null }],
 	dives: [{ id: DIVE, name: "d", path: null, feat: GOAL, state: "on deck", owner: null }],
 	questions: [],
@@ -143,7 +143,7 @@ test("a kept brain with no snapshot opens with the block; each switch keeps the 
 	const first = withTree("an old brain\n", BETA);
 	assert.equal(first.how, "summary");
 	assert.match(first.text, /^<!-- katy:tree-begin[^\n]*-->\n## beta: what katy read on the switch \(2026-12-11\)\n/);
-	assert.match(first.text, /branch `nosedive\/effort\/beta`, PR #7: Beta/);
+	assert.match(first.text, /branch `nosedive\/katy\/effort\/beta`, PR #7: Beta/);
 	assert.match(first.text, /- Waits on you: no open question in the tree\n- nosedive next: didn't answer\n/);
 	assert.doesNotMatch(first.text, /Since you were last here/);
 	assert.equal(parts(first.text).after, "\nan old brain\n");
@@ -162,7 +162,7 @@ test("a kept brain with no snapshot opens with the block; each switch keeps the 
 
 const EMPTY: EffortTree = {
 	at: "2026-12-11T10:00:00.000Z",
-	root: { id: "01a26000-0000-7000-8000-000000000002", name: "gamma", path: "efforts/gamma/x.md", gist: "Gamma", stage: "design", branch: "nosedive/effort/gamma", heroPr: null },
+	root: { id: "01a26000-0000-7000-8000-000000000002", name: "gamma", path: "efforts/gamma/x.md", gist: "Gamma", stage: "design", branch: "nosedive/katy/effort/gamma", heroPr: null },
 	feats: [],
 	dives: [],
 	questions: [],
@@ -237,7 +237,7 @@ test("a brain from before the block migrates: katy's old section goes, the pilot
 	const old = [
 		"## beta: what katy read on the switch (2026-12-10)",
 		"",
-		"- Root: [beta](../../efforts/beta/x.md) `01a26000-0000-7000-8000-000000000001`, stage design, branch `nosedive/effort/beta`, PR #7: Beta",
+		"- Root: [beta](../../efforts/beta/x.md) `01a26000-0000-7000-8000-000000000001`, stage design, branch `nosedive/katy/effort/beta`, PR #7: Beta",
 		"The pilot's note, typed in katy's section.",
 		"- Open feats (1):",
 		`  - [g](../../kb/${GOAL}.md) \`${GOAL}\` goal`,
@@ -432,10 +432,10 @@ test("the tree reads the docs in the effort root's own folder, where --at mints 
 	const ROOT = "01a26000-0000-7000-8000-000000000003";
 	mkdirSync(join(main, "kb"));
 	mkdirSync(join(main, "efforts", "delta"), { recursive: true });
-	writeFileSync(join(main, "efforts", "delta", `${ROOT}.md`), doc("katy:effort", ROOT, "delta", "Delta", `meta:\n  pilot: test-pilot\n  branch: nosedive/effort/delta\n  stage: build\nlinks:\n  - ${GOAL}.md:\n      rel: goals.feat\n`));
+	writeFileSync(join(main, "efforts", "delta", `${ROOT}.md`), doc("katy:effort", ROOT, "delta", "Delta", `meta:\n  pilot: test-pilot\n  branch: nosedive/katy/effort/delta\n  stage: build\nlinks:\n  - ${GOAL}.md:\n      rel: goals.feat\n`));
 	writeFileSync(join(main, "efforts", "delta", `${GOAL}.md`), doc("goal", GOAL, "widget-speed", "Widgets load fast"));
 	writeFileSync(join(main, "kb", `${CHILD}.md`), doc("goal", CHILD, "widget-cache", "Cache widget data", links([GOAL, "parent.feat"])));
-	const effort = { name: "delta", id: ROOT, path: `efforts/delta/${ROOT}.md`, kind: "katy:effort", pilot: "test-pilot", branch: "nosedive/effort/delta", heroPr: null, stage: "build", findWork: [], goals: [`${GOAL}.md`] } as unknown as Parameters<typeof readEffortTree>[1];
+	const effort = { name: "delta", id: ROOT, path: `efforts/delta/${ROOT}.md`, kind: "katy:effort", pilot: "test-pilot", branch: "nosedive/katy/effort/delta", heroPr: null, stage: "build", findWork: [], goals: [`${GOAL}.md`] } as unknown as Parameters<typeof readEffortTree>[1];
 	const tree = await readEffortTree(main, effort, { next: async () => null });
 	assert.deepEqual(tree.feats.map((f) => [f.name, f.path]), [["widget-speed", `efforts/delta/${GOAL}.md`], ["widget-cache", `kb/${CHILD}.md`]]);
 });
@@ -456,7 +456,7 @@ test("a dive nosedive-work links by dives.feat, or that names its feat only in m
 		const [JUMPED, PACKED_D, LANDED, BAILED, BARE, META_PACKED] = ["d4", "d5", "d6", "d7", "d8", "d9"].map((n) => `01a26000-0000-7000-8000-0000000000${n}`);
 		mkdirSync(join(main, "kb"));
 		const put = (id: string, text: string) => writeFileSync(join(main, "kb", `${id}.md`), text);
-		put(ROOT, doc("katy:effort", ROOT, "epsilon", "Epsilon", `meta:\n  pilot: test-pilot\n  branch: nosedive/effort/epsilon\n  stage: build\n${links([GOAL, "goals.feat"])}`));
+		put(ROOT, doc("katy:effort", ROOT, "epsilon", "Epsilon", `meta:\n  pilot: test-pilot\n  branch: nosedive/katy/effort/epsilon\n  stage: build\n${links([GOAL, "goals.feat"])}`));
 		put(GOAL, doc("goal", GOAL, "widget-speed", "Widgets load fast", links([JUMPED!, "dives.feat"], [PACKED_D!, "dives.feat"], [LANDED!, "dives.feat"], [BAILED!, "dives.feat"], [BARE!, "dives.feat"])));
 		put(JUMPED!, doc("dive", JUMPED!, "d4.widget-speed", "Jumped", "meta:\n  diver: ada@example.com#0123456789ab\n  packer: null\n"));
 		put(PACKED_D!, doc("dive", PACKED_D!, "d5.widget-speed", "Packed", "meta:\n  diver: null\n  packer: bo@example.com#0123456789ab\n"));
@@ -464,7 +464,7 @@ test("a dive nosedive-work links by dives.feat, or that names its feat only in m
 		put(BAILED!, doc("dive", BAILED!, "d7.widget-speed", "Bailed", "meta:\n  outcome: bailed\n"));
 		put(BARE!, doc("dive", BARE!, "d8.widget-speed", "Not jumped yet", ""));
 		put(META_PACKED!, doc("dive", META_PACKED!, "d9.widget-speed", "Packed, named by its meta.feat", `meta:\n  feat: ${GOAL}\n  diver: null\n  packer: cy@example.com\n`));
-		const effort = { name: "epsilon", id: ROOT, path: `kb/${ROOT}.md`, kind: "katy:effort", pilot: "test-pilot", branch: "nosedive/effort/epsilon", heroPr: null, stage: "build", findWork: [], goals: [`${GOAL}.md`] } as unknown as Parameters<typeof readEffortTree>[1];
+		const effort = { name: "epsilon", id: ROOT, path: `kb/${ROOT}.md`, kind: "katy:effort", pilot: "test-pilot", branch: "nosedive/katy/effort/epsilon", heroPr: null, stage: "build", findWork: [], goals: [`${GOAL}.md`] } as unknown as Parameters<typeof readEffortTree>[1];
 		const tree = await readEffortTree(main, effort, { next: async () => null });
 		assert.deepEqual(Object.fromEntries(tree.dives.map((d) => [d.name, [d.state, d.owner]])), {
 			"d4.widget-speed": ["on deck", "ada@example.com"],

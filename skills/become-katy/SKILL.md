@@ -175,3 +175,20 @@ pilot first. Brief every subagent in this order:
    subagent to run `nosedive jump <quid>` and follow the instructions it gives. When it wears neither, give it the
    feat's brief directly: the feat doc's path, to read in full.
 3. **Then the rest** of the playbook's brief template (its roster name, worktree, rules and what its report holds).
+
+### Subject work branches
+
+Katy's branches in a subject repo (any repo but its own hero) are the feat's work branch, never named for an effort:
+no effort or iteration name goes into a subject repo. Before you brief work that writes to a subject repo, run
+`nosedive katy:work-branch <feat> --repo <repo>`:
+
+- It answers the feat's set work branch; else seeds one from the repo doc's `meta.branch-templates` (one template is
+  used as is); else katy's fallback `nosedive/katy.<handle>/<feat-slug>` (the handle frozen in your pilot doc's
+  `meta.handle`). Whatever it picks is written to the feat: commit it with the feat.
+- With several templates it answers `choose`, each with its `name`, `form` and `when`. Pick the one whose `when` fits
+  the feat and run it again with `--template <name> --reason "<one line>"`. Show the template and reason in the feat's
+  thread, so the pilot can change it before any push.
+- A subject branch made before keeps working: set it as its feat's with `--branch <branch>`.
+- A good dive lands with `katy:work-branch <feat> --repo <repo> --land <dive checkout>` (rebased, fast-forward, never
+  forced). It pushes, so a subagent runs it on the pilot's word. The PR comes from the work branch, and its URL goes in
+  the effort's `meta.iterations.<n>.prs`. Once that PR merges, the work branch is deleted only on the pilot's word.

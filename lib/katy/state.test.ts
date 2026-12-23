@@ -163,7 +163,7 @@ test("the pilot comes from the katy:pilot doc by git email, or from config or en
 	const none = { ...process.env, NOSEDIVE_HERO: "", KATY_STATE_PILOT: "" };
 	await assert.rejects(stateConfig(hero, none), (error: { code?: string }) => error.code === "no-pilot");
 	sh(dir, "config", "user.email", "Test-Pilot@Example.com");
-	writeFileSync(join(dir, "kb", "test-pilot.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: other-pilot\nscopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n      schema: bc5e653ae191\nmeta:\n  git-email: test-pilot@example.com\n---\n\n# Test Pilot\n");
+	writeFileSync(join(dir, "kb", "test-pilot.md"), "---\nkind: pilot\nid: 01a25325-0000-7000-8000-0000000000aa\nname: other-pilot\nscopes:\n  - 01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1:\n      canonical: true\n      schema: 9b27877fab95\nmeta:\n  git-email: test-pilot@example.com\n---\n\n# Test Pilot\n");
 	assert.deepEqual(await stateConfig(hero, none), { pilot: "other-pilot", ref: "refs/nosedive/pilot/other-pilot/state", remote: "origin" });
 	mkdirSync(join(dir, ".nosedive", "local"), { recursive: true });
 	writeFileSync(join(dir, ".nosedive", "local", "config.yaml"), "katy:\n  state-pilot: test-pilot\n  state-ref: refs/nosedive/team/<pilot>/katy\n  state-remote: upstream\n");

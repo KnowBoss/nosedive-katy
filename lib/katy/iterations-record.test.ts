@@ -20,7 +20,7 @@ import { commit, EMAIL, fakeHost, type FakePr, PILOT, sh, team } from "./test-te
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PR = (n: number) => `https://github.com/o/hero/pull/${n}`;
-const ROOT = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000003a1\nname: alpha\ngist: "a"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n${meta}  stage: implement\nlinks:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# Alpha\n`;
+const ROOT = (meta: string) => `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-0000000003a1\nname: alpha\ngist: "a"\nmeta:\n  lead: test-pilot\n  hero-branch: nosedive/katy/effort/alpha\n${meta}  stage: implement\nlinks:\n  - kb/g.md:\n      rel: goals.feat\n---\n\n# Alpha\n`;
 const OLD = ROOT(`  iteration: 3\n  hero-pr: ${PR(13)}\n  past-prs:\n    - url: ${PR(12)}\n      iteration: 2\n    - url: ${PR(11)}\n      iteration: 1\n`);
 const NEW = ROOT(`  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: ${PR(13)}\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n`);
 
@@ -116,7 +116,7 @@ test("work-prs read in any layout (block, indentless, flow, quoted), kept by eve
 test("a close of 2 -> 3 keeps 2's work-prs and starts 3 with none", () => {
 	const two = ROOT(`  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n      work-prs:\n        - ${WORK(3)}\n        - ${ADO_WORK}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n      work-prs:\n        - ${WORK(1)}\n`);
 	const closed = withClosedIteration(two, 2, 3, { id: "12", url: PR(12) }, "2026-12-18");
-	assert.equal(metaLines(frontOf(closed)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n      work-prs:\n        - ${WORK(3)}\n        - ${ADO_WORK}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n      work-prs:\n        - ${WORK(1)}\n  stage: implement\n`);
+	assert.equal(metaLines(frontOf(closed)), `  lead: test-pilot\n  hero-branch: nosedive/katy/effort/alpha\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n      work-prs:\n        - ${WORK(3)}\n        - ${ADO_WORK}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n      work-prs:\n        - ${WORK(1)}\n  stage: implement\n`);
 	assert.deepEqual(parseEffort(closed, "p")!.iterations.map((i) => [i.n, i.workPrs]), [[3, []], [2, [WORK(3), ADO_WORK]], [1, [WORK(1)]]]);
 });
 
@@ -144,7 +144,7 @@ test("reading: the new form only; the old keys are never read, and a root with b
 test("a close of iteration 2 marks it merged, adds 3 with no PR and points current-iteration at it; nothing caps the history", () => {
 	const two = ROOT(`  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n`);
 	const closed = withClosedIteration(two, 2, 3, { id: "12", url: PR(12) }, "2026-12-18");
-	assert.equal(metaLines(frontOf(closed)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n  stage: implement\n`);
+	assert.equal(metaLines(frontOf(closed)), `  lead: test-pilot\n  hero-branch: nosedive/katy/effort/alpha\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n      closed: 2026-12-11\n  stage: implement\n`);
 	const e = parseEffort(closed, "p")!;
 	assert.deepEqual([e.currentIteration, e.heroPr, e.lastPr?.iteration], [3, null, 2]);
 	let text = closed;
@@ -171,7 +171,7 @@ test("katy:pr --ensure and --attach write hero-pr on the current entry only; a r
 	assert.match(withHeroPr(ROOT(""), PR(13), 2), /^ {2}current-iteration: 2\n {2}iterations:\n {4}- n: 2\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/13\n/m);
 	// A converted root that still keeps an old key: written, the old key left untouched and unread.
 	const kept = withHeroPr(ROOT(`  hero-pr: 13\n  current-iteration: 4\n  iterations: []\n`), PR(14));
-	assert.equal(metaLines(frontOf(kept)), `  lead: test-pilot\n  hero-branch: nosedive/effort/alpha\n  hero-pr: 13\n  current-iteration: 4\n  iterations:\n    - n: 4\n      hero-pr: ${PR(14)}\n  stage: implement\n`);
+	assert.equal(metaLines(frontOf(kept)), `  lead: test-pilot\n  hero-branch: nosedive/katy/effort/alpha\n  hero-pr: 13\n  current-iteration: 4\n  iterations:\n    - n: 4\n      hero-pr: ${PR(14)}\n  stage: implement\n`);
 	// A root still on the old keys alone: refused, so no root holds two histories that disagree.
 	const old = ROOT(`  iteration: 4\n  hero-pr: ${PR(13)}\n`);
 	refuses(() => withHeroPr(old, PR(13), 4), /keeps meta\.iteration, meta\.hero-pr and no meta\.iterations, so it isn't rewritten: .*convert it by hand first/, "attach on an unconverted root");
@@ -258,23 +258,23 @@ test("the rpc contract: katy:efforts, katy:pr and katy:status answer heroPr, her
 		await createEffort(o, "alpha");
 		await switchEffort(o, "alpha");
 		// Iteration 3 of the effort: the local branch records to <effort branch>.3.
-		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha.3");
+		sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/katy/effort/alpha.3");
 		sh(o.main, "fetch", "-q", "origin");
-		sh(o.main, "branch", "--set-upstream-to", "origin/nosedive/effort/alpha.3", "alpha");
+		sh(o.main, "branch", "--set-upstream-to", "origin/nosedive/katy/effort/alpha.3", "alpha");
 		const path = sh(o.main, "ls-files", "efforts");
 		commit(o.main, "feat(alpha): its iterations", { [path]: readFileSync(join(o.main, path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: ${PR(13)}\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-18\n`) });
-		const open: FakePr = { id: "13", title: "Alpha: iteration 3", body: "", draft: false, branch: "nosedive/effort/alpha", target: "main", state: "open" };
+		const open: FakePr = { id: "13", title: "Alpha: iteration 3", body: "", draft: false, branch: "nosedive/katy/effort/alpha", target: "main", state: "open" };
 		const host = fakeHost([open]);
 		const env = { cwd: o.main, run: host.run, env: { ...process.env, NOSEDIVE_HERO: o.main } };
 		const lastPr = { number: 12, url: PR(12), state: "merged", iteration: 2 };
 		const efforts = await runCommand("efforts", {}, env);
 		const row = (efforts.efforts as Record<string, unknown>[]).find((e) => e.name === "alpha")!;
-		assert.deepEqual([efforts.iteration, row.heroPr, row.heroPrUrl, row.lastPr], [{ n: 3, branch: "nosedive/effort/alpha.3" }, 13, PR(13), lastPr]);
+		assert.deepEqual([efforts.iteration, row.heroPr, row.heroPrUrl, row.lastPr], [{ n: 3, branch: "nosedive/katy/effort/alpha.3" }, 13, PR(13), lastPr]);
 		for (const k of ["iterations", "legacyIterations", "currentIteration", "pastPrs"]) assert.ok(!(k in row), `a row has no ${k}`);
 		const pr = await runCommand("pr", { refresh: true }, env);
 		assert.deepEqual([pr.heroPr, pr.heroPrUrl, pr.lastPr, pr.iteration], [13, PR(13), lastPr, 3]);
 		const status = await runCommand("status", {}, env);
-		assert.deepEqual([status.effort, status.iteration], ["alpha", { n: 3, branch: "nosedive/effort/alpha.3" }]);
+		assert.deepEqual([status.effort, status.iteration], ["alpha", { n: 3, branch: "nosedive/katy/effort/alpha.3" }]);
 	} finally {
 		t.done();
 	}
@@ -289,19 +289,19 @@ test("a close through cutNext records the iterations in its start-iteration comm
 		// The trunk holds the root on iteration 2, PR 12 open, an old past-prs line left over, unread.
 		const m = join(t.root, "trunk");
 		sh(t.root, "clone", "-q", t.remote, m);
-		sh(m, "merge", "-q", "--ff-only", "origin/nosedive/effort/alpha");
+		sh(m, "merge", "-q", "--ff-only", "origin/nosedive/katy/effort/alpha");
 		writeFileSync(join(m, made.path), readFileSync(join(m, made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 2\n  iterations:\n    - n: 2\n      hero-pr: ${PR(12)}\n      work-prs:\n        - ${WORK(3)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n`));
 		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qam", "feat(alpha): iterations");
-		sh(m, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/nosedive/effort/alpha", "HEAD:refs/heads/nosedive/effort/alpha.2");
+		sh(m, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/nosedive/katy/effort/alpha", "HEAD:refs/heads/nosedive/katy/effort/alpha.2");
 		sh(o.main, "fetch", "-q", "origin");
-		sh(o.main, "reset", "-q", "--hard", "origin/nosedive/effort/alpha.2");
-		sh(o.main, "branch", "--set-upstream-to", "origin/nosedive/effort/alpha.2", "alpha");
-		const cut = await cutNext({ main: o.main, effort: { name: "alpha", branch: "nosedive/effort/alpha", path: made.path }, iteration: { n: 2, branch: "nosedive/effort/alpha.2" }, local: "alpha", source: sh(o.main, "rev-parse", "HEAD"), merged: true, mergedPr: { id: "12", url: PR(12) }, closedOn: "2026-12-19" });
+		sh(o.main, "reset", "-q", "--hard", "origin/nosedive/katy/effort/alpha.2");
+		sh(o.main, "branch", "--set-upstream-to", "origin/nosedive/katy/effort/alpha.2", "alpha");
+		const cut = await cutNext({ main: o.main, effort: { name: "alpha", branch: "nosedive/katy/effort/alpha", path: made.path }, iteration: { n: 2, branch: "nosedive/katy/effort/alpha.2" }, local: "alpha", source: sh(o.main, "rev-parse", "HEAD"), merged: true, mergedPr: { id: "12", url: PR(12) }, closedOn: "2026-12-19" });
 		assert.ok("commit" in cut, JSON.stringify(cut));
 		assert.equal(sh(o.main, "log", "-1", "--format=%s", cut.commit), "root(alpha): start iteration 3");
 		assert.equal(sh(o.main, "show", "--format=", "--name-only", cut.commit), made.path, "the root alone, in the one commit");
 		const root = sh(o.main, "show", `${cut.commit}:${made.path}`);
-		assert.equal(metaLines(frontOf(root)), `  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-19\n      work-prs:\n        - ${WORK(3)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n  lead: test-pilot\n  hero-branch: nosedive/effort/alpha`);
+		assert.equal(metaLines(frontOf(root)), `  past-prs:\n    - url: ${PR(10)}\n  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-pr: null\n    - n: 2\n      hero-pr: ${PR(12)}\n      state: merged\n      closed: 2026-12-19\n      work-prs:\n        - ${WORK(3)}\n    - n: 1\n      hero-pr: ${PR(11)}\n      state: merged\n  lead: test-pilot\n  hero-branch: nosedive/katy/effort/alpha`);
 		assert.deepEqual(cut.brings, [WORK(3)], "what iteration 2 brings (katy#340)");
 		const e = parseEffort(`${root}\n`, made.path)!;
 		assert.deepEqual([e.heroPr, e.lastPr, e.legacyIterations], [null, { number: 12, url: PR(12), state: "merged", iteration: 2 }, ["past-prs"]]);

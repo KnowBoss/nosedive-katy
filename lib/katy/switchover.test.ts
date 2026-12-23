@@ -45,7 +45,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 		// The checkout, the config and the marker.
 		assert.equal(sh(o.main, "branch", "--show-current"), "alpha");
 		assert.equal(config(o.main, HERO_KEY), HERO_ID);
-		assert.equal(config(o.main, "branch.alpha.merge"), "refs/heads/nosedive/effort/alpha");
+		assert.equal(config(o.main, "branch.alpha.merge"), "refs/heads/nosedive/katy/effort/alpha");
 		assert.deepEqual(readMarker(o.main) && [readMarker(o.main)!.effort, readMarker(o.main)!.branch], ["alpha", "alpha"]);
 		assert.equal(existsSync(switchingFile(o.main)), false, "the switch in flight is released");
 		// The thread: the pilot's request, katy's stand-by, then ready with the git config.
@@ -55,7 +55,7 @@ test("effort-switch opens a Switching thread tagged with the target, says stand 
 		const said = all.filter((i) => i.thread === done.thread && i.kind === "message").map((i) => i.text!);
 		assert.equal(said.length, 2);
 		assert.match(said[0]!, /^Please stand by while your environment is prepared for the alpha effort/);
-		assert.match(said[1]!, /^Ready: you're on \*\*alpha\*\*, on `alpha` \(recording to `nosedive\/effort\/alpha`, no PR yet\)/);
+		assert.match(said[1]!, /^Ready: you're on \*\*alpha\*\*, on `alpha` \(recording to `nosedive\/katy\/effort\/alpha`, no PR yet\)/);
 		assert.match(said[1]!, new RegExp(`\`\`\`\\n${HERO_KEY.replace(".", "\\.")} ${HERO_ID}\\n`));
 		assert.match(said[1]!, /Set `nosedive\.hero` to this hero's id/);
 		assert.match(said[1]!, /run `nosedive seed`/, "the pre-push gate is checked, not installed");
@@ -136,7 +136,7 @@ test("another pilot's effort: the switch goes through as its helper (helper: tru
 		assert.deepEqual([done.state, done.to, done.branch, done.helper], ["ready", "shaping", "shaping", true]);
 		assert.equal(sh(o.main, "branch", "--show-current"), "shaping");
 		assert.equal(readMarker(o.main)?.effort, "shaping");
-		assert.equal(sh(o.main, "rev-parse", "HEAD"), sh(o.main, "rev-parse", "origin/nosedive/effort/shaping"), "no commit on the effort's branch");
+		assert.equal(sh(o.main, "rev-parse", "HEAD"), sh(o.main, "rev-parse", "origin/nosedive/katy/effort/shaping"), "no commit on the effort's branch");
 		assert.match(sh(o.main, "show", `HEAD:${sh(o.main, "ls-files", "efforts/shaping")}`), /^ {2}lead: pilot-b$/m, "its lead is unchanged");
 		// The Switching thread is tagged with the effort, and the ready message says whose it stays.
 		const { items: all, threads } = await items(o.main);
@@ -159,21 +159,21 @@ test("a branch strictly behind is fast-forwarded; a diverged one is left as it i
 		const [a, b] = t.machines as [typeof t.machines[0], typeof t.machines[0]];
 		await createEffort(a, "alpha");
 		sh(b.main, "fetch", "-q", "origin");
-		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/effort/alpha");
+		sh(b.main, "switch", "-q", "-c", "alpha", "--track", "origin/nosedive/katy/effort/alpha");
 		// Another machine records the effort's PR: the switch fetches it, and the ready message names it.
 		const doc = sh(b.main, "ls-files", "efforts/alpha");
 		commit(b.main, "its PR", { [doc]: withCurrentPr(readFileSync(join(b.main, doc), "utf8"), "https://github.com/o/hero/pull/9") });
-		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		const r = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.deepEqual([r.state, r.heroPr], ["ready", 9]);
 		const said = (await items(a.main)).items.filter((i) => i.thread === r.thread && i.kind === "message").map((i) => i.text!);
-		assert.match(said[1]!, /\(recording to `nosedive\/effort\/alpha`, PR #9\)/);
+		assert.match(said[1]!, /\(recording to `nosedive\/katy\/effort\/alpha`, PR #9\)/);
 		assert.ok((r.did as string[]).some((d) => /Fast-forwarded `alpha` by 1 commit\./.test(d)), JSON.stringify(r.did));
 		assert.equal(sh(a.main, "rev-parse", "alpha"), sh(b.main, "rev-parse", "alpha"));
 		// Diverged: a's own commit, and b's new one.
 		commit(a.main, "mine");
 		commit(b.main, "theirs");
-		sh(b.main, "push", "-q", "origin", "alpha:nosedive/effort/alpha");
+		sh(b.main, "push", "-q", "origin", "alpha:nosedive/katy/effort/alpha");
 		const again = await runCommand("effort-switch", { to: "alpha", pilot: "test-pilot" }, { cwd: a.main });
 		assert.equal(again.state, "ready");
 		assert.ok((again.fix as string[]).some((f) => /1 commit its upstream lacks and is 1 behind/.test(f)), JSON.stringify(again.fix));

@@ -1,3 +1,4 @@
+import { featFile, scopeWorkBranches } from "./work-branch.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { KatyError } from "./channel.ts";
@@ -346,12 +347,18 @@ async function featPrs(hero: Hero, t: TeamEnv): Promise<Record<string, unknown>[
 		if (!/^kind: (?:[\w-]+:)?dive$/m.test(fm) || /^ {2}outcome: /m.test(fm)) continue;
 		const feat = fm.match(/^ {2}feat: (\S+)/m)?.[1] ?? null;
 		const block = fm.match(/^scopes:\n((?:[ -].*\n?)*)/m)?.[1] ?? "";
-		let repo: string | null = null;
-		for (const l of block.split("\n")) {
-			const k = l.match(/^ {0,2}- ([0-9a-f-]{36}):/);
-			if (k) repo = k[1]!;
-			const wb = l.match(/^\s+work-branch:\s*(\S+)/)?.[1] ?? l.match(/\bwork-branch:\s*([^,}\s]+)/)?.[1];
-			if (wb && repo) wanted.set(`${repo} ${wb}`, { repo, branch: wb, feat });
+		// The dive's own work branch for a repo, else its feat's (goal away-branch-signature): a dive lands onto the feat's.
+		const own = scopeWorkBranches(doc);
+		let featBranches = new Map<string, string>();
+		if (feat) {
+			try {
+				featBranches = scopeWorkBranches(readFileSync(featFile(hero.dir, feat), "utf8"));
+			} catch { /* the feat isn't in this checkout */ }
+		}
+		for (const k of block.matchAll(/^ {0,2}- ([0-9a-f-]{36}):/gm)) {
+			const repo = k[1]!;
+			const wb = own.get(repo.toLowerCase()) ?? featBranches.get(repo.toLowerCase());
+			if (wb) wanted.set(`${repo} ${wb}`, { repo, branch: wb, feat });
 		}
 	}
 	const out: Record<string, unknown>[] = [];

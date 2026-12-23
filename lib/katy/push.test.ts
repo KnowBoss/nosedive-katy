@@ -47,7 +47,7 @@ test("featMessage: feat(<name>): <summary>, its subjects briefly, records and bo
 	assert.ok(!m.includes("picked") && !m.includes("crud meta"));
 });
 
-/** A hero on a GitHub origin (rewritten to the bare remote) whose effort `alpha` (branch nosedive/effort/alpha, checked out as `alpha`) holds feat commits and records. */
+/** A hero on a GitHub origin (rewritten to the bare remote) whose effort `alpha` (branch nosedive/katy/effort/alpha, checked out as `alpha`) holds feat commits and records. */
 async function hero() {
 	const t = team(1, "git@github.com:o/hero.git");
 	const o = t.machines[0]!;
@@ -62,8 +62,8 @@ async function hero() {
 		sh(o.main, "commit", "-q", "--allow-empty", "-m", subject);
 		return sh(o.main, "rev-parse", "HEAD");
 	};
-	const push = () => sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/effort/alpha");
-	return { t, o, commit, push, effort: { name: "alpha", branch: "nosedive/effort/alpha" } };
+	const push = () => sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/nosedive/katy/effort/alpha");
+	return { t, o, commit, push, effort: { name: "alpha", branch: "nosedive/katy/effort/alpha" } };
 }
 
 test("planPush: one commit per feat on the trunk, records dropped, tree equal to the rebased tip; refs untouched", async () => {
@@ -84,7 +84,7 @@ test("planPush: one commit per feat on the trunk, records dropped, tree equal to
 		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "add", ".");
 		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qm", "trunk work");
 		sh(m, "push", "-q", "origin", "main");
-		const before = sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0]!;
+		const before = sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0]!;
 		const local = sh(h.o.main, "rev-parse", "alpha");
 
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
@@ -99,8 +99,8 @@ test("planPush: one commit per feat on the trunk, records dropped, tree equal to
 		assert.equal(sh(h.o.main, "rev-parse", `${plan.tip}^^^`), sh(h.o.main, "rev-parse", "origin/main"), "on the trunk's new tip");
 		assert.equal(sh(h.o.main, "show", `${plan.tip}:trunk.txt`), "trunk");
 		assert.equal(sh(h.o.main, "show", `${plan.tip}:kb/dive.md`), "dive\nturn", "the records' changes are kept");
-		assert.equal(plan.command, `git -C ${h.o.main} push --force-with-lease=nosedive/effort/alpha:${before} origin ${plan.tip}:refs/heads/nosedive/effort/alpha`);
-		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "nothing pushed");
+		assert.equal(plan.command, `git -C ${h.o.main} push --force-with-lease=nosedive/katy/effort/alpha:${before} origin ${plan.tip}:refs/heads/nosedive/katy/effort/alpha`);
+		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0], before, "nothing pushed");
 		assert.equal(sh(h.o.main, "rev-parse", "alpha"), local, "no local ref moved");
 		assert.equal(sh(h.o.main, "status", "--porcelain", "--untracked-files=no"), "", "no working tree touched");
 	} finally {
@@ -138,15 +138,15 @@ test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive
 		h.push();
 		// A feat worktree whose branch records to the effort's branch, then a dive on deck in it.
 		const wt = join(h.o.main, ".nosedive", "local", "feats", "chat");
-		sh(h.o.main, "worktree", "add", "-q", "-b", "chat-home", wt, "origin/nosedive/effort/alpha");
-		sh(h.o.main, "branch", "-q", "--set-upstream-to", "origin/nosedive/effort/alpha", "chat-home");
+		sh(h.o.main, "worktree", "add", "-q", "-b", "chat-home", wt, "origin/nosedive/katy/effort/alpha");
+		sh(h.o.main, "branch", "-q", "--set-upstream-to", "origin/nosedive/katy/effort/alpha", "chat-home");
 		const token = diverToken(sh(wt, "rev-parse", "--show-toplevel"), "chat-home", EMAIL);
 		sh(wt, "switch", "-q", "-c", `nosedive-${token}-${dive}`);
 		writeFileSync(join(h.o.main, "chat.txt"), "dirty");
 		sh(h.o.main, "add", "chat.txt");
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		const why = plan.refusals.map((r) => `${r.step}: ${r.why} [${(r.items ?? []).join("; ")}]`);
-		assert.ok(why.some((w) => /^check: a dive is on deck recording to nosedive\/effort\/alpha/.test(w) && w.includes(dive)), why.join("\n"));
+		assert.ok(why.some((w) => /^check: a dive is on deck recording to nosedive\/katy\/effort\/alpha/.test(w) && w.includes(dive)), why.join("\n"));
 		assert.ok(why.some((w) => /^check: uncommitted changes/.test(w) && w.includes(h.o.main)), why.join("\n"));
 		assert.ok(why.some((w) => /^condense: landed dives not yet dropped: drop them first \(katy condenses\)/.test(w) && w.includes(dive)), why.join("\n"));
 		assert.ok(why.some((w) => /^compact: commits with no feat label/.test(w) && w.includes("tidy by hand")), why.join("\n"));
@@ -159,7 +159,7 @@ test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive
 		sh(wt, "add", ".");
 		sh(wt, "commit", "-qm", "feat(chat.x): local only");
 		const again = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
-		assert.ok(again.refusals.some((r) => /a worktree holds commits origin\/nosedive\/effort\/alpha lacks/.test(r.why) && r.items!.some((i) => i.includes(wt))));
+		assert.ok(again.refusals.some((r) => /a worktree holds commits origin\/nosedive\/katy\/effort\/alpha lacks/.test(r.why) && r.items!.some((i) => i.includes(wt))));
 	} finally {
 		h.t.done();
 	}
@@ -229,8 +229,8 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 		h.commit("feat(state.x): the ref", { "state.txt": "ref\n" });
 		h.push();
 		const wt = join(h.o.main, ".nosedive", "local", "feats", "state");
-		sh(h.o.main, "worktree", "add", "-q", "--track", "-b", "state-home", wt, "origin/nosedive/effort/alpha");
-		const before = sh(h.o.main, "rev-parse", "origin/nosedive/effort/alpha");
+		sh(h.o.main, "worktree", "add", "-q", "--track", "-b", "state-home", wt, "origin/nosedive/katy/effort/alpha");
+		const before = sh(h.o.main, "rev-parse", "origin/nosedive/katy/effort/alpha");
 		const host = fakeHost();
 		const env = { cwd: h.o.main, run: host.run };
 
@@ -246,19 +246,19 @@ test("katy:push: --dry-run plans and changes nothing; a run answers the push; on
 		const run = await runCommand("push", {}, env);
 		const pending = JSON.parse(readFileSync(pendingFile(h.o.main), "utf8"));
 		assert.equal(pending.old, before);
-		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "katy:push never pushes itself");
+		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0], before, "katy:push never pushes itself");
 		// a subagent runs the printed command with the pilot's word (here against the temp remote): one plain force push with a lease, literal values.
 		const command = String(run.command);
-		assert.match(command, /^git -C \S+ push --force-with-lease=nosedive\/effort\/alpha:[0-9a-f]{40} origin [0-9a-f]{40}:refs\/heads\/nosedive\/effort\/alpha$/);
+		assert.match(command, /^git -C \S+ push --force-with-lease=nosedive\/katy\/effort\/alpha:[0-9a-f]{40} origin [0-9a-f]{40}:refs\/heads\/nosedive\/katy\/effort\/alpha$/);
 		const argv = command.split(" ").slice(1);
 		sh(argv[1]!, ...argv.slice(2));
-		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], pending.tip);
+		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/katy/effort/alpha").split(/\s/)[0], pending.tip);
 
 		const fin = await runCommand("push", {}, env);
 		const done = fin.steps as Record<string, any>[];
 		assert.deepEqual(done.map((s) => s.step), ["pushed", "realign", "describe"]);
 		assert.equal(done[2]!.pr.action, "created", "the PR is ensured on the new tip");
-		assert.equal(host.prs[0]!.branch, "nosedive/effort/alpha");
+		assert.equal(host.prs[0]!.branch, "nosedive/katy/effort/alpha");
 		const moved = done[1]!.worktrees as { path: string; result: string }[];
 		assert.deepEqual(moved.map((w) => [w.path, w.result]).sort(), [[h.o.main, "reset"], [wt, "reset"]].sort(), "realigned before the PR is described");
 		assert.equal(sh(h.o.main, "rev-parse", "HEAD^"), pending.tip, "the hero-pr commit lands on the new tip");
@@ -290,7 +290,7 @@ test("katy:push refuses while a dive packed on the branch is open: its ref was c
 		h.commit("pack(0000aa.chat.x): put it down", { [`kb/${dive}.md`]: `---\nkind: dive\nid: ${dive}\nname: 0000aa.chat.x\nmeta:\n  feat: x\n  packer: ${EMAIL}\n---\n\n## Pack\n` });
 		h.push();
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
-		const refusal = plan.refusals.find((r) => r.step === "condense" && /open dives recorded on nosedive\/effort\/alpha/.test(r.why));
+		const refusal = plan.refusals.find((r) => r.step === "condense" && /open dives recorded on nosedive\/katy\/effort\/alpha/.test(r.why));
 		assert.ok(refusal, plan.refusals.map((r) => r.why).join("\n"));
 		assert.deepEqual(refusal.items, [dive]);
 		assert.equal(plan.command, null);
@@ -322,14 +322,14 @@ test("realign skips a worktree with commits the old tip lacks, and one with unco
 		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
 		h.push();
 		const old = sh(h.o.main, "rev-parse", "HEAD");
-		sh(h.o.main, "branch", "-q", "--set-upstream-to", "origin/nosedive/effort/alpha", "alpha");
+		sh(h.o.main, "branch", "-q", "--set-upstream-to", "origin/nosedive/katy/effort/alpha", "alpha");
 		const tip = sh(h.o.main, "commit-tree", `${old}^{tree}`, "-p", "origin/main", "-m", "compacted");
 		writeFileSync(join(h.o.main, "chat.txt"), "dirty");
-		const r = await realign(h.o.main, "nosedive/effort/alpha", old, tip);
+		const r = await realign(h.o.main, "nosedive/katy/effort/alpha", old, tip);
 		assert.deepEqual(r.map((x) => [x.result, x.why]), [["skipped", "uncommitted changes"]]);
 		sh(h.o.main, "checkout", "--", "chat.txt");
 		h.commit("feat(chat.x): local", { "l.txt": "l" });
-		const r2 = await realign(h.o.main, "nosedive/effort/alpha", old, tip);
+		const r2 = await realign(h.o.main, "nosedive/katy/effort/alpha", old, tip);
 		assert.equal(r2[0]!.result, "skipped");
 		assert.match(r2[0]!.why!, /holds commits the old tip lacks: git -C .* rebase --onto/);
 	} finally {
@@ -446,7 +446,7 @@ test("a helper on another pilot's effort: katy:push, pr --ensure and pr --attach
 		await createEffort(o, "shaping", { pilot: "pilot-b" });
 		await switchEffort(o, "shaping");
 		const tip = sh(o.main, "rev-parse", "HEAD");
-		const remote = sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/effort/shaping");
+		const remote = sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/katy/effort/shaping");
 		const env = { cwd: o.main };
 		const refused = (name: string, params: Record<string, unknown>) => runCommand(name, params, env).then(() => "ok", (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
 		for (const [name, params, what] of [["push", {}, "katy:push compacts and force-pushes its branch"], ["pr", { ensure: true }, "katy:pr --ensure writes its PR's title and description"], ["pr", { attach: "7" }, "katy:pr --attach writes its root's hero-pr"]] as const) {
@@ -459,7 +459,7 @@ test("a helper on another pilot's effort: katy:push, pr --ensure and pr --attach
 		assert.doesNotMatch(await refused("pr", { ensure: true, "dry-run": true }), /^helper: /);
 		assert.equal(existsSync(pendingFile(o.main)), false, "no pending push written");
 		assert.equal(sh(o.main, "rev-parse", "HEAD"), tip);
-		assert.equal(sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/effort/shaping"), remote, "the effort's branch on origin is untouched");
+		assert.equal(sh(o.main, "ls-remote", "origin", "refs/heads/nosedive/katy/effort/shaping"), remote, "the effort's branch on origin is untouched");
 		// Its own pilot's effort: no helper gate.
 		await createEffort(o, "alpha");
 		await switchEffort(o, "alpha");
