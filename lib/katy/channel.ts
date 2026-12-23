@@ -233,7 +233,7 @@ export type KatyEvent =
 	| { kind: "connect"; at: string; session: string; harness: string; model?: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
-	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand; attribution?: "unsure" } & Who)
+	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand; attribution?: "unsure"; draft?: true } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark; approval?: ApprovalAsk }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
@@ -263,6 +263,7 @@ export type KatyEvent =
 	| { kind: "assign"; id: string; at: string; ids: string[]; thread: string; session: string; title?: string }
 	/** The pilot (through an app) or katy parked a thread (an idea or spec kept for later), or unparked it (katy-rpc 1.26.74). */
 	| ({ kind: "park"; id: string; at: string; thread: string; parked: boolean; by: "pilot" | "katy"; session?: string } & Who)
+	| ({ kind: "send-draft"; id: string; at: string; thread: string; message: string } & Who)
 	/** The pilot (through an app) or katy retitled a thread (katy-rpc 1.27.6): its title from here on, never a derived one. */
 	| ({ kind: "title"; id: string; at: string; thread: string; title: string; by: "pilot" | "katy"; session?: string } & Who);
 
@@ -300,7 +301,7 @@ export type KatyItem =
  * on an unpark, or on activity, as a snooze does: the pilot's message or quick action there, a question of katy's
  * there (it waits on the pilot), or a close or delete.
  */
-export type KatyThread = { id: string; title?: string; titleDerived?: true; titledBy?: "pilot" | "katy"; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat; parked?: true; parkedAt?: string; parkedBy?: "pilot" | "katy" };
+export type KatyThread = { id: string; title?: string; titleDerived?: true; titledBy?: "pilot" | "katy"; state: "open" | "resolved" | "deleted"; checking: boolean; asked: ThreadAsk | null; snoozed: string | null; carried: ThreadCarry | null; new: boolean; at: string; updatedAt: string; effort: string | null; feat?: ThreadFeat; parked?: true; parkedAt?: string; parkedBy?: "pilot" | "katy"; draft?: true; draftAt?: string; sentAt?: string };
 export type ThreadFeat = { id: string; name?: string };
 
 /**
@@ -577,6 +578,17 @@ export function fold(events: readonly KatyEvent[]): Folded {
 			else if (thread && !event.parked) unpark(thread);
 			continue;
 		}
+		if (event.kind === "send-draft") {
+			const thread = threads.get(event.thread);
+			const item = byId.get(event.message);
+			if (thread?.draft && item?.kind === "message" && item.from === "pilot" && item.status === "queued") {
+				delete thread.draft;
+				delete thread.draftAt;
+				thread.sentAt = event.at;
+				forKaty(item);
+			}
+			continue;
+		}
 		if (event.kind === "title") {
 			// Not activity either: a retitle names the thread anew, and leaves its place in the feed (updatedAt) as it was.
 			const thread = threads.get(event.thread);
@@ -663,7 +675,12 @@ export function fold(events: readonly KatyEvent[]): Folded {
 					...(event.command ? { command: event.command } : {}),
 				};
 				items.push(item);
-				forKaty(item);
+				if (event.draft && thread) {
+					// Visible in the thread and addressable by a later send-draft, but absent from delivery until then.
+					byId.set(item.id, item);
+					thread.draft = true;
+					thread.draftAt = event.at;
+				} else forKaty(item);
 			} else {
 				const thread = touchThread(event.thread ?? event.id, event.at, event.thread ? undefined : event.title, !event.thread && event.titleDerived);
 				if (thread) {
@@ -1366,7 +1383,7 @@ export function threadOwners(events: readonly KatyEvent[], o: { allSignals?: boo
 		if (event.kind === "message" || event.kind === "question" || event.kind === "signal") return byId.get(event.id);
 		if (event.kind === "answer") return byId.get(event.question);
 		if (event.kind === "withdraw") return byId.get(event.id);
-		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "assign" || event.kind === "park" || event.kind === "title") return event.thread;
+		if (event.kind === "thread" || event.kind === "tag" || event.kind === "feat" || event.kind === "assign" || event.kind === "park" || event.kind === "send-draft" || event.kind === "title") return event.thread;
 		return undefined;
 	};
 	return { owner, byId };
@@ -3038,7 +3055,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/** The pilot's message, queued for katy's next hook-mode wait, even with no katy connected. */
-		async tell(text: unknown, pilot: Pilot, opts: { thread?: unknown; images?: unknown; command?: unknown; instruction?: unknown } = {}) {
+		async tell(text: unknown, pilot: Pilot, opts: { thread?: unknown; images?: unknown; command?: unknown; instruction?: unknown; draft?: boolean } = {}) {
 			const who = cleanPilot(pilot);
 			const images = cleanImages(opts.images);
 			let command: KatyCommand | undefined;
@@ -3049,9 +3066,13 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
 			const body = cleanText(text, "a message");
-			await revive(cleanThread(opts.thread).thread);
+			const wanted = cleanThread(opts.thread).thread;
+			if (opts.draft && wanted) throw new KatyError("--draft starts a new thread; it cannot continue one.", 400, "invalid");
+			await revive(wanted);
 			// The no-hooks fallback of a chat-mode katy (`--via chat`): filed and heard as the harness hooks file theirs.
-			const current = who.via === "chat" ? await claim() : null;
+			// A draft (or the pilot's word that releases one) still uses the delivery queue even in the no-hooks chat fallback.
+			const draftReply = who.via === "chat" && wanted ? foldOf(await events()).threads.get(wanted)?.draft === true : false;
+			const current = who.via === "chat" && !opts.draft && !draftReply ? await claim() : null;
 			if (current && (current.mode ?? "chat") === "chat") {
 				return locked(async () => {
 					const thread = cleanThread(opts.thread).thread ?? liveThread(foldOf(await events()), current.thread) ?? UNSORTED_THREAD;
@@ -3060,9 +3081,34 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 					return { id: event.id, at: event.at, thread };
 				});
 			}
-			const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, ...cleanThread(opts.thread), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) } as const;
-			await append(event);
-			return { id: event.id, at: event.at, thread: event.thread ?? event.id };
+			return locked(async () => {
+				const all = await events();
+				const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, ...(wanted ? { thread: wanted } : {}), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}), ...(opts.draft ? { draft: true as const } : {}) } as const;
+				const thread = wanted ? foldOf(all).threads.get(wanted) : undefined;
+				if (thread?.draft) {
+					const original = all.find((each) => each.kind === "message" && each.from === "pilot" && each.draft && (each.thread ?? each.id) === wanted);
+					if (original?.kind === "message") await appendNow({ kind: "send-draft", id: randomUUID(), at: iso(), thread: wanted!, message: original.id, ...who }, event);
+					else await appendNow(event);
+				} else await appendNow(event);
+				return { id: event.id, at: event.at, thread: event.thread ?? event.id, ...(opts.draft ? { draft: true, draftAt: event.at } : {}) };
+			});
+		},
+
+		async sendDraft(thread: unknown, pilot: Pilot) {
+			const name = cleanId(thread, "The draft thread");
+			await revive(name);
+			const who = cleanPilot(pilot);
+			return locked(async () => {
+				const all = await events();
+				const found = foldOf(all).threads.get(name);
+				if (!found) throw new KatyError("There is no such thread.", 404, "missing");
+				if (!found.draft) return { thread: name, changed: false, sentAt: found.sentAt ?? null };
+				const original = all.find((each) => each.kind === "message" && each.from === "pilot" && each.draft && (each.thread ?? each.id) === name);
+				if (original?.kind !== "message") throw new KatyError("This draft has no original message.", 409, "invalid");
+				const event: KatyEvent = { kind: "send-draft", id: randomUUID(), at: iso(), thread: name, message: original.id, ...who };
+				await appendNow(event);
+				return { thread: name, message: original.id, changed: true, sentAt: event.at };
+			});
 		},
 
 		/**
@@ -3479,6 +3525,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 	return {
 		...api,
 		tell: (...args: Parameters<typeof api.tell>) => keyed(() => api.tell(...args)),
+		sendDraft: (...args: Parameters<typeof api.sendDraft>) => keyed(() => api.sendDraft(...args)),
 		answer: (...args: Parameters<typeof api.answer>) => keyed(() => api.answer(...args)),
 		closeByPilot: (...args: Parameters<typeof api.closeByPilot>) => keyed(() => api.closeByPilot(...args)),
 		reopen: (...args: Parameters<typeof api.reopen>) => keyed(() => api.reopen(...args)),

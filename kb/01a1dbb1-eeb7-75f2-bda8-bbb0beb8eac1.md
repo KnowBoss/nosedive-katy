@@ -137,6 +137,8 @@ links:
       rel: actions.feat
   - .nosedive/kinds/01a289cd-a98a-7659-900a-a683d3b76f6a.md:
       rel: kinds.feat
+  - kb/01a2a0aa-9443-7a28-b56c-abac42648e84.md:
+      rel: actions.feat
 ---
 
 # katy
@@ -192,6 +194,7 @@ links:
 - [State file](01a25bd8-9afd-75ad-aa23-27c49f9ce1ff.md): Reads one file at the pilot's state ref, fetched first: what an app migrating from its old store there reads
 - [Status](01a25325-cfc4-748f-95a9-3b6ffb17a88b.md): The hero at a glance: katy's connection, what waits for katy, worktrees and docks
 - [Tell](01a25325-d2b9-7d9e-9e4e-e0b34df6b21f.md): The pilot tells katy something; it waits for katy's next wait
+- [Send draft](01a2a0aa-9443-7a28-b56c-abac42648e84.md): Sends a draft thread to katy while preserving its original message time
 - [Thread](01a25325-d14e-7389-8d4d-ddd5c75d008e.md): The conversation as an app shows it, oldest first, with katy's connection
 - [Thread assign](01a25c6a-e260-7ef4-84b7-1416bfb57b79.md): Katy files a chat message, and the reply that answers it, into a thread, or starts one with it; the claim's current thread follows
 - [Thread feat](01a266e1-e59d-7e46-b72c-772838c44260.md): Katy sets a thread's feat (a kb doc id), or clears it with none; idempotent

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { makeHero, runImpl, tempDir } from "../lib/katy/test-hero.ts";
 import { ifb37dc3372d3561c94e9ed582508641b as connect } from "./ifb37dc3372d3561c94e9ed582508641b.ts";
-import { i44d8057f990f562eb156a2a4abc74341 as tell } from "./i44d8057f990f562eb156a2a4abc74341.ts";
+import { i513049662605565982dcc7f5c371f636 as tell } from "./i513049662605565982dcc7f5c371f636.ts";
 import { i5634fd2ac27a5c3e8732db5c7254f11e as status } from "./i5634fd2ac27a5c3e8732db5c7254f11e.ts";
 
 test("status", async () => {
