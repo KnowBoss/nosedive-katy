@@ -925,7 +925,7 @@ export const COMMANDS: Command[] = [
 				brainsView(hero, env),
 				// The current effort's root, the `--at` new docs are minted with (null in the hero mode or with no effort).
 				effortNow(hero, env).then(async (effort) => [effort, await iterationNow(hero.dir, effort)] as const),
-				status(hero, channel),
+				status(hero, channel, env.now?.() ?? Date.now()),
 				pilotPresenceOf(hero, channel, env),
 				channel.events(),
 				channel.threads(),
