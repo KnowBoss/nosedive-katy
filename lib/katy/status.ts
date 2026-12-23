@@ -77,7 +77,7 @@ export function queue(items: readonly KatyItem[]) {
 	};
 }
 
-export async function status(hero: Hero, channel: KatyChannel) {
+export async function status(hero: Hero, channel: KatyChannel, now = Date.now()) {
 	// The git reads start together and run while the channel is read; overlapping status calls share them (sharedRead).
 	const reads = Promise.all([sharedRead(`head\0${hero.dir}`, () => Promise.all([gitAsync(hero.dir, "symbolic-ref", "--short", "-q", "HEAD"), gitAsync(hero.dir, "status", "--porcelain")])), readWorktrees(hero)]);
 	const items = await channel.items(1000);
@@ -93,6 +93,6 @@ export async function status(hero: Hero, channel: KatyChannel) {
 		docks: docks(hero),
 		builds: listBuilds(hero),
 		// Periodic chores katy owns: the quality assessment when KATY.md opts in (read from git, no fetch).
-		due: await dueChores(hero.dir),
+		due: await dueChores(hero.dir, now),
 	};
 }

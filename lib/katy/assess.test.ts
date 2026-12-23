@@ -265,15 +265,15 @@ test("--write commits the doc alone on a branch of its own for the trunk's PR, n
 		assert.equal(remote("log", "-1", "--format=%s", w.branch), "root(hero): quality report 2026-11-26..2026-12-10");
 		assert.equal(remote("diff-tree", "--no-commit-id", "--name-only", "-r", w.branch), w.path, "the commit holds only the doc");
 		assert.match(remote("show", `${w.branch}:${w.path}`), /^kind: katy:assessment$/m);
-		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"], "the next pull assesses the same repos, the unread ones included");
-		assert.equal((await newestAssessment(main))?.until, "2026-11-11", "and the same baseline");
+		assert.deepEqual((await newestAssessment(main, undefined, undefined, { now: NOW }))?.repos, ["app", "svc"], "the next pull assesses the same repos, the unread ones included");
+		assert.equal((await newestAssessment(main, undefined, undefined, { now: NOW }))?.until, "2026-11-11", "and the same baseline");
 		const due = await assessmentDue(main, NOW);
 		assert.deepEqual([due.due, due.ageDays, due.last?.path], [false, 0, w.path]);
 		assert.equal((await assessmentDue(main, NOW + 14 * 86_400_000)).due, true, "14 days on: due again");
 		// Without KATY.md's Quality assessment section the hero hasn't opted in: onboard and status list no chore.
 		const onboard = await runCommand("onboard", {}, { cwd: main, now: () => NOW });
 		assert.deepEqual(onboard.due, []);
-		const status = await runCommand("status", {}, { cwd: main });
+		const status = await runCommand("status", {}, { cwd: main, now: () => NOW });
 		assert.deepEqual(status.due, []);
 	} finally {
 		t.done();
@@ -504,11 +504,11 @@ test("a mistyped --repos name is left out of the report and the next assessment;
 		assert.deepEqual(p.unread.map((u) => u.code), ["no-doc"]);
 		const w = await writeReport(hero, "- Fine.", { now: NOW });
 		assert.equal(sh(t.remote, "show", `${w.branch}:${w.path}`).includes("ap@p"), false);
-		assert.deepEqual((await newestAssessment(main))?.repos, ["app"]);
+		assert.deepEqual((await newestAssessment(main, undefined, undefined, { now: NOW }))?.repos, ["app"]);
 		// A report that lists a gone repo doc: the next pull drops it rather than listing it unread for good.
 		const gone = renderReport({ ...pulled(), assessed: "2026-12-10", unread: [{ repo: "old", why: "its repo doc is gone", code: "doc-gone" }, { repo: "svc", why: "x", code: "az-logged-out" }] }, "- Fine.", { id: "01a25000-0000-7000-8000-000000000777", heroRoot: null });
 		commit(main, "report", { [gone.path]: gone.text });
-		assert.deepEqual((await newestAssessment(main))?.repos, ["app", "svc"]);
+		assert.deepEqual((await newestAssessment(main, undefined, undefined, { now: NOW }))?.repos, ["app", "svc"]);
 	} finally {
 		t.done();
 	}
@@ -739,7 +739,7 @@ test("the next assessment reads its repos from the front matter only, not from t
 		const main = t.machines[0]!.main;
 		const doc = renderReport({ ...pulled(), unread: [] }, "- Note:\n    - repo: \"secret-internal-repo\"\n      why: \"x\"", { id: "01a25000-0000-7000-8000-000000000888", heroRoot: null });
 		commit(main, "report", { [doc.path]: doc.text });
-		assert.deepEqual((await newestAssessment(main))?.repos, ["app"]);
+		assert.deepEqual((await newestAssessment(main, undefined, undefined, { now: NOW }))?.repos, ["app"]);
 	} finally {
 		t.done();
 	}
@@ -1087,7 +1087,7 @@ test("reports to a separate branch: made from the trunk when missing, the doc an
 		assert.match(due1.performance.say, /^Last report 2026-12-09, against the baseline per 14 days: merged 3 vs 0\.2 \(better\); revertsPer100 33\.3 vs 0 \(worse\)/);
 		// Fourteen days on: a second report on the same branch, linked first; the trend runs oldest first.
 		draftAt(hero, "2026-12-23", NOW + 14 * DAYS, (p) => ({ ...p, repos: p.repos.map((r) => ({ ...r, windows: r.windows.map((m) => ({ ...m, merged: 4, reverts: 0 })) })) }));
-		assert.equal(((await runCommand("status", {}, { cwd: main })).due as { due: boolean }[])[0]!.due, false, "status reads it too");
+		assert.equal(((await runCommand("status", {}, { cwd: main, now: () => NOW })).due as { due: boolean }[])[0]!.due, false, "status reads it too");
 		const w2 = await writeReport(hero, "- Reverts are down.", { now: NOW + 14 * DAYS });
 		assert.deepEqual([w2.pushed, w2.created], [true, undefined]);
 		assert.equal(sh(t.remote, "rev-parse", "quality-reports^"), w.commit, "built on the branch, never forced");
@@ -1229,10 +1229,10 @@ test("katy:assess --write opens the report's PR into the trunk, retries a failed
 		const next = (anew.written as { branch: string }).branch;
 		assert.deepEqual([(anew.written as { pushed: boolean }).pushed, next, (anew.reportPr as { action: string }).action], [true, "nosedive/katy/assess/2026-12-09-2", "created"]);
 		// due reads no network: the abandoned branch, recorded by --write, is skipped there too.
-		assert.equal((await newestAssessment(main))?.ref, `refs/remotes/origin/${next}`);
+		assert.equal((await newestAssessment(main, undefined, undefined, { now: NOW }))?.ref, `refs/remotes/origin/${next}`);
 		sh(t.remote, "update-ref", "-d", `refs/heads/${next}`);
 		sh(main, "update-ref", "-d", `refs/remotes/origin/${next}`);
-		assert.equal(await newestAssessment(main), null, "the abandoned branch's report never counts");
+		assert.equal(await newestAssessment(main, undefined, undefined, { now: NOW }), null, "the abandoned branch's report never counts");
 	} finally {
 		t.done();
 	}
@@ -1261,7 +1261,7 @@ test("katy:assess --write: a report merged into the trunk by rebase (new sha) is
 		assert.deepEqual([(again.written as { branch: string }).branch, (again.written as { existing?: unknown }).existing !== undefined, again.reportPr], ["main", true, undefined]);
 		assert.equal(host.prs.length, 1, "no second PR");
 		assert.equal(sh(main, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/katy/assess/"), "", "the deleted report branch is pruned, so due no longer reads it");
-		assert.equal((await newestAssessment(main))?.ref, "refs/remotes/origin/main");
+		assert.equal((await newestAssessment(main, undefined, undefined, { now: NOW }))?.ref, "refs/remotes/origin/main");
 	} finally {
 		t.done();
 	}
