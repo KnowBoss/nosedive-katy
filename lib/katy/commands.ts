@@ -967,12 +967,19 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>]",
+		name: "tell", side: "app", usage: "tell <text> --pilot <user> [--device <id>] [--via <app>] [--thread <id>] [--images <names>] [--command <name>] [--instruction <text>] [--effort <name>] [--draft]",
 		gist: "The pilot tells katy something, with images and a /katy: command; it waits for katy's next hook-mode wait, even while katy is disconnected",
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.
 			const images = list(params, "images").concat(list(params, "image")).flatMap((names) => names.split(",")).map((name) => name.trim()).filter(Boolean);
-			return tagThread(env, params, await open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction") }), "pilot");
+			return tagThread(env, params, await open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction"), draft: flag(params, "draft") }), "pilot");
+		},
+	},
+	{
+		name: "send-draft", side: "app", usage: "send-draft <thread> --pilot <user> [--device <id>] [--via <app>]",
+		gist: "Sends a draft thread to katy's next wait while preserving its original message time",
+		async run(params, env) {
+			return open(env).channel.sendDraft(str(params, "thread"), pilot(params));
 		},
 	},
 	{
