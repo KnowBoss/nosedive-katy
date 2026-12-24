@@ -11,9 +11,10 @@ import { type Bucket, type CapeBucket, capeBuckets, type CommitBuckets, CORE_TOO
 // mechanical-commit-subjects), rebuilds the branch's history on the trunk as one commit per bucket, the files deciding each
 // commit's subject through core's classifier (in memory: git merge-tree and commit-tree, never a working tree), checks the
 // compacted tree equals the rebased one, and, on the pilot's word, runs the lease push itself, core's pre-push hook running.
-// It then describes the PR and realigns the hero's clean worktrees on the new tip. The re-check and the buckets are only
-// for a hero whose config turns the commit-subjects check on for the branch: off (the default), it compacts by feat, as
-// before, re-checking nothing, so it needs nothing of core and works on a core without the commit-subjects functions.
+// It then describes the PR and realigns the hero's clean worktrees on the new tip. Buckets by default: whenever the running
+// core has the commit-subjects functions it compacts by bucket, whatever the hero's setting; on a core without them it
+// compacts by feat, as before. The re-check (and any refusal by subject) is only for a hero whose config turns the
+// commit-subjects check on for the branch; such a hero, on a core without the functions, is refused, saying to update nosedive.
 
 const parseWorktrees = parseWorktreeList;
 
@@ -27,10 +28,10 @@ export type Commit = { sha: string; subject: string; files: string[] };
 /** A subject without its prefix (`feat(x): `, `root(hero): `, `misc: `, `katy: `): the gist it carries. */
 export const gistOf = (subject: string) => subject.replace(/^[A-Za-z][\w-]*(?:\([^)]*\))?!?:\s*/, "").trim();
 
-// ---- compaction by feat: the hero's commit-subjects check off (the default)
+// ---- compaction by feat: the fallback on a core without the commit-subjects functions
 //
-// A hero that leaves `commit-subjects` off is compacted as before mechanical commit subjects, needing nothing of core:
-// one commit per feat (or root, or KATY.md alone), the commits' own subjects deciding the group.
+// On a core without commitBuckets (and the hero's check off), a branch is compacted as before mechanical commit subjects,
+// needing nothing of core: one commit per feat (or root, or KATY.md alone), the commits' own subjects deciding the group.
 
 /** The hero's KATY.md, at its top: a hero takes `katy: <summary>` for a commit that touches it alone. */
 export const KATY_FILE = "KATY.md";
@@ -227,7 +228,7 @@ export type Plan = {
 	buckets: BucketCommit[];
 	/** The whole-branch re-check (core's check-commit-subjects over trunk..branch) run before compacting; mode `off`: none, the hero's check off. */
 	subjects: { mode: string | null; why: string; commits: number } | null;
-	/** How the commits were built: by bucket (the hero's check on), else by feat, replaying each feat's commits or, when they interleave, by files. */
+	/** How the commits were built: by bucket (the running core has the commit-subjects functions), else by feat, replaying each feat's commits or, when they interleave, by files. */
 	how: "by-buckets" | "by-commits" | "by-files" | null;
 	/** Dives still packed on the branch: listed, never touched. */
 	packed: string[];
@@ -401,9 +402,10 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	// 3. The re-check, only when the hero's config (at the history compacted) turns the check on for the branch: the
 	// branch's whole history since the trunk, as core's pre-push hook judges a push. Every commit on it passed that hook
 	// unless pushed with --no-verify: such a commit stops the push here, named with the subject it needs. Off, nothing is
-	// re-checked and the compaction is by feat, needing nothing of core.
+	// re-checked. Either way the compaction is by bucket when the running core has the functions (buckets by default),
+	// else by feat, which needs nothing of core; the check on with no such core is refused.
 	const setting = await subjectsSetting(main, { rev: plan.old, branch, trunk });
-	const core: CoreRef | null = setting.on ? coreSubjects() : null;
+	const core: CoreRef | null = coreSubjects();
 	if (setting.on) {
 		if (!core) {
 			plan.subjects = { mode: null, why: CORE_TOO_OLD, commits: 0 };
@@ -415,7 +417,7 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 		if (!checked.ok) plan.refusals.push({ step: "subjects", why: `${branch} holds commits core's commit-subjects check refuses (pushed with --no-verify?): fix them (reword or split) and push them with the hook, then run again`, items: checked.refusals });
 	} else plan.subjects = { mode: "off", why: setting.why, commits: 0 };
 
-	// 4. Compact: replay onto the trunk (the rebase), then rebuild per bucket (or, the check off, per feat); the trees must match.
+	// 4. Compact: replay onto the trunk (the rebase), then rebuild per bucket (or, on a core without the functions, per feat); the trees must match.
 	// A commit the trunk holds under another hash (the same patch: an earlier compaction merged by rebase) goes, as a
 	// rebase drops it: an iteration that took the effort's branch after such a merge holds those commits, saying nothing new.
 	const upstream = await onTrunkAlready(main, plan.base, plan.old);
@@ -466,12 +468,14 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 		plan.refusals.push({ step: "compact", why: onTip ? `the compacted tree isn't the branch's own tree: ${merges.length ? `work its merge commits (${merges.map((m) => m.slice(0, 10)).join(", ")}) resolved would be lost` : "something would be lost"}; nothing pushed` : "the compacted tree isn't the rebased tree: nothing pushed", ...(merges.length ? { items: merges.map((m) => m.slice(0, 10)) } : {}) });
 		return plan;
 	}
-	// A compacted commit must pass the check it will be pushed through: each touches one bucket, by core's classifier at its own tree.
+	// A compacted commit must pass the check it will be pushed through: each touches one bucket, by core's classifier at its
+	// own tree. Only refused with the hero's check on (no check judges the push otherwise): off, it is a note.
 	const strays = built.buckets.flatMap((b) => {
 		const got = core.lib.commitBuckets(main, b.sha!, capeBuckets(main, core.id)).files.filter((f) => core.lib.bucketLabel(f.bucket) !== b.bucket);
 		return got.length ? [`${b.subject}: ${got.map((f) => `${f.path} is ${core.lib.bucketLabel(f.bucket)}`).join(", ")}`] : [];
 	});
-	if (strays.length) {
+	if (strays.length && !setting.on) plan.notes.push(`a compacted commit touches files of another bucket at its own tree (the hero's check is off, so it goes as it is): ${strays.join("; ")}`);
+	else if (strays.length) {
 		plan.refusals.push({ step: "compact", why: "a compacted commit would touch files of another bucket at its own tree (a link or root changes between buckets): split the branch's commits by hand", items: strays });
 		return plan;
 	}
@@ -570,7 +574,7 @@ async function byFiles(main: string, base: string, rebasedTip: string, groups: G
 }
 
 /**
- * The rest of a plan by feat (the hero's commit-subjects check off), as katy:push compacted before mechanical subjects: one
+ * The rest of a plan by feat (a core without the commit-subjects functions, the hero's check off), as katy:push compacted before mechanical subjects: one
  * commit per feat, first by replaying each feat's commits together, else (feats' commits interleave on shared files) by
  * files, each changed file's end state in the feat that changed it most; then the tree check. Each feat commit is listed
  * as a bucket commit, its bucket the group's label (`feat(<name>)`, `root(<scope>)`, `katy`).

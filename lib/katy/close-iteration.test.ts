@@ -7,11 +7,17 @@ import { runCommand } from "./commands.ts";
 import { createEffort, modeOf, switchEffort } from "./efforts.ts";
 import { effortTitle, iterationTitle, rootIteration } from "./ensure.ts";
 import { pendingFile, readPending } from "./push.ts";
+import { coreSubjects } from "./subjects.ts";
 import { TEST_CORE } from "./test-core.ts";
 import { commit, EMAIL, fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // katy:push --close-iteration (katy#238). Every remote is a temp bare repo and gh is a fake: the close runs its lease
-// push itself, on the pilot's word (their Close iteration request), against that temp remote only.
+// push itself, on the pilot's word (their Close iteration request), against that temp remote only. Buckets by default:
+// with the hero's check off, the close compacts by bucket on a core with the commit-subjects functions and by feat on one
+// without them; `BUCKETS` says which these tests run with.
+
+/** Whether the core the tests run with has the commit-subjects functions, so the close compacts by bucket. */
+const BUCKETS = coreSubjects() !== null;
 
 const EFFORT = "nosedive/effort/alpha";
 const ITER1 = `${EFFORT}.1`;
@@ -111,15 +117,24 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		assert.equal(sh(o.main, "log", "-1", "--format=%s", tip), `Merge main into ${ITER1}`);
 		assert.deepEqual([steps[0]!.pushed, steps[1]!.pushed], [true, true]);
 		const compact = steps.find((s) => s.step === "compact")!;
-		assert.deepEqual(compact.buckets.map((b: { subject: string }) => b.subject), ["root(hero): list the alpha effort's root", "root(alpha): state of iteration 1 (and 1 more)", "feat(chat.x): threads", "katy: say how an iteration closes"], "the hero's check off: one commit per feat or root");
+		assert.deepEqual(
+			compact.buckets.map((b: { subject: string }) => b.subject),
+			BUCKETS ? ["root(hero): list the alpha effort's root", "root(alpha): update 1 doc", "katy: say how an iteration closes", "misc: threads"] : ["root(hero): list the alpha effort's root", "root(alpha): state of iteration 1 (and 1 more)", "feat(chat.x): threads", "katy: say how an iteration closes"],
+			"the hero's check off: one commit per bucket, or per feat or root on a core without the functions",
+		);
+		assert.equal(compact.how, BUCKETS ? "by-buckets" : "by-commits");
 		const pushStep = steps.find((s) => s.step === "push")!;
 		assert.deepEqual([pushStep.ok, pushStep.from], [true, tip], "the lease: the merged tip the fast-forward put on origin");
 		assert.ok(!printsPush(run), JSON.stringify(run));
 
 		const compacted = h.remoteTip(EFFORT);
 		assert.equal(pushStep.to, compacted, "katy pushed the compacted tip itself");
-		assert.deepEqual(sh(o.main, "log", "--format=%s", `origin/main..${compacted}`).split("\n"), ["katy: say how an iteration closes", "feat(chat.x): threads", "root(alpha): state of iteration 1 (and 1 more)", "root(hero): list the alpha effort's root"], "one commit per feat or root, KATY.md alone in a katy: commit, no merge or bookkeeping");
-		assert.equal(sh(o.main, "show", "--format=", "--name-only", compacted), "KATY.md", "the katy: commit touches KATY.md alone");
+		assert.deepEqual(
+			sh(o.main, "log", "--format=%s", `origin/main..${compacted}`).split("\n"),
+			BUCKETS ? ["misc: threads", "katy: say how an iteration closes", "root(alpha): update 1 doc", "root(hero): list the alpha effort's root"] : ["katy: say how an iteration closes", "feat(chat.x): threads", "root(alpha): state of iteration 1 (and 1 more)", "root(hero): list the alpha effort's root"],
+			"one commit per bucket (or per feat or root), KATY.md alone in a katy: commit, no merge or bookkeeping",
+		);
+		assert.equal(sh(o.main, "show", "--format=", "--name-only", BUCKETS ? `${compacted}~1` : compacted), "KATY.md", "the katy: commit touches KATY.md alone");
 		assert.equal(sh(o.main, "rev-parse", `${compacted}~4`), sh(o.main, "rev-parse", "origin/main"), "on main's tip");
 		assert.equal(h.remoteTip(ITER1), tip, "the iteration itself is never force-pushed");
 		const described = run;
@@ -183,7 +198,7 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		const tsteps = two.steps as Record<string, any>[];
 		assert.deepEqual(tsteps[0]!.merges, [], "main and the effort's branch are both in .2 already");
 		assert.match(tsteps.find((s) => s.step === "compact")!.notes.join("\n"), /4 commits origin\/main already holds under other hashes left out/);
-		assert.deepEqual(tsteps.find((s) => s.step === "compact")!.buckets.map((b: { subject: string }) => b.subject), ["root(alpha): start iteration 2", "feat(state.x): the ref"]);
+		assert.deepEqual(tsteps.find((s) => s.step === "compact")!.buckets.map((b: { subject: string }) => b.subject), ["root(alpha): start iteration 2", BUCKETS ? "misc: the ref" : "feat(state.x): the ref"]);
 	} finally {
 		h.t.done();
 	}
@@ -409,7 +424,7 @@ test("katy:push --close-iteration fails closed and keeps its state: a plan refus
 		const again = await runCommand("push", { "close-iteration": true, request: await h.word() }, env);
 		assert.equal(again.step, "described");
 		const subjects = (again.steps as Record<string, any>[]).find((s) => s.step === "compact")!.buckets.map((b: { subject: string }) => b.subject);
-		assert.ok(subjects.includes("feat(chat.x): threads (and 1 more)"), subjects.join("; "));
+		assert.ok(subjects.includes(BUCKETS ? "misc: update 2 files" : "feat(chat.x): threads (and 1 more)"), subjects.join("; "));
 
 		// Merged, but origin has .2 already: refused with how to take it up; the checkout is left as it was.
 		h.host.prs[0]!.state = "merged";

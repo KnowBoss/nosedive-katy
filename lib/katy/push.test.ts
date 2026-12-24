@@ -11,12 +11,15 @@ import { EMAIL, fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --push tests. Every remote is a temp bare repo: never origin, never a real
 // branch, and every hero a scratch one. katy:push runs its lease push itself, against that temp remote only; gh is a fake.
-// The classifier and the check are core's, from the built core the tests load (lib/katy/test-core.ts). They're used only
-// for a hero that turns commit-subjects on: those tests skip on a core without the functions (core main before them),
-// and every test of a hero that leaves it off (the default: compacted by feat) passes on either core.
+// The classifier and the check are core's, from the built core the tests load (lib/katy/test-core.ts). Buckets by default:
+// katy:push compacts by bucket whenever the core has the functions, the hero's check on or off; the tests of that skip on
+// a core without them (core main before them). The by-feat fallback's tests stand in a core without them (`oldCore`), so
+// they pass on either core; only a hero that turns the check on is re-checked, or refused on such a core.
 
 /** Why the tests of a hero with the commit-subjects check on skip: the core they run with has no such functions. */
 const NO_SUBJECTS = coreSubjects() ? false : "skipped: the nosedive core these tests run with has no commit-subjects functions (checkCommitSubjects, commitBuckets); build one that has them (npm run core-types, or NOSEDIVE_CORE_DIR) to run them";
+/** A core without the commit-subjects functions: katy compacts by feat on it, and refuses a hero that turns the check on. */
+const OLD_CORE = { id: "an-old-core", named: {} };
 /** A hero config's `commit-subjects` on, for effort branches. */
 const CHECK_ON = 'commit-subjects:\n  check: mechanical\n  branches: ["nosedive/*"]\n';
 
@@ -68,9 +71,18 @@ test("featMessage: feat(<name>): <summary>, its subjects briefly, records and bo
 /**
  * A hero on a GitHub origin (rewritten to the bare remote) whose effort `alpha` (branch nosedive/effort/alpha, checked out
  * as `alpha`) holds feat commits and records. `check`: the hero's config turns commit-subjects on for effort branches.
+ * `oldCore`: katy runs on a core without the commit-subjects functions until the test's `t.done()`.
  */
-async function hero(o_: { check?: boolean } = {}) {
+async function hero(o_: { check?: boolean; oldCore?: boolean } = {}) {
 	const t = team(1, "git@github.com:o/hero.git", o_.check ? { config: CHECK_ON } : {});
+	if (o_.oldCore) {
+		useCore(OLD_CORE);
+		const done = t.done;
+		t.done = () => {
+			useCore(TEST_CORE);
+			done();
+		};
+	}
 	const o = t.machines[0]!;
 	await createEffort(o, "alpha");
 	await switchEffort(o, "alpha");
@@ -138,7 +150,7 @@ test("subjectsSetting: on only for a branch the hero's config at that commit nam
 	const off = await hero();
 	const on = await hero({ check: true });
 	try {
-		assert.deepEqual(await subjectsSetting(off.o.main, { rev: "HEAD", branch: off.effort.branch, trunk: "main" }), { on: false, why: "commit-subjects is off in the hero's config: compacted by feat, not re-checked" });
+		assert.deepEqual(await subjectsSetting(off.o.main, { rev: "HEAD", branch: off.effort.branch, trunk: "main" }), { on: false, why: "commit-subjects is off in the hero's config: not re-checked" });
 		assert.equal((await subjectsSetting(on.o.main, { rev: "HEAD", branch: on.effort.branch, trunk: "main" })).on, true);
 		assert.match((await subjectsSetting(on.o.main, { rev: "HEAD", branch: "main", trunk: "main" })).why, /is the trunk/);
 		assert.match((await subjectsSetting(on.o.main, { rev: "HEAD", branch: "work/x", trunk: "main" })).why, /matches none of commit-subjects\.branches \(nosedive\/\*\)/);
@@ -153,7 +165,7 @@ test("with the check off (the default), katy:push needs nothing of core: on a co
 	try {
 		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
 		h.push();
-		useCore({ id: "an-old-core", named: {} });
+		useCore(OLD_CORE);
 		assert.equal(coreSubjects(), null);
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		assert.deepEqual(plan.refusals, []);
@@ -174,8 +186,49 @@ test("with the check off (the default), katy:push needs nothing of core: on a co
 	}
 });
 
-test("planPush, the check off: one commit per feat on the trunk, records dropped, tree equal to the rebased tip; refs untouched", async () => {
+test("buckets by default: with the check off, on a core with the functions, katy:push compacts by bucket, re-checks nothing and refuses no subject; it pushes and pr --ensure describes", { skip: NO_SUBJECTS }, async () => {
 	const h = await hero();
+	try {
+		// Subjects core's check would refuse (a feat's label on a misc file, a plain subject), and one no feat owns: with the
+		// check off none of that stops the push, and the files alone decide the compacted subjects.
+		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.commit("tidy by hand", { "loose.txt": "x\n" });
+		h.commit("feat(chat.x): Esc undoes", { "chat.txt": "threads\nesc\n" });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.deepEqual([plan.subjects?.mode, plan.subjects?.commits, plan.how], ["off", 0, "by-buckets"], "the hero's check off: nothing re-checked, still by bucket");
+		assert.deepEqual(plan.buckets.map((b) => [b.bucket, b.files]), [
+			["root(hero)", [".nosedive/config.yaml"]],
+			["root(alpha)", [plan.buckets[1]!.files[0]!]],
+			["misc", ["chat.txt", "loose.txt"]],
+		]);
+		assert.deepEqual(plan.buckets.map((b) => b.subject), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "misc: update 2 files"]);
+		assert.ok(plan.tree?.equal);
+		const host = fakeHost();
+		const env = { cwd: h.o.main, run: host.run };
+		const run = await runCommand("push", { request: await h.word() }, env);
+		assert.equal(run.step, "done");
+		const steps = run.steps as Record<string, any>[];
+		assert.deepEqual([steps.find((s) => s.step === "subjects")!.ok, steps.find((s) => s.step === "subjects")!.mode], [true, "off"]);
+		assert.equal(steps.find((s) => s.step === "compact")!.how, "by-buckets");
+		assert.deepEqual(subjectsOf(h.o.main, `origin/main..${h.remoteTip()}`), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "misc: update 2 files"]);
+		assert.equal(host.prs[0]?.branch, "nosedive/effort/alpha", "the PR is described: no re-check refuses it");
+		// A commit pushed past the hook under a subject its files don't take: still no refusal, by push or by pr --ensure.
+		h.push();
+		h.commit("feat(chat.x): more threads", { "chat.txt": "threads\nesc\nmore\n" });
+		h.push();
+		const again = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual([again.refusals, again.subjects?.mode, again.how], [[], "off", "by-buckets"]);
+		const ensured = await runCommand("pr", { ensure: true }, env);
+		assert.doesNotMatch(JSON.stringify(ensured), /pushed with --no-verify|update nosedive/);
+	} finally {
+		h.t.done();
+	}
+});
+
+test("planPush on a core without the functions, the check off: one commit per feat on the trunk, records dropped, tree equal to the rebased tip; refs untouched", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		h.commit("jump(abcdef.chat.x): someone picked it up", { "kb/dive.md": "dive\n" });
 		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
@@ -221,8 +274,8 @@ test("planPush, the check off: one commit per feat on the trunk, records dropped
 	}
 });
 
-test("planPush, the check off: feats whose commits interleave on one file are rebuilt by files, still one commit each, same tree", async () => {
-	const h = await hero();
+test("planPush on a core without the functions, the check off: feats whose commits interleave on one file are rebuilt by files, still one commit each, same tree", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		h.commit("feat(a.x): one", { "README.md": "1\n" });
 		h.commit("feat(b.x): two", { "README.md": "1\n2\n", "b.txt": "b\n" });
@@ -265,8 +318,8 @@ test("a commit touching KATY.md alone, whatever its subject, groups as katy: and
 	assert.match(featMessage(g.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^katy: say how to close an iteration \(and 1 more\)\n\n- say how to close an iteration\n- KATY\.md rule\n/);
 });
 
-test("planPush, the check off: KATY.md-only changes compact into their own katy: commit touching KATY.md alone, by commits and by files", async () => {
-	const h = await hero();
+test("planPush on a core without the functions, the check off: KATY.md-only changes compact into their own katy: commit touching KATY.md alone, by commits and by files", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
 		h.commit("katy: a rule", { "KATY.md": "rule\n" });
@@ -410,8 +463,8 @@ test("planPush, the hero's check on, splits a commit that spans buckets per file
 	}
 });
 
-test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive not dropped; by feat (the check off), an unlabelled commit no feat owns", async () => {
-	const h = await hero();
+test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive not dropped; by feat (a core without the functions, the check off), an unlabelled commit no feat owns", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		const dive = "01a25730-0000-7000-8000-000000000001";
 		const feat = "01a25730-0000-7000-8000-000000000002";
@@ -506,8 +559,8 @@ test("planPush: an open dive the trunk already holds is refused only when the br
 /** Whether a katy:push answer (or refusal) says a push command for someone to run. */
 const printsPush = (answer: unknown) => /\bgit\s+(?:-C\s+\S+\s+)?push\b|--force-with-lease/.test(JSON.stringify(answer));
 
-test("katy:push: --dry-run plans and changes nothing; with no word it refuses; on the pilot's word it pushes itself, then describes the PR and realigns; it prints no push command", async () => {
-	const h = await hero();
+test("katy:push (by feat, on a core without the functions): --dry-run plans and changes nothing; with no word it refuses; on the pilot's word it pushes itself, then describes the PR and realigns; it prints no push command", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
 		h.commit("jump(abcdef.chat.x): picked");
@@ -648,7 +701,7 @@ test("with the hero's check on and no commit-subjects functions in the running c
 		h.commit("misc: threads", { "chat.txt": "threads\n" });
 		h.push();
 		const before = h.remoteTip();
-		useCore({ id: "an-old-core", named: {} });
+		useCore(OLD_CORE);
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		assert.deepEqual(plan.refusals.map((r) => [r.step, r.why]), [["subjects", CORE_TOO_OLD]]);
 		assert.match(CORE_TOO_OLD, /^this hero turns on commit-subjects; update nosedive/);
@@ -730,8 +783,8 @@ test("realign skips a worktree with commits the old tip lacks, and one with unco
 	}
 });
 
-test("planPush, the check off, never drops work resolved in a merge commit: on the trunk's tip the compacted tree must be the branch's own; off it, a range with merges is refused (moot on katy#29)", async () => {
-	const h = await hero();
+test("planPush by feat (a core without the functions, the check off) never drops work resolved in a merge commit: on the trunk's tip the compacted tree must be the branch's own; off it, a range with merges is refused (moot on katy#29)", async () => {
+	const h = await hero({ oldCore: true });
 	try {
 		h.commit("feat(a.x): call the old name", { "caller.txt": "calls old\n" });
 		h.push();

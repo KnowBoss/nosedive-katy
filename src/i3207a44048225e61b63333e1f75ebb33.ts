@@ -2,7 +2,7 @@ import type { Args, Ctx } from "nosedive-core";
 import { cli } from "../lib/katy/cli.ts";
 
 /**
- * Compacts the current effort's branch: with the hero's commit-subjects check on, into one commit per bucket, the files each touches deciding its subject (core's classifier), after re-checking the branch's commit subjects; off (the default), one commit per feat, needing nothing of core; on the pilot's word (--request) runs the lease push itself, core's pre-push hook running, then describes the PR and realigns worktrees
+ * Compacts the current effort's branch into one commit per bucket, the files each touches deciding its subject (core's classifier), or one per feat on a core without that classifier; re-checks the branch's commit subjects first when the hero turns that check on; on the pilot's word (--request) runs the lease push itself, core's pre-push hook running, then describes the PR and realigns worktrees
  *
  * Runs katy's push command (lib/katy/team.ts) and prints its answer as one line of JSON: {"ok":true,...}, or {"ok":false,"error","code","status"} with exit code 1.
  *

@@ -177,7 +177,7 @@ links:
 - [Proposal approve](01a25ba1-fbd0-7d33-ae9e-b01033f66f7b.md): The pilot approves katy's proposal in a find-work thread
 - [Proposal decline](01a25ba1-fea5-788b-bb80-138cfc71eac7.md): The pilot declines katy's proposal in a find-work thread
 - [Propose](01a25ba1-ea6d-7c6e-9d8d-6a091a8605b6.md): Katy proposes work in a thread, for the pilot to approve or decline
-- [Push](01a25bfc-36ba-77e7-b35a-ea29685b67af.md): Compacts the current effort's branch: with the hero's commit-subjects check on, into one commit per bucket, the files deciding each subject (core's classifier), after re-checking its commit subjects; off (the default), one commit per feat, needing nothing of core; on the pilot's word (--request) runs the lease push itself with core's pre-push hook, then describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow
+- [Push](01a25bfc-36ba-77e7-b35a-ea29685b67af.md): Compacts the current effort's branch into one commit per bucket, the files deciding each subject (core's classifier), or one per feat on a core without that classifier; re-checks its commit subjects first when the hero turns that check on; on the pilot's word (--request) runs the lease push itself with core's pre-push hook, then describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow
 - [Push request](01a25ba2-0195-7428-8575-07a62d10b39d.md): The pilot asks katy to push the effort's branch, in a thread of its own
 - [Reopen](01a25ba1-ed4d-7187-86d9-09d16b08e720.md): The pilot reopens a closed thread; katy hears it
 - [Restore state](01a25bb5-b80a-7704-abb5-936717abf1c5.md): Same as katy:state restore, kept for apps that call it
