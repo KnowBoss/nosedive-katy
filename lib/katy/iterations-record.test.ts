@@ -26,7 +26,7 @@ const NEW = ROOT(`  current-iteration: 3\n  iterations:\n    - n: 3\n      hero-
 
 /** Core's YAML parser and its kind-schema validator (Ajv's 2020 draft, as crud compiles it), from the nosedive-core checkout. */
 async function crudCheck(): Promise<(doc: string) => string[]> {
-	const core = [join(repo, "..", "nosedive-core"), join(repo, "..", "core")].find((dir) => existsSync(join(dir, "node_modules", "ajv")));
+	const core = [...(process.env.NOSEDIVE_CORE_DIR ? [process.env.NOSEDIVE_CORE_DIR] : []), join(repo, "..", "nosedive-core"), join(repo, "..", "core")].find((dir) => existsSync(join(dir, "node_modules", "ajv")));
 	assert.ok(core, "nosedive-core is installed next to this checkout: run `npm run core-types`");
 	const { parse } = (await import(pathToFileURL(join(core, "node_modules", "yaml", "dist", "index.js")).href)) as { parse: (text: string) => { meta: Record<string, unknown> } };
 	const { Ajv2020 } = (await import(pathToFileURL(join(core, "node_modules", "ajv", "dist", "2020.js")).href)) as { Ajv2020: new (o: object) => { compile: (s: object) => ((v: unknown) => boolean) & { errors?: { instancePath: string; message?: string }[] } } };

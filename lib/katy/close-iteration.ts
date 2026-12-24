@@ -162,7 +162,7 @@ export async function cutNext(o: { main: string; effort: CloseEffort & { path: s
 	// PR records its own), never work.
 	const log = await out1(main, ["log", "--format=%h %s", `${o.source}..HEAD`]);
 	if (log === null) return { step: "next", why: `couldn't list ${local}'s commits since ${iteration.branch} was closed (${o.source.slice(0, 12)}): nothing cut` };
-	const extra = log.split("\n").filter(Boolean).filter((l) => !/^\S+ feat\([^)]*\): record its hero PR \d+$/.test(l));
+	const extra = log.split("\n").filter(Boolean).filter((l) => !/^\S+ (?:feat|root)\([^)]*\): record its hero PR \d+$/.test(l));
 	if (extra.length) return { step: "next", why: `${local} holds commits made after ${iteration.branch} was closed: they would be left behind; move them to a branch of their own (or drop them) and run it again`, items: extra };
 	const adopt = `take it up by hand: git -C ${main} fetch origin ${next.branch}, git -C ${main} reset --keep origin/${next.branch}, git -C ${main} branch --set-upstream-to origin/${next.branch} ${local}`;
 	const has = await onOrigin(main, remote, next.branch);

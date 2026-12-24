@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { runImpl } from "../lib/katy/test-hero.ts";
 import { team } from "../lib/katy/test-team.ts";
-import { ia8c7c2cecc1b5640af4db1aa50ed7640 as impl } from "./ia8c7c2cecc1b5640af4db1aa50ed7640.ts";
+import { ia212c5b9c11e5ae48f21ce0426e14ccf as impl } from "./ia212c5b9c11e5ae48f21ce0426e14ccf.ts";
 
-test("push --close-iteration [--done] [--dry-run]", async () => {
+test("push --close-iteration [--done] [--dry-run] [--request <thread>] [--gist:<bucket> <text>]...", async () => {
 	const t = team(1);
 	try {
 		const r = await runImpl(impl, t.machines[0]!.main, { closeIteration: true, dryRun: true });

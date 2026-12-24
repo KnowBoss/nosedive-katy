@@ -658,7 +658,7 @@ test("--retire --into: only once the retiring tip is in the live target's, off t
 		await code(retireEffortInto(o, "alpha", "alpha"), "invalid", /alpha itself/);
 		await code(retireEffortInto(o, "nope", "bravo"), "missing", /no effort named nope/);
 		await code(retireEffortInto(o, "alpha", "nope"), "missing", /no effort named nope to retire alpha into/);
-		await code(retireEffortInto(o, "alpha", "bravo"), "not-merged", /nosedive\/effort\/alpha isn't in nosedive\/effort\/bravo on origin: 1 of its commits/);
+		await code(retireEffortInto(o, "alpha", "bravo"), "not-merged", /nosedive\/effort\/alpha isn't in nosedive\/effort\/bravo on origin: 2 of its commits/);
 		// alpha's branch brought whole into bravo's (a fast-forward on origin).
 		sh(o.main, "push", "-q", t.remote, "refs/remotes/origin/nosedive/effort/alpha:refs/heads/nosedive/effort/bravo");
 		sh(o.main, "checkout", "-q", "alpha");

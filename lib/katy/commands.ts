@@ -1724,8 +1724,8 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "push", side: "katy", usage: "push [--dry-run] | push --close-iteration [--done] [--dry-run]",
-		gist: "Compacts the current effort's branch into one commit per feat and prints the lease push for a subagent to run on the pilot's word; run again once pushed, describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow",
+		name: "push", side: "katy", usage: "push [--dry-run] [--request <thread>] [--gist:<bucket> <text>]... | push --close-iteration [--done] [--dry-run] [--request <thread>] [--gist:<bucket> <text>]...",
+		gist: "Compacts the current effort's branch into one commit per bucket, the files deciding each subject (core's classifier), after re-checking its commit subjects; on the pilot's word (--request) runs the lease push itself with core's pre-push hook, then describes the PR and realigns worktrees; --close-iteration closes an iteration in one flow",
 		run: (params, env) => pushCommand(params, env),
 	},
 	{

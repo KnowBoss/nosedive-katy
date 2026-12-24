@@ -28,7 +28,7 @@ test("each action doc's usages are the ones katy's command serves", () => {
 
 // nosedive-core's own usage matcher, from the checkout `npm run core-types` makes (tsconfig's paths name the same two).
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const coreJs = [join(repo, "..", "nosedive-core", "dist", "core.js"), join(repo, "..", "core", "dist", "core.js")].find((path) => existsSync(path));
+const coreJs = [...(process.env.NOSEDIVE_CORE_DIR ? [join(process.env.NOSEDIVE_CORE_DIR, "dist", "core.js")] : []), join(repo, "..", "nosedive-core", "dist", "core.js"), join(repo, "..", "core", "dist", "core.js")].find((path) => existsSync(path));
 type MatchUsage = (usages: string[], argv: string[]) => { index: number; args: Record<string, unknown> };
 const matchUsage = async (): Promise<MatchUsage> => {
 	assert.ok(coreJs, "nosedive-core is built next to this checkout: run `npm run core-types`");

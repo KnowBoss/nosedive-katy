@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cutNext } from "./close-iteration.ts";
@@ -7,19 +7,32 @@ import { runCommand } from "./commands.ts";
 import { createEffort, modeOf, switchEffort } from "./efforts.ts";
 import { effortTitle, iterationTitle, rootIteration } from "./ensure.ts";
 import { pendingFile, readPending } from "./push.ts";
-import { commit, EMAIL, fakeHost, sh, team } from "./test-team.ts";
+import { TEST_CORE } from "./test-core.ts";
+import { commit, EMAIL, fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
-// katy:push --close-iteration (katy#238). Every remote is a temp bare repo and gh is a fake: the lease push it prints is
-// run against that temp remote only, as a subagent would run it with the pilot's word.
+// katy:push --close-iteration (katy#238). Every remote is a temp bare repo and gh is a fake: the close runs its lease
+// push itself, on the pilot's word (their Close iteration request), against that temp remote only.
 
 const EFFORT = "nosedive/effort/alpha";
 const ITER1 = `${EFFORT}.1`;
 const ITER2 = `${EFFORT}.2`;
+const KATY_REPO = "01a2a500-0000-7000-8000-0000000000ca";
 
-/** A hero on a GitHub origin whose effort alpha is worked on iteration 1: the local `alpha` records to `<effort branch>.1`. */
+/** Whether an answer says a push command for someone to run: katy:push never does. */
+const printsPush = (answer: unknown) => /\bgit\s+(?:-C\s+\S+\s+)?push\b|--force-with-lease/.test(JSON.stringify(answer));
+
+/**
+ * A hero on a GitHub origin, wearing a cape whose build declares KATY.md as the `katy` bucket (as the katy cape does),
+ * whose effort alpha is worked on iteration 1: the local `alpha` records to `<effort branch>.1`.
+ */
 async function onIteration() {
 	const t = team(1, "git@github.com:o/hero.git");
 	const o = t.machines[0]!;
+	const root = readFileSync(join(o.main, "kb", `${HERO_ID}.md`), "utf8").replace(/\n---\n/, `\nlinks:\n  - .nosedive/repos/${KATY_REPO}.md:\n      rel: katy.cape\n---\n`);
+	commit(o.main, "root(hero): wear katy", { [`kb/${HERO_ID}.md`]: root, ".gitignore": ".nosedive/local/\n.nosedive/capes/\n" });
+	sh(o.main, "push", "-q", "origin", "HEAD:refs/heads/main");
+	mkdirSync(join(o.main, ".nosedive", "capes"), { recursive: true });
+	writeFileSync(join(o.main, ".nosedive", "capes", "manifest.json"), JSON.stringify([{ id: "katy-build", shortName: "katy", repo: KATY_REPO, ref: "", commit: "0".repeat(40), core: String(TEST_CORE?.id), builtAt: new Date().toISOString(), buckets: { "KATY.md": "katy" } }]));
 	const made = await createEffort(o, "alpha");
 	await switchEffort(o, "alpha");
 	sh(o.main, "push", "-q", "origin", `${made.commit}:refs/heads/${ITER1}`);
@@ -37,10 +50,12 @@ async function onIteration() {
 		sh(m, "push", "-q", "origin", "main");
 	};
 	const remoteTip = (branch: string) => sh(o.main, "ls-remote", t.remote, `refs/heads/${branch}`).split(/\s/)[0] ?? "";
-	return { t, o, made, host, env, trunkWork, remoteTip };
+	/** The pilot's Close iteration request, as brij sends it: its thread is the word katy:push --close-iteration --request names. */
+	const word = async (next: "iteration" | "done" = "iteration") => String((await runCommand("close-iteration-request", { next, effort: "alpha", branch: ITER1, pilot: PILOT, via: "brij" }, { cwd: o.main })).thread);
+	return { t, o, made, host, env, trunkWork, remoteTip, word };
 }
 
-/** Runs a printed lease push (`git -C <dir> push ...`) against the temp remote, as katy's subagent would. */
+/** Runs a printed command (`git -C <dir> ...`: a retire's push) against the temp remote, on the pilot's word. */
 const runPrinted = (command: string) => {
 	const argv = command.split(" ").slice(1);
 	sh(argv[1]!, ...argv.slice(2));
@@ -73,35 +88,41 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		// A dry run merges in memory and plans: nothing pushed, no ref moved.
 		const dry = await runCommand("push", { "close-iteration": true, "dry-run": true }, env);
 		const dsteps = dry.steps as Record<string, any>[];
-		assert.deepEqual(dsteps.map((s) => s.step), ["merge", "fast-forward", "check", "condense", "compact"]);
+		assert.deepEqual(dsteps.map((s) => s.step), ["merge", "fast-forward", "check", "condense", "subjects", "compact"]);
+		assert.ok(!printsPush(dry), JSON.stringify(dry));
 		assert.deepEqual(dsteps[0]!.merges.map((m: { from: string }) => m.from), ["main"], "main merged in; the effort's branch is already in the iteration");
 		assert.deepEqual([dry.iteration, dry.next], [{ n: 1, branch: ITER1 }, { n: 2, branch: ITER2 }]);
 		assert.deepEqual([h.remoteTip(ITER1), h.remoteTip(EFFORT), sh(o.main, "rev-parse", "HEAD")], [before.iter, before.effort, before.local], "a dry run pushes and moves nothing");
 		assert.ok(!existsSync(pendingFile(o.main)));
 
-		// 1-3: the iteration takes main and is pushed plainly; the effort's branch fast-forwards to it; the lease push printed.
-		const run = await runCommand("push", { "close-iteration": true }, env);
+		// With no word, nothing is pushed: not the iteration, not the effort's branch.
+		const bare = await runCommand("push", { "close-iteration": true }, env).catch((e: { code: string }) => e);
+		assert.equal((bare as { code: string }).code, "no-word");
+		assert.deepEqual([h.remoteTip(ITER1), h.remoteTip(EFFORT)], [before.iter, before.effort]);
+		assert.ok(!printsPush(bare), JSON.stringify(bare));
+
+		// 1-3, on the pilot's word: the iteration takes main and is pushed plainly; the effort's branch fast-forwards to it;
+		// katy compacts it and runs the lease push itself. 4: the PR is described in the same run, titled mechanically.
+		const run = await runCommand("push", { "close-iteration": true, request: await h.word() }, env);
+		assert.equal(run.step, "described");
 		const steps = run.steps as Record<string, any>[];
-		const tip = sh(o.main, "rev-parse", "HEAD");
+		assert.deepEqual(steps.map((s) => s.step), ["merge", "fast-forward", "check", "condense", "subjects", "compact", "push", "pushed", "realign", "describe"]);
+		const tip = steps[0]!.to as string;
 		assert.equal(sh(o.main, "log", "-1", "--format=%s", tip), `Merge main into ${ITER1}`);
-		assert.deepEqual([h.remoteTip(ITER1), h.remoteTip(EFFORT)], [tip, tip], "the iteration and the effort's branch are both at the merged tip");
 		assert.deepEqual([steps[0]!.pushed, steps[1]!.pushed], [true, true]);
 		const compact = steps.find((s) => s.step === "compact")!;
-		assert.deepEqual(compact.feats.map((f: { subject: string }) => f.subject), ["feat(alpha): mint the alpha effort", "feat(chat.x): threads", "katy: say how an iteration closes", "root(alpha): state of iteration 1"]);
-		const command = String(run.command);
-		assert.match(command, new RegExp(`^git -C \\S+ push --force-with-lease=${EFFORT.replace(/\//g, "\\/")}:${tip} origin [0-9a-f]{40}:refs\\/heads\\/${EFFORT.replace(/\//g, "\\/")}$`));
-		assert.deepEqual(readPending(o.main)?.iteration, { n: 1, branch: ITER1 });
+		assert.deepEqual(compact.buckets.map((b: { subject: string }) => b.subject), ["root(hero): list the alpha effort's root", "root(alpha): update 1 doc", "katy: say how an iteration closes", "misc: threads"]);
+		const pushStep = steps.find((s) => s.step === "push")!;
+		assert.deepEqual([pushStep.ok, pushStep.from], [true, tip], "the lease: the merged tip the fast-forward put on origin");
+		assert.ok(!printsPush(run), JSON.stringify(run));
 
-		runPrinted(command);
 		const compacted = h.remoteTip(EFFORT);
-		assert.deepEqual(sh(o.main, "log", "--format=%s", `origin/main..${compacted}`).split("\n"), ["root(alpha): state of iteration 1", "katy: say how an iteration closes", "feat(chat.x): threads", "feat(alpha): mint the alpha effort"], "one commit per feat or root, KATY.md alone in a katy: commit, no merge or bookkeeping");
+		assert.equal(pushStep.to, compacted, "katy pushed the compacted tip itself");
+		assert.deepEqual(sh(o.main, "log", "--format=%s", `origin/main..${compacted}`).split("\n"), ["misc: threads", "katy: say how an iteration closes", "root(alpha): update 1 doc", "root(hero): list the alpha effort's root"], "one commit per bucket, KATY.md alone in a katy: commit, no merge or bookkeeping");
 		assert.equal(sh(o.main, "show", "--format=", "--name-only", `${compacted}~1`), "KATY.md", "the katy: commit touches KATY.md alone");
 		assert.equal(sh(o.main, "rev-parse", `${compacted}~4`), sh(o.main, "rev-parse", "origin/main"), "on main's tip");
 		assert.equal(h.remoteTip(ITER1), tip, "the iteration itself is never force-pushed");
-
-		// 4: once pushed, the PR is described, titled mechanically.
-		const described = await runCommand("push", { "close-iteration": true }, env);
-		assert.equal(described.step, "described");
+		const described = run;
 		assert.equal(h.host.prs[0]!.title, "Alpha: iteration 1");
 		assert.equal(h.host.prs[0]!.branch, EFFORT);
 		assert.equal(readPending(o.main)?.phase, "merge");
@@ -162,7 +183,7 @@ test("katy:push --close-iteration: merge main in, fast-forward the effort's bran
 		const tsteps = two.steps as Record<string, any>[];
 		assert.deepEqual(tsteps[0]!.merges, [], "main and the effort's branch are both in .2 already");
 		assert.match(tsteps.find((s) => s.step === "compact")!.notes.join("\n"), /4 commits origin\/main already holds under other hashes left out/);
-		assert.deepEqual(tsteps.find((s) => s.step === "compact")!.feats.map((f: { subject: string }) => f.subject), ["root(alpha): start iteration 2", "feat(state.x): the ref"]);
+		assert.deepEqual(tsteps.find((s) => s.step === "compact")!.buckets.map((b: { subject: string }) => b.subject), ["root(alpha): start iteration 2", "misc: the ref"]);
 	} finally {
 		h.t.done();
 	}
@@ -178,15 +199,15 @@ test("the effort is done: --close-iteration --done is kept in push.json, and onc
 		const withWork = readFileSync(join(o.main, h.made.path), "utf8").replace(/\nmeta:\n/, `\nmeta:\n  current-iteration: 1\n  iterations:\n    - n: 1\n      hero-pr: null\n      work-prs:\n        - ${WORK}\n`);
 		commit(o.main, "root(alpha): what iteration 1 brings", { [h.made.path]: withWork });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
-		const first = await runCommand("push", { "close-iteration": true, done: true }, env);
-		assert.equal(first.done, true);
+		const first = await runCommand("push", { "close-iteration": true, done: true, request: await h.word("done") }, env);
+		assert.deepEqual([first.step, first.done], ["described", true]);
 		assert.equal(readPending(o.main)?.done, true, "kept with the close");
-		runPrinted(String(first.command));
+		assert.match(String(first.then), /cuts nothing: the effort is done/);
+		assert.doesNotMatch(String(first.then), /source branch/, "--done cuts nothing, so recreates nothing: no promise that it does");
 		// A resumed session runs it without --done: push.json still says done.
-		const described = await runCommand("push", { "close-iteration": true }, env);
-		assert.deepEqual([described.step, described.done], ["described", true]);
-		assert.match(String(described.then), /cuts nothing: the effort is done/);
-		assert.doesNotMatch(String(described.then), /source branch/, "--done cuts nothing, so recreates nothing: no promise that it does");
+		const waiting = await runCommand("push", { "close-iteration": true }, env);
+		assert.equal(waiting.step, "waiting");
+		assert.match(String(waiting.then), /cuts nothing: the effort is done/);
 		const rebaser = join(h.t.root, "rebaser");
 		sh(h.t.root, "clone", "-q", h.t.remote, rebaser);
 		sh(rebaser, "switch", "-q", "-c", "merging", `origin/${EFFORT}`);
@@ -212,9 +233,7 @@ test("the host deleted the effort's branch when its PR merged (katy#299): the cl
 		const { o, env } = h;
 		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
-		const first = await runCommand("push", { "close-iteration": true }, env);
-		runPrinted(String(first.command));
-		const described = await runCommand("push", { "close-iteration": true }, env);
+		const described = await runCommand("push", { "close-iteration": true, request: await h.word() }, env);
 		assert.equal(described.step, "described");
 		assert.match(String(described.then), /deleting its source branch on merge is fine: the close recreates it when it cuts nosedive\/effort\/alpha\.2/, "said before the merge too");
 		const compacted = h.remoteTip(EFFORT);
@@ -289,8 +308,7 @@ test("a close left waiting in push.json: the retire's first run keeps it, and on
 		const { o, env } = h;
 		commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
-		runPrinted(String((await runCommand("push", { "close-iteration": true }, env)).command));
-		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+		assert.equal((await runCommand("push", { "close-iteration": true, request: await h.word() }, env)).step, "described");
 		const rebaser = join(h.t.root, "rebaser");
 		sh(h.t.root, "clone", "-q", h.t.remote, rebaser);
 		sh(rebaser, "switch", "-q", "-c", "merging", `origin/${EFFORT}`);
@@ -373,9 +391,8 @@ test("katy:push --close-iteration fails closed and keeps its state: a plan refus
 		sh(o.main, "worktree", "remove", "--force", wt);
 
 		// Closed, pushed and described: the close waits for its PR to merge.
-		const run = await runCommand("push", { "close-iteration": true }, env);
-		runPrinted(String(run.command));
-		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+		const word = await h.word();
+		assert.equal((await runCommand("push", { "close-iteration": true, request: word }, env)).step, "described");
 
 		// Another effort's push can't overwrite the waiting close.
 		await createEffort(o, "beta");
@@ -387,12 +404,12 @@ test("katy:push --close-iteration fails closed and keeps its state: a plan refus
 		// Review asks for more: pushed to the iteration, the close starts over with it.
 		commit(o.main, "feat(chat.x): after review", { "review.txt": "review\n" });
 		sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
-		const again = await runCommand("push", { "close-iteration": true }, env);
-		assert.equal(again.step, "close-iteration");
-		const subjects = (again.steps as Record<string, any>[]).find((s) => s.step === "compact")!.feats.map((f: { subject: string }) => f.subject);
-		assert.ok(subjects.includes("feat(chat.x): threads (and 1 more)"), subjects.join("; "));
-		runPrinted(String(again.command));
-		assert.equal((await runCommand("push", { "close-iteration": true }, env)).step, "described");
+		// Its first word was spent by the first close's push: the restart needs the pilot's word again.
+		assert.equal((await refusal({ "close-iteration": true, request: word }))?.code, "no-word");
+		const again = await runCommand("push", { "close-iteration": true, request: await h.word() }, env);
+		assert.equal(again.step, "described");
+		const subjects = (again.steps as Record<string, any>[]).find((s) => s.step === "compact")!.buckets.map((b: { subject: string }) => b.subject);
+		assert.ok(subjects.includes("misc: update 2 files"), subjects.join("; "));
 
 		// Merged, but origin has .2 already: refused with how to take it up; the checkout is left as it was.
 		h.host.prs[0]!.state = "merged";

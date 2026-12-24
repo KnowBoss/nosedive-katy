@@ -10,3 +10,9 @@ migrations:
   - 01a1b3c3-5311-77d3-a3b8-9d851c6b456c
 roots:
   - kb/01a1dbb1-eeb7-75f2-bda8-bbb0beb8eac1.md
+# What katy declares for the heroes that wear it (mechanical commit subjects): KATY.md, at any depth, is its own
+# bucket, so a commit touching it alone takes `katy: <gist>`; core's subject refusals end with this fix hint.
+commit-subjects:
+  buckets:
+    KATY.md: katy
+  fix: "katy:push --dry-run shows the commits it would write."

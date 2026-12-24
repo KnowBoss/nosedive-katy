@@ -12,7 +12,9 @@ import { docRef } from "./asker.ts";
 import { azProvider, ghProvider, originUrl, type Pr, type PrProvider, providerFor, type Runner } from "./pr.ts";
 import { parsePrUrl } from "./pr-watch.ts";
 import { verdict } from "./ready.ts";
-import { clearPending, type Pending, pendingState, type Plan, planPush, readPending, realign, writePending } from "./push.ts";
+import { clearPending, leasePush, type Pending, pendingState, type Plan, planPush, readPending, realign, spendWord, spentWords, writePending } from "./push.ts";
+import { recheckOrigin } from "./subjects.ts";
+import { BREAK_OPTIONS } from "./breaktime.ts";
 import { broughtBy, type CloseRefusal, cutNext, mergeIn, nextIteration, pushIn } from "./close-iteration.ts";
 import { pilotByGitEmail } from "./state.ts";
 
@@ -310,7 +312,7 @@ async function commitRoot(main: string, e: Effort, edit: (doc: string) => string
 export async function setHeroPr(main: string, e: Effort, n: number, url?: string | null, iteration: number | null = null): Promise<{ written: boolean; commit?: string; hint?: string }> {
 	if (!url) return { written: false, hint: `the host gave no URL for PR ${n}: not recorded (an iteration's hero-pr is the PR's URL)` };
 	if (e.heroPrUrl === url && !e.deprecated.includes("branch")) return { written: false };
-	const r = await commitRoot(main, e, (doc) => withHeroPr(doc, url, iteration), `feat(${e.name}): record its hero PR ${n}\n`, `record PR ${n}`);
+	const r = await commitRoot(main, e, (doc) => withHeroPr(doc, url, iteration), `root(${e.name}): record its hero PR ${n}\n`, `record PR ${n}`);
 	const { unchanged: _u, ...rest } = r;
 	return rest;
 }
@@ -321,6 +323,10 @@ export async function ensureCurrent(hero: Hero, o: EffortOpts, t: TeamEnv, opts:
 	if (c.mode === "hero") return { status: "none", action: "hero-mode", branch: c.trunk, target: c.trunk, commits: 0, hint: "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to ensure its PR" };
 	const chosen = await heroProvider(hero, t);
 	if (!chosen.provider) return { status: "unknown", action: "failed", branch: c.branch, target: c.trunk, commits: 0, hint: chosen.hint };
+	// Before describing the PR, the whole branch as origin has it is re-checked as core's pre-push hook checks a push (goal
+	// mechanical-commit-subjects): a commit pushed with --no-verify is named here, and the PR isn't described.
+	const checked = await recheckOrigin(o.main, { trunk: c.trunk, branch: c.branch, remote: o.remote });
+	if (!checked.ok) return { status: "unknown", action: "refused", branch: c.branch, target: c.trunk, commits: 0, hint: `${c.branch} holds commits core's commit-subjects check refuses (pushed with --no-verify?), so its PR isn't described; fix them and push them with the hook:\n${checked.refusals.join("\n")}` };
 	// The iteration it lands: the one being closed, else the one the checkout records to (else the root's meta.current-iteration).
 	const iteration = opts.iteration ?? c.iteration?.n ?? null;
 	const r = await ensurePr({ main: o.main, branch: c.branch, effort: c.effort?.name ?? null, root: c.effort?.path ?? null, iteration, ...(t.run ? { run: t.run } : {}), provider: chosen.provider, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.overview !== undefined ? { overview: opts.overview } : {}) });
@@ -490,15 +496,19 @@ export function refuseHelper(effort: Pick<Effort, "name" | "lead">, pilot: strin
 // ---- push
 
 /**
- * `katy:push`: the first run checks, condenses, compacts and prints the lease push for a subagent of katy's to run; run
- * again once origin has that tip, it describes the PR (`katy:pr --ensure`) and realigns the clean worktrees. `--dry-run` plans only.
- * `--close-iteration`, run from an iteration, closes it in one flow (`closeIteration`).
+ * `katy:push`: checks, condenses, re-checks the branch's commit subjects, compacts it into one commit per bucket and, on
+ * the pilot's word (`--request <thread>`: their Push request, or their Wrap up for me answer), runs the lease push itself,
+ * core's pre-push hook running; then realigns the clean worktrees and describes the PR (`katy:pr --ensure`). With no word it
+ * plans and refuses (`no-word`), pushing nothing; `--dry-run` plans only. A push made whose PR wasn't described is finished
+ * by the next run, which pushes nothing. `--close-iteration`, run from an iteration, closes it in one flow (`closeIteration`).
+ * It never prints a push command: no one else pushes a hero branch for it.
  */
 export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	const { hero, o } = await context(t);
 	const dryRun = flag(p, "dry-run");
 	const close = flag(p, "close-iteration");
 	if (!close && flag(p, "done")) throw new KatyError("--done goes with --close-iteration: katy:push --close-iteration --done", 400, "invalid");
+	const gists = gistsOf(p);
 	const mode = await modeOf(o);
 	if (mode.mode !== "effort") {
 		const why = mode.mode === "hero" ? "hero mode: no effort and no PR in context; switch to an effort (katy:effort <name>) to push its branch" : `${mode.branch ?? "a detached HEAD"} records to no effort's branch`;
@@ -507,7 +517,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	if (mode.iteration && !close) {
 		// An iteration is never force-pushed, and its commits reach the effort's branch only by merge: katy:push compacts and
 		// force-pushes the effort's branch alone; from an iteration, only --close-iteration does, fast-forwarding it first.
-		const why = `${mode.branch} records to ${mode.iteration.branch}, iteration ${mode.iteration.n} of ${mode.effort.name}: katy:push compacts and force-pushes ${mode.effort.branch} only, never an iteration; push the iteration plainly (git push origin HEAD:refs/heads/${mode.iteration.branch}), or close it (katy:push --close-iteration)`;
+		const why = `${mode.branch} records to ${mode.iteration.branch}, iteration ${mode.iteration.n} of ${mode.effort.name}: katy:push compacts and force-pushes ${mode.effort.branch} only, never an iteration; push the iteration's commits plainly, or close it (katy:push --close-iteration)`;
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "iteration");
 	}
 	if (close && !mode.iteration) {
@@ -515,7 +525,7 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 		throw new KatyRefusal(`push refused: ${why}`, { steps: [{ step: "check", ok: false, refusals: [{ step: "check", why }] }] }, "no-iteration");
 	}
 	if (!dryRun) refuseHelper(mode.effort, o.pilot, close ? "katy:push --close-iteration fast-forwards, compacts and force-pushes its branch" : "katy:push compacts and force-pushes its branch");
-	if (close && mode.iteration) return closeIteration(hero, o, t, { effort: mode.effort, iteration: mode.iteration, local: mode.branch, dryRun, done: flag(p, "done") });
+	if (close && mode.iteration) return closeIteration(hero, o, t, { effort: mode.effort, iteration: mode.iteration, local: mode.branch, dryRun, done: flag(p, "done"), word: text(p, "request"), gists });
 	const effort = { name: mode.effort.name, branch: mode.effort.branch };
 	const remote = o.remote ?? "origin";
 	const pending = readPending(o.main);
@@ -523,27 +533,99 @@ export async function pushCommand(p: Record<string, unknown>, t: TeamEnv) {
 	// A close's pending push is --close-iteration's to finish.
 	if (pending && !pending.iteration && pending.branch === effort.branch && !dryRun) {
 		const state = await pendingState(o.main, pending, remote);
-		if (state === "pushed") {
-			// Realign first: the PR's hero-pr commit, if ensure writes one, then lands on the new tip, not the old history.
-			const moved = await realign(o.main, effort.branch, pending.old, pending.tip);
-			const pr = await ensureCurrent(hero, o, t);
-			clearPending(o.main);
-			const steps = [
-				{ step: "pushed", effort: effort.name, branch: effort.branch, from: pending.old, to: pending.tip },
-				{ step: "realign", worktrees: moved },
-				{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
-			];
-			if (pr.action === "failed" || pr.action === "refused") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
-			return { step: "done", steps };
-		}
+		if (state === "pushed") return finishPush(hero, o, t, effort, pending, []);
 		if (state === "moved") clearPending(o.main);
 	}
-	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote });
+	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote, gists });
 	const steps = planSteps(plan, effort);
 	if (plan.refusals.length) throw new KatyRefusal(`push refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps });
-	if (dryRun) return { step: "push", dryRun: true, command: plan.command, steps, then: "katy:push again once pushed: ensure the PR, then realign" };
-	writePending(o.main, { effort: effort.name, branch: effort.branch, old: plan.old!, tip: plan.tip!, at: new Date().toISOString() });
-	return { step: "push", command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push again: ensure the PR, then realign" };
+	if (dryRun) return { step: "push", dryRun: true, steps, then: `katy:push --request <thread> pushes these commits itself, core's pre-push hook running, once the pilot asked for the push (the thread of their Push request)` };
+	const word = await pilotWord(hero, o.main, text(p, "request"), { actions: ["push"], effort: effort.name, steps });
+	const pushed = await leasePush(o.main, { remote, branch: effort.branch, lease: plan.lease!, tip: plan.tip! });
+	const pushStep = { step: "push", ok: pushed.ok, branch: effort.branch, from: plan.lease, to: plan.tip, word: word.id, ...(pushed.ok ? {} : { output: pushed.output }) };
+	if (!pushed.ok) throw new KatyRefusal(`push refused: the lease push of ${effort.branch} failed: ${pushed.why}`, { steps: [...steps, pushStep] }, "not-pushed");
+	spendWord(o.main, word.id);
+	const made: Pending = { effort: effort.name, branch: effort.branch, old: plan.lease!, tip: plan.tip!, at: new Date().toISOString() };
+	writePending(o.main, made);
+	return finishPush(hero, o, t, effort, made, [...steps, pushStep]);
+}
+
+/**
+ * After a push katy made: realigns the clean worktrees on the new tip (first, so the PR's hero-pr commit, if ensure writes
+ * one, lands on the new tip, not the old history), then describes the PR. push.json is kept until the PR is described.
+ */
+async function finishPush(hero: Hero, o: EffortOpts, t: TeamEnv, effort: { name: string; branch: string }, pending: Pending, before: Record<string, unknown>[]) {
+	const moved = await realign(o.main, effort.branch, pending.old, pending.tip);
+	const pr = await ensureCurrent(hero, o, t);
+	const steps = [
+		...before,
+		{ step: "pushed", effort: effort.name, branch: effort.branch, from: pending.old, to: pending.tip },
+		{ step: "realign", worktrees: moved },
+		{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
+	];
+	if (pr.action === "failed" || pr.action === "refused") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}; katy:push again describes it, pushing nothing`, { steps }, "not-described");
+	clearPending(o.main);
+	return { step: "done", steps };
+}
+
+/**
+ * `--gist:<bucket> <text>` (bound under `gist:`), or `gist: "<bucket>=<text>"` (one or a list): the gist after a bucket's
+ * prefix, keyed by the bucket's label (`root(hero)`, `feat(<feat>)`, `misc`, a cape's bucket name).
+ */
+function gistsOf(p: Record<string, unknown>): Record<string, string> {
+	const out: Record<string, string> = {};
+	const add = (key: string, value: unknown) => {
+		const k = key.trim();
+		const v = typeof value === "string" ? value.trim() : "";
+		if (!k || !v) throw new KatyError(`--gist:<bucket> <text> names a bucket and its gist, not ${JSON.stringify(`${key}=${String(value)}`)}`, 400, "invalid");
+		out[k] = v;
+	};
+	const keyed = p["gist:"];
+	if (keyed && typeof keyed === "object" && !Array.isArray(keyed)) for (const [k, v] of Object.entries(keyed as Record<string, unknown>)) add(k, v);
+	for (const each of [p.gist, p.gists].flat()) {
+		if (each === undefined || each === null || each === "" || each === true) continue;
+		const at = String(each).indexOf("=");
+		if (at < 1) throw new KatyError(`a gist is <bucket>=<text>, not ${JSON.stringify(String(each))}`, 400, "invalid");
+		add(String(each).slice(0, at), String(each).slice(at + 1));
+	}
+	return out;
+}
+
+/** The pilot's word a lease push runs on: a request (or Wrap up for me answer) katy's log holds, not spent by another push. */
+type PilotWord = { id: string; kind: "request" | "wrap-up"; user: string; at: string };
+
+/**
+ * The pilot's word for a lease push (goal mechanical-commit-subjects): `--request <id>` names, in katy's log, the pilot's
+ * request (its id, which is its thread's: Push is `push`, Close iteration `close-iteration`), signed by a pilot, for this
+ * effort when it names one; or their Wrap up for me answer on End of day's question. Each word authorizes one push: a word a
+ * push spent is refused. With none, or another, nothing is pushed (`no-word`).
+ */
+async function pilotWord(hero: Hero, main: string, id: string | null, want: { actions: string[]; effort: string; steps: Record<string, unknown>[] }): Promise<PilotWord> {
+	const refuse = (why: string): never => {
+		throw new KatyRefusal(`push refused: ${why}`, { steps: [...want.steps, { step: "word", ok: false, refusals: [{ step: "word", why }] }] }, "no-word");
+	};
+	const asked = want.actions.map((a) => (a === "push" ? "Push" : "Close iteration")).join(" or ");
+	if (!id) return refuse(`katy pushes a hero branch only on the pilot's word: run again with --request <thread>, the thread of their ${asked} request (or their Wrap up for me answer); the plan is in steps`);
+	if (spentWords(main).includes(id)) return refuse(`the pilot's word ${id} was spent by an earlier push: each request authorizes one push; ask the pilot to ${asked} again`);
+	const events = await heroChannel(hero).events();
+	const signal = events.find((e) => e.kind === "signal" && (e.id === id || e.thread === id) && e.type === "request");
+	if (signal && signal.kind === "signal") {
+		const action = signal.data.action ?? "";
+		const user = typeof signal.user === "string" ? signal.user.trim() : "";
+		if (!want.actions.includes(action)) return refuse(`${id} is the pilot's ${action || "unnamed"} request, not a ${asked} request`);
+		if (!user) return refuse(`${id} names no pilot: only a pilot's request is their word`);
+		if (signal.data.effort && signal.data.effort !== want.effort) return refuse(`${id} asks for ${signal.data.effort}, not ${want.effort}: switch to it, or ask the pilot for ${want.effort}`);
+		return { id, kind: "request", user, at: signal.at };
+	}
+	const answer = events.find((e) => e.kind === "answer" && e.id === id);
+	if (answer && answer.kind === "answer") {
+		const question = events.find((e) => e.kind === "question" && e.id === answer.question);
+		const option = question && question.kind === "question" ? question.options?.find((each) => each.id === answer.option) : undefined;
+		const user = typeof answer.user === "string" ? answer.user.trim() : "";
+		if (question && question.kind === "question" && question.breaktime && option?.label === BREAK_OPTIONS[0] && user) return { id, kind: "wrap-up", user, at: answer.at };
+		return refuse(`${id} is an answer, but not the pilot's ${BREAK_OPTIONS[0]}`);
+	}
+	return refuse(`katy's log holds no request or answer ${id}: name the thread of the pilot's ${asked} request`);
 }
 
 /**
@@ -568,27 +650,33 @@ async function watchClose(hero: Hero, main: string, t: TeamEnv, url: string | nu
 	return { watch: "error" in r ? { error: r.error } : { id: r.watch.id, pr: r.watch.pr, thread: r.watch.thread, existing: r.existing } };
 }
 
-/** A push plan's check, condense and compact steps, as katy:push answers them. */
+/**
+ * A push plan's check, condense, subjects (the whole-branch re-check) and compact steps, as katy:push answers them. The
+ * compact step lists the planned commits, each its subject, files and the original subjects that fed it: `--dry-run`'s plan.
+ */
 function planSteps(plan: Plan, effort: { name: string; branch: string }): Record<string, unknown>[] {
 	return [
 		{ step: "check", ok: !plan.refusals.some((r) => r.step === "check"), refusals: plan.refusals.filter((r) => r.step === "check") },
 		{ step: "condense", ok: !plan.refusals.some((r) => r.step === "condense"), landed: plan.refusals.find((r) => r.step === "condense" && /^landed dives/.test(r.why))?.items ?? [], packed: plan.packed },
-		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.feats.filter((f) => f.sha).length, feats: plan.feats.map((f) => ({ feat: f.feat, commits: f.commits, records: f.records, files: f.files, subject: f.message.split("\n")[0], subjects: f.subjects })), how: plan.how, notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
+		{ step: "subjects", ok: !plan.refusals.some((r) => r.step === "subjects"), ...(plan.subjects ?? { mode: null, why: "not checked", commits: 0 }), refusals: plan.refusals.filter((r) => r.step === "subjects") },
+		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.buckets.length, buckets: plan.buckets.map((b) => ({ bucket: b.bucket, subject: b.subject, files: b.files, sources: b.sources })), notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
 	];
 }
 
 /**
- * `katy:push --close-iteration`, run from iteration n (katy#238), one flow over three runs, its state in push.json:
- * 1. Merges the trunk (and the effort's branch, when the iteration lacks it) into the iteration and pushes it plainly;
- *    fast-forwards the effort's branch to it, a plain push; compacts the effort's branch as katy:push does and prints the
- *    lease push for a subagent to run with the pilot's word. `--dry-run` merges in memory and plans, pushing nothing.
- * 2. Once origin has the compacted tip: realigns, and describes the PR, titled `<effort title>: iteration <n>`.
+ * `katy:push --close-iteration`, run from iteration n (katy#238), one flow, its state in push.json:
+ * 1. Re-checks the iteration's commit subjects; merges the trunk (and the effort's branch, when the iteration lacks it)
+ *    into the iteration in memory and plans the compaction of the effort's branch as katy:push does; `--dry-run` stops
+ *    there, pushing nothing. On the pilot's word (`--request <thread>`, their Close iteration or Push request) it pushes the
+ *    iteration plainly, fast-forwards the effort's branch to it (a plain push), and runs the compaction's lease push itself,
+ *    core's pre-push hook running. 2. Once origin has the compacted tip (that same run, or the next): realigns, and
+ *    describes the PR, titled `<effort title>: iteration <n>`.
  * 3. Once that PR merged: cuts iteration n+1 from the trunk, its root's `meta.iterations` and `meta.current-iteration` recorded, pushed with `-u`, the local
  *    branch on it. Until it merges, says so and changes nothing. With `--done` (kept in push.json from the run that gave
  *    it) it cuts nothing: the effort is done, and katy retires it.
  * Never force-pushes an iteration: only the effort's branch takes the lease push.
  */
-async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort: Effort; iteration: Iteration; local: string; dryRun: boolean; done?: boolean }) {
+async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort: Effort; iteration: Iteration; local: string; dryRun: boolean; done?: boolean; word?: string | null; gists?: Record<string, string> }) {
 	const { iteration, local, dryRun } = c;
 	const effort = { name: c.effort.name, branch: c.effort.branch };
 	const remote = o.remote ?? "origin";
@@ -637,6 +725,12 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 		// Review asked for more: the iteration moved on since the close, so the close starts over from step 1 with it.
 		const onIter = await out1(o.main, ["rev-parse", "-q", "--verify", `refs/remotes/origin/${iteration.branch}^{commit}`]);
 		const moved = !merged && !!onIter && !!mine.source && onIter !== mine.source;
+		if (!merged && !moved) {
+			// Asking the pilot to merge: the effort's branch as origin has it is re-checked first, as core's pre-push hook
+			// checks a push, so a commit pushed with --no-verify since is named, never handed on for a merge.
+			const checked = await recheckOrigin(o.main, { trunk, branch: effort.branch, remote });
+			if (!checked.ok) throw new KatyRefusal(`close refused: ${effort.branch} holds commits core's commit-subjects check refuses (pushed with --no-verify?), so don't merge its PR yet: ${checked.refusals.join("\n")}`, { steps: [{ step: "merged", ok: false, pr }, { step: "subjects", ok: false, mode: checked.mode, why: checked.why, refusals: checked.refusals }] }, "subjects");
+		}
 		if (!merged && !moved) return { step: "waiting", steps: [{ step: "merged", ok: false, pr }], ...await watchClose(hero, o.main, t, got?.ok ? got.pr.url : mine.watch?.pr), then: `merge the PR (the pilot's word${sourceOk ? `; ${sourceOk}` : ""}); once it merged, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${done ? after : `${next.branch} from ${trunk}`}; push more to ${iteration.branch} first and the close starts over with it` };
 		if (merged && done) {
 			clearPending(o.main);
@@ -655,21 +749,24 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 			return { step: "done", steps: [{ step: "merged", ok: true, pr }, { step: "next", ok: true, ...cut, brings }], then: `iteration ${cut.n} is open: ${local} records to ${cut.branch}` };
 		}
 		// Kept until the new close is planned: a refusal on the way leaves this one as it was.
-	} else if (mine) {
+	}
+	// 2. Described: realign first (the hero-pr commit lands on the new tip), then the PR, titled for the iteration.
+	const describe = async (made: Pending, before: Record<string, unknown>[]) => {
+		const moved = await realign(o.main, effort.branch, made.old, made.tip);
+		const pr = await ensureCurrent(hero, o, t, { iteration: iteration.n });
+		const steps = [
+			...before,
+			{ step: "pushed", effort: effort.name, branch: effort.branch, from: made.old, to: made.tip },
+			{ step: "realign", worktrees: moved },
+			{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
+		];
+		if (pr.action === "failed" || pr.action === "refused" || pr.action === "too-long") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}; katy:push --close-iteration again describes it, pushing nothing`, { steps }, "not-described");
+		writePending(o.main, { ...made, phase: "merge", pr: pr.id ?? null, ...(done ? { done: true } : {}) });
+		return { step: "described", ...(done ? { done: true } : {}), iteration, next, steps, ...await watchClose(hero, o.main, t, pr.url), then: `once the pilot merges the PR${sourceOk ? ` (${sourceOk})` : ""}, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${after}` };
+	};
+	if (mine && mine.phase !== "merge") {
 		const state = await pendingState(o.main, mine, remote);
-		if (state === "pushed") {
-			// 4. Described: realign first (the hero-pr commit lands on the new tip), then the PR, titled for the iteration.
-			const moved = await realign(o.main, effort.branch, mine.old, mine.tip);
-			const pr = await ensureCurrent(hero, o, t, { iteration: iteration.n });
-			const steps = [
-				{ step: "pushed", effort: effort.name, branch: effort.branch, from: mine.old, to: mine.tip },
-				{ step: "realign", worktrees: moved },
-				{ step: "describe", pr: { action: pr.action, id: pr.id ?? null, url: pr.url ?? null, title: pr.title ?? null, hint: pr.hint ?? null } },
-			];
-			if (pr.action === "failed" || pr.action === "refused" || pr.action === "too-long") throw new KatyRefusal(`pushed, but the PR wasn't ensured: ${pr.hint ?? "unknown"}`, { steps }, "not-described");
-			writePending(o.main, { ...mine, phase: "merge", pr: pr.id ?? null, ...(done ? { done: true } : {}) });
-			return { step: "described", ...(done ? { done: true } : {}), steps, ...await watchClose(hero, o.main, t, pr.url), then: `once the pilot merges the PR${sourceOk ? ` (${sourceOk})` : ""}, katy:wait hands back a close-continue item: run katy:push --close-iteration again then: it cuts ${after}` };
-		}
+		if (state === "pushed") return describe(mine, []);
 		if (state === "moved") clearPending(o.main);
 	}
 	// 1 and 2: merge in, push the iteration, fast-forward the effort's branch; then 3, the compaction and its lease push.
@@ -684,14 +781,22 @@ async function closeIteration(hero: Hero, o: EffortOpts, t: TeamEnv, c: { effort
 	// anything is pushed or moved. Its lease is that tip, which the fast-forward then puts on origin (or, starting over,
 	// the earlier compaction the push replaces).
 	const lease = merged.replacing ? merged.effort : merged.tip;
-	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote, at: merged.tip, lease });
+	// The whole-branch re-check reads the iteration's own commits (merged.start), before katy's merge of the trunk into it.
+	const plan = await planPush({ main: o.main, pilot: o.pilot, effort, remote, at: merged.tip, lease, checkHead: merged.start, gists: c.gists ?? {} });
 	if (plan.refusals.length) throw new KatyRefusal(`close refused: ${plan.refusals.map((r) => r.why).join("; ")}`, { steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)] });
-	if (dryRun) return { step: "close-iteration", dryRun: true, iteration, next, command: plan.command, steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)], then: `a real run pushes ${iteration.branch} and fast-forwards ${effort.branch} (plain pushes), then prints this lease push` };
+	if (dryRun) return { step: "close-iteration", dryRun: true, iteration, next, steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)], then: `katy:push --close-iteration --request <thread> pushes ${iteration.branch} and fast-forwards ${effort.branch} (plain pushes), then pushes these commits itself with a lease, core's pre-push hook running, once the pilot asked (the thread of their Close iteration request)` };
+	// Nothing is pushed without the pilot's word: the iteration and fast-forward pushes included, so a close never stops half-way for want of it.
+	const word = await pilotWord(hero, o.main, c.word ?? null, { actions: ["close-iteration", "push"], effort: effort.name, steps: [mergeStep, ffStep(false), ...planSteps(plan, effort)] });
 	const pushed = await pushIn({ main: o.main, effort, iteration, merged, remote });
 	if ("why" in pushed) return refuse(pushed, [mergeStep]);
 	const steps = [{ ...mergeStep, pushed: pushed.pushed.includes(iteration.branch) }, ffStep(pushed.pushed.includes(effort.branch)), ...planSteps(plan, effort)];
-	writePending(o.main, { effort: effort.name, branch: effort.branch, old: lease, tip: plan.tip!, at: new Date().toISOString(), iteration, source: merged.tip, phase: "push", ...(done ? { done: true } : {}) });
-	return { step: "close-iteration", ...(done ? { done: true } : {}), iteration, next, command: plan.command, steps, then: "run that command (the force-push ask rule prompts the pilot), then katy:push --close-iteration again: describe the PR" };
+	const made: Pending = { effort: effort.name, branch: effort.branch, old: lease, tip: plan.tip!, at: new Date().toISOString(), iteration, source: merged.tip, phase: "push", ...(done ? { done: true } : {}) };
+	const leased = await leasePush(o.main, { remote, branch: effort.branch, lease, tip: plan.tip! });
+	const pushStep = { step: "push", ok: leased.ok, branch: effort.branch, from: lease, to: plan.tip, word: word.id, ...(leased.ok ? {} : { output: leased.output }) };
+	if (!leased.ok) throw new KatyRefusal(`close refused: the lease push of ${effort.branch} failed: ${leased.why}`, { steps: [...steps, pushStep] }, "not-pushed");
+	spendWord(o.main, word.id);
+	writePending(o.main, made);
+	return describe(made, [...steps, pushStep]);
 }
 
 // ---- threads by effort (chats grouped by effort, or none == main, so a pilot changing the effort in brij sees only

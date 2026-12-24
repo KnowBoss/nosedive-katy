@@ -220,7 +220,7 @@ test("the playbook keeps the pilot's hero out of public tool PRs, and every brie
 	assert.match(flat, /Before you publish or push, check the outgoing diff, body and messages for these/);
 	assert.match(flat, /write the squash message yourself/);
 	assert.match(flat, /That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward/);
-	assert.match(flat, /each must match `feat\(<feat>\): …` or `root\(hero\|<effort>\): …`/);
+	assert.match(flat, /each subject is mechanical: the files it touches decide it, through core's classifier/);
 	assert.match(flat, /never push the trunk: a retire or a report goes up on a branch of its own with a PR into the trunk/);
 	assert.match(flat, /lines delete branches: run them only on the pilot's own word \("delete"\), never on the retire's alone/);
 	assert.match(flat, /Never push a trunk: a trunk is reached only by PR\./);
@@ -278,11 +278,14 @@ test("the playbook keeps katy's own session prompt-free: prompting commands go t
 	assert.match(flat, /Only that subagent waits on the prompt; you keep answering the pilot/);
 	assert.match(flat, /When the roster is full and a prompting step needs a hand-off, reuse an idle roster name if the harness allows it .*; otherwise tell the pilot in the app what waits and queue it until a name is free\. Never run it yourself\./);
 	assert.match(flat, /Questions for the pilot in hook mode go through the app \(`katy:ask`\), never the harness's own question dialog/);
-	assert.match(flat, /hand the one push command it answers to a short-lived subagent/);
+	// A hero branch's push is katy:push's own, on the pilot's word: no command for katy or a subagent to run.
+	assert.match(flat, /`push`: the request is the pilot's word for the push: run `katy:push --request <its thread>`/);
+	assert.match(flat, /Never push a hero branch yourself or through a subagent, and never with `--no-verify`/);
+	assert.doesNotMatch(flat, /hand the one push command it answers/);
 	assert.match(flat, /Hand the commands either prints to a short-lived subagent, which runs them in order under the pilot's prompts and stops at the first failure\./);
 	assert.doesNotMatch(flat, /run the one push command it answers yourself/);
-	// Wrap-up: the lease push katy:push prints goes to a subagent too, never katy's own session.
-	assert.match(flat, /push only the pilot branch: hand the command `katy:push` prints to a short-lived subagent, quoting their Wrap up for me as the pilot's word/);
+	// Wrap-up: their Wrap up for me is the word katy:push pushes the pilot branch on, itself.
+	assert.match(flat, /push only the pilot branch: `katy:push --request <the id of their Wrap up for me answer>`, their word for that one push/);
 	assert.doesNotMatch(flat, /push only what needs no ask/);
 	// Approvals: a card's wait blocks katy's session as much as a subagent's, so no "from you".
 	assert.doesNotMatch(flat, /from you or a subagent, waits on an Approve\/Deny card/);
