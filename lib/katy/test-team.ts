@@ -27,9 +27,10 @@ export const sh = (dir: string, ...args: string[]) => {
 /**
  * A team: a bare remote holding a seeded hero (its config, root and the test pilot's doc), and `machines` clones of it,
  * each with the pilot's email. `origin` names the URL the clones' origin says (a GitHub or Azure DevOps one, rewritten to
- * the bare remote with `insteadOf`, as a mirror is), else the bare remote's path.
+ * the bare remote with `insteadOf`, as a mirror is), else the bare remote's path. `config` is more of the hero's config,
+ * after its `id` and `roots` (a hero's `commit-subjects`, say).
  */
-export function team(machines = 1, origin?: string) {
+export function team(machines = 1, origin?: string, opts: { config?: string } = {}) {
 	const root = tempDir("katy-team-");
 	const remote = join(root, "remote.git");
 	spawnSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
@@ -38,7 +39,7 @@ export function team(machines = 1, origin?: string) {
 	mkdirSync(join(seed, "kb"));
 	mkdirSync(join(seed, ".nosedive"));
 	writeFileSync(join(seed, ".gitignore"), ".nosedive/local/\n");
-	writeFileSync(join(seed, ".nosedive", "config.yaml"), `id: ${HERO_ID}\nroots:\n  - kb/${HERO_ID}.md\n`);
+	writeFileSync(join(seed, ".nosedive", "config.yaml"), `id: ${HERO_ID}\nroots:\n  - kb/${HERO_ID}.md\n${opts.config ?? ""}`);
 	writeFileSync(join(seed, "kb", `${HERO_ID}.md`), `---\nkind: hero\nid: ${HERO_ID}\nname: testhero\ngist: "A hero for katy's team tests"\n---\n\n# testhero\n`);
 	writeFileSync(join(seed, "kb", `${PILOT_ID}.md`), `---\nkind: pilot\n${KATY_PILOT_SCOPE}id: ${PILOT_ID}\nname: ${PILOT}\ngist: A pilot\nmeta:\n  git-email: ${EMAIL}\n---\n\n# Test pilot\n`);
 	sh(seed, "-c", `user.email=${EMAIL}`, "-c", "user.name=Test", "add", ".");

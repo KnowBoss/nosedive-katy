@@ -7,6 +7,10 @@ import { git } from "./gitx.ts";
 // katy:push compacts a branch with core's commitBuckets and orderBuckets, and re-checks a whole branch with core's
 // checkCommitSubjects before it compacts, describes the PR or asks to merge. Core is reached as it runs katy: the capes
 // it hands an action (`ctx.capes`, core first) or the core it loaded katy's bundle with; a test hands it a built core.
+// All of that only when the hero turns the check on (`commit-subjects: { check: mechanical, branches: [...] }` in its
+// config, a glob matching the branch): katy reads that itself (subjectsSetting), so a hero that leaves it off (the
+// default) compacts and pushes as before, by feat, on any core; one that turns it on, on a core without the functions, is
+// refused, saying to update nosedive.
 
 /** One bucket a touched file falls in, as core's commit-buckets gives it: `prefix` is the subject's start, colon included. */
 export type Bucket = { kind: string; name: string; prefix: string; rank: number };
@@ -29,8 +33,8 @@ export type CoreRef = { id: string | null; core: unknown; lib: SubjectsLib };
 
 const NEEDED = ["commitBuckets", "orderBuckets", "bucketLabel", "checkCommitSubjects"] as const;
 
-/** What katy says when the running core has no commit-subjects functions. */
-export const CORE_TOO_OLD = "the running nosedive core has no commit-subjects functions (checkCommitSubjects, commitBuckets): update nosedive to a core with mechanical commit subjects, then run again";
+/** What katy says when the hero turns the check on and the running core has no commit-subjects functions. */
+export const CORE_TOO_OLD = "this hero turns on commit-subjects; update nosedive: the running core has no commit-subjects functions (checkCommitSubjects, commitBuckets), so katy can't compact or check this branch by them";
 
 let learnt: CoreRef | null = null;
 
@@ -65,6 +69,91 @@ export function useCore(core: unknown): void {
 /** The running core's commit-subjects functions: the learnt core, else the one core loaded katy with; null when it has none. */
 export function coreSubjects(): CoreRef | null {
 	return learnt ?? refOf((globalThis as { __nosediveCore?: unknown }).__nosediveCore);
+}
+
+/** A hero's `commit-subjects` setting, as katy reads its config: the mechanical check's branch globs, or off. */
+export type SubjectsConfig = { check: "mechanical" | "off"; branches: string[] };
+
+/** A YAML scalar's text: unquoted, its trailing comment dropped. */
+const scalar = (text: string) => {
+	const t = text.trim();
+	const quoted = /^(["'])(.*?)\1/.exec(t);
+	return quoted ? quoted[2]! : t.replace(/\s+#.*$/, "").trim();
+};
+/** A YAML flow list's items (`[a, "b"]`). */
+const flowList = (text: string) => text.split(",").map(scalar).filter(Boolean);
+
+/**
+ * Reads `commit-subjects` from a hero config's text, as core's subjectsConfig does but without a YAML library, so katy
+ * reads it on a core that predates it: absent (or null) is off; `check` mechanical with its `branches` globs, block or flow,
+ * the mapping itself block or flow. Anything else but `check: mechanical` is off.
+ */
+export function readSubjectsConfig(text: string | undefined): SubjectsConfig {
+	const off: SubjectsConfig = { check: "off", branches: [] };
+	if (!text) return off;
+	const lines = text.replace(/\r\n/g, "\n").split("\n");
+	const at = lines.findIndex((line) => /^commit-subjects\s*:/.test(line));
+	if (at < 0) return off;
+	const rest = lines[at]!.replace(/^commit-subjects\s*:/, "").replace(/\s+#.*$/, "").trim();
+	let check = "";
+	let branches: string[] = [];
+	if (rest.startsWith("{")) {
+		const body = rest.replace(/^\{/, "").replace(/\}\s*$/, "");
+		check = scalar(/(?:^|,)\s*check\s*:\s*([^,}]*)/.exec(body)?.[1] ?? "");
+		branches = flowList(/branches\s*:\s*\[([^\]]*)\]/.exec(body)?.[1] ?? "");
+	} else if (!rest) {
+		const block: string[] = [];
+		for (const line of lines.slice(at + 1)) {
+			if (line.trim() && !/^\s/.test(line)) break;
+			block.push(line);
+		}
+		for (let i = 0; i < block.length; i++) {
+			const m = /^\s+(check|branches)\s*:\s*(.*)$/.exec(block[i]!);
+			if (!m) continue;
+			if (m[1] === "check") check = scalar(m[2]!);
+			else if (m[2]!.trim().startsWith("[")) branches = flowList(m[2]!.trim().replace(/^\[/, "").replace(/\].*$/, ""));
+			else
+				for (const item of block.slice(i + 1)) {
+					const each = /^\s+-\s+(.*)$/.exec(item);
+					if (each) branches.push(scalar(each[1]!));
+					else if (item.trim()) break;
+				}
+		}
+	}
+	return check === "mechanical" ? { check: "mechanical", branches: branches.filter(Boolean) } : off;
+}
+
+/** Whether a branch name matches a glob as `git branch --list` reads one (as core matches commit-subjects.branches). */
+export function branchMatches(branch: string, glob: string): boolean {
+	let pattern = "";
+	for (let at = 0; at < glob.length; at++) {
+		const char = glob[at]!;
+		if (char === "*") pattern += ".*";
+		else if (char === "?") pattern += ".";
+		else if (char === "[" && glob.indexOf("]", at + 2) > 0) {
+			const end = glob.indexOf("]", at + 2);
+			const set = glob.slice(at + 1, end);
+			pattern += `[${set.startsWith("!") ? `^${set.slice(1)}` : set}]`;
+			at = end;
+		} else pattern += char.replace(/[\\^$.|+(){}[\]]/g, "\\$&");
+	}
+	return new RegExp(`^${pattern}$`).test(branch);
+}
+
+/** Whether the hero checks `branch`'s commit subjects, and why (or why not). */
+export type SubjectsSetting = { on: boolean; why: string };
+
+/**
+ * Whether the hero's config at `rev` turns the mechanical check on for `branch`: `commit-subjects.check` mechanical and a
+ * glob of its `branches` matching, the trunk never (as core's pre-push hook decides). Read by katy itself, never by core.
+ */
+export async function subjectsSetting(main: string, o: { rev: string; branch: string; trunk?: string }): Promise<SubjectsSetting> {
+	const shown = await git(main, ["show", `${o.rev}:.nosedive/config.yaml`]);
+	const config = readSubjectsConfig(shown.code === 0 ? shown.stdout : undefined);
+	if (config.check !== "mechanical") return { on: false, why: "commit-subjects is off in the hero's config: compacted by feat, not re-checked" };
+	if (o.trunk && o.branch === o.trunk) return { on: false, why: `${o.branch} is the trunk: not re-checked` };
+	if (!config.branches.some((glob) => branchMatches(o.branch, glob))) return { on: false, why: `${o.branch} matches none of commit-subjects.branches (${config.branches.join(", ")}): compacted by feat, not re-checked` };
+	return { on: true, why: `commit-subjects.check is mechanical on ${o.branch}` };
 }
 
 /** A quid in a path. */
@@ -140,15 +229,21 @@ export function capeBuckets(main: string, coreId: string | null): CapeBucket[] {
 	return out;
 }
 
-/** A re-check's outcome: `refusals` is every refusal core's check gave (none: it passed), `why` which check ran and why. */
-export type Recheck = { ok: boolean; mode: Verdict["mode"] | null; why: string; commits: number; refusals: string[] };
+/**
+ * A re-check's outcome: `refusals` is every refusal core's check gave (none: it passed), `why` which check ran and why;
+ * mode `off` when the hero's config leaves the check off for the branch, so nothing was checked.
+ */
+export type Recheck = { ok: boolean; mode: Verdict["mode"] | "off" | null; why: string; commits: number; refusals: string[] };
 
 /**
  * Re-checks a whole branch as core's pre-push hook checks a push (check-commit-subjects), from `base` (the trunk) to `head`
  * (the branch), against the hero's config at `head`: so a commit pushed with `--no-verify` is caught before katy compacts,
- * describes the PR or asks to merge. With no core functions it fails closed, saying so.
+ * describes the PR or asks to merge. Only when that config turns the check on for the branch (subjectsSetting): off, it
+ * passes, checking nothing, on any core. On, with no core functions, it fails closed, saying to update nosedive.
  */
-export async function recheck(main: string, o: { base: string; head: string; branch: string; remote?: string }): Promise<Recheck> {
+export async function recheck(main: string, o: { base: string; head: string; branch: string; trunk?: string; remote?: string }): Promise<Recheck> {
+	const setting = await subjectsSetting(main, { rev: o.head, branch: o.branch, ...(o.trunk ? { trunk: o.trunk } : {}) });
+	if (!setting.on) return { ok: true, mode: "off", why: setting.why, commits: 0, refusals: [] };
 	const ref = coreSubjects();
 	if (!ref) return { ok: false, mode: null, why: CORE_TOO_OLD, commits: 0, refusals: [CORE_TOO_OLD] };
 	try {
@@ -170,5 +265,5 @@ export async function recheckOrigin(main: string, o: { trunk: string; branch: st
 	const has = async (ref: string) => (await git(main, ["rev-parse", "-q", "--verify", `${ref}^{commit}`])).code === 0;
 	const [base, head] = [`refs/remotes/origin/${o.trunk}`, `refs/remotes/origin/${o.branch}`];
 	if (!(await has(base)) || !(await has(head))) return { ok: true, mode: null, why: `origin has no ${(await has(base)) ? o.branch : o.trunk}: nothing to check`, commits: 0, refusals: [] };
-	return recheck(main, { base, head, branch: o.branch, remote });
+	return recheck(main, { base, head, branch: o.branch, trunk: o.trunk, remote });
 }
