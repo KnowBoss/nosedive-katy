@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { diverToken } from "./efforts.ts";
 import { DIVE_BRANCH, git, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
-import { type Bucket, type CapeBucket, capeBuckets, type CommitBuckets, CORE_TOO_OLD, type CoreRef, coreSubjects, recheck } from "./subjects.ts";
+import { type Bucket, type CapeBucket, capeBuckets, type CommitBuckets, CORE_TOO_OLD, type CoreRef, coreSubjects, recheck, subjectsSetting } from "./subjects.ts";
 
 // katy:push (goal katy-push, ported from an earlier bridge cape's --push: compact the commit history since main locally,
 // then push, then update the PR description): it checks that nothing is on deck, refuses landed dives not yet dropped
@@ -11,7 +11,9 @@ import { type Bucket, type CapeBucket, capeBuckets, type CommitBuckets, CORE_TOO
 // mechanical-commit-subjects), rebuilds the branch's history on the trunk as one commit per bucket, the files deciding each
 // commit's subject through core's classifier (in memory: git merge-tree and commit-tree, never a working tree), checks the
 // compacted tree equals the rebased one, and, on the pilot's word, runs the lease push itself, core's pre-push hook running.
-// It then describes the PR and realigns the hero's clean worktrees on the new tip.
+// It then describes the PR and realigns the hero's clean worktrees on the new tip. The re-check and the buckets are only
+// for a hero whose config turns the commit-subjects check on for the branch: off (the default), it compacts by feat, as
+// before, re-checking nothing, so it needs nothing of core and works on a core without the commit-subjects functions.
 
 const parseWorktrees = parseWorktreeList;
 
@@ -24,6 +26,106 @@ export type Commit = { sha: string; subject: string; files: string[] };
 
 /** A subject without its prefix (`feat(x): `, `root(hero): `, `misc: `, `katy: `): the gist it carries. */
 export const gistOf = (subject: string) => subject.replace(/^[A-Za-z][\w-]*(?:\([^)]*\))?!?:\s*/, "").trim();
+
+// ---- compaction by feat: the hero's commit-subjects check off (the default)
+//
+// A hero that leaves `commit-subjects` off is compacted as before mechanical commit subjects, needing nothing of core:
+// one commit per feat (or root, or KATY.md alone), the commits' own subjects deciding the group.
+
+/** The hero's KATY.md, at its top: a hero takes `katy: <summary>` for a commit that touches it alone. */
+export const KATY_FILE = "KATY.md";
+/** The group of the commits that touch KATY.md alone: compacted into one `katy: <summary>` commit, apart from every feat and root. */
+export const KATY_LABEL = "katy:";
+/** A commit that touches KATY.md and nothing else (a record's aside: records stay with their feat). */
+export const katyOnly = (c: Commit) => !isRecordCommit(c.subject) && c.files.length > 0 && c.files.every((f) => f === KATY_FILE);
+
+/** A root commit's subject, `root(hero|<effort>): …`: config with no one feat, such as a retire or a quality report. */
+const ROOT_SUBJECT = /^root\(([^)]+)\):/;
+/** A group label that is a root's own, `root(<scope>)`, never a feat's: a feat's name holds no parentheses. */
+const ROOT_LABEL = /^root\([^)]+\)$/;
+
+/**
+ * The group a commit's subject labels: a feat (`feat(<feat>)`, `jump(<6hex>.<feat>)`, …, its dive token dropped), or
+ * `root(<scope>)` for a root commit, which is never folded into a feat of the same name; null: none. katy's quality
+ * reports from before `root(hero)` (`katy(assess): ...`) are `root(hero)` too.
+ */
+export function featLabel(subject: string): string | null {
+	if (/^katy\(assess\):/.test(subject)) return "root(hero)";
+	const root = ROOT_SUBJECT.exec(subject)?.[1]?.trim();
+	if (root) return `root(${root})`;
+	const m = subject.match(/^(?:feat|jump|land|pack|bail)\(([^)]+)\)/);
+	return m ? m[1]!.trim().replace(/^[0-9a-f]{6}\./, "") || null : null;
+}
+
+export type Group = { feat: string; commits: Commit[] };
+export type Grouped = { groups: Group[]; records: number; unclear: Commit[] };
+
+/**
+ * One group per feat, in order of first appearance: each commit goes to the feat its subject labels; an unlabelled one
+ * (`crud:`, `seed:`, a plain subject) to the one feat whose labelled commits touch its files, else it is unclear (listed,
+ * and the push refused). Records (jump, land, pack, bail, pass turn) go to their feat too: their subjects are dropped, not
+ * their changes, so the compacted tree stays the rebased one. A commit that touches KATY.md alone goes to the `katy:`
+ * group, whatever its subject: a hero takes `katy: <summary>` for such a commit, kept apart from the feats and roots.
+ */
+export function groupCommits(commits: Commit[]): Grouped {
+	const byFile = new Map<string, Set<string>>();
+	for (const c of commits) {
+		const f = featLabel(c.subject);
+		if (f && !katyOnly(c)) for (const p of c.files) byFile.set(p, (byFile.get(p) ?? new Set()).add(f));
+	}
+	const groups = new Map<string, Group>();
+	const unclear: Commit[] = [];
+	let records = 0;
+	for (const c of commits) {
+		if (isRecordCommit(c.subject)) records++;
+		let f = katyOnly(c) ? KATY_LABEL : featLabel(c.subject);
+		if (!f) {
+			const owners = new Set<string>();
+			for (const p of c.files) for (const o of byFile.get(p) ?? []) owners.add(o);
+			if (owners.size === 1) f = [...owners][0]!;
+			else if (!c.files.length) continue; // an empty unlabelled commit: nothing to place, and nothing lost
+			else {
+				unclear.push(c);
+				continue;
+			}
+		}
+		const g = groups.get(f) ?? { feat: f, commits: [] };
+		g.commits.push(c);
+		groups.set(f, g);
+	}
+	return { groups: [...groups.values()], records, unclear };
+}
+
+const MSG_SUBJECTS = 40;
+/**
+ * A feat commit's message: `feat(<name>): <summary>`, or `root(<scope>): <summary>` for a root group (a hero may take
+ * only `feat()`, `root()` and, for KATY.md alone, `katy:` subjects, and a root is no feat), or `katy: <summary>` for the
+ * KATY.md-only group (`gist`, given, replaces the summary), then its subjects briefly, then a trailer saying what it compacts.
+ */
+export function featMessage(g: Group, o: { branch: string; old: string; gist?: string }): string {
+	const texts: string[] = [];
+	for (const c of g.commits) {
+		if (isRecordCommit(c.subject) || isBookkeeping(c.subject)) continue;
+		const t = c.subject.replace(/^(?:feat|root|katy)\([^)]*\):\s*/, "").replace(/^katy:\s*/, "").trim();
+		if (t && !texts.includes(t)) texts.push(t);
+	}
+	// Lead with what the feat did, not its mint or shaping.
+	const first = texts.find((t) => !/^(mint|shape|reshape|plan)\b/i.test(t)) ?? texts[0] ?? "kb bookkeeping";
+	let summary = first.length > 90 ? `${first.slice(0, 87)}...` : first;
+	if (texts.length > 1) summary += ` (and ${texts.length - 1} more)`;
+	if (o.gist?.trim()) summary = o.gist.trim().replace(/\s+/g, " ");
+	const head = g.feat === KATY_LABEL ? KATY_LABEL : `${ROOT_LABEL.test(g.feat) ? g.feat : `feat(${g.feat})`}:`;
+	const lines = [`${head} ${summary}`, ""];
+	for (const t of texts.slice(0, MSG_SUBJECTS)) lines.push(`- ${t.length > 120 ? `${t.slice(0, 117)}...` : t}`);
+	if (texts.length > MSG_SUBJECTS) lines.push(`- ...and ${texts.length - MSG_SUBJECTS} more`);
+	if (texts.length) lines.push("");
+	lines.push(`Compacted-From: ${g.commits.length} commit${g.commits.length === 1 ? "" : "s"} on ${o.branch} at ${o.old.slice(0, 12)}`);
+	return `${lines.join("\n")}\n`;
+}
+
+/** A feat group's label, as `--gist:<label>` names it: `feat(<name>)`, `root(<scope>)`, or `katy`. */
+export const groupLabel = (g: Group) => (g.feat === KATY_LABEL ? "katy" : ROOT_LABEL.test(g.feat) ? g.feat : `feat(${g.feat})`);
+
 
 // ---- git
 
@@ -123,8 +225,10 @@ export type Plan = {
 	records: number;
 	/** The compacted commits, in the order written. */
 	buckets: BucketCommit[];
-	/** The whole-branch re-check (core's check-commit-subjects over trunk..branch) run before compacting. */
+	/** The whole-branch re-check (core's check-commit-subjects over trunk..branch) run before compacting; mode `off`: none, the hero's check off. */
 	subjects: { mode: string | null; why: string; commits: number } | null;
+	/** How the commits were built: by bucket (the hero's check on), else by feat, replaying each feat's commits or, when they interleave, by files. */
+	how: "by-buckets" | "by-commits" | "by-files" | null;
 	/** Dives still packed on the branch: listed, never touched. */
 	packed: string[];
 	refusals: Refusal[];
@@ -239,7 +343,7 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	const branch = o.effort.branch;
 	const remote = o.remote ?? "origin";
 	const trunk = await trunkOf(main);
-	const plan: Plan = { effort: o.effort.name, branch, trunk, remote, old: null, lease: null, base: null, commits: 0, records: 0, buckets: [], subjects: null, packed: [], refusals: [], tree: null, tip: null, notes: [] };
+	const plan: Plan = { effort: o.effort.name, branch, trunk, remote, old: null, lease: null, base: null, commits: 0, records: 0, buckets: [], subjects: null, how: null, packed: [], refusals: [], tree: null, tip: null, notes: [] };
 	if (!o.noFetch) {
 		const f = await git(main, ["fetch", "-q", remote, `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`, `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
 		if (f.code !== 0) {
@@ -294,18 +398,24 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	if (dives.landed.length) plan.refusals.push({ step: "condense", why: "landed dives not yet dropped: drop them first (katy condenses)", items: dives.landed });
 	if (dives.packed.length) plan.refusals.push({ step: "condense", why: `open dives recorded on ${branch}: their refs were cut from the history the push rewrites, so none could be jumped after it; land, bail or drop them first`, items: dives.packed });
 
-	// 3. The re-check: the branch's whole history since the trunk, as core's pre-push hook judges a push. Every commit on it
-	// passed that hook unless pushed with --no-verify: such a commit stops the push here, named with the subject it needs.
-	const core = coreSubjects();
-	if (!core) {
-		plan.refusals.push({ step: "subjects", why: CORE_TOO_OLD });
-		return plan;
-	}
-	const checked = await recheck(main, { base: plan.base, head: o.checkHead ?? plan.old, branch, remote });
-	plan.subjects = { mode: checked.mode, why: checked.why, commits: checked.commits };
-	if (!checked.ok) plan.refusals.push({ step: "subjects", why: `${branch} holds commits core's commit-subjects check refuses (pushed with --no-verify?): fix them (reword or split) and push them with the hook, then run again`, items: checked.refusals });
+	// 3. The re-check, only when the hero's config (at the history compacted) turns the check on for the branch: the
+	// branch's whole history since the trunk, as core's pre-push hook judges a push. Every commit on it passed that hook
+	// unless pushed with --no-verify: such a commit stops the push here, named with the subject it needs. Off, nothing is
+	// re-checked and the compaction is by feat, needing nothing of core.
+	const setting = await subjectsSetting(main, { rev: plan.old, branch, trunk });
+	const core: CoreRef | null = setting.on ? coreSubjects() : null;
+	if (setting.on) {
+		if (!core) {
+			plan.subjects = { mode: null, why: CORE_TOO_OLD, commits: 0 };
+			plan.refusals.push({ step: "subjects", why: CORE_TOO_OLD });
+			return plan;
+		}
+		const checked = await recheck(main, { base: plan.base, head: o.checkHead ?? plan.old, branch, trunk, remote });
+		plan.subjects = { mode: checked.mode, why: checked.why, commits: checked.commits };
+		if (!checked.ok) plan.refusals.push({ step: "subjects", why: `${branch} holds commits core's commit-subjects check refuses (pushed with --no-verify?): fix them (reword or split) and push them with the hook, then run again`, items: checked.refusals });
+	} else plan.subjects = { mode: "off", why: setting.why, commits: 0 };
 
-	// 4. Compact: replay onto the trunk (the rebase), then rebuild per bucket; the two trees must match.
+	// 4. Compact: replay onto the trunk (the rebase), then rebuild per bucket (or, the check off, per feat); the trees must match.
 	// A commit the trunk holds under another hash (the same patch: an earlier compaction merged by rebase) goes, as a
 	// rebase drops it: an iteration that took the effort's branch after such a merge holds those commits, saying nothing new.
 	const upstream = await onTrunkAlready(main, plan.base, plan.old);
@@ -314,6 +424,8 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	if (upstream.size) plan.notes.push(`${upstream.size} commit${upstream.size === 1 ? "" : "s"} origin/${trunk} already holds under other hashes left out, as a rebase drops them`);
 	plan.commits = commits.length;
 	plan.records = commits.filter((c) => isRecordCommit(c.subject)).length;
+	const grouped = core ? null : groupCommits(commits);
+	if (grouped?.unclear.length) plan.refusals.push({ step: "compact", why: "commits with no feat label whose files no one feat owns: label them (reword) first", items: grouped.unclear.map((c) => `${c.sha.slice(0, 10)} ${c.subject}`) });
 	if (!commits.length) {
 		plan.refusals.push({ step: "compact", why: `${branch} holds nothing ${trunk} lacks: nothing to push` });
 		return plan;
@@ -338,6 +450,8 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	// On the trunk's tip the branch's own tree is what the push must keep: it holds what merges resolved, which no replayed
 	// commit carries. Off it (no merges, checked above), the rebased tree is.
 	const want = onTip ? await must(main, ["rev-parse", `${plan.old}^{tree}`]) : rebased.tree;
+	if (!core) return byFeat(plan, { main, branch, grouped: grouped!, rebased, want, onTip, merges, env, gists: o.gists ?? {} });
+	plan.how = "by-buckets";
 	const built = await byBuckets(main, plan.base, want, commits, core, capeBuckets(main, core.id), o.gists ?? {}, env, `${plan.base}..${plan.old}`);
 	if ("why" in built) {
 		plan.refusals.push({ step: "compact", why: built.why, ...(built.items ? { items: built.items } : {}) });
@@ -363,6 +477,139 @@ export async function planPush(o: PlanOpts): Promise<Plan> {
 	}
 	// Only a clean plan has a tip to push: any refusal leaves nothing to push.
 	if (!plan.refusals.length) plan.tip = built.tip;
+	return plan;
+}
+
+export type FeatCommit = { feat: string; commits: number; records: number; subjects: string[]; files: number; message: string; sha?: string };
+
+const featCommit = (g: Group, message: string): FeatCommit => ({
+	feat: g.feat,
+	commits: g.commits.length,
+	records: g.commits.filter((c) => isRecordCommit(c.subject)).length,
+	subjects: g.commits.filter((c) => !isRecordCommit(c.subject) && !isBookkeeping(c.subject)).map((c) => c.subject),
+	files: new Set(g.commits.flatMap((c) => c.files)).size,
+	message,
+});
+
+type FeatBuilt = { tip: string; feats: FeatCommit[] };
+
+/** One commit per feat, each its commits' changes replayed together in order; a conflict names the commit that didn't apply. */
+async function byCommits(main: string, base: string, groups: Group[], env: Record<string, string>, o: { branch: string; old: string; gists: Record<string, string> }): Promise<FeatBuilt | { conflict: string }> {
+	let tip = base;
+	let tree = await must(main, ["rev-parse", `${base}^{tree}`]);
+	const feats: FeatCommit[] = [];
+	for (const g of groups) {
+		const r = await replay(main, tip, g.commits, env);
+		if ("conflict" in r) return { conflict: `${r.conflict.sha.slice(0, 10)} ${r.conflict.subject}: ${r.why}` };
+		const fc = featCommit(g, featMessage(g, { ...o, gist: o.gists[groupLabel(g)] }));
+		feats.push(fc);
+		if (r.tree === tree) continue; // records only, no change of its own: no commit
+		tree = r.tree;
+		tip = await must(main, ["commit-tree", r.tree, "-p", tip, "-F", "-"], fc.message, env);
+		fc.sha = tip;
+	}
+	return { tip, feats };
+}
+
+/**
+ * One commit per feat, by files: each file the branch changes (base to the rebased tip) belongs to the feat whose commits
+ * touch it most (ties: the later); feat k's commit sets its files to their end state. Built in a temporary index, never a
+ * working tree. A feat left with no file of its own still gets its commit (empty), so the history reads by feat.
+ */
+async function byFiles(main: string, base: string, rebasedTip: string, groups: Group[], env: Record<string, string>, o: { branch: string; old: string; gists: Record<string, string> }): Promise<FeatBuilt> {
+	const raw = await must(main, ["diff", "--no-renames", "--raw", "--no-abbrev", "-z", base, rebasedTip]);
+	const parts = raw.split("\0");
+	const entries = new Map<string, string>(); // path -> "mode sha"
+	for (let k = 0; k + 1 < parts.length; k += 2) {
+		const head = parts[k]!.replace(/^:/, "").split(" ");
+		const path = parts[k + 1]!;
+		if (!path || head.length < 5) continue;
+		entries.set(path, head[4]!.startsWith("D") ? "0 0000000000000000000000000000000000000000" : `${head[1]} ${head[3]}`);
+	}
+	const count = new Map<string, Map<number, number>>();
+	groups.forEach((g, i) => {
+		for (const c of g.commits) for (const p of c.files) if (entries.has(p)) count.set(p, (count.get(p) ?? new Map()).set(i, (count.get(p)?.get(i) ?? 0) + 1));
+	});
+	const owner = new Map<string, number>();
+	// KATY.md goes in the `katy:` commit whenever there is one, so that commit touches KATY.md alone, as a hero takes it.
+	const katy = groups.findIndex((g) => g.feat === KATY_LABEL);
+	for (const p of entries.keys()) {
+		if (katy >= 0 && p === KATY_FILE) {
+			owner.set(p, katy);
+			continue;
+		}
+		let best = groups.length - 1;
+		let n = -1;
+		for (const [i, c] of count.get(p) ?? []) if (c > n || (c === n && i > best)) [best, n] = [i, c];
+		owner.set(p, best);
+	}
+	const dir = mkdtempSync(join(tmpdir(), "katy-push-"));
+	const index = join(dir, "index");
+	const env2 = { ...env, GIT_INDEX_FILE: index };
+	let tip = base;
+	const feats: FeatCommit[] = [];
+	try {
+		await must(main, ["read-tree", base], undefined, env2);
+		for (let i = 0; i < groups.length; i++) {
+			const g = groups[i]!;
+			const mine = [...owner].filter(([, k]) => k === i).map(([p]) => p);
+			const lines = mine.map((p) => `${entries.get(p)}\t${p}`);
+			if (lines.length) await must(main, ["update-index", "--index-info"], `${lines.join("\n")}\n`, env2);
+			const tree = await must(main, ["write-tree"], undefined, env2);
+			const note = mine.length ? "" : "\n(No file of its own: its changes are in files shared with other feats, carried by the feat that changed each most.)\n";
+			const fc = featCommit(g, featMessage(g, { ...o, gist: o.gists[groupLabel(g)] }) + note);
+			fc.files = mine.length;
+			tip = await must(main, ["commit-tree", tree, "-p", tip, "-F", "-"], fc.message, env);
+			fc.sha = tip;
+			feats.push(fc);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	return { tip, feats };
+}
+
+/**
+ * The rest of a plan by feat (the hero's commit-subjects check off), as katy:push compacted before mechanical subjects: one
+ * commit per feat, first by replaying each feat's commits together, else (feats' commits interleave on shared files) by
+ * files, each changed file's end state in the feat that changed it most; then the tree check. Each feat commit is listed
+ * as a bucket commit, its bucket the group's label (`feat(<name>)`, `root(<scope>)`, `katy`).
+ */
+async function byFeat(plan: Plan, o: { main: string; branch: string; grouped: Grouped; rebased: { tip: string; tree: string }; want: string; onTip: boolean; merges: string[]; env: Record<string, string>; gists: Record<string, string> }): Promise<Plan> {
+	const { main, grouped, rebased, want, onTip, merges, env } = o;
+	const base = plan.base!;
+	const old = plan.old!;
+	const labels = grouped.groups.map(groupLabel);
+	const unknown = Object.keys(o.gists).filter((key) => !labels.includes(key));
+	if (unknown.length) {
+		plan.refusals.push({ step: "compact", why: `--gist names groups this push writes no commit for: ${unknown.join(", ")}; its groups are ${labels.join(", ")}` });
+		return plan;
+	}
+	const opts = { branch: o.branch, old, gists: o.gists };
+	plan.how = "by-commits";
+	let built = await byCommits(main, base, grouped.groups, env, opts);
+	if ("conflict" in built) {
+		plan.how = "by-files";
+		plan.notes.push(`feats' commits interleave on shared files (${built.conflict}), so each changed file's end state goes in the feat whose commits changed it most`);
+		built = await byFiles(main, base, rebased.tip, grouped.groups, env, opts);
+	}
+	const tip = built.tip;
+	let parent = base;
+	for (const f of built.feats) {
+		const g = grouped.groups.find((each) => each.feat === f.feat)!;
+		const files = f.sha ? (await must(main, ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", parent, f.sha])).split("\n").filter(Boolean) : [];
+		if (f.sha) parent = f.sha;
+		plan.buckets.push({ bucket: groupLabel(g), subject: f.message.split("\n")[0]!, message: f.message, files, sources: g.commits.map((c) => `${c.sha.slice(0, 7)} ${c.subject}`), ...(f.sha ? { sha: f.sha } : {}) });
+	}
+	const compactTree = await must(main, ["rev-parse", `${tip}^{tree}`]);
+	const equal = compactTree === want && rebased.tree === want;
+	plan.tree = { rebased: rebased.tree, compacted: compactTree, equal, ...(onTip ? { branch: want } : {}) };
+	if (!equal) {
+		plan.refusals.push({ step: "compact", why: onTip ? `the compacted tree isn't the branch's own tree: ${merges.length ? `work its merge commits (${merges.map((m) => m.slice(0, 10)).join(", ")}) resolved would be lost` : "something would be lost"}; nothing pushed` : "the compacted tree isn't the rebased tree: nothing pushed", ...(merges.length ? { items: merges.map((m) => m.slice(0, 10)) } : {}) });
+		return plan;
+	}
+	// Only a clean plan has a tip to push: any refusal leaves nothing to push.
+	if (!plan.refusals.length) plan.tip = tip;
 	return plan;
 }
 

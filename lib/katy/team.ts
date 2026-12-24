@@ -659,7 +659,7 @@ function planSteps(plan: Plan, effort: { name: string; branch: string }): Record
 		{ step: "check", ok: !plan.refusals.some((r) => r.step === "check"), refusals: plan.refusals.filter((r) => r.step === "check") },
 		{ step: "condense", ok: !plan.refusals.some((r) => r.step === "condense"), landed: plan.refusals.find((r) => r.step === "condense" && /^landed dives/.test(r.why))?.items ?? [], packed: plan.packed },
 		{ step: "subjects", ok: !plan.refusals.some((r) => r.step === "subjects"), ...(plan.subjects ?? { mode: null, why: "not checked", commits: 0 }), refusals: plan.refusals.filter((r) => r.step === "subjects") },
-		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.buckets.length, buckets: plan.buckets.map((b) => ({ bucket: b.bucket, subject: b.subject, files: b.files, sources: b.sources })), notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
+		{ step: "compact", ok: !plan.refusals.some((r) => r.step === "compact"), effort: effort.name, branch: effort.branch, trunk: plan.trunk, commits: plan.commits, records: plan.records, into: plan.buckets.filter((b) => b.sha).length, buckets: plan.buckets.map((b) => ({ bucket: b.bucket, subject: b.subject, files: b.files, sources: b.sources })), how: plan.how, notes: plan.notes, tree: plan.tree, refusals: plan.refusals.filter((r) => r.step === "compact") },
 	];
 }
 

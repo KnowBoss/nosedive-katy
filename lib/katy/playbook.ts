@@ -221,8 +221,8 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\` (in Tidy, a request with \`auto\`: start it yourself and
   note each start there, as "Auto-assign in Tidy" says); \`push\`: the request is the pilot's word for the push: run \`katy:push --request <its thread>\`,
-  which compacts the branch into one commit per bucket, pushes it itself (core's pre-push hook running), realigns and describes the PR, then reply in
-  its thread with each step or refusal (on an iteration, \`katy:push --close-iteration --request <its thread>\` the same way, and \`katy:push --close-iteration\` once more after the pilot merges the PR, to cut the next iteration). Never push a hero branch yourself or through a subagent, and never with \`--no-verify\`: a \`subjects\` refusal names commits core's commit-subjects check refuses; have them reworded or split and pushed with the hook, then run it again, \`close-iteration\` (the pilot's Close iteration, with \`effort\` and \`next\`:
+  which compacts the branch (one commit per bucket with the hero's commit-subjects check on, else per feat), pushes it itself (core's pre-push hook running), realigns and describes the PR, then reply in
+  its thread with each step or refusal (on an iteration, \`katy:push --close-iteration --request <its thread>\` the same way, and \`katy:push --close-iteration\` once more after the pilot merges the PR, to cut the next iteration). Never push a hero branch yourself or through a subagent, and never with \`--no-verify\`: a \`subjects\` refusal names commits core's commit-subjects check refuses (or, on a core without it, says to update nosedive); have them reworded or split and pushed with the hook, then run it again, \`close-iteration\` (the pilot's Close iteration, with \`effort\` and \`next\`:
   first check the checkout is on that effort's iteration (\`branch\`), else say so in its thread and stop; then run
   \`katy:push --close-iteration --request <its thread>\` as for \`push\`, with \`--done\` when \`next\` is \`done\` (push.json keeps it, so a later run
   cuts nothing even without it), each step and refusal in its thread; the request is the word for its pushes, the merge still the
@@ -467,9 +467,10 @@ heads-down and for how long. Reply to every message, even if only "on it".
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
   required sign-off line stays. That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's
   branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward, every commit kept as
-  it is, so each subject is mechanical: the files it touches decide it, through core's classifier (\`root(hero): …\`,
+  it is. Where the hero turns commit-subjects on, each subject is mechanical: the files it touches decide it, through core's classifier (\`root(hero): …\`,
   \`root(<root>): …\`, \`feat(<feat>): …\`, \`katy: …\` for KATY.md, \`agents: …\`, \`misc: …\`, one bucket per commit;
-  \`katy:push\` compacts to one commit per bucket, and \`katy:push --dry-run\` shows them). Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
+  \`katy:push\` compacts to one commit per bucket, and \`katy:push --dry-run\` shows them); with it off, each matches
+  \`feat(<feat>): …\` or \`root(hero|<effort>): …\` (\`katy: …\` for KATY.md alone), and \`katy:push\` compacts to one per feat. Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
   PR into the trunk.
 - **No ad-hoc scripts: write cape actions.** When you or a subagent catch yourself writing a helper script (a shell,
   Python or Node file in /tmp, an inline interpreter one-liner that parses command output, a retry loop), stop. Use an

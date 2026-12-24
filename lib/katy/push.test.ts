@@ -4,14 +4,23 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runCommand } from "./commands.ts";
 import { createEffort, diverToken, switchEffort } from "./efforts.ts";
-import { divesAt, gistOf, isBookkeeping, isRecordCommit, pendingFile, planPush, realign, wordsFile } from "./push.ts";
-import { capeBuckets, CORE_TOO_OLD, coreSubjects, recheck, useCore, wornCapeRepos } from "./subjects.ts";
+import { type Commit, divesAt, featLabel, featMessage, gistOf, groupCommits, isBookkeeping, isRecordCommit, pendingFile, planPush, realign, wordsFile } from "./push.ts";
+import { branchMatches, capeBuckets, CORE_TOO_OLD, coreSubjects, readSubjectsConfig, recheck, subjectsSetting, useCore, wornCapeRepos } from "./subjects.ts";
 import { TEST_CORE } from "./test-core.ts";
 import { EMAIL, fakeHost, HERO_ID, PILOT, sh, team } from "./test-team.ts";
 
 // Ported from an earlier bridge cape's --push tests. Every remote is a temp bare repo: never origin, never a real
 // branch, and every hero a scratch one. katy:push runs its lease push itself, against that temp remote only; gh is a fake.
-// The classifier and the check are core's, from the built core the tests load (lib/katy/test-core.ts).
+// The classifier and the check are core's, from the built core the tests load (lib/katy/test-core.ts). They're used only
+// for a hero that turns commit-subjects on: those tests skip on a core without the functions (core main before them),
+// and every test of a hero that leaves it off (the default: compacted by feat) passes on either core.
+
+/** Why the tests of a hero with the commit-subjects check on skip: the core they run with has no such functions. */
+const NO_SUBJECTS = coreSubjects() ? false : "skipped: the nosedive core these tests run with has no commit-subjects functions (checkCommitSubjects, commitBuckets); build one that has them (npm run core-types, or NOSEDIVE_CORE_DIR) to run them";
+/** A hero config's `commit-subjects` on, for effort branches. */
+const CHECK_ON = 'commit-subjects:\n  check: mechanical\n  branches: ["nosedive/*"]\n';
+
+const c = (subject: string, ...files: string[]): Commit => ({ sha: Math.random().toString(16).slice(2).padEnd(40, "0"), subject, files });
 
 test("isRecordCommit, isBookkeeping and gistOf: nosedive's records, bookkeeping subjects, a subject's gist", () => {
 	for (const s of ["jump(a.b): x", "land(a.b): x", "pack(a.b): x", "bail(a.b): x", "feat(abcdef.x): pass turn"]) assert.ok(isRecordCommit(s), s);
@@ -21,9 +30,47 @@ test("isRecordCommit, isBookkeeping and gistOf: nosedive's records, bookkeeping 
 	assert.deepEqual(["feat(chat.x): threads", "root(hero): wear katy", "misc: a script", "katy: a rule", "a plain subject"].map(gistOf), ["threads", "wear katy", "a script", "a rule", "a plain subject"]);
 });
 
-/** A hero on a GitHub origin (rewritten to the bare remote) whose effort `alpha` (branch nosedive/effort/alpha, checked out as `alpha`) holds feat commits and records. */
-async function hero() {
-	const t = team(1, "git@github.com:o/hero.git");
+test("featLabel and isRecordCommit: the feat a subject names, its dive token dropped; nosedive's records", () => {
+	assert.equal(featLabel("feat(chat.bridge.dev-workflow): threads"), "chat.bridge.dev-workflow");
+	assert.equal(featLabel("feat(d31246.chat.bridge.dev-workflow): pass turn"), "chat.bridge.dev-workflow");
+	assert.equal(featLabel("jump(abcdef.state.bridge): picked it up"), "state.bridge");
+	assert.equal(featLabel("crud: meta"), null);
+	for (const s of ["jump(a.b): x", "land(a.b): x", "pack(a.b): x", "bail(a.b): x", "feat(abcdef.x): pass turn"]) assert.ok(isRecordCommit(s), s);
+	for (const s of ["feat(x): crud meta", "feat(x): a pass turnstile", "seed: render"]) assert.ok(!isRecordCommit(s), s);
+});
+
+test("groupCommits: by feat in order of first appearance; records counted with their feat; unlabelled by files, else unclear", () => {
+	const g = groupCommits([
+		c("jump(abcdef.chat.x): picked", "kb/dive.md"),
+		c("feat(chat.x): threads", "a.ts"),
+		c("feat(state.x): the ref", "b.ts"),
+		c("crud: meta", "a.ts"),
+		c("feat(abcdef.chat.x): pass turn", "kb/dive.md"),
+		c("seed: render", "a.ts", "b.ts"),
+		c("land(abcdef.chat.x): landed"),
+		c("fix the readme by hand"),
+	]);
+	assert.deepEqual(g.groups.map((x) => [x.feat, x.commits.map((y) => y.subject)]), [
+		["chat.x", ["jump(abcdef.chat.x): picked", "feat(chat.x): threads", "crud: meta", "feat(abcdef.chat.x): pass turn", "land(abcdef.chat.x): landed"]],
+		["state.x", ["feat(state.x): the ref"]],
+	]);
+	assert.equal(g.records, 3);
+	assert.deepEqual(g.unclear.map((x) => x.subject), ["seed: render"], "two feats touch its files: unclear");
+});
+
+test("featMessage: feat(<name>): <summary>, its subjects briefly, records and bookkeeping left out, and a trailer", () => {
+	const m = featMessage({ feat: "chat.x", commits: [c("feat(chat.x): mint the goal"), c("jump(abcdef.chat.x): picked"), c("feat(chat.x): threads"), c("feat(chat.x): crud meta"), c("feat(abcdef.chat.x): Esc undoes")] }, { branch: "nosedive/pilot/p", old: "0123456789abcdef" });
+	assert.equal(m.split("\n")[0], "feat(chat.x): threads (and 2 more)");
+	assert.match(m, /\n- mint the goal\n- threads\n- Esc undoes\n\nCompacted-From: 5 commits on nosedive\/pilot\/p at 0123456789ab\n$/);
+	assert.ok(!m.includes("picked") && !m.includes("crud meta"));
+});
+
+/**
+ * A hero on a GitHub origin (rewritten to the bare remote) whose effort `alpha` (branch nosedive/effort/alpha, checked out
+ * as `alpha`) holds feat commits and records. `check`: the hero's config turns commit-subjects on for effort branches.
+ */
+async function hero(o_: { check?: boolean } = {}) {
+	const t = team(1, "git@github.com:o/hero.git", o_.check ? { config: CHECK_ON } : {});
 	const o = t.machines[0]!;
 	await createEffort(o, "alpha");
 	await switchEffort(o, "alpha");
@@ -69,12 +116,65 @@ function wearKaty(main: string) {
 const subjectsOf = (main: string, range: string) => sh(main, "log", "--reverse", "--format=%s", range).split("\n");
 const filesOf = (main: string, sha: string) => sh(main, "show", "--format=", "--name-only", sha).split("\n").filter(Boolean).sort();
 
-test("the tests run with a core that has the commit-subjects functions", () => {
+test("the tests run with a built core; the commit-subjects tests with one that has its functions", { skip: NO_SUBJECTS }, () => {
 	assert.ok(TEST_CORE, "nosedive-core is built next to this checkout (npm run core-types), or NOSEDIVE_CORE_DIR names one");
 	assert.ok(coreSubjects(), CORE_TOO_OLD);
 });
 
-test("planPush: one commit per bucket on the trunk, in core's order, records' subjects dropped and their changes kept, the tree the rebased tip's; refs untouched", async () => {
+test("readSubjectsConfig reads commit-subjects as core does, with no YAML library: absent or off is off; mechanical takes its branch globs, block or flow", () => {
+	assert.deepEqual(readSubjectsConfig(undefined), { check: "off", branches: [] });
+	assert.deepEqual(readSubjectsConfig("id: x\nroots:\n  - kb/x.md\n"), { check: "off", branches: [] });
+	assert.deepEqual(readSubjectsConfig("commit-subjects:\n  check: off\n  branches: [a]\n"), { check: "off", branches: [] });
+	assert.deepEqual(readSubjectsConfig(`id: x\n${CHECK_ON}roots:\n  - kb/x.md\n`), { check: "mechanical", branches: ["nosedive/*"] });
+	assert.deepEqual(readSubjectsConfig("commit-subjects:\r\n  branches:\r\n    - 'nosedive/*' # efforts\r\n    - feat/*\r\n  check: \"mechanical\"\r\nother: 1\r\n"), { check: "mechanical", branches: ["nosedive/*", "feat/*"] });
+	assert.deepEqual(readSubjectsConfig("commit-subjects: { check: mechanical, branches: [\"nosedive/*\", work/*] }\n"), { check: "mechanical", branches: ["nosedive/*", "work/*"] });
+	assert.deepEqual(readSubjectsConfig("commit-subjects: null\n"), { check: "off", branches: [] });
+	assert.ok(branchMatches("nosedive/effort/alpha", "nosedive/*"));
+	assert.ok(branchMatches("feat/a1", "feat/[a-z]?"));
+	assert.ok(!branchMatches("main", "nosedive/*"));
+});
+
+test("subjectsSetting: on only for a branch the hero's config at that commit names, never the trunk; off by default", async () => {
+	const off = await hero();
+	const on = await hero({ check: true });
+	try {
+		assert.deepEqual(await subjectsSetting(off.o.main, { rev: "HEAD", branch: off.effort.branch, trunk: "main" }), { on: false, why: "commit-subjects is off in the hero's config: compacted by feat, not re-checked" });
+		assert.equal((await subjectsSetting(on.o.main, { rev: "HEAD", branch: on.effort.branch, trunk: "main" })).on, true);
+		assert.match((await subjectsSetting(on.o.main, { rev: "HEAD", branch: "main", trunk: "main" })).why, /is the trunk/);
+		assert.match((await subjectsSetting(on.o.main, { rev: "HEAD", branch: "work/x", trunk: "main" })).why, /matches none of commit-subjects\.branches \(nosedive\/\*\)/);
+	} finally {
+		off.t.done();
+		on.t.done();
+	}
+});
+
+test("with the check off (the default), katy:push needs nothing of core: on a core without the functions it compacts by feat, re-checks nothing and pushes; pr --ensure describes", async () => {
+	const h = await hero();
+	try {
+		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.push();
+		useCore({ id: "an-old-core", named: {} });
+		assert.equal(coreSubjects(), null);
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.deepEqual([plan.subjects?.mode, plan.subjects?.commits, plan.how], ["off", 0, "by-commits"]);
+		assert.deepEqual(plan.buckets.map((b) => b.subject), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "feat(chat.x): threads"]);
+		assert.ok(plan.tip);
+		const host = fakeHost();
+		const env = { cwd: h.o.main, run: host.run };
+		const run = await runCommand("push", { request: await h.word() }, env);
+		assert.equal(run.step, "done");
+		const steps = run.steps as Record<string, any>[];
+		assert.deepEqual([steps.find((s) => s.step === "subjects")!.ok, steps.find((s) => s.step === "subjects")!.mode], [true, "off"]);
+		assert.deepEqual(subjectsOf(h.o.main, `origin/main..${h.remoteTip()}`), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "feat(chat.x): threads"]);
+		assert.equal(host.prs[0]?.branch, "nosedive/effort/alpha", "the PR is described: no re-check refuses it");
+	} finally {
+		useCore(TEST_CORE);
+		h.t.done();
+	}
+});
+
+test("planPush, the check off: one commit per feat on the trunk, records dropped, tree equal to the rebased tip; refs untouched", async () => {
 	const h = await hero();
 	try {
 		h.commit("jump(abcdef.chat.x): someone picked it up", { "kb/dive.md": "dive\n" });
@@ -82,6 +182,138 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 		h.commit("feat(state.x): the ref", { "state.txt": "ref\n" });
 		h.commit("feat(abcdef.chat.x): pass turn", { "kb/dive.md": "dive\nturn\n" });
 		h.commit("feat(chat.x): Esc undoes", { "chat.txt": "threads\nesc\n" });
+		h.commit("land(abcdef.chat.x): someone landed it");
+		h.push();
+		// The trunk moved on meanwhile: the compaction rebases onto it.
+		sh(h.o.main, "push", "-q", "origin", "main:refs/heads/side");
+		const m = join(h.t.root, "m-trunk");
+		sh(h.t.root, "clone", "-q", h.t.remote, m);
+		writeFileSync(join(m, "trunk.txt"), "trunk\n");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "add", ".");
+		sh(m, "-c", `user.email=${EMAIL}`, "-c", "user.name=T", "commit", "-qm", "trunk work");
+		sh(m, "push", "-q", "origin", "main");
+		const before = sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0]!;
+		const local = sh(h.o.main, "rev-parse", "alpha");
+
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.equal(plan.commits, 8, "the effort's two mint commits, 3 feat commits and 3 records");
+		assert.equal(plan.records, 3);
+		assert.deepEqual([plan.how, plan.subjects?.mode], ["by-commits", "off"]);
+		assert.deepEqual(plan.buckets.map((b) => [b.bucket, b.sources.length]), [["root(hero)", 1], ["root(alpha)", 1], ["feat(chat.x)", 5], ["feat(state.x)", 1]]);
+		assert.ok(plan.tree?.equal);
+		const subjects = sh(h.o.main, "log", "--format=%s", `origin/main..${plan.tip}`).split("\n");
+		assert.deepEqual(subjects, ["feat(state.x): the ref", "feat(chat.x): threads (and 1 more)", "root(alpha): mint the alpha effort", "root(hero): list the alpha effort's root"]);
+		assert.equal(sh(h.o.main, "rev-parse", `${plan.tip}~4`), sh(h.o.main, "rev-parse", "origin/main"), "on the trunk's new tip");
+		assert.equal(sh(h.o.main, "show", `${plan.tip}:trunk.txt`), "trunk");
+		assert.equal(sh(h.o.main, "show", `${plan.tip}:kb/dive.md`), "dive\nturn", "the records' changes are kept");
+		assert.equal(plan.lease, before, "the lease push holds origin's branch to what it was");
+		// A gist names a feat's group as --gist:<label> does; one naming no group is refused.
+		const gisted = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort, gists: { "feat(chat.x)": "chat threads" } });
+		assert.equal(gisted.buckets.find((b) => b.bucket === "feat(chat.x)")!.subject, "feat(chat.x): chat threads");
+		const wrong = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort, gists: { misc: "x" } });
+		assert.match(wrong.refusals.map((r) => r.why).join("\n"), /--gist names groups this push writes no commit for: misc; its groups are root\(hero\), root\(alpha\), feat\(chat\.x\), feat\(state\.x\)/);
+		assert.equal(sh(h.o.main, "ls-remote", h.t.remote, "refs/heads/nosedive/effort/alpha").split(/\s/)[0], before, "nothing pushed");
+		assert.equal(sh(h.o.main, "rev-parse", "alpha"), local, "no local ref moved");
+		assert.equal(sh(h.o.main, "status", "--porcelain", "--untracked-files=no"), "", "no working tree touched");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("planPush, the check off: feats whose commits interleave on one file are rebuilt by files, still one commit each, same tree", async () => {
+	const h = await hero();
+	try {
+		h.commit("feat(a.x): one", { "README.md": "1\n" });
+		h.commit("feat(b.x): two", { "README.md": "1\n2\n", "b.txt": "b\n" });
+		h.commit("feat(a.x): three", { "README.md": "1\n2\n3\n", "a.txt": "a\n" });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.equal(plan.how, "by-files");
+		assert.match(plan.notes[0]!, /interleave on shared files/);
+		assert.ok(plan.tree?.equal);
+		assert.deepEqual(sh(h.o.main, "log", "--format=%s", `origin/main..${plan.tip}`).split("\n"), ["feat(b.x): two", "feat(a.x): one (and 1 more)", "root(alpha): mint the alpha effort", "root(hero): list the alpha effort's root"]);
+		assert.equal(sh(h.o.main, "show", `${plan.tip}~1:README.md`), "1\n2\n3", "README goes with a.x, which changed it most");
+		assert.equal(sh(h.o.main, "show", "--format=", "--name-only", plan.tip!), "b.txt");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("katy's quality reports on an effort branch are root(hero), never unclear and never a feat", () => {
+	assert.equal(featLabel("root(hero): quality report 2026-11-27..2026-12-11"), "root(hero)");
+	assert.equal(featLabel("katy(assess): quality report 2026-11-27..2026-12-11"), "root(hero)", "a report from before root(hero) too");
+	const g = groupCommits([{ sha: "a", subject: "katy(assess): quality report x", files: ["kb/r.md", "KATY.md"] }, { sha: "b", subject: "root(hero): quality report y", files: ["kb/s.md", "KATY.md"] }]);
+	assert.deepEqual([g.unclear.length, g.groups.map((x) => x.feat)], [0, ["root(hero)"]]);
+	assert.match(featMessage(g.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^root\(hero\): quality report x \(and 1 more\)\n/);
+});
+
+test("a commit touching KATY.md alone, whatever its subject, groups as katy: and compacts as `katy: <summary>`; KATY.md with other files stays with its feat", () => {
+	const g = groupCommits([
+		c("feat(chat.x): threads", "chat.txt", "KATY.md"),
+		c("katy: say how to close an iteration", "KATY.md"),
+		c("root(alpha): KATY.md rule", "KATY.md"),
+		c("katy: not KATY.md alone", "chat.txt"),
+		c("land(abcdef.chat.x): landed", "KATY.md"),
+	]);
+	assert.deepEqual(g.groups.map((x) => [x.feat, x.commits.map((y) => y.subject)]), [
+		["chat.x", ["feat(chat.x): threads", "katy: not KATY.md alone", "land(abcdef.chat.x): landed"]],
+		["katy:", ["katy: say how to close an iteration", "root(alpha): KATY.md rule"]],
+	]);
+	assert.equal(g.unclear.length, 0);
+	assert.match(featMessage(g.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^katy: say how to close an iteration \(and 1 more\)\n\n- say how to close an iteration\n- KATY\.md rule\n/);
+});
+
+test("planPush, the check off: KATY.md-only changes compact into their own katy: commit touching KATY.md alone, by commits and by files", async () => {
+	const h = await hero();
+	try {
+		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.commit("katy: a rule", { "KATY.md": "rule\n" });
+		h.commit("root(alpha): the state", { "state.md": "state\n" });
+		h.push();
+		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(plan.refusals, []);
+		assert.deepEqual(sh(h.o.main, "log", "--format=%s", `origin/main..${plan.tip}`).split("\n"), ["katy: a rule", "feat(chat.x): threads", "root(alpha): the state (and 1 more)", "root(hero): list the alpha effort's root"]);
+		assert.equal(sh(h.o.main, "show", "--format=", "--name-only", plan.tip!), "KATY.md");
+
+		// A feat's commit changed KATY.md too and the feats interleave: by files, KATY.md still goes in the katy: commit.
+		h.commit("feat(chat.x): more", { "chat.txt": "threads\nmore\n", "KATY.md": "rule\nmore\n" });
+		h.commit("katy: another rule", { "KATY.md": "rule\nmore\nanother\n" });
+		h.commit("feat(chat.x): and more", { "chat.txt": "threads\nmore\nand more\n", "KATY.md": "rule\nmore\nanother\nand more\n" });
+		h.push();
+		const by = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
+		assert.deepEqual(by.refusals, []);
+		assert.equal(by.how, "by-files");
+		const katy = by.buckets.find((b) => b.bucket === "katy")!;
+		assert.equal(sh(h.o.main, "show", "--format=", "--name-only", katy.sha!), "KATY.md");
+		assert.match(katy.message, /^katy: a rule \(and 1 more\)\n/);
+		assert.equal(sh(h.o.main, "show", `${by.tip}:KATY.md`), "rule\nmore\nanother\nand more");
+	} finally {
+		h.t.done();
+	}
+});
+
+test("root(<scope>) commits group by their own scope and compact as root(<scope>), never folded into a feat of the same name", () => {
+	assert.equal(featLabel("root(alpha): retire the alpha effort into bravo"), "root(alpha)");
+	const only = groupCommits([{ sha: "a", subject: "root(alpha): retire the alpha effort into bravo", files: ["efforts/alpha/x.md", ".nosedive/config.yaml"] }]);
+	assert.deepEqual([only.unclear.length, only.groups.map((x) => x.feat)], [0, ["root(alpha)"]]);
+	assert.match(featMessage(only.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^root\(alpha\): retire the alpha effort into bravo\n/);
+	// A feat named like the effort and the effort's root commit stay two groups, two commits.
+	const mixed = groupCommits([{ sha: "a", subject: "feat(alpha): a change", files: ["kb/a.md"] }, { sha: "b", subject: "root(alpha): its root", files: ["efforts/alpha/x.md"] }]);
+	assert.deepEqual(mixed.groups.map((x) => [x.feat, x.commits.map((c) => c.sha)]), [["alpha", ["a"]], ["root(alpha)", ["b"]]]);
+	assert.match(featMessage(mixed.groups[0]!, { branch: "b", old: "0".repeat(40) }), /^feat\(alpha\): a change\n/);
+	assert.match(featMessage(mixed.groups[1]!, { branch: "b", old: "0".repeat(40) }), /^root\(alpha\): its root\n/);
+});
+
+test("planPush, the hero's check on: one commit per bucket on the trunk, in core's order, records' subjects dropped and their changes kept, the tree the rebased tip's; refs untouched", { skip: NO_SUBJECTS }, async () => {
+	const h = await hero({ check: true });
+	try {
+		h.commit("root(hero): someone picked it up", { "kb/dive.md": "dive\n" });
+		h.commit("misc: threads", { "chat.txt": "threads\n" });
+		h.commit("misc: the ref", { "state.txt": "ref\n" });
+		h.commit("root(hero): pass the turn", { "kb/dive.md": "dive\nturn\n" });
+		h.commit("misc: Esc undoes", { "chat.txt": "threads\nesc\n" });
 		h.commit("land(abcdef.chat.x): someone landed it");
 		h.push();
 		// The trunk moved on meanwhile: the compaction rebases onto it.
@@ -96,9 +328,10 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		assert.deepEqual(plan.refusals, []);
-		assert.equal(plan.commits, 8, "the effort's two mint commits, 3 feat commits and 3 records");
-		assert.equal(plan.records, 3);
-		assert.deepEqual(plan.subjects && [plan.subjects.mode, plan.subjects.commits], ["crud", 8], "the whole branch re-checked, the hero's check off: crud: subjects only");
+		assert.equal(plan.commits, 8, "the effort's two mint commits, 5 commits and a record");
+		assert.equal(plan.records, 1);
+		assert.deepEqual(plan.subjects && [plan.subjects.mode, plan.subjects.commits], ["mechanical", 8], "the whole branch re-checked: every commit's subject against its files");
+		assert.equal(plan.how, "by-buckets");
 		assert.deepEqual(plan.buckets.map((b) => [b.bucket, b.files]), [
 			["root(hero)", [".nosedive/config.yaml", "kb/dive.md"]],
 			["root(alpha)", [plan.buckets[1]!.files[0]!]],
@@ -106,7 +339,7 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 		]);
 		assert.match(plan.buckets[1]!.files[0]!, /^efforts\/alpha\/[0-9a-f-]{36}\.md$/);
 		assert.ok(plan.tree?.equal);
-		assert.deepEqual(subjectsOf(h.o.main, `origin/main..${plan.tip}`), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "misc: update 2 files"]);
+		assert.deepEqual(subjectsOf(h.o.main, `origin/main..${plan.tip}`), ["root(hero): update 2 files", "root(alpha): mint the alpha effort", "misc: update 2 files"]);
 		assert.equal(sh(h.o.main, "rev-parse", `${plan.tip}~3`), sh(h.o.main, "rev-parse", "origin/main"), "on the trunk's new tip");
 		assert.equal(sh(h.o.main, "show", `${plan.tip}:trunk.txt`), "trunk");
 		assert.equal(sh(h.o.main, "show", `${plan.tip}:kb/dive.md`), "dive\nturn", "the records' changes are kept");
@@ -116,7 +349,7 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 		const shas = sh(h.o.main, "log", "--reverse", "--format=%h %s", "--", "chat.txt", "state.txt").split("\n").filter((l) => !/trunk/.test(l));
 		assert.equal(misc.trim(), ["misc: update 2 files", "", ...shas.map((l) => `${l.slice(0, l.indexOf(" ")).slice(0, 7)}${l.slice(l.indexOf(" "))}`)].join("\n"));
 		const hero_ = sh(h.o.main, "log", "-1", "--format=%B", `${plan.tip}~2`);
-		assert.match(hero_, /\n[0-9a-f]{7} jump\(abcdef\.chat\.x\): someone picked it up\n/, "records are listed in the body, though never the gist");
+		assert.match(hero_, /\n[0-9a-f]{7} root\(hero\): someone picked it up\n/, "every commit that fed it is listed in the body");
 		assert.equal(h.remoteTip(), before, "nothing pushed");
 		assert.equal(sh(h.o.main, "rev-parse", "alpha"), local, "no local ref moved");
 		assert.equal(sh(h.o.main, "status", "--porcelain", "--untracked-files=no"), "", "no working tree touched");
@@ -124,7 +357,7 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 		// The same range and tree give the same subjects and files; a gist given replaces the default.
 		const again = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort, gists: { misc: "chat threads and the state ref" } });
 		assert.deepEqual(again.buckets.map((b) => b.files), plan.buckets.map((b) => b.files));
-		assert.deepEqual(again.buckets.map((b) => b.subject), ["root(hero): list the alpha effort's root", "root(alpha): mint the alpha effort", "misc: chat threads and the state ref"]);
+		assert.deepEqual(again.buckets.map((b) => b.subject), ["root(hero): update 2 files", "root(alpha): mint the alpha effort", "misc: chat threads and the state ref"]);
 		const wrong = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort, gists: { "feat(nope)": "x" } });
 		assert.match(wrong.refusals.map((r) => r.why).join("\n"), /--gist names buckets this push writes no commit for: feat\(nope\); its buckets are root\(hero\), root\(alpha\), misc/);
 	} finally {
@@ -132,8 +365,8 @@ test("planPush: one commit per bucket on the trunk, in core's order, records' su
 	}
 });
 
-test("planPush splits a commit that spans buckets per file, orders feats by first appearance after the roots, cape buckets, agents then misc, and keeps the tree", async () => {
-	const h = await hero();
+test("planPush, the hero's check on, splits a commit that spans buckets per file, orders feats by first appearance after the roots, cape buckets, agents then misc, and keeps the tree", { skip: NO_SUBJECTS }, async () => {
+	const h = await hero({ check: true });
 	try {
 		assert.deepEqual(wornCapeRepos(h.o.main), [], "nothing worn yet");
 		h.commit("root(hero): wear katy and link two feats", { [`kb/${HERO_ID}.md`]: heroRoot([FEAT_ONE, FEAT_TWO], [KATY_REPO]), [`kb/${FEAT_TWO}.md`]: doc(FEAT_TWO, "two") });
@@ -149,7 +382,9 @@ test("planPush splits a commit that spans buckets per file, orders feats by firs
 		assert.deepEqual(capeBuckets(h.o.main, String(TEST_CORE?.id)), [{ file: "KATY.md", bucket: "katy", cape: "katy" }]);
 		assert.deepEqual(capeBuckets(h.o.main, "another-core"), [], "a build for another core doesn't count");
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
-		assert.deepEqual(plan.refusals, []);
+		// Those commits never passed the hook (they span buckets, or bookkeep): the re-check refuses the push, though the plan still shows the compaction.
+		assert.deepEqual(plan.refusals.map((r) => r.step), ["subjects"]);
+		assert.equal(plan.tip, null);
 		assert.deepEqual(plan.buckets.map((b) => b.bucket), ["root(hero)", "root(alpha)", "feat(two)", "feat(one)", "katy", "agents", "misc"]);
 		const by = Object.fromEntries(plan.buckets.map((b) => [b.bucket, b]));
 		assert.deepEqual(by["root(hero)"]!.files, [".nosedive/config.yaml", "README.md", `kb/${HERO_ID}.md`]);
@@ -166,7 +401,7 @@ test("planPush splits a commit that spans buckets per file, orders feats by firs
 		assert.ok(!plan.buckets.some((b) => /Co-Authored-By/i.test(b.message)));
 		for (const b of plan.buckets) assert.deepEqual(filesOf(h.o.main, b.sha!), [...b.files].sort(), `${b.subject} touches its bucket's files alone`);
 		assert.ok(plan.tree?.equal);
-		assert.equal(sh(h.o.main, "rev-parse", `${plan.tip}^{tree}`), sh(h.o.main, "rev-parse", "origin/nosedive/effort/alpha^{tree}"), "the final tree is the branch's own");
+		assert.equal(sh(h.o.main, "rev-parse", `${plan.buckets.at(-1)!.sha}^{tree}`), sh(h.o.main, "rev-parse", "origin/nosedive/effort/alpha^{tree}"), "the final tree is the branch's own");
 		// Each compacted commit is one bucket at its own tree, as core's check reads it.
 		const core = coreSubjects()!;
 		for (const b of plan.buckets) assert.deepEqual([...new Set(core.lib.commitBuckets(h.o.main, b.sha!, capeBuckets(h.o.main, core.id)).files.map((f) => core.lib.bucketLabel(f.bucket)))], [b.bucket]);
@@ -175,7 +410,7 @@ test("planPush splits a commit that spans buckets per file, orders feats by firs
 	}
 });
 
-test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive not dropped; a plain subject is just misc now", async () => {
+test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive not dropped; by feat (the check off), an unlabelled commit no feat owns", async () => {
 	const h = await hero();
 	try {
 		const dive = "01a25730-0000-7000-8000-000000000001";
@@ -196,7 +431,7 @@ test("planPush refuses: a dive on deck, a dirty or ahead worktree, a landed dive
 		assert.ok(why.some((w) => /^check: a dive is on deck recording to nosedive\/effort\/alpha/.test(w) && w.includes(dive)), why.join("\n"));
 		assert.ok(why.some((w) => /^check: uncommitted changes/.test(w) && w.includes(h.o.main)), why.join("\n"));
 		assert.ok(why.some((w) => /^condense: landed dives not yet dropped: drop them first \(katy condenses\)/.test(w) && w.includes(dive)), why.join("\n"));
-		assert.ok(!why.some((w) => w.includes("tidy by hand")), "a commit no feat labels is no refusal: its files decide its bucket");
+		assert.ok(why.some((w) => /^compact: commits with no feat label/.test(w) && w.includes("tidy by hand")), why.join("\n"));
 		assert.equal(plan.tip, null);
 
 		// Unpushed commits in a worktree recording to the branch: refused too.
@@ -288,9 +523,10 @@ test("katy:push: --dry-run plans and changes nothing; with no word it refuses; o
 		const steps = dry.steps as Record<string, any>[];
 		assert.deepEqual(steps.map((s) => s.step), ["check", "condense", "subjects", "compact"]);
 		const compact = steps[3]!;
-		assert.deepEqual([compact.commits, compact.records, compact.into, compact.tree.equal], [5, 1, 3, true]);
-		assert.deepEqual(compact.buckets.map((b: { subject: string; files: string[]; sources: string[] }) => [b.subject, b.files.length, b.sources.length]), [["root(hero): list the alpha effort's root", 1, 1], ["root(alpha): mint the alpha effort", 1, 1], ["misc: update 2 files", 2, 2]]);
-		assert.deepEqual(compact.buckets[2].sources.map((s: string) => s.slice(8)), ["feat(chat.x): threads", "feat(state.x): the ref"]);
+		assert.deepEqual([compact.commits, compact.records, compact.into, compact.tree.equal, compact.how], [5, 1, 4, true, "by-commits"]);
+		assert.deepEqual([steps[2]!.ok, steps[2]!.mode], [true, "off"], "the hero's check off: nothing re-checked");
+		assert.deepEqual(compact.buckets.map((b: { subject: string; files: string[]; sources: string[] }) => [b.subject, b.files.length, b.sources.length]), [["root(hero): list the alpha effort's root", 1, 1], ["root(alpha): mint the alpha effort", 1, 1], ["feat(chat.x): threads", 1, 2], ["feat(state.x): the ref", 1, 1]]);
+		assert.deepEqual(compact.buckets[2].sources.map((s: string) => s.slice(8)), ["feat(chat.x): threads", "jump(abcdef.chat.x): picked"]);
 		assert.equal(dry.dryRun, true);
 		assert.ok(!existsSync(pendingFile(h.o.main)), "a dry run keeps nothing");
 		assert.equal(h.remoteTip(), before);
@@ -367,20 +603,17 @@ test("katy:push's lease push runs the pre-push hook: a refusing hook stops it wi
 	}
 });
 
-test("the whole-branch re-check: with the hero's check on, compacted history passes core's check, and a commit pushed past the hook stops katy:push and pr --ensure, named with the subject it needs", async () => {
-	const h = await hero();
+test("the whole-branch re-check: with the hero's check on, compacted history passes core's check, and a commit pushed past the hook stops katy:push and pr --ensure, named with the subject it needs", { skip: NO_SUBJECTS }, async () => {
+	const h = await hero({ check: true });
 	try {
-		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.commit("misc: threads", { "chat.txt": "threads\n" });
 		h.push();
 		const host = fakeHost();
 		const env = { cwd: h.o.main, run: host.run };
-		await runCommand("push", { request: await h.word() }, env);
-		// The hero turns the check on, in a commit of its own bucket (pushed plainly: these tests' clones run no hook).
-		const config = readFileSync(join(h.o.main, ".nosedive", "config.yaml"), "utf8");
-		h.commit("root(hero): check commit subjects", { ".nosedive/config.yaml": `${config}commit-subjects:\n  check: mechanical\n  branches: ["nosedive/*"]\n` });
-		h.push();
+		assert.equal((await runCommand("push", { request: await h.word() }, env)).step, "done");
+		h.push(); // the PR's hero-pr record, root(alpha), on the compacted tip
 		const clean = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
-		assert.deepEqual(clean.refusals, [], "katy's compacted commits, and the config commit, pass the mechanical check");
+		assert.deepEqual(clean.refusals, [], "katy's compacted commits pass the mechanical check");
 		assert.equal(clean.subjects?.mode, "mechanical");
 		const passed = await recheck(h.o.main, { base: "origin/main", head: clean.tip!, branch: h.effort.branch });
 		assert.deepEqual([passed.ok, passed.mode, passed.refusals], [true, "mechanical", []], "and so does a fresh compaction");
@@ -409,15 +642,23 @@ test("the whole-branch re-check: with the hero's check on, compacted history pas
 	}
 });
 
-test("with no commit-subjects functions in the running core, katy:push refuses saying so, and pushes nothing", async () => {
-	const h = await hero();
+test("with the hero's check on and no commit-subjects functions in the running core, katy:push and pr --ensure refuse saying to update nosedive, and push nothing", async () => {
+	const h = await hero({ check: true });
 	try {
-		h.commit("feat(chat.x): threads", { "chat.txt": "threads\n" });
+		h.commit("misc: threads", { "chat.txt": "threads\n" });
 		h.push();
+		const before = h.remoteTip();
 		useCore({ id: "an-old-core", named: {} });
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		assert.deepEqual(plan.refusals.map((r) => [r.step, r.why]), [["subjects", CORE_TOO_OLD]]);
+		assert.match(CORE_TOO_OLD, /^this hero turns on commit-subjects; update nosedive/);
 		assert.equal(plan.tip, null);
+		const env = { cwd: h.o.main, run: fakeHost().run };
+		const cli = await runCommand("push", { request: await h.word() }, env).catch((e: { message: string }) => e);
+		assert.match((cli as { message: string }).message, /this hero turns on commit-subjects; update nosedive/);
+		assert.equal(h.remoteTip(), before, "nothing pushed");
+		const ensured = await runCommand("pr", { ensure: true }, env).catch((e: { message: string }) => e);
+		assert.match(JSON.stringify(ensured), /this hero turns on commit-subjects; update nosedive/);
 	} finally {
 		useCore(TEST_CORE);
 		h.t.done();
@@ -489,7 +730,7 @@ test("realign skips a worktree with commits the old tip lacks, and one with unco
 	}
 });
 
-test("planPush never drops work resolved in a merge commit: on the trunk's tip the compacted tree must be the branch's own; off it, a range with merges is refused (moot on katy#29)", async () => {
+test("planPush, the check off, never drops work resolved in a merge commit: on the trunk's tip the compacted tree must be the branch's own; off it, a range with merges is refused (moot on katy#29)", async () => {
 	const h = await hero();
 	try {
 		h.commit("feat(a.x): call the old name", { "caller.txt": "calls old\n" });
@@ -511,8 +752,7 @@ test("planPush never drops work resolved in a merge commit: on the trunk's tip t
 		const plan = await planPush({ main: h.o.main, pilot: h.o.pilot, effort: h.effort });
 		if (plan.tip) assert.equal(sh(h.o.main, "show", `${plan.tip}:caller.txt`), "calls new", "the merge's edit is kept");
 		else assert.ok(plan.refusals.some((r) => /isn't the branch's own tree/.test(r.why)), plan.refusals.map((r) => r.why).join("\n"));
-		assert.equal(plan.tree?.equal, true, "by buckets, each file at its end state: the branch's tree, the merge's edit included");
-		assert.equal(sh(h.o.main, "show", `${plan.tip}:caller.txt`), "calls new");
+		assert.equal(plan.tree?.equal, false, "the compacted tree is checked against the branch's tree, which holds the merge's edit");
 
 		// The trunk moves on again: the branch isn't on its tip, and its range holds a merge: refused, never replayed past it.
 		writeFileSync(join(m, "other.txt"), "x\n");
