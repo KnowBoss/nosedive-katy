@@ -514,6 +514,26 @@ export function fire(hero: Hero, name: string): void {
 	});
 }
 
+// ---- katy:delegate's settings (goal katy-delegate), beside the roster: `katy: { delegate.harness: opencode, ... }`
+
+/**
+ * A plain `katy:` entry of the hero's local config, unquoted, else null (also when katy can't read the config). A flow
+ * list (`[a, b]`) or a block list under the key comes back as its items, joined by newlines.
+ */
+export function katySetting(hero: Pick<Hero, "local">, key: string): string | null {
+	const file = configFile(hero);
+	try {
+		const e = entryIn(readConfig(configTarget(file), file), ROSTER_KEY, key, file);
+		if (!e) return null;
+		const value = unquote(uncomment(e.value)).trim();
+		if (value.startsWith("[") && value.endsWith("]")) return (flowItems(value.slice(1, -1)) ?? []).map(unquote).filter(Boolean).join("\n") || null;
+		if (!value && e.more.length) return e.more.map((l) => /^\s*-\s+(.*)$/.exec(uncomment(l))?.[1]).filter((v): v is string => Boolean(v)).map(unquote).join("\n") || null;
+		return value || null;
+	} catch {
+		return null;
+	}
+}
+
 // ---- the pilot's approval review (katy-rpc 1.28.12), beside the roster: `katy: { approval-review: on|off }`
 
 /** The local config's entry for approval review: on (the default) has katy's wait bring each approval card back until katy recommends on it. */
@@ -856,7 +876,12 @@ function activityOf(dir: string, since: string | null, head: { ok: boolean; out:
  * `waiting` (katy-rpc 1.27.5): a busy agent waiting on background work of its own (see WaitRecord), what and since when;
  * null otherwise. `staleWait`: an idle agent whose wait went stale within the last day (the timeout turned it idle).
  */
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null };
+/**
+ * `harness` (goal katy-delegate): what runs in the seat, `native` (katy's own subagent, through the agent hooks) unless
+ * katy:delegate bound it to an external harness (`opencode`, `codex`), with that run's background process (`pid`) and
+ * run id. `dead`: an external seat whose process is gone: katy:agent <name> --done frees it.
+ */
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null; harness: string; pid: number | null; run: string | null; dead: boolean };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
@@ -906,7 +931,11 @@ function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { nam
 	// ended or not ("card ended"); one whose subagent never started goes with its card.
 	const pending = new Set(pendingApprovals(katyDir, now).map((c) => c.id));
 	const fillers = live(readStartedFile(hero).tidyFills, now).filter((f) => f.agentId || pending.has(f.card)).map((f) => ({ filling: f.blocked, label: `filling for ${f.blocked}${pending.has(f.card) ? "" : " (card ended)"}`, card: f.card, cardEnded: !pending.has(f.card), since: f.since, description: f.description, agentId: f.agentId }));
+	const seats = readSeats(hero);
 	const roster = names.map((name) => {
+		const seat = seats.find((s) => s.agent === name) ?? null;
+		const running = seat?.pid ? pidAlive(seat.pid) : null;
+		const seatView = { harness: seat?.harness ?? "native", pid: seat?.pid ?? null, run: seat?.run ?? null, dead: running === false };
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
 		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
@@ -915,9 +944,10 @@ function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { nam
 		// A held subagent's wait is read by its transcript's writes; a placed agent's with no hold by its worktree's activity.
 		const wait = r ? waitOn(file.waits, r) : w ? file.waits.find((x) => x.agent === name && x.agentId === null) ?? null : null;
 		const act = r?.transcript ? mtime(r.transcript) : activeAt ? Date.parse(activeAt) || null : null;
-		const waiting = busy && wait && waitState(wait, now, timeout, act) === "waiting" ? { what: wait.what, since: wait.since } : null;
+		// An external seat sleeping on a usage limit waits while its process lives, however long the limit lasts.
+		const waiting = busy && wait && (running === true || waitState(wait, now, timeout, act) === "waiting") ? { what: wait.what, since: wait.since } : null;
 		const stale = busy ? undefined : file.staleWaits.findLast((s) => s.agent === name && now - (Date.parse(s.at) || 0) < STALE_SHOWN);
-		return { name, busy, worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null, waiting, staleWait: stale ?? null };
+		return { name, busy, worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null, waiting, staleWait: stale ?? null, ...seatView };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
@@ -990,7 +1020,107 @@ export function release(hero: Hero, name: string): Assignment | null {
 	if (!w && !held && !names.includes(name)) throw new KatyError(`${name} isn't on the roster (${names.join(", ")}).`, 404, "missing");
 	dropWaits(hero, (each) => each.agent === name);
 	if (w) unplace(hero, w);
+	dropSeat(hero, name);
 	return w;
+}
+
+// ---- seats any harness takes (goal katy-delegate)
+//
+// A roster name is a seat: native (katy's own subagent, held by the agent hooks) or bound by katy:delegate to an
+// external harness's background run. The external binding is kept in the main checkout's
+// `.nosedive/local/katy/seats.json`: the harness, the run's process id and run id; the worktree and feat are the
+// seat's ordinary assignment (assign). There is no switching step: any idle seat takes any harness on each run.
+
+/** A seat bound to an external harness's run. `pid`: its background process, null until it started. */
+export type SeatRecord = { agent: string; harness: string; pid: number | null; run: string | null; tree: string; feat: string | null; since: string };
+
+export const seatsFile = (hero: Pick<Hero, "local">) => join(hero.local, "katy", "seats.json");
+
+/** The external seats (none when the file is missing or unreadable). */
+export function readSeats(hero: Pick<Hero, "local">): SeatRecord[] {
+	const text = read(seatsFile(hero));
+	if (!text) return [];
+	try {
+		const list = (JSON.parse(text) as { seats?: unknown }).seats;
+		return Array.isArray(list) ? list.filter((s): s is SeatRecord => Boolean(s) && typeof s.agent === "string" && typeof s.harness === "string") : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Changes seats.json under its own lock, written whole through a temp file. */
+function withSeats<T>(hero: Pick<Hero, "local">, work: (list: SeatRecord[]) => { list?: SeatRecord[]; result: T }): T {
+	const file = seatsFile(hero);
+	return withLock(`${file}.lock`, "seats", () => {
+		const { list, result } = work(readSeats(hero));
+		if (list) {
+			mkdirSync(dirname(file), { recursive: true });
+			const temp = `${file}.${process.pid}.tmp`;
+			writeFileSync(temp, `${JSON.stringify({ seats: list }, null, "\t")}\n`);
+			renameBusySync(temp, file);
+		}
+		return result;
+	});
+}
+
+/**
+ * Whether a process runs. `process.kill(pid, 0)` throws ESRCH for none; EPERM (on Windows, and for another user's
+ * process) means it exists. `kill` is injected in tests.
+ */
+export function pidAlive(pid: number, kill: (pid: number, signal: 0) => unknown = (p, s) => process.kill(p, s)): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	try {
+		kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/** An idle seat for a run: `wanted` when given (it must be on the roster and idle), else the first idle name. */
+export function freeSeat(hero: Hero, wanted?: string | null): string {
+	const { names } = ensureRoster(hero);
+	const busy = busyNames(hero);
+	for (const s of readSeats(hero)) busy.add(s.agent);
+	if (wanted) {
+		if (!names.includes(wanted)) throw new KatyError(`${wanted} isn't on the roster (${names.join(", ")}).`, 404, "missing");
+		if (busy.has(wanted)) throw new KatyError(`${wanted} is busy: pick an idle seat (katy:agents), or leave --seat out.`, 409, "busy");
+		return wanted;
+	}
+	const idle = names.find((n) => !busy.has(n));
+	if (!idle) throw new KatyError(`Every seat on the roster is busy (${names.join(", ")}): wait for one to free, or have the pilot hire one.`, 409, "roster-full");
+	return idle;
+}
+
+/** Binds a seat to an external harness's run: its worktree and feat (assign), then its harness and run. */
+export function bindSeat(hero: Hero, name: string, tree: string, opts: { harness: string; run: string; feat?: string | null; pid?: number | null }): Assignment {
+	const w = assign(hero, name, tree, { feat: opts.feat ?? null });
+	const record: SeatRecord = { agent: name, harness: opts.harness, pid: opts.pid ?? null, run: opts.run, tree: w.path, feat: opts.feat ?? null, since: new Date().toISOString() };
+	withSeats(hero, (list) => ({ list: [...list.filter((s) => s.agent !== name), record], result: undefined }));
+	return w;
+}
+
+/** Records the run's background process on its seat (only while the seat still holds that run). */
+export function seatPid(hero: Pick<Hero, "local">, name: string, run: string, pid: number): void {
+	withSeats(hero, (list) => (list.some((s) => s.agent === name && s.run === run) ? { list: list.map((s) => (s.agent === name && s.run === run ? { ...s, pid } : s)), result: undefined } : { result: undefined }));
+}
+
+/** Drops a seat's external binding (release does, so katy:agent <name> --done frees a dead seat too). */
+function dropSeat(hero: Pick<Hero, "local">, name: string): void {
+	if (!readSeats(hero).some((s) => s.agent === name)) return;
+	withSeats(hero, (list) => ({ list: list.filter((s) => s.agent !== name), result: undefined }));
+}
+
+/** Frees the seat a run held when its process exits: only while the seat still holds that run. Answers whether it did. */
+export function releaseSeat(hero: Hero, name: string, run: string): boolean {
+	if (!readSeats(hero).some((s) => s.agent === name && s.run === run)) return false;
+	release(hero, name);
+	return true;
+}
+
+/** The names whose external run's process still lives: their waits never go stale (a usage limit may last hours). */
+function liveSeats(hero: Pick<Hero, "local">): Set<string> {
+	return new Set(readSeats(hero).filter((s) => s.pid && pidAlive(s.pid)).map((s) => s.agent));
 }
 
 /** Takes a worktree's agent off it: `nosedive.agent` and `nosedive.agentSince` unset in a hero worktree, its record dropped from `agents.json` outside. */
@@ -1544,7 +1674,11 @@ export function waitingNow(hero: Pick<Hero, "dir" | "local">, now = Date.now()):
 export function sweepWaits(hero: Pick<Hero, "dir" | "local">, now = Date.now()): void {
 	const file = readStartedFile(hero);
 	const timeout = waitTimeout(hero.local);
-	const due = file.waits.filter((w) => now - (Date.parse(w.since) || 0) > timeout);
+	let due = file.waits.filter((w) => now - (Date.parse(w.since) || 0) > timeout);
+	if (!due.length) return;
+	// An external seat's wait lasts as long as its process does.
+	const external = liveSeats(hero);
+	due = due.filter((w) => !external.has(w.agent));
 	if (!due.length) return;
 	try {
 		const list = assignments(hero);

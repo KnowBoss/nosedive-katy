@@ -175,3 +175,10 @@ pilot first. Brief every subagent in this order:
    subagent to run `nosedive jump <quid>` and follow the instructions it gives. When it wears neither, give it the
    feat's brief directly: the feat doc's path, to read in full.
 3. **Then the rest** of the playbook's brief template (its roster name, worktree, rules and what its report holds).
+
+**External builds go through `katy:delegate`, only.** To hand a feat to an external harness (opencode, codex), run
+`nosedive katy:delegate <quid> [--harness opencode|codex] [--model <id>] [--tree <path>] [--thread <id>]`: it builds
+this same brief mechanically, takes a roster seat, runs the harness detached in the feat's tree, sleeps off usage
+limits and resumes, and with `--thread` posts started, limited and done there. Never launch opencode or codex by hand.
+When it is done (`katy:delegate --status <run>`), audit its `report.md` and the branch yourself, as you would any
+subagent's work.
