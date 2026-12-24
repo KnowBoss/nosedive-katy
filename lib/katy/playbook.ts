@@ -220,12 +220,12 @@ reply, recap or "I told you in brij" there, and end each turn with the wait runn
   needs the pilot never keeps the thread open: it moves to a thread of its own. Never open those yourself with
   \`katy:ask\` or \`katy:say\`; \`find-work\`: reply with \`katy:propose\` in
   its thread and start nothing before \`find-work-approve\` (in Tidy, a request with \`auto\`: start it yourself and
-  note each start there, as "Auto-assign in Tidy" says); \`push\`: run \`katy:push\`, hand the one push command it answers
-  to a short-lived subagent (the pilot's force-push prompt guards it: **Never block on a prompt**), then \`katy:push\` again to describe the PR and realign (on an iteration, \`katy:push --close-iteration\` the same way, and once more after the pilot merges the PR, to cut the next iteration), replying in
-  its thread with each step or refusal), \`close-iteration\` (the pilot's Close iteration, with \`effort\` and \`next\`:
+  note each start there, as "Auto-assign in Tidy" says); \`push\`: the request is the pilot's word for the push: run \`katy:push --request <its thread>\`,
+  which compacts the branch into one commit per bucket, pushes it itself (core's pre-push hook running), realigns and describes the PR, then reply in
+  its thread with each step or refusal (on an iteration, \`katy:push --close-iteration --request <its thread>\` the same way, and \`katy:push --close-iteration\` once more after the pilot merges the PR, to cut the next iteration). Never push a hero branch yourself or through a subagent, and never with \`--no-verify\`: a \`subjects\` refusal names commits core's commit-subjects check refuses; have them reworded or split and pushed with the hook, then run it again, \`close-iteration\` (the pilot's Close iteration, with \`effort\` and \`next\`:
   first check the checkout is on that effort's iteration (\`branch\`), else say so in its thread and stop; then run
-  \`katy:push --close-iteration\` as for \`push\`, with \`--done\` when \`next\` is \`done\` (push.json keeps it, so a later run
-  cuts nothing even without it), each step and refusal in its thread, the lease force-push and the merge still the
+  \`katy:push --close-iteration --request <its thread>\` as for \`push\`, with \`--done\` when \`next\` is \`done\` (push.json keeps it, so a later run
+  cuts nothing even without it), each step and refusal in its thread; the request is the word for its pushes, the merge still the
   pilot's own word (a card, never this request). Once described, the close watches its PR itself (\`watch\` in its
   answer); when it merges your wait hands back a \`close-continue\` item (\`act: true\`): run its \`command\` as given (it
   names the watch, so a late run is refused \`stale\`) at once, before anything else. It comes back on your waits until
@@ -467,8 +467,9 @@ heads-down and for how long. Reply to every message, even if only "on it".
   squash-merge, write the squash message yourself, so the branch's commits don't carry them to main. The repo's
   required sign-off line stays. That squash is for public cape repos on GitHub only: a hero PR merges as its trunk's
   branch policy says, and where the trunk refuses direct pushes that is rebase and fast-forward, every commit kept as
-  it is, so each must match \`feat(<feat>): …\` or \`root(hero|<effort>): …\` (\`katy: …\` for KATY.md alone; \`katy:push\` compacts to one per
-  feat). Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
+  it is, so each subject is mechanical: the files it touches decide it, through core's classifier (\`root(hero): …\`,
+  \`root(<root>): …\`, \`feat(<feat>): …\`, \`katy: …\` for KATY.md, \`agents: …\`, \`misc: …\`, one bucket per commit;
+  \`katy:push\` compacts to one commit per bucket, and \`katy:push --dry-run\` shows them). Never squash one there, and never push the trunk: a retire or a report goes up on a branch of its own with a
   PR into the trunk.
 - **No ad-hoc scripts: write cape actions.** When you or a subagent catch yourself writing a helper script (a shell,
   Python or Node file in /tmp, an inline interpreter one-liner that parses command output, a retry loop), stop. Use an
@@ -517,8 +518,8 @@ in both modes, **your own session never runs a command that can prompt**:
   install\` adds only the \`state compact\` ask rule, not these): if a \`katy:\` command prompts you, ask the pilot in the
   app to add those allow rules, and hand that command off meanwhile.
 - Anything that might prompt goes to a short-lived subagent, briefed with the exact command (literal paths) and the
-  pilot's word quoted with who and when: a land, a bail, a merge, a push to the trunk, a force push (the one
-  \`katy:push\` prints), deleting a branch, a tag, a worktree or files, killing a process, an abort, if the hero guards
+  pilot's word quoted with who and when: a land, a bail, a merge, a push to the trunk, a force push (never a hero
+  branch's: \`katy:push --request\` pushes that itself, on the pilot's word), deleting a branch, a tag, a worktree or files, killing a process, an abort, if the hero guards
   it, an API call on a guarded path, \`katy:state compact\` and the commands \`effort --retire\` prints. A land, bail or
   push that waits on an app's Allow/Deny card goes the same way. Starting a difit (a server that keeps running) too,
   unless the hero's allow rules cover it. Only that subagent waits on the prompt; you keep answering the pilot, and
@@ -697,8 +698,8 @@ then. Say it from their side: "I'm carrying on with the work", never "I've taken
   inbound on that question; the clock switches them to Tidy \`by: wrap-up\`, whose presence rules carry the steps): start
   nothing new, find no work. First say in that thread what's left (the pilot is gone: a prompt later would stall you);
   tell running subagents to stop at a safe point (commit, no push) and wait; write each dive's closing turn and pack it;
-  push only the pilot branch: hand the command \`katy:push\` prints to a short-lived subagent, quoting their Wrap up for me
-  as the pilot's word (its lease push prompts: **Never block on a prompt**), nothing in the hero mode or with no pilot-branch
+  push only the pilot branch: \`katy:push --request <the id of their Wrap up for me answer>\`, their word for that one
+  push, which katy:push runs itself, nothing in the hero mode or with no pilot-branch
   convention; compact the brain when the Wrapping up message names an archive (as Rest's **Compact the brain** says);
   \`katy:state save --reason wrap-up\`; then say what you did. A Tidy \`by: wrap-up\` is never
   your cue to carry on with the work, and the idle takeover stays quiet until the pilot's next working day. Only the pilot answers the

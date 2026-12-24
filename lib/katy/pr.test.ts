@@ -107,11 +107,11 @@ test("katy:pr --ensure makes the effort's PR on gh and records it as the effort'
 		const r = await runCommand("pr", { ensure: true }, env);
 		const made = r.pr as { action: string; id: string; heroPr: { written: boolean } };
 		assert.deepEqual([made.action, made.id, made.heroPr.written], ["created", "41", true]);
-		assert.equal(host.prs[0]!.title, "effort alpha: alpha, chat");
+		assert.equal(host.prs[0]!.title, "effort alpha: chat", "the effort's root is no feat: its mint is root(alpha)");
 		const root = sh(o.main, "ls-files", "efforts");
 		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}current-iteration: 1\n {2}iterations:\n {4}- n: 1\n {6}hero-pr: https:\/\/github\.com\/o\/hero\/pull\/41$/m, "the PR's URL, on the current iteration's entry");
 		assert.match(readFileSync(join(o.main, root), "utf8"), /^ {2}hero-branch: nosedive\/effort\/alpha$/m, "a new effort's hero-branch");
-		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "feat(alpha): record its hero PR 41");
+		assert.equal(sh(o.main, "log", "-1", "--format=%s"), "root(alpha): record its hero PR 41", "a mechanical subject: the root alone");
 		assert.equal(sh(o.main, "status", "--porcelain"), "", "only that file, committed");
 		const n = host.calls.length;
 		const shown = await runCommand("pr", {}, env);

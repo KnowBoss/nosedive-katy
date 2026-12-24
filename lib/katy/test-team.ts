@@ -4,6 +4,8 @@ import { join } from "node:path";
 import type { EffortOpts } from "./efforts.ts";
 import type { Runner } from "./pr.ts";
 import { KATY_PILOT_SCOPE, tempDir } from "./test-hero.ts";
+// Core's commit-subjects functions, which katy:push compacts and re-checks with.
+import "./test-core.ts";
 
 // The team commands' tests share this: a throwaway team of machines around a temp bare remote (never origin), and fake
 // gh and az. No test reaches GitHub or Azure DevOps, and no PR is ever made.

@@ -71,7 +71,7 @@ const heroWith = (email: string, docs: Record<string, string>) => {
 test("the pilot kind's schema in code is its kind doc's, and its digest is the one crud pins", async () => {
 	assert.equal(PILOT_SCHEMA_DIGEST, "bc5e653ae191", "the digest crud wrote for this schema");
 	const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-	const yamlJs = [join(repo, "..", "nosedive-core", "node_modules", "yaml", "dist", "index.js"), join(repo, "..", "core", "node_modules", "yaml", "dist", "index.js")].find((path) => existsSync(path));
+	const yamlJs = [...(process.env.NOSEDIVE_CORE_DIR ? [join(process.env.NOSEDIVE_CORE_DIR, "node_modules", "yaml", "dist", "index.js")] : []), join(repo, "..", "nosedive-core", "node_modules", "yaml", "dist", "index.js"), join(repo, "..", "core", "node_modules", "yaml", "dist", "index.js")].find((path) => existsSync(path));
 	assert.ok(yamlJs, "nosedive-core is installed next to this checkout: run `npm run core-types`");
 	const { parse } = (await import(pathToFileURL(yamlJs).href)) as { parse: (text: string) => { meta: { schema: unknown } } };
 	const kindDoc = readFileSync(join(repo, ".nosedive", "kinds", "01a289cd-a98a-7659-900a-a683d3b76f6a.md"), "utf8");

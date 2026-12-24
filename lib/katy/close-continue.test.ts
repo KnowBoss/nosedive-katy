@@ -47,10 +47,9 @@ async function waitingClose() {
 	const env = { cwd: o.main, run };
 	commit(o.main, "feat(chat.x): threads", { "chat.txt": "threads\n" });
 	sh(o.main, "push", "-q", "origin", `HEAD:refs/heads/${ITER1}`);
-	const first = await runCommand("push", { "close-iteration": true }, env);
-	const argv = String(first.command).split(" ").slice(1);
-	sh(argv[1]!, ...argv.slice(2));
-	const described = await runCommand("push", { "close-iteration": true }, env);
+	// The pilot's Close iteration: the word the close's lease push runs on, in the thread the close then watches its PR from.
+	const word = String((await runCommand("close-iteration-request", { next: "iteration", effort: "alpha", branch: ITER1, pilot: "test-pilot", via: "brij" }, { cwd: o.main })).thread);
+	const described = await runCommand("push", { "close-iteration": true, request: word }, env);
 	const hero = findHero(o.main, { ...process.env, NOSEDIVE_HERO: "" });
 	const channel = heroChannel(hero);
 	/** The pilot merges the PR by rebase, and the watch's next round sees it. */
@@ -75,9 +74,9 @@ test("the close watches its PR once it waits for the merge, once; the merge hand
 		assert.deepEqual([watch.pr, watch.existing], ["https://github.com/o/hero/pull/41", false], JSON.stringify(watch));
 		assert.deepEqual(readPending(o.main)?.watch?.id, watch.id, "kept in push.json");
 		assert.deepEqual(readWatches(channel.dir).map((w) => [w.id, w.pr, w.katyThread]), [[watch.id, watch.pr, watch.thread]]);
-		// With no close-iteration request to answer, the watch's home is a thread of its own, which says so.
+		// The close ran on the pilot's Close iteration request: the watch's home is that request's thread.
 		const home = (await channel.threads()).find((one) => one.id === watch.thread);
-		assert.equal(home?.title, "Close iteration 1");
+		assert.equal(home?.title, "Close alpha's iteration: start the next");
 
 		// Re-runs while it waits set nothing more.
 		const waiting = await runCommand("push", { "close-iteration": true }, env);

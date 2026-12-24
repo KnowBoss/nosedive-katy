@@ -1005,7 +1005,10 @@ export async function createEffort(o: EffortOpts, name: string, opts: { branch?:
 	// katy commits it as crud wrote it, its meta.lead the lead, never the deprecated meta.pilot.
 	const root = await effortMint.mint(o.main, { name, lead, branch: remoteBranch, gist: `The ${name} effort: say what it is for` });
 	const path = `efforts/${name}/${root.id}.md`;
-	const commit = await bookkeepingCommit(o.main, base, { files: new Map([[path, root.text]]), config: (c) => addRootsLine(c, path), message: `feat(${name}): mint the ${name} effort\n` });
+	// Two commits, as mechanical commit subjects take them (the files decide the subject): the `roots:` line in the hero's
+	// config (`root(hero)`), then the root itself (`root(<name>)`), so a hero that checks its subjects takes the effort's push.
+	const listed = await bookkeepingCommit(o.main, base, { config: (c) => addRootsLine(c, path), message: `root(hero): list the ${name} effort's root\n` });
+	const commit = await bookkeepingCommit(o.main, listed, { files: new Map([[path, root.text]]), message: `root(${name}): mint the ${name} effort\n` });
 	const head = await headBranch(o.main);
 	const split = head && head !== trunk ? await isSplit(o.main, head) : null;
 	let pushed = false;
@@ -1445,7 +1448,7 @@ export async function assignEfforts(o: EffortOpts, dash: string, dryRun = false)
 				assigned.push({ ...row, skipped: `${e.branch} on ${remote} has no ${e.path}` });
 				continue;
 			}
-			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${withLead(text, lead).replace(/\n*$/, "")}\n`]]), message: `feat(${name}): hand the ${name} effort to ${lead}\n` });
+			row.commit = await bookkeepingCommit(o.main, tip, { files: new Map([[e.path, `${withLead(text, lead).replace(/\n*$/, "")}\n`]]), message: `root(${name}): hand the ${name} effort to ${lead}\n` });
 			row.command = `git -C ${o.main} push ${remote} ${row.commit}:refs/heads/${e.branch}`;
 		}
 		assigned.push(row);
