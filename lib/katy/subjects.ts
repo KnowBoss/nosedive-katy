@@ -7,10 +7,11 @@ import { git } from "./gitx.ts";
 // katy:push compacts a branch with core's commitBuckets and orderBuckets, and re-checks a whole branch with core's
 // checkCommitSubjects before it compacts, describes the PR or asks to merge. Core is reached as it runs katy: the capes
 // it hands an action (`ctx.capes`, core first) or the core it loaded katy's bundle with; a test hands it a built core.
-// All of that only when the hero turns the check on (`commit-subjects: { check: mechanical, branches: [...] }` in its
-// config, a glob matching the branch): katy reads that itself (subjectsSetting), so a hero that leaves it off (the
-// default) compacts and pushes as before, by feat, on any core; one that turns it on, on a core without the functions, is
-// refused, saying to update nosedive.
+// Buckets by default: katy:push compacts by bucket whenever the running core has the functions, whatever the hero's
+// setting, and by feat, as before, on a core without them. The re-check (and any refusal by subject) runs only when the
+// hero turns the check on (`commit-subjects: { check: mechanical, branches: [...] }` in its config, a glob matching the
+// branch): katy reads that itself (subjectsSetting), so it works on any core; a hero that turns it on, on a core without
+// the functions, is refused, saying to update nosedive.
 
 /** One bucket a touched file falls in, as core's commit-buckets gives it: `prefix` is the subject's start, colon included. */
 export type Bucket = { kind: string; name: string; prefix: string; rank: number };
@@ -150,9 +151,9 @@ export type SubjectsSetting = { on: boolean; why: string };
 export async function subjectsSetting(main: string, o: { rev: string; branch: string; trunk?: string }): Promise<SubjectsSetting> {
 	const shown = await git(main, ["show", `${o.rev}:.nosedive/config.yaml`]);
 	const config = readSubjectsConfig(shown.code === 0 ? shown.stdout : undefined);
-	if (config.check !== "mechanical") return { on: false, why: "commit-subjects is off in the hero's config: compacted by feat, not re-checked" };
+	if (config.check !== "mechanical") return { on: false, why: "commit-subjects is off in the hero's config: not re-checked" };
 	if (o.trunk && o.branch === o.trunk) return { on: false, why: `${o.branch} is the trunk: not re-checked` };
-	if (!config.branches.some((glob) => branchMatches(o.branch, glob))) return { on: false, why: `${o.branch} matches none of commit-subjects.branches (${config.branches.join(", ")}): compacted by feat, not re-checked` };
+	if (!config.branches.some((glob) => branchMatches(o.branch, glob))) return { on: false, why: `${o.branch} matches none of commit-subjects.branches (${config.branches.join(", ")}): not re-checked` };
 	return { on: true, why: `commit-subjects.check is mechanical on ${o.branch}` };
 }
 
