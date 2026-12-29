@@ -856,7 +856,7 @@ function activityOf(dir: string, since: string | null, head: { ok: boolean; out:
  * `waiting` (katy-rpc 1.27.5): a busy agent waiting on background work of its own (see WaitRecord), what and since when;
  * null otherwise. `staleWait`: an idle agent whose wait went stale within the last day (the timeout turned it idle).
  */
-export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null };
+export type RosterEntry = { name: string; busy: boolean; worktree: Assignment | null; activeAt: string | null; started: { description: string; type: string; agentId: string | null; since: string; job?: JobSeat } | null; unplaced: boolean; blocked: { card: string; since: string } | null; waiting: { what: string; since: string } | null; staleWait: StaleWait | null };
 
 /**
  * The roster with who is busy where, busy names first, the most recently active at the top, then idle ones by name.
@@ -909,7 +909,7 @@ function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { nam
 	const roster = names.map((name) => {
 		const w = list.find((a) => a.agent === name) ?? null;
 		const r = held.find((each) => each.agent === name) ?? null;
-		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since } : null;
+		const start = r ? { description: r.description, type: r.type, agentId: r.agentId, since: r.since, ...(r.job ? { job: r.job } : {}) } : null;
 		const activeAt = w && existsSync(w.path) ? activity(w) : r?.since ?? null;
 		const busy = Boolean(w || r);
 		// A held subagent's wait is read by its transcript's writes; a placed agent's with no hold by its worktree's activity.
@@ -917,7 +917,7 @@ function rosterOf(hero: Hero, now: number, { names, generated, migrated }: { nam
 		const act = r?.transcript ? mtime(r.transcript) : activeAt ? Date.parse(activeAt) || null : null;
 		const waiting = busy && wait && waitState(wait, now, timeout, act) === "waiting" ? { what: wait.what, since: wait.since } : null;
 		const stale = busy ? undefined : file.staleWaits.findLast((s) => s.agent === name && now - (Date.parse(s.at) || 0) < STALE_SHOWN);
-		return { name, busy, worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null, waiting, staleWait: stale ?? null };
+		return { name, busy, worktree: w, activeAt, started: start, unplaced: Boolean(!uncertain && r && !w && !isJobHold(r) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER), blocked: w || r ? blocked.get(name) ?? null : null, waiting, staleWait: stale ?? null };
 	});
 	const at = (r: RosterEntry) => (r.activeAt ? Date.parse(r.activeAt) || 0 : 0);
 	roster.sort((a, b) => (a.busy !== b.busy ? (a.busy ? -1 : 1) : a.busy && at(a) !== at(b) ? at(b) - at(a) : a.name.localeCompare(b.name)));
@@ -1012,7 +1012,14 @@ export function unplace(hero: Pick<Hero, "local">, w: Assignment): void {
  * A name held for a subagent katy's session started: its Agent call (`tool`), and once it runs, its `agentId` and its
  * own transcript (`transcript`, where Claude Code keeps it), whose writes say it is still alive.
  */
-export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null; worktree?: string | null; guess?: true };
+export type StartedRecord = { agent: string; session: string; tool: string | null; agentId: string | null; description: string; type: string; since: string; transcript?: string | null; worktree?: string | null; guess?: true; job?: JobSeat };
+
+/** The `type` of a hold a katydid local job keeps on a roster name while it runs (claimSeat); its `agentId` is the job's id. */
+export const JOB_HOLD = "katydid-job";
+/** What a katydid job's hold says of it: its id, title, brij thread, harness and the pid of the katydid process that runs it. */
+export type JobSeat = { id: string; title: string; thread: string | null; harness: string | null; pid: number | null };
+/** Whether a hold is a katydid job's. */
+export const isJobHold = (r: { type?: unknown }) => r.type === JOB_HOLD;
 
 /**
  * What Claude Code keeps about a subagent in `agent-<id>.meta.json` beside its transcript (undocumented): the Agent call
@@ -1252,6 +1259,8 @@ const mtime = (file: string) => {
  * background work of its own (`wait`, see WaitRecord) stays, finished or quiet, until its wait goes stale.
  */
 const live = <T extends Pick<StartedRecord, "agentId" | "since" | "transcript">>(list: T[], now: number, wait?: (r: T) => "waiting" | "stale" | "over" | null) => list.filter((r) => {
+	// A katydid job's seat lives while the katydid process that runs the job does (no transcript tells its activity).
+	if (isJobHold(r as { type?: unknown })) return jobAlive((r as Partial<StartedRecord>).job, r.since, now);
 	if (!r.agentId) return now - (Date.parse(r.since) || 0) < UNBOUND_TTL;
 	const waiting = wait?.(r) ?? null;
 	if (waiting === "waiting") return true;
@@ -1266,6 +1275,12 @@ export function started(hero: Pick<Hero, "local">, now = Date.now()): StartedRec
 	const file = readStartedFile(hero);
 	return live(reconciled(file.started), now, holdWait(file.waits, now, waitTimeout(hero.local)));
 }
+
+/**
+ * Whether a katydid job's seat is still live: while its katydid process (`pid`) runs; one with no pid, for IDLE_TTL
+ * from its start. katydid frees its seats itself when a job ends; this reaps the ones a killed katydid left.
+ */
+const jobAlive = (job: JobSeat | undefined, since: string, now: number) => (job?.pid ? alive(job.pid) : now - (Date.parse(since) || 0) < IDLE_TTL);
 
 const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
@@ -1458,6 +1473,39 @@ export function unhold(hero: Pick<Hero, "local">, match: (r: StartedRecord) => b
 	});
 }
 
+/**
+ * `katy:agent --job <id> --title <title> [--seat <name>]`: a katydid local job takes a roster seat while it runs. Under
+ * started.json's lock, so a seat is picked and held in one step and no hook or other job takes the same name: the job's
+ * own seat when it already holds one (a repeat claim), else `prefer` when it is on the roster and idle, else the first
+ * idle name in restedFirst's order; null when none is idle (the job runs unseated). Idle: not placed in a worktree and
+ * not held. The hold is `type: "katydid-job"`, its `agentId` the job's id; it lives while the job's katydid process
+ * does (jobAlive), and katy:agents shows it busy with the job's title, thread and harness.
+ */
+export function claimSeat(hero: Hero, job: JobSeat, prefer: string | null = null): { seat: string | null; since: string | null; held: boolean } {
+	if (!job.id.trim()) throw new KatyError("--job takes the job's id.", 400, "invalid");
+	if (!job.title.trim()) throw new KatyError("--title takes the job's title.", 400, "invalid");
+	const { names } = ensureRoster(hero);
+	// Read before the lock, as fire does: git calls stay out of it. A placement is made by its own agent, never by a job.
+	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+	return withStarted<{ seat: string | null; since: string | null; held: boolean }>(hero, (value, now) => {
+		const mine = value.started.find((r) => isJobHold(r) && r.agentId === job.id);
+		if (mine) return { result: { seat: mine.agent, since: mine.since, held: true } };
+		const holds = new Set(value.started.map((r) => r.agent));
+		const idle = (name: string) => !placed.has(name) && !holds.has(name);
+		const asked = prefer?.trim().toLowerCase() || null;
+		const seat = asked && names.includes(asked) && idle(asked) ? asked : restedFirst(names.filter(idle), value.past, now)[0] ?? null;
+		if (!seat) return { result: { seat: null, since: null, held: false } };
+		const since = new Date(now).toISOString();
+		const hold: StartedRecord = { agent: seat, session: "katydid", tool: null, agentId: job.id, description: job.title.trim(), type: JOB_HOLD, since, transcript: null, job: { ...job, title: job.title.trim() } };
+		return { value: { ...value, started: [...value.started, hold] }, result: { seat, since, held: false } };
+	});
+}
+
+/** `katy:agent --job <id> --done`: frees the seat a katydid job holds; the name it had, else null (none held, or reaped). */
+export function freeSeat(hero: Pick<Hero, "local">, jobId: string): string | null {
+	return unhold(hero, (r) => isJobHold(r) && r.agentId === jobId)?.agent ?? null;
+}
+
 /** Drops the waits `match` finds. */
 export function dropWaits(hero: Pick<Hero, "local">, match: (w: WaitRecord) => boolean): void {
 	withStarted(hero, (value) => {
@@ -1584,7 +1632,7 @@ export function sweepWaits(hero: Pick<Hero, "dir" | "local">, now = Date.now()):
  */
 export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now(), list: readonly Assignment[] = assignments(hero)): { name: string; description: string; since: string }[] {
 	const placed = new Set(list.flatMap((a) => (a.agent ? [a.agent] : [])));
-	return started(hero, now).filter((r) => !placed.has(r.agent) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER).map((r) => ({ name: r.agent, description: r.description, since: r.since }));
+	return started(hero, now).filter((r) => !placed.has(r.agent) && !isJobHold(r) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER).map((r) => ({ name: r.agent, description: r.description, since: r.since }));
 }
 
 /**
@@ -1595,7 +1643,7 @@ export function unplaced(hero: Pick<Hero, "dir" | "local">, now = Date.now(), li
 export async function unplacedAsync(hero: Pick<Hero, "dir" | "local">, now = Date.now()): Promise<{ list: { name: string; description: string; since: string }[]; unknown: boolean }> {
 	// No name held long enough to be unplaced: nothing to list, and nothing a timed-out read could hide, so the
 	// assignments (a git call per worktree) aren't read at all.
-	if (!started(hero, now).some((r) => now - (Date.parse(r.since) || now) > UNPLACED_AFTER)) return { list: [], unknown: false };
+	if (!started(hero, now).some((r) => !isJobHold(r) && now - (Date.parse(r.since) || now) > UNPLACED_AFTER)) return { list: [], unknown: false };
 	const read = await readAssignments(hero);
 	if (read.unread || read.list.some((a) => a.unread)) return { list: [], unknown: true };
 	return { list: unplaced(hero, now, read.list), unknown: false };

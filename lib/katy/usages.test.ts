@@ -149,6 +149,20 @@ test("core's parser sends agent --waiting to its own usage, with what the agent 
 	assert.equal(at(["agent", "ada-voss", "--worktree", "/w"]).usage, usages[0]);
 });
 
+test("core's parser sends agent --job to the job seat usages, claim and free", async () => {
+	const match = await matchUsage();
+	const usages = COMMANDS.find((each) => each.name === "agent")!.usage.split(" | ");
+	const at = (argv: string[]) => {
+		const { index, args } = match(usages, argv);
+		return { usage: usages[index], args: Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined && v !== false && v !== null)) };
+	};
+	const claim = at(["agent", "--job", "j1", "--title", "build: seats", "--seat", "ada-voss", "--thread", "t-1", "--harness", "codex", "--pid", "4242"]);
+	assert.equal(claim.usage, "agent --job <id> --title <title> [--seat <name>] [--thread <id>] [--harness <name>] [--pid <pid>]");
+	assert.deepEqual(claim.args, { job: "j1", title: "build: seats", seat: "ada-voss", thread: "t-1", harness: "codex", pid: "4242" });
+	assert.deepEqual(at(["agent", "--job", "j1", "--done"]), { usage: "agent --job <id> --done", args: { job: "j1", done: true } });
+	assert.equal(at(["agent", "ada-voss", "--done"]).usage, "agent <name> --done");
+});
+
 test("core's parser sends worktrees --audit with directories to its own usage", async () => {
 	const match = await matchUsage();
 	const usages = COMMANDS.find((each) => each.name === "worktrees")!.usage.split(" | ");
