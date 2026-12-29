@@ -24,7 +24,7 @@ import { playbookFor } from "./playbook.ts";
 import type { Runner } from "./pr.ts";
 import { closeBuild, listBuilds, noteBuild, readBuild, readyBuild, renderBuild, startBuild } from "./build.ts";
 import { queue, status } from "./status.ts";
-import { approvalReview, assign, assignments, busyNames, ensureRoster, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, setApprovalReview, setApproveWait, approveWaitView, waitingNow } from "./roster.ts";
+import { approvalReview, assign, assignments, busyNames, claimSeat, ensureRoster, freeSeat, fire, hire, markWaiting, release, rosterViewAsync, started, sweepWaits, unplacedAsync, setApprovalReview, setApproveWait, approveWaitView, waitingNow } from "./roster.ts";
 import { assessCommand, dueChores } from "./assess.ts";
 import { findWorkIn, tidyOnly } from "./find-work.ts";
 import { currentEffort, currentEffortName, effortCommand, featDoc, iterationNow, KatyRefusal, effortOfFeatId, effortParam, effortsCommand, newByEffort, pilotOf, prCommand, pushCommand } from "./team.ts";
@@ -533,8 +533,8 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "effort": return !dry && (given(param(params, "retire")) || given(param(params, "new")) || given(param(params, "name")));
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
-		// --done and --waiting only say how a name's work stands.
-		case "agent": return !flag(params, "done") && (param(params, "waiting") === undefined || param(params, "waiting") === false);
+		// --done and --waiting only say how a name's work stands; --job only says which name a katydid job runs under.
+		case "agent": return !flag(params, "done") && !given(param(params, "job")) && (param(params, "waiting") === undefined || param(params, "waiting") === false);
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
@@ -1327,10 +1327,20 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done | agent <name> --waiting <what>",
-		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, releases it on the subagent's final report, or marks it waiting on background work of its own",
+		name: "agent", side: "katy", usage: "agent <name> --worktree <path> [--feat <id>] [--dive <id>] [--pr <url>] | agent <name> --done | agent <name> --waiting <what> | agent --job <id> --title <title> [--seat <name>] [--thread <id>] [--harness <name>] [--pid <pid>] | agent --job <id> --done",
+		gist: "Gives a roster name a worktree (the hero's, or any git work tree: a cape clone, a dock) before katy starts that subagent, releases it on the subagent's final report, marks it waiting on background work of its own, or seats a katydid local job on an idle name while it runs",
 		async run(params, env) {
 			const { hero } = open(env);
+			// A katydid local job's seat: claimed (picked and held under started.json's lock) or freed, by the job's id.
+			const job = str(params, "job", false).trim();
+			if (job) {
+				if (flag(params, "done")) return { job, seat: freeSeat(hero, job) };
+				const pidText = str(params, "pid", false).trim();
+				const pid = pidText ? Number(pidText) : null;
+				if (pid !== null && !(Number.isInteger(pid) && pid > 0)) throw new KatyError(`--pid takes a process id, not ${pidText}.`, 400, "invalid");
+				const claimed = claimSeat(hero, { id: job, title: str(params, "title"), thread: str(params, "thread", false).trim() || null, harness: str(params, "harness", false).trim() || null, pid }, str(params, "seat", false) || null);
+				return { job, ...claimed };
+			}
 			const name = str(params, "name").trim().toLowerCase();
 			if (flag(params, "done")) {
 				const held = started(hero).some((r) => r.agent === name);
