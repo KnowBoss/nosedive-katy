@@ -3102,7 +3102,9 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (given(opts.command)) {
 				const name = String(opts.command).trim().replace(/^\/?katy:/, "");
 				if (!SLUG.test(name)) throw new KatyError(`A command is named like /katy:<name>, not ${JSON.stringify(opts.command)}.`, 400, "invalid");
-				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? (said.kept ? redactCertain : redactCredentials)(opts.instruction.trim()).slice(0, MAX_TEXT) : undefined;
+				// An app may build the instruction from the pilot's same words (brij's new effort): what they chose holds there too.
+				const scrub = said.kept ? redactCertain : opts.secrets === "remove" ? removeSecrets : redactCredentials;
+				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? scrub(opts.instruction.trim()).slice(0, MAX_TEXT) : undefined;
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
 			const body = said.text;
