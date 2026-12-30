@@ -534,10 +534,21 @@ export function publishes(name: string, params: Params, writer?: Writer): boolea
 		case "effort-switch": return writer !== undefined && !writer.rpc?.app && !writer.token;
 		case "hire": case "fire": return katySession(writer);
 		// --done and --waiting only say how a name's work stands; --job only says which name a katydid job runs under.
-		case "agent": return !flag(params, "done") && !given(param(params, "job")) && (param(params, "waiting") === undefined || param(params, "waiting") === false);
+		case "agent": return agentJob(params) === undefined && !flag(params, "done") && (param(params, "waiting") === undefined || param(params, "waiting") === false);
 		case "state": return param(params, "step") === "compact";
 		default: return false;
 	}
+}
+
+/** The job form is status-only; a supplied but invalid or mixed form must never fall through to ordinary assignment. */
+function agentJob(params: Params): string | undefined {
+	const raw = params.job;
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "string" || !raw.trim()) throw new KatyError("--job takes the job's id.", 400, "invalid");
+	if (["name", "worktree", "path", "feat", "dive", "pr", "waiting"].some((name) => param(params, name) !== undefined)) {
+		throw new KatyError("--job cannot be combined with a roster name, worktree or --waiting.", 400, "invalid");
+	}
+	return raw.trim();
 }
 
 /**
@@ -1332,8 +1343,8 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			const { hero } = open(env);
 			// A katydid local job's seat: claimed (picked and held under started.json's lock) or freed, by the job's id.
-			const job = str(params, "job", false).trim();
-			if (job) {
+			const job = agentJob(params);
+			if (job !== undefined) {
 				if (flag(params, "done")) return { job, seat: freeSeat(hero, job) };
 				const pidText = str(params, "pid", false).trim();
 				const pid = pidText ? Number(pidText) : null;
