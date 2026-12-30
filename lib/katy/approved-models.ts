@@ -12,7 +12,7 @@ import { modelKey } from "./tested-setups.ts";
  * it. It changes only through a reviewed PR; katy never fetches it. Each is matched loosely (`modelKey`), so
  * `claude-opus-5-5` and `Opus 5.5` both match.
  */
-export const APPROVED_MODELS: readonly string[] = ["Opus 5.5"];
+export const APPROVED_MODELS: readonly string[] = ["Opus 5.5", "Opus 5.6"];
 
 export const APPROVED_MODELS_FILE = "lib/katy/approved-models.ts";
 
