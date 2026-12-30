@@ -280,6 +280,17 @@ test("a maybe is kept exactly with the refusal's confirm, for that text alone, t
 	assert.ok(JSON.stringify(heard).includes("The password: field is empty"), "katy hears the exact words");
 });
 
+test("a command's instruction built from the same words follows the pilot's choice", async () => {
+	const { channel, log } = await setup();
+	const words = "my password is hunter22";
+	const asked = { command: "new-effort", instruction: `Propose an effort from: ${words}` };
+	const { details } = await refusal(channel.tell(words, PILOT, { ...asked, secrets: "ask" }));
+	await channel.tell(words, PILOT, { ...asked, secrets: "remove" });
+	assert.ok(!log().includes("hunter22"), "removed from both");
+	await channel.tell(words, PILOT, { ...asked, secrets: "ask", confirm: details!.confirm });
+	assert.ok(log().includes(`Propose an effort from: ${words}`), "kept in both");
+});
+
 test("an app that doesn't ask gets the scrubber as before, and is told; a plain message is untouched", async () => {
 	const { channel, log } = await setup();
 	const told = await channel.tell("password=not-a-real-pass1 then, my password is hunter22", PILOT);
