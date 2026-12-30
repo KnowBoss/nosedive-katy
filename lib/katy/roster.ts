@@ -945,6 +945,11 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	if (!top.ok || !top.out) throw new KatyError(`${worktree} isn't a git work tree.`, 400, "not-a-worktree");
 	const path = resolve(top.out);
 	if (realPath(path) === realPath(hero.dir)) throw new KatyError(`${worktree} is the hero's main checkout, which is katy's.`, 400, "not-a-worktree");
+	return withPlacement(hero, () => placeAgent(hero, name, path, ids));
+}
+
+/** Check and record a placement under the same lock that spans a job's placement read and seat claim. */
+function placeAgent(hero: Hero, name: string, path: string, ids: { feat?: string | null; dive?: string | null; pr?: string | null }): Assignment {
 	const list = assignments(hero);
 	const w = list.find((a) => !a.external && resolve(a.path) === path);
 	const other = list.find((a) => a.external && resolve(a.path) === path);
@@ -952,8 +957,10 @@ export function assign(hero: Hero, name: string, worktree: string, ids: { feat?:
 	if (elsewhere) throw new KatyError(`${name} already works in ${elsewhere.path}; release it there first (katy:agent ${name} --done).`, 409, "busy");
 	const holder = w?.agent ?? other?.agent ?? null;
 	if (holder && holder !== name) throw new KatyError(`${holder} already works in ${path}: one subagent per worktree.`, 409, "taken");
-	// A live hold of the name: its subagent still runs.
-	const running = started(hero).some((r) => r.agent === name);
+	// A subagent's hold can be placed, but a job's seat belongs to that job until it ends.
+	const hold = started(hero).find((r) => r.agent === name);
+	if (hold && isJobHold(hold)) throw new KatyError(`${name} is busy with katydid job ${hold.description} until its job ends.`, 409, "busy");
+	const running = Boolean(hold);
 	if (!w) {
 		// Outside the hero: kept in agents.json, its repo and branch read now.
 		const since = (running && other?.since) || new Date().toISOString();
@@ -1313,10 +1320,11 @@ const holding = new Set<string>();
 /**
  * Runs `work` under the lock `lock` (katy's `what`, for the message when it stays taken). The lock is a directory made
  * atomically, holding its owner (`pid token`). One whose owner died, or older than `staleMs` (LOCK_STALE_MS), is
- * stale: a waiter renames it aside (only one rename wins) and tries again. Released only by its owner. A lock that
+ * stale: a waiter renames it aside (only one rename wins) and tries again. `keepLiveOwner` never steals a lock from
+ * a live process, even after that age; the wait still times out. Released only by its owner. A lock that
  * can't be made (not just taken) is `cantLock`'s error when given, else the error itself.
  */
-function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?: number; cantLock?: (code: string) => Error } = {}): T {
+function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?: number; keepLiveOwner?: boolean; cantLock?: (code: string) => Error } = {}): T {
 	if (holding.has(lock)) return work();
 	const token = `${process.pid} ${randomInt(2 ** 40)}`;
 	const staleMs = opts.staleMs ?? LOCK_STALE_MS;
@@ -1338,7 +1346,9 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
 			const pid = Number(owner?.split(" ")[0]);
 			const age = Date.now() - (mtime(lock) ?? Date.now());
 			// No owner yet is a lock being made: stale only by age.
-			if ((owner && Number.isInteger(pid) && pid > 0 && !alive(pid)) || age > staleMs) {
+			const knownOwner = owner && Number.isInteger(pid) && pid > 0;
+			const liveOwner = knownOwner && alive(pid);
+			if ((knownOwner && !liveOwner) || (age > staleMs && !(opts.keepLiveOwner && liveOwner))) {
 				const aside = `${lock}.stale.${process.pid}.${attempt}`;
 				try {
 					renameSync(lock, aside);
@@ -1356,6 +1366,15 @@ function withLock<T>(lock: string, what: string, work: () => T, opts: { staleMs?
 		// Only our own lock: one taken aside as stale and made again is another's.
 		if (read(join(lock, "owner")) === token) rmSync(lock, { recursive: true, force: true });
 	}
+}
+
+/**
+ * Serializes ordinary placements with job seat claims, whose idle check reads those placements. Git reads and writes
+ * stay outside started.json's short lock. A claim takes this lock first, then started.json's; placement never takes
+ * the latter, and its live owner is not evicted during a slow git call.
+ */
+function withPlacement<T>(hero: Pick<Hero, "local">, work: () => T): T {
+	return withLock(join(hero.local, KATY_DIR, "placements.lock"), "roster placements", work, { keepLiveOwner: true });
 }
 
 /**
@@ -1485,19 +1504,21 @@ export function claimSeat(hero: Hero, job: JobSeat, prefer: string | null = null
 	if (!job.id.trim()) throw new KatyError("--job takes the job's id.", 400, "invalid");
 	if (!job.title.trim()) throw new KatyError("--title takes the job's title.", 400, "invalid");
 	const { names } = ensureRoster(hero);
-	// Read before the lock, as fire does: git calls stay out of it. A placement is made by its own agent, never by a job.
-	const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
-	return withStarted<{ seat: string | null; since: string | null; held: boolean }>(hero, (value, now) => {
-		const mine = value.started.find((r) => isJobHold(r) && r.agentId === job.id);
-		if (mine) return { result: { seat: mine.agent, since: mine.since, held: true } };
-		const holds = new Set(value.started.map((r) => r.agent));
-		const idle = (name: string) => !placed.has(name) && !holds.has(name);
-		const asked = prefer?.trim().toLowerCase() || null;
-		const seat = asked && names.includes(asked) && idle(asked) ? asked : restedFirst(names.filter(idle), value.past, now)[0] ?? null;
-		if (!seat) return { result: { seat: null, since: null, held: false } };
-		const since = new Date(now).toISOString();
-		const hold: StartedRecord = { agent: seat, session: "katydid", tool: null, agentId: job.id, description: job.title.trim(), type: JOB_HOLD, since, transcript: null, job: { ...job, title: job.title.trim() } };
-		return { value: { ...value, started: [...value.started, hold] }, result: { seat, since, held: false } };
+	return withPlacement(hero, () => {
+		// Read placements before started.json's lock, but hold the placement lock until the seat is recorded.
+		const placed = new Set(assignments(hero).flatMap((a) => (a.agent ? [a.agent] : [])));
+		return withStarted<{ seat: string | null; since: string | null; held: boolean }>(hero, (value, now) => {
+			const mine = value.started.find((r) => isJobHold(r) && r.agentId === job.id);
+			if (mine) return { result: { seat: mine.agent, since: mine.since, held: true } };
+			const holds = new Set(value.started.map((r) => r.agent));
+			const idle = (name: string) => !placed.has(name) && !holds.has(name);
+			const asked = prefer?.trim().toLowerCase() || null;
+			const seat = asked && names.includes(asked) && idle(asked) ? asked : restedFirst(names.filter(idle), value.past, now)[0] ?? null;
+			if (!seat) return { result: { seat: null, since: null, held: false } };
+			const since = new Date(now).toISOString();
+			const hold: StartedRecord = { agent: seat, session: "katydid", tool: null, agentId: job.id, description: job.title.trim(), type: JOB_HOLD, since, transcript: null, job: { ...job, title: job.title.trim() } };
+			return { value: { ...value, started: [...value.started, hold] }, result: { seat, since, held: false } };
+		});
 	});
 }
 
