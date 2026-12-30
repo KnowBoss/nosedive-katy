@@ -65,6 +65,40 @@ test("--protocol for another major is refused before anything is served", async 
 	assert.deepEqual(lines.map((line) => [line.event, line.code]), [["refused", "version"]]);
 });
 
+test("the secret check over rpc: ask, confirm and remove, with the item's key free to send again after a refusal", async () => {
+	const hero = makeHero();
+	const input = new PassThrough();
+	const output = new PassThrough();
+	const { next, lines } = reader(output);
+	const hold = setInterval(() => undefined, 1_000);
+	const done = serveRpc(input, output, { cwd: hero });
+	await next((line) => line.event === "ready");
+	let id = 0;
+	const call = (method: string, params: Record<string, unknown>) => {
+		const mine = ++id;
+		input.write(JSON.stringify({ id: mine, method, params: { pilot: "test-pilot", via: "brij", ...params } }) + "\n");
+		return next((line) => line.id === mine);
+	};
+	const text = "the password: field is empty";
+	const refused = await call("tell", { text, secrets: "ask", key: "k1" });
+	assert.deepEqual([refused.ok, refused.code, refused.status], [false, "secret", 422]);
+	assert.deepEqual(refused.details.matches, [{ kind: "password or key", level: "maybe", start: 14, end: 19 }]);
+	const sent = await call("tell", { text, secrets: "ask", confirm: refused.details.confirm, key: "k1" });
+	assert.equal(sent.ok, true);
+	assert.equal(sent.result.duplicate, undefined, "the refusal didn't use the key up");
+	const token = `ghp_${"R".repeat(36)}`;
+	const sure = await call("tell", { text: `use ${token}`, secrets: "ask" });
+	assert.deepEqual([sure.code, sure.details.confirm], ["secret", undefined]);
+	assert.equal((await call("tell", { text: `use ${token}`, secrets: "remove" })).result.redacted, true);
+	assert.equal((await call("thread-title", { thread: sent.result.thread, title: `rotate ${token}`, secrets: "ask" })).code, "secret");
+	const log = readFileSync(join(hero, ".nosedive", "local", "katy", "log.jsonl"), "utf8");
+	assert.ok(log.includes(text) && log.includes("use <redacted>"));
+	assert.ok(!log.includes(token) && !JSON.stringify(lines).includes(token), "the token is in neither the log nor an answer");
+	input.end();
+	await done;
+	clearInterval(hold);
+});
+
 /** An app that starts `katy:rpc --app <name>` and reports its pid; it never closes the rpc's stdin itself. */
 function startApp(hero: string, name: string) {
 	const script = `

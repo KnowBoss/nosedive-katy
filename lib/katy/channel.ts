@@ -2,7 +2,7 @@ import type { BreakMark } from "./breaktime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { signoffDigest } from "./signatures.ts";
 import { checkSetup, confirms, describeSetup, drifted, modelKey, ranBefore, workingModel, type ModelUnknown, type ObservedModel, type SetupConfirm } from "./tested-setups.ts";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { appendFile, lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,7 +12,7 @@ import { isHeroMode } from "./hero-mode.ts";
 import { latestTimeZone, validTimeZone } from "./timezone.ts";
 import { BUSY_CODES, busyCodes, renameBusy, type BusyRenameOptions } from "./busy-rename.ts";
 import { archivedThread, forgetArchived, readSegment } from "./log-archive.ts";
-import { redactCredentials } from "./secrets.ts";
+import { findSecrets, redactCertain, redactCredentials, removeSecrets } from "./secrets.ts";
 
 /** Windows refuses to read a file another process has open for a moment: retry those briefly (renames use `renameBusy`). */
 export async function retryBusy<T>(work: () => Promise<T>, tries = 8, delay = 25): Promise<T> {
@@ -233,7 +233,7 @@ export type KatyEvent =
 	| { kind: "connect"; at: string; session: string; harness: string; model?: string; host: string; tookOver?: string; mode?: KatyMode; link?: string }
 	| { kind: "mode"; at: string; session: string; mode: KatyMode; from: KatyMode; reason?: string }
 	| { kind: "disconnect"; at: string; session: string }
-	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand; attribution?: "unsure"; draft?: true } & Who)
+	| ({ kind: "message"; id: string; at: string; from: "pilot"; text: string; thread?: string; user: string; images?: string[]; command?: KatyCommand; attribution?: "unsure"; draft?: true; secretsKept?: true } & Who)
 	| { kind: "message"; id: string; at: string; from: "katy"; text: string; thread?: string; session: string; title?: string; titleDerived?: true; replyTo?: string; proposal?: true; via?: string; key?: string; attention?: Attention; plan?: KatyPlan; followUp?: FollowUpMark; takeover?: { question: string; outcome: "cancelled" | "deferred" | "taken"; until?: string }; breaktime?: BreakMark; winddown?: WindDownMark }
 	| { kind: "question"; id: string; at: string; text: string; options: KatyOption[]; recommended?: string; thread?: string; title?: string; titleDerived?: true; session: string; replyTo?: string; attention?: Attention; followUp?: FollowUpMark; takeover?: { deadline: string }; breaktime?: BreakMark; approval?: ApprovalAsk }
 	/** The pilot's pick; `from`: katy settled it from the pilot's message (`via: text`, katy-rpc 1.18.0), in `session`. */
@@ -878,12 +878,48 @@ function given(value: unknown): boolean {
 	return value !== undefined && value !== null && value !== "";
 }
 
-/** Someone's words as the log keeps them: trimmed, within MAX_TEXT, each credential in them redacted (secrets.ts). */
-function cleanText(value: unknown, what: string): string {
+/** Someone's words, trimmed and within MAX_TEXT, their credentials still in them. */
+function rawText(value: unknown, what: string): string {
 	const text = typeof value === "string" ? value.trim() : "";
 	if (!text) throw new KatyError(`Give ${what}.`, 400, "invalid");
 	if (text.length > MAX_TEXT) throw new KatyError(`This ${what} is too long (at most ${MAX_TEXT} characters).`, 413, "invalid");
-	return redactCredentials(text);
+	return text;
+}
+
+/** Someone's words as the log keeps them: trimmed, within MAX_TEXT, each credential in them redacted (secrets.ts). */
+const cleanText = (value: unknown, what: string): string => redactCredentials(rawText(value, what));
+
+/**
+ * What to do with a credential in the pilot's own words (katy-rpc 1.31.0): `ask` refuses (code `secret`) and says what was
+ * found, so the app can ask them; `remove` takes out all of it; `confirm`, from that refusal, keeps the text as it is.
+ * With neither, what the scrubber knows is removed and the answer says so (`redacted`).
+ */
+export type SecretsChoice = { secrets?: unknown; confirm?: unknown };
+/** Signs a refusal's `confirm`: this process's own, so only a text this katy showed the matches of can be confirmed. */
+const CONFIRM_KEY = randomBytes(32);
+const confirmOf = (text: string) => createHmac("sha256", CONFIRM_KEY).update(text).digest("hex");
+
+/**
+ * The pilot's words, their credentials dealt with as they chose, before anything is written. A refusal names each match's
+ * kind, level and place in the text as given, never its value, and has a `confirm` only when no match is certain (and the
+ * text is `keepable`).
+ */
+function pilotText(value: unknown, what: string, choice: SecretsChoice, keepable = true): { text: string; kept?: true; redacted?: true } {
+	const text = rawText(value, what);
+	const mode = given(choice.secrets) ? choice.secrets : given(choice.confirm) ? "ask" : undefined;
+	if (mode !== undefined && mode !== "ask" && mode !== "remove") throw new KatyError(`secrets is ask or remove, not ${JSON.stringify(mode)}.`, 400, "invalid");
+	const clean = mode === "remove" ? removeSecrets(text) : redactCredentials(text);
+	if (mode !== "ask") return { text: clean, ...(clean === text ? {} : { redacted: true as const }) };
+	const found = findSecrets(text);
+	if (!found.length) return { text: clean };
+	const sure = found.some((each) => each.level === "certain");
+	const confirm = sure || !keepable ? undefined : confirmOf(text);
+	if (confirm && choice.confirm === confirm) return { text, kept: true };
+	const from = (value as string).length - (value as string).trimStart().length;
+	const kinds = [...new Set(found.map((each) => each.kind))].join(", ");
+	throw Object.assign(new KatyError(`This ${what.replace(/^an? /, "")} looks like it holds a secret (${kinds}). Nothing was saved or sent to katy.`, 422, "secret"), {
+		details: { matches: found.map((each) => ({ ...each, start: each.start + from, end: each.end + from })), ...(confirm ? { confirm } : {}) },
+	});
 }
 
 /** A thread's title as the log keeps it: short, each credential in it redacted. */
@@ -2427,11 +2463,14 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		 * closed threads alike; a deleted one, and the Unsorted thread, are refused, and katy's retitle of one the pilot
 		 * titled (`titledBy: pilot`, katy-rpc 1.28.2) too. Not activity, and not handed to katy.
 		 */
-		async retitle(thread: unknown, title: unknown, by: { pilot: Pilot } | { session: string }) {
+		async retitle(thread: unknown, title: unknown, by: ({ pilot: Pilot } & SecretsChoice) | { session: string }) {
 			const name = cleanId(thread, "A thread");
 			if (name === UNSORTED_THREAD) throw new KatyError(`The ${UNSORTED_TITLE} thread keeps its title.`, 409, "invalid");
 			// One line: a pasted line break or tab is a space in a thread list. Its credentials are redacted, as every title is.
-			const named = cleanTitle(typeof title === "string" ? title.replace(/\s+/g, " ") : title);
+			const line = typeof title === "string" ? title.replace(/\s+/g, " ") : title;
+			// The pilot's own are checked first, as their messages are; there is no keeping one: a title is easily reworded.
+			const said = "pilot" in by && given(line) ? pilotText(line, "a title", { secrets: by.secrets }, false) : undefined;
+			const named = cleanTitle(said?.text ?? line);
 			const who = "pilot" in by ? { by: "pilot" as const, ...cleanPilot(by.pilot) } : { by: "katy" as const, session: by.session };
 			return locked(async () => {
 				// The claim is checked under the log's lock, which a take-over takes too: a session the claim left while this
@@ -2446,7 +2485,7 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 				if (found.title === named && !found.titleDerived && ("session" in by || found.titledBy === "pilot")) return { thread: name, title: named, changed: false };
 				const event: KatyEvent = { kind: "title", id: mint(), at: iso(), thread: name, title: named, ...who };
 				await appendNow(event);
-				return { thread: name, title: named, at: event.at, changed: true };
+				return { thread: name, title: named, at: event.at, changed: true, ...(said?.redacted ? { redacted: true as const } : {}) };
 			});
 		},
 		/**
@@ -3055,17 +3094,20 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 		},
 
 		/** The pilot's message, queued for katy's next hook-mode wait, even with no katy connected. */
-		async tell(text: unknown, pilot: Pilot, opts: { thread?: unknown; images?: unknown; command?: unknown; instruction?: unknown; draft?: boolean } = {}) {
+		async tell(text: unknown, pilot: Pilot, opts: { thread?: unknown; images?: unknown; command?: unknown; instruction?: unknown; draft?: boolean } & SecretsChoice = {}) {
 			const who = cleanPilot(pilot);
 			const images = cleanImages(opts.images);
+			const said = pilotText(text, "a message", opts);
 			let command: KatyCommand | undefined;
 			if (given(opts.command)) {
 				const name = String(opts.command).trim().replace(/^\/?katy:/, "");
 				if (!SLUG.test(name)) throw new KatyError(`A command is named like /katy:<name>, not ${JSON.stringify(opts.command)}.`, 400, "invalid");
-				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? redactCredentials(opts.instruction.trim()).slice(0, MAX_TEXT) : undefined;
+				const instruction = typeof opts.instruction === "string" && opts.instruction.trim() ? (said.kept ? redactCertain : redactCredentials)(opts.instruction.trim()).slice(0, MAX_TEXT) : undefined;
 				command = { name, ...(instruction ? { instruction } : {}) };
 			}
-			const body = cleanText(text, "a message");
+			const body = said.text;
+			const kept = said.kept ? { secretsKept: true as const } : {};
+			const redacted = said.redacted ? { redacted: true as const } : {};
 			const wanted = cleanThread(opts.thread).thread;
 			if (opts.draft && wanted) throw new KatyError("--draft starts a new thread; it cannot continue one.", 400, "invalid");
 			await revive(wanted);
@@ -3076,21 +3118,21 @@ export function createKatyChannel(localDir: string, options: { now?: () => numbe
 			if (current && (current.mode ?? "chat") === "chat") {
 				return locked(async () => {
 					const thread = cleanThread(opts.thread).thread ?? liveThread(foldOf(await events()), current.thread) ?? UNSORTED_THREAD;
-					const event: KatyEvent = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, thread, ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}) };
+					const event: KatyEvent = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, thread, ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}), ...kept };
 					await appendNow(event, { kind: "ack", at: iso(), ids: [event.id], session: current.session });
-					return { id: event.id, at: event.at, thread };
+					return { id: event.id, at: event.at, thread, ...redacted };
 				});
 			}
 			return locked(async () => {
 				const all = await events();
-				const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, ...(wanted ? { thread: wanted } : {}), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}), ...(opts.draft ? { draft: true as const } : {}) } as const;
+				const event = { kind: "message", id: randomUUID(), at: iso(), from: "pilot", text: body, ...(wanted ? { thread: wanted } : {}), ...who, ...(images.length ? { images } : {}), ...(command ? { command } : {}), ...(opts.draft ? { draft: true as const } : {}), ...kept } as const;
 				const thread = wanted ? foldOf(all).threads.get(wanted) : undefined;
 				if (thread?.draft) {
 					const original = all.find((each) => each.kind === "message" && each.from === "pilot" && each.draft && (each.thread ?? each.id) === wanted);
 					if (original?.kind === "message") await appendNow({ kind: "send-draft", id: randomUUID(), at: iso(), thread: wanted!, message: original.id, ...who }, event);
 					else await appendNow(event);
 				} else await appendNow(event);
-				return { id: event.id, at: event.at, thread: event.thread ?? event.id, ...(opts.draft ? { draft: true, draftAt: event.at } : {}) };
+				return { id: event.id, at: event.at, thread: event.thread ?? event.id, ...(opts.draft ? { draft: true, draftAt: event.at } : {}), ...redacted };
 			});
 		},
 

@@ -983,7 +983,7 @@ export const COMMANDS: Command[] = [
 		async run(params, env) {
 			// The CLI's --images takes one comma-separated value; rpc may send a list.
 			const images = list(params, "images").concat(list(params, "image")).flatMap((names) => names.split(",")).map((name) => name.trim()).filter(Boolean);
-			return tagThread(env, params, await open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction"), draft: flag(params, "draft") }), "pilot");
+			return tagThread(env, params, await open(env).channel.tell(str(params, "text"), pilot(params), { thread: param(params, "thread"), images, command: param(params, "command"), instruction: param(params, "instruction"), draft: flag(params, "draft"), secrets: param(params, "secrets"), confirm: param(params, "confirm") }), "pilot");
 		},
 	},
 	{
@@ -1193,7 +1193,7 @@ export const COMMANDS: Command[] = [
 		gist: "Retitles a thread, katy's or the pilot's word, when its first message made a poor title; idempotent",
 		async run(params, env) {
 			const { channel } = open(env);
-			const by = given(param(params, "pilot")) ? { pilot: pilot(params) } : { session: str(params, "session") };
+			const by = given(param(params, "pilot")) ? { pilot: pilot(params), secrets: param(params, "secrets") } : { session: str(params, "session") };
 			return channel.retitle(str(params, "thread"), str(params, "title"), by);
 		},
 	},
