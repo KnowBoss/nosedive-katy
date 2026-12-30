@@ -253,6 +253,7 @@ still prints its JSON).
 `read`, `no-word`, `no-hero`, `no-app`, `busy` (the log stayed locked: retry), `no-pilot`, `not-saved`, `refused` (the remote refuses the state ref's push for good), `unknown-command`,
 `not-katy` (a pilot-side write from neither katy's session nor an app's rpc while a session is katy: [One katy, one writer](#one-katy-one-writer)),
 `untested-setup` (a publishing command while the session's setup is untested and the pilot hasn't said yes: [Tested setups and the doctor](#tested-setups-and-the-doctor)),
+`secret` (`tell` or the pilot's `thread-title` with `secrets: ask`, over a text that looks like it holds one: `details` says what and where),
 `unapproved-model` (a command whose work reaches a KnowBoss repo while the session's working model isn't approved; no yes lifts it: [Approved models for KnowBoss repos](#approved-models-for-knowboss-repos));
 `katy:rpc` adds `version`, `rpc-running` and `parse`.
 
@@ -260,10 +261,25 @@ Every text katy writes to its log as someone's words (a message, question, title
 `ask`, `propose`, `close --finding` and its follow-ups, the app's `tell`, a signal's free text, and the chat hooks'
 prompts and replies) has each credential in it replaced by `<redacted>` first, by one scrubber
 (`lib/katy/secrets.ts`): API keys and tokens by their prefixes, JWTs, Authorization and Bearer values, `password=` style
-pairs (env-style names such as `DB_PASSWORD=` too), PEM private keys, connection-string keys, signed URLs' signatures
+pairs (env-style names such as `DB_PASSWORD=` too; a variable's name, `$DB_PASSWORD`, is kept), PEM private keys, connection-string keys, signed URLs' signatures
 and a URL's `user:password@`. The rest of the text is kept; ids, git shas and ordinary URLs are untouched. A label that
 names something (an option's button, a handoff's `--from`) and looks like a credential is refused (`invalid`), never
 redacted. The state save runs the same scrubber on every event again before the push.
+
+The pilot's own words can be asked about instead of scrubbed silently (katy-rpc 1.31.0, over `katy:rpc`):
+
+- `tell` with `secrets: "ask"` writes nothing when the text looks like it holds a secret, and fails with code `secret`.
+  `details.matches` lists each one's `kind`, `level` and place (`start`, `end`, in the text as sent), never its value.
+  `level` is `certain` for a credential's own format, `maybe` for what only the pilot knows: `password: …`, "my password
+  is …", a PIN, a card number.
+- `secrets: "remove"` sends the text with all of them replaced by `<redacted>`.
+- When every match is a `maybe`, `details.confirm` is a code: `tell` the same text with it (`confirm`) and the text is
+  kept exactly, in katy's log and the state ref. It holds for that text alone, while this rpc runs. A certain one can
+  only be removed or edited out.
+- With neither, the scrubber works as above, and the answer has `redacted: true` when it changed the text.
+- `thread-title` with `pilot` takes `secrets` too, with no `confirm`: reword it, or remove.
+
+Images aren't read, and neither is what the pilot types straight into the agent's own prompt before its model sees it.
 
 ## Modes
 
@@ -979,6 +995,8 @@ changed (refetch `efforts`, `pr` and `thread`). 1.3.0 added the `effort` event, 
 lists.
 
 1.29.0 adds draft threads: `tell` takes `draft`, `thread` exposes `draft`, `draftAt` and, after release, `sentAt`, and `send-draft` releases the original message without changing its timestamp. `wait` and `inbox` never deliver a draft before release.
+
+1.31.0 adds the secret check on the pilot's words: `secrets` and `confirm` on `tell`, `secrets` on the pilot's `thread-title`, the `secret` code with its `details`, and `redacted` on their answers.
 
 `key`, on any app-side write (`tell`, `answer`, the thread actions, the requests, `approval`), makes it idempotent: a
 resend with the same key stores nothing and answers with the first item, `"duplicate":true`. Give each item a key of its

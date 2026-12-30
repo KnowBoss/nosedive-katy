@@ -10,7 +10,7 @@ import { changesFrom, checkedBrainKeys, CLAIM, listTree, recordCheckedBrainKeys,
 import { BRAIN_MIGRATION, readEfforts, readSwitching, switchingFile, takeSwitching } from "./efforts.ts";
 import { unarchived } from "./rotate.ts";
 import { archivedLog } from "./log-archive.ts";
-import { redactCredentials } from "./secrets.ts";
+import { redactCertain, redactCredentials } from "./secrets.ts";
 import { frontMatter, isPilotDoc, warnBarePilot } from "./pilot-kind.ts";
 
 export { BRAIN_MIGRATION };
@@ -200,13 +200,14 @@ export function redact(text: string, secrets: readonly string[] = []): string {
  * or by a path that skips them, still never reaches the state ref.
  */
 export function scrubEvents(events: readonly KatyEvent[], secrets: readonly string[] = []): KatyEvent[] {
-	const walk = (value: unknown, key?: string): unknown => {
-		if (typeof value === "string") return key === "token" && value ? "<redacted>" : redact(redactCredentials(value), secrets);
-		if (Array.isArray(value)) return value.map((each) => walk(each));
-		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, walk(each, name)]));
+	// A message the pilot was asked about and sent as it is (`secretsKept`) keeps its maybes; a certain one never does.
+	const walk = (value: unknown, scrub: (text: string) => string, key?: string): unknown => {
+		if (typeof value === "string") return key === "token" && value ? "<redacted>" : redact(scrub(value), secrets);
+		if (Array.isArray(value)) return value.map((each) => walk(each, scrub));
+		if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, walk(each, scrub, name)]));
 		return value;
 	};
-	return events.map((event) => walk(event) as KatyEvent);
+	return events.map((event) => walk(event, event.kind === "message" && event.from === "pilot" && event.secretsKept ? redactCertain : redactCredentials) as KatyEvent);
 }
 
 /** What makes an event the same on two machines: its id where it has one, else the whole event. */

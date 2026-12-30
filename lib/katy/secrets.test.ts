@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createKatyChannel, KATY_DIR, type KatyChannel, type KatyEvent } from "./channel.ts";
-import { redactCredentials } from "./secrets.ts";
+import { findSecrets, redactCertain, redactCredentials, removeSecrets } from "./secrets.ts";
 import { scrubEvents } from "./state.ts";
 import { tempDir } from "./test-hero.ts";
 
@@ -46,6 +46,12 @@ const CLASSES: Array<{ name: string; text: string; secret: string; after: string
 	{ name: "env-style password", text: "DB_PASSWORD=fakeEnvPass1", secret: "fakeEnvPass1", after: "DB_PASSWORD=<redacted>" },
 	{ name: "env-style token", text: "export GITHUB_TOKEN=fakeEnvToken22", secret: "fakeEnvToken22", after: "export GITHUB_TOKEN=<redacted>" },
 	{ name: "env-style cloud secret", text: `AWS_SECRET_ACCESS_KEY=${"w".repeat(40)}`, secret: "w".repeat(40), after: "AWS_SECRET_ACCESS_KEY=<redacted>" },
+	{ name: "Stripe key", text: `pay with sk_${"live"}_${"s".repeat(24)} ok`, secret: "s".repeat(24), after: "pay with <redacted> ok" },
+	{ name: "Stripe webhook secret", text: `wh${"sec"}_${"w".repeat(32)}`, secret: "w".repeat(32), after: "<redacted>" },
+	{ name: "SendGrid key", text: `SG.${"a".repeat(22)}.${"b".repeat(43)}`, secret: "b".repeat(43), after: "<redacted>" },
+	{ name: "Hugging Face token", text: `hf_${"h".repeat(34)}`, secret: "h".repeat(34), after: "<redacted>" },
+	{ name: "DigitalOcean token", text: `dop_v1_${"a1".repeat(32)}`, secret: "a1".repeat(32), after: "<redacted>" },
+	{ name: "Shopify token", text: `shp${"at"}_${"c3".repeat(16)}`, secret: "c3".repeat(16), after: "<redacted>" },
 ];
 
 for (const each of CLASSES) {
@@ -89,13 +95,75 @@ test("the new shapes stay linear: long runs that almost match redact in under a 
 		"x://u:p:".repeat(size / 8),
 		"_token".repeat(size / 6),
 		`_password${"=".repeat(size)}`,
+		"password is ".repeat(size / 12),
+		`password is ${" ".repeat(size)}`,
+		"4 ".repeat(size / 2),
+		"SG.a".repeat(size / 4),
+		"<redacted".repeat(size / 9),
 	];
 	for (const text of adversarial) {
 		const start = Date.now();
 		redactCredentials(text);
+		findSecrets(text);
 		const took = Date.now() - start;
 		assert.ok(took < 1000, `${JSON.stringify(text.slice(0, 24))}… took ${took} ms`);
 	}
+});
+
+/** What only the pilot can settle: asked about, never scrubbed silently. */
+const ASKED: Array<{ text: string; kind: string; after: string }> = [
+	{ text: "my password is hunter22.", kind: "password or key", after: "my password is <redacted>." },
+	{ text: "the api key is \"abc-123-def\"", kind: "password or key", after: "the api key is \"<redacted>\"" },
+	{ text: "PIN is 4821, thanks", kind: "PIN", after: "PIN is <redacted>, thanks" },
+	{ text: "card 4111 1111 1111 1111 exp 12/30", kind: "card number", after: "card <redacted> exp 12/30" },
+	{ text: "amex 378282246310005", kind: "card number", after: "amex <redacted>" },
+];
+
+test("findSecrets finds every class the scrubber knows, says where, and never holds its value", () => {
+	for (const each of CLASSES) {
+		const found = findSecrets(each.text);
+		assert.ok(found.some((match) => each.text.slice(match.start, match.end).includes(each.secret)), each.name);
+		assert.ok(!JSON.stringify(found).includes(each.secret), each.name);
+		assert.equal(removeSecrets(each.text), each.after, each.name);
+	}
+	assert.deepEqual(findSecrets(`a ghp_${"f".repeat(36)} b`), [{ kind: "GitHub token", level: "certain", start: 2, end: 42 }]);
+	assert.deepEqual(findSecrets(`token=ghp_${"f".repeat(36)}`), [{ kind: "GitHub token", level: "certain", start: 6, end: 46 }], "one match, the surer kind");
+});
+
+test("passwords said in a sentence, PINs and card numbers are asked about, not scrubbed", () => {
+	for (const each of ASKED) {
+		assert.deepEqual(findSecrets(each.text).map(({ kind, level }) => ({ kind, level })), [{ kind: each.kind, level: "maybe" }], each.text);
+		assert.equal(redactCredentials(each.text), each.text);
+		assert.equal(removeSecrets(each.text), each.after);
+	}
+});
+
+test("ordinary text is not asked about: ids, shas, numbers, talk of passwords, and a secret's stand-in", () => {
+	for (const text of [
+		"019fc860-8718-77d3-9554-731b964e6b15", "sha 6c152f3a1b2c3d4e5f60718293a4b5c6d7e8f901", "at 1767052800000 ms, order 4111111111111112",
+		"the password is wrong", "my password is not working", "the token is expired", "the token is 2048", "the pin is missing", "phone +1 604 555 0199",
+		"https://github.com/example/repo/pull/12?tab=files#diff-1", "Bearer of bad news",
+		"GITHUB_TOKEN=$GITHUB_TOKEN", "password: ${DB_PASSWORD}", "password=***", "password=<redacted> and https://<redacted>@host.example.com", "key: <redacted private key>",
+	]) assert.deepEqual(findSecrets(text), [], text);
+});
+
+test("nothing found means nothing scrubbed, and a text with its secrets removed holds none: 4000 random texts", () => {
+	const pieces = [...CLASSES.map((each) => each.text), ...ASKED.map((each) => each.text), "<redacted>", "$TOKEN", "password", "token:", "authorization", "bearer ", "is ", "=", ": ", "\"", "&sig=", "://", "a:b@", "@", " ", "\n", ",", "x1", "eyJ", ".", "-----BEGIN PRIVATE KEY-----", "4111"];
+	let seed = 7;
+	const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+	let clean = 0;
+	for (let n = 0; n < 4000; n++) {
+		const text = Array.from({ length: 1 + Math.floor(random() * 6) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
+		const found = findSecrets(text);
+		if (!found.length) {
+			clean++;
+			assert.equal(redactCredentials(text), text, JSON.stringify(text));
+		}
+		for (let at = 1; at < found.length; at++) assert.ok(found[at]!.start >= found[at - 1]!.end, "matches are in order and apart");
+		const removed = removeSecrets(text);
+		assert.deepEqual(findSecrets(removed), [], JSON.stringify([text, removed]));
+	}
+	assert.ok(clean > 100, `some texts held none (${clean})`);
 });
 
 const PILOT = { user: "test-pilot", via: "test-app" };
@@ -169,4 +237,68 @@ test("the state save scrubs credentials from events logged before the gates did,
 	const [scrubbed] = scrubEvents(old) as unknown as Array<{ id: string; text: string }>;
 	assert.equal(scrubbed!.text, "old use <redacted> now");
 	assert.equal(scrubbed!.id, "m1", "ids are kept");
+});
+
+type Refusal = Error & { code?: string; status?: number; details?: { matches: Array<{ kind: string; level: string; start: number; end: number }>; confirm?: string } };
+const refusal = async (work: Promise<unknown>): Promise<Refusal> => work.then(() => assert.fail("it should be refused"), (error: Refusal) => error);
+
+test("tell with secrets: ask refuses a credential, says what and where, never its value, and writes nothing", async () => {
+	const { channel, log } = await setup();
+	const before = log();
+	const token = `ghp_${"A".repeat(36)}`;
+	const text = `  use ${token} please`;
+	const error = await refusal(channel.tell(text, PILOT, { secrets: "ask" }));
+	assert.equal(error.code, "secret");
+	assert.equal(error.details!.matches.length, 1);
+	const [match] = error.details!.matches;
+	assert.equal(text.slice(match!.start, match!.end), token, "the place is in the text as the app gave it");
+	assert.equal(error.details!.confirm, undefined, "a certain one can't be sent as it is");
+	assert.ok(!JSON.stringify([error.message, error.details]).includes(token));
+	assert.equal(log(), before);
+	const removed = await channel.tell(text, PILOT, { secrets: "remove" });
+	assert.equal((removed as { redacted?: true }).redacted, true);
+	assert.ok(log().includes("use <redacted> please") && !log().includes(token));
+});
+
+test("a maybe is kept exactly with the refusal's confirm, for that text alone, through the state save too", async () => {
+	const { channel, log } = await setup();
+	const text = "The password: field is empty, my password is hunter22";
+	const { details } = await refusal(channel.tell(text, PILOT, { secrets: "ask" }));
+	assert.deepEqual(details!.matches.map((match) => match.level), ["maybe", "maybe"]);
+	const confirm = details!.confirm!;
+	assert.equal((await refusal(channel.tell(`${text}!`, PILOT, { secrets: "ask", confirm }))).code, "secret", "another text is asked about again");
+	assert.equal((await refusal(channel.tell(`${text} ghp_${"C".repeat(36)}`, PILOT, { confirm }))).code, "secret");
+	const told = await channel.tell(text, PILOT, { secrets: "ask", confirm });
+	assert.equal((told as { redacted?: true }).redacted, undefined);
+	const events = log().trim().split("\n").map((line) => JSON.parse(line) as KatyEvent);
+	const mine = events.find((event) => "id" in event && event.id === told.id)!;
+	assert.equal((mine as { text: string }).text, text);
+	assert.equal((scrubEvents([mine])[0] as { text: string }).text, text, "the state save keeps it");
+	const forged = { ...mine, text: `x ghp_${"D".repeat(36)}` } as KatyEvent;
+	assert.equal((scrubEvents([forged])[0] as { text: string }).text, "x <redacted>", "never a certain one");
+	const heard = await channel.wait("s1", 0);
+	assert.ok(JSON.stringify(heard).includes("The password: field is empty"), "katy hears the exact words");
+});
+
+test("an app that doesn't ask gets the scrubber as before, and is told; a plain message is untouched", async () => {
+	const { channel, log } = await setup();
+	const told = await channel.tell("password=not-a-real-pass1 then, my password is hunter22", PILOT);
+	assert.equal((told as { redacted?: true }).redacted, true);
+	assert.ok(log().includes("password=<redacted> then, my password is hunter22"));
+	assert.ok(!("redacted" in await channel.tell("plain words", PILOT)));
+	assert.ok(!("redacted" in await channel.tell("plain words", PILOT, { secrets: "ask" })));
+	assert.equal((await refusal(channel.tell("hi", PILOT, { secrets: "yes" }))).code, "invalid");
+	assert.equal(redactCertain("password=abc1 and AccountKey=abc1"), "password=abc1 and AccountKey=<redacted>");
+});
+
+test("the pilot's title is asked about too, and can only be edited or cleaned", async () => {
+	const { channel, log } = await setup();
+	const { thread } = await channel.tell("hi", PILOT);
+	const before = log();
+	const error = await refusal(channel.retitle(thread!, "Rotate password: hunter22", { pilot: PILOT, secrets: "ask" }));
+	assert.equal(error.code, "secret");
+	assert.equal(error.details!.confirm, undefined);
+	assert.equal(log(), before);
+	const named = await channel.retitle(thread!, "Rotate password: hunter22", { pilot: PILOT, secrets: "remove" });
+	assert.equal(named.title, "Rotate password: <redacted>");
 });
