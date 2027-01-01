@@ -33,10 +33,10 @@ const PUBLISHING: [string, Record<string, unknown>][] = [
 
 const code = async (name: string, params: Record<string, unknown>, cwd: string) => (await runCommand(name, params, { cwd }).catch((e) => e)).code as string | undefined;
 
-test("the vendored list is Opus 5.5 and Opus 5.6, today, matched loosely; no model is not approved", () => {
-	assert.deepEqual(APPROVED_MODELS, ["Opus 5.5", "Opus 5.6"]);
-	for (const name of ["claude-opus-5-5", "Opus 5.5", "anthropic/claude-opus-5-5", "claude-opus-5-5[1m]", "claude-opus-5-6", "Opus 5.6", "anthropic/claude-opus-5-6", "claude-opus-5-6[1m]"]) assert.equal(approvedModel(name), true, name);
-	for (const name of ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-7", "gpt-5.5", "", null]) assert.equal(approvedModel(name), false, String(name));
+test("the vendored list is Opus 5.5, Opus 5.6, GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra, today, matched loosely; no model is not approved", () => {
+	assert.deepEqual(APPROVED_MODELS, ["Opus 5.5", "Opus 5.6", "GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.3 Astra"]);
+	for (const name of ["claude-opus-5-5", "Opus 5.5", "anthropic/claude-opus-5-5", "claude-opus-5-5[1m]", "claude-opus-5-6", "Opus 5.6", "anthropic/claude-opus-5-6", "claude-opus-5-6[1m]", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra", "openai/gpt-6.2-sol", "GPT-6.3 Astra"]) assert.equal(approvedModel(name), true, name);
+	for (const name of ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-7", "gpt-5.5", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.3-sol", "gpt-6-astra", "gpt-6.2", "", null]) assert.equal(approvedModel(name), false, String(name));
 });
 
 test("a KnowBoss repo is one on github.com/KnowBoss, in any form git takes; a brief names one by its slug", () => {
@@ -129,7 +129,7 @@ test("the refusal names the model, where it came from, and the approved list; no
 	const said = unapprovedModel("katy:push", "claude-sonnet-5", "observed", ["github.com/KnowBoss/x"])!;
 	assert.match(said, /katy:push reaches github\.com\/KnowBoss\/x/);
 	assert.match(said, /working model is claude-sonnet-5 \(observed\)/);
-	assert.match(said, /approved models are Opus 5\.5, Opus 5\.6 \(lib\/katy\/approved-models\.ts\)/);
+	assert.match(said, /approved models are Opus 5\.5, Opus 5\.6, GPT-6\.2 Sol, GPT-6\.2 Astra, GPT-6\.3 Astra \(lib\/katy\/approved-models\.ts\)/);
 	assert.match(said, /katy:setup --confirm\) doesn't lift this/);
 	// The fix it names is a switch of the model the session runs on, never a claim made to katy.
 	assert.match(said, /Switch the session to an approved model in the harness itself \(in Claude Code, \/model\)/);
@@ -149,7 +149,7 @@ test("in a KnowBoss hero an unapproved model is refused every publishing command
 	const cwd = { cwd: hero };
 	const connected = await runCommand("connect", { session: "s1", harness: "codex", model: "gpt-5.5" }, cwd);
 	const setup = connected.setup as { approved: boolean; approvedModels: string[]; pending: boolean };
-	assert.deepEqual([setup.approved, setup.approvedModels, setup.pending], [false, ["Opus 5.5", "Opus 5.6"], true]);
+	assert.deepEqual([setup.approved, setup.approvedModels, setup.pending], [false, ["Opus 5.5", "Opus 5.6", "GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.3 Astra"], true]);
 	const refused = await runCommand("push", {}, cwd).catch((e) => e);
 	assert.deepEqual([refused.code, refused.status], ["unapproved-model", 423], "the stricter gate answers first");
 	assert.match(refused.message, /gpt-5\.5 \(self-reported\).*Opus 5\.5/);
