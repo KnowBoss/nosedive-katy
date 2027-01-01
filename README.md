@@ -163,7 +163,7 @@ PR once katy has run on a new setup end to end. Today it is Claude Code (`claude
 
 Stricter than the tested setups, and for every pilot: only an approved model may do work in KnowBoss repos. The list is
 katy's own, [`lib/katy/approved-models.ts`](lib/katy/approved-models.ts), vendored beside the tested setups and changed
-only through a reviewed PR; today it is Opus 5.5 and Opus 5.6, matched loosely as above.
+only through a reviewed PR; today it is Opus 5.5, Opus 5.6, GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra, matched loosely as above.
 
 - Onboard's and connect's `setup` (and `katy:setup`'s) carry `approved` (whether the working model is on the list),
   `approvedModels` and `approvedFile`.

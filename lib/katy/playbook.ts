@@ -79,7 +79,7 @@ nothing that publishes until that turn ends. Don't argue with it: when the obser
 \`--model <that id>\`; switching back to your claimed model clears the warning.
 
 Stricter, for every pilot: only an approved model may do work in KnowBoss repos (github.com/KnowBoss/*). The list is
-katy's own (onboard's \`setup.approvedModels\`, \`lib/katy/approved-models.ts\`; today Opus 5.5 and Opus 5.6), and \`setup.approved\`
+katy's own (onboard's \`setup.approvedModels\`, \`lib/katy/approved-models.ts\`; today Opus 5.5, Opus 5.6, GPT-6.2 Sol, GPT-6.2 Astra and GPT-6.3 Astra), and \`setup.approved\`
 says whether your working model is on it. While it isn't, katy refuses each command whose work reaches a KnowBoss repo
 with code \`unapproved-model\`, naming your model and the list: a publishing command in a hero whose origin is a KnowBoss
 repo, \`katy:agent --worktree\` on a KnowBoss clone (a mirror is followed to the repo doc or remote it stands for), and
