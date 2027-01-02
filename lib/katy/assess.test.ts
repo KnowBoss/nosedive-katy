@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { assessCommand, assessmentDue, azSource, chunksFor, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
+import { assessCommand, assessmentDue, azSource, chunksFor, newestAssessment, ghSource, katyMetrics, linkAllowed, plannedBranches, pull, renderReport, runBig, targetOf, trunkHealth, unsafeLines, windowsFor, writeReport, type Pull } from "./assess.ts";
 import { runCommand } from "./commands.ts";
 import { findHero } from "./hero.ts";
 import { parseOrigin, providerFor, type Runner } from "./pr.ts";
@@ -1140,6 +1140,29 @@ test("reports to an effort: its name means its branch; a bad section value is a 
 		assert.deepEqual([w.branch, w.effort, w.created], ["nosedive/effort/quality", "quality", true]);
 		const due = ((await runCommand("onboard", {}, { cwd: main, now: () => NOW })).due as Record<string, any>[])[0]!;
 		assert.deepEqual([due.every, due.target.effort, due.warnings.length], [14, "quality", 1]);
+	} finally {
+		t.done();
+	}
+});
+
+test("reports to an effort that only its own branch on origin holds, in either folder efforts live in", async () => {
+	const t = team(1);
+	try {
+		const { main } = t.machines[0]!;
+		const config = { reportsTo: "quality" } as Parameters<typeof targetOf>[1];
+		const effort = "efforts/quality/01a25000-0000-7000-8000-00000000e001.md";
+		for (const branch of ["nosedive/effort/quality", "nosedive/katy/effort/quality"]) {
+			sh(main, "checkout", "-q", "-B", "held", "origin/main");
+			commit(main, "effort", {
+				[effort]: `---\nkind: katy:effort\nid: 01a25000-0000-7000-8000-00000000e001\nname: quality\ngist: g\nmeta:\n  lead: test-pilot\n  hero-branch: ${branch}\n---\n\n# quality\n`,
+				".nosedive/config.yaml": `${readFileSync(join(main, ".nosedive", "config.yaml"), "utf8")}  - ${effort}\n`,
+			});
+			sh(main, "push", "-q", "origin", `held:refs/heads/${branch}`);
+			sh(main, "checkout", "-q", "--detach", "origin/main");
+			assert.deepEqual(await targetOf(main, config, "main"), { branch, effort: "quality" });
+			sh(main, "push", "-q", "origin", `:refs/heads/${branch}`);
+			assert.deepEqual(await targetOf(main, config, "main"), { branch: "quality", effort: null });
+		}
 	} finally {
 		t.done();
 	}

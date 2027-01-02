@@ -257,6 +257,21 @@ test("a switch refuses a local branch of the effort's name that records elsewher
 	}
 });
 
+test("an effort whose branch is under nosedive/katy/effort is found on a machine with no local branch for it", async () => {
+	const t = team(2);
+	try {
+		const [a, b] = t.machines as [(typeof t.machines)[0], (typeof t.machines)[0]];
+		await createEffort(a, "alpha", { branch: "nosedive/katy/effort/alpha" });
+		await createEffort(a, "beta");
+		sh(b.main, "fetch", "-q", "origin");
+		assert.deepEqual((await listEfforts(b)).efforts.map((e) => [e.name, e.branch, e.local]), [["alpha", "nosedive/katy/effort/alpha", null], ["beta", "nosedive/effort/beta", null]]);
+		assert.equal((await switchEffort(b, "alpha")).branch, "alpha");
+		assert.equal(sh(b.main, "rev-parse", "--abbrev-ref", "alpha@{upstream}"), "origin/nosedive/katy/effort/alpha");
+	} finally {
+		t.done();
+	}
+});
+
 test("an effort of another pilot is switched to as its helper, writing nothing; a branch only origin has gets a local branch", async () => {
 	const t = team(2);
 	try {

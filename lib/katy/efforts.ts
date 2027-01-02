@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { KatyError } from "./channel.ts";
 import { renameBusySync } from "./busy-rename.ts";
 import { catFileBatch } from "./catfile.ts";
-import { branchOfRef, DIVE_BRANCH, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
+import { branchOfRef, DIVE_BRANCH, EFFORT_BRANCHES, git, headBranch, must, out1, parseWorktreeList, recordTargets, trunkOf } from "./gitx.ts";
 import { effortMint } from "./effort-mint.ts";
 import { type Category, type EffortRoot, frontOf, heroPrOf, type IterationEntry, iterationsOf, metaLines, readEffortRoot, rewritable, type Stage, unq } from "./effort-root.ts";
 import { HERO_MODE, isHeroMode } from "./hero-mode.ts";
@@ -463,7 +463,7 @@ export async function effortsAt(main: string, rev: string): Promise<Effort[]> {
 async function sources(main: string, pilot: string): Promise<string[]> {
 	const [trunk, head] = await Promise.all([trunkOf(main), out1(main, ["rev-parse", "-q", "--verify", "HEAD^{commit}"])]);
 	const trunkRef = `refs/remotes/origin/${trunk}`;
-	const patterns = ["refs/heads/", "refs/remotes/origin/nosedive/effort/", `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`];
+	const patterns = ["refs/heads/", ...EFFORT_BRANCHES.map((b) => `refs/remotes/origin/${b}`), `refs/remotes/origin/nosedive/pilot/${pilot}`, `refs/remotes/origin/nosedive/pilot/${pilot}/`];
 	// for-each-ref's match: the whole name, or a prefix up to a slash. The trunk's pattern only finds the trunk's tip.
 	const branchRef = (ref: string) => patterns.some((p) => ref === p || ref.startsWith(p.endsWith("/") ? p : `${p}/`));
 	const listed = await out1(main, ["for-each-ref", "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)", trunkRef, ...patterns]);

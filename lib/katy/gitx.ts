@@ -169,5 +169,8 @@ export function parseWorktreeList(porcelain: string): { path: string; branch: st
 		.filter((w) => w.path);
 }
 
+/** Where effort branches live on origin: katy's default, and the folder heroes that keep all of katy's branches together use. */
+export const EFFORT_BRANCHES: readonly string[] = ["nosedive/effort/", "nosedive/katy/effort/"];
+
 /** A dive branch's name: `nosedive-<token>-<dive id>`. */
 export const DIVE_BRANCH = /^nosedive-([0-9a-f]{12})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
