@@ -191,6 +191,11 @@ test("katy:pr --ensure refuses, with a hint, a branch that is mostly another pil
 			assert.equal(r.action, "refused", `dryRun ${dryRun}`);
 			assert.match(r.hint!, /5 of nosedive\/pilot\/test-pilot's 6 commits not on main are nosedive\/pilot\/other-pilot's, whose own PR into main carries them: no PR made/);
 		}
+		// The same when that branch is an effort's, in either folder efforts live in.
+		for (const [from, to] of [["pilot/other-pilot", "effort/alpha"], ["effort/alpha", "katy/effort/alpha"]] as const) {
+			sh(a.main, "push", "-q", "origin", `bridge~1:refs/heads/nosedive/${to}`, `:refs/heads/nosedive/${from}`);
+			assert.match((await ensurePr({ main: a.main, branch: BRANCH, provider: prov(ADO, host.run) })).hint!, new RegExp(`are nosedive/${to}'s`));
+		}
 		assert.ok(!host.calls.some((c) => c.includes("create")), "no duplicate PR");
 
 		// Mostly its own work: made as usual.

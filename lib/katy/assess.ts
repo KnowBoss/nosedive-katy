@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { KatyError } from "./channel.ts";
 import { uuid7 } from "./efforts.ts";
-import { git, out1, trunkOf, why } from "./gitx.ts";
+import { EFFORT_BRANCHES, git, out1, trunkOf, why } from "./gitx.ts";
 import type { Hero } from "./hero.ts";
 import { editTree } from "./live-state.ts";
 import { execFile } from "node:child_process";
@@ -844,7 +844,7 @@ export async function qualityOf(heroDir: string, trunk?: string): Promise<Qualit
 export async function targetOf(heroDir: string, config: QualityConfig, trunk: string): Promise<{ branch: string; effort: string | null }> {
 	const want = config.reportsTo;
 	if (!want || want === trunk) return { branch: trunk, effort: null };
-	const effortRefs = (await out1(heroDir, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin/nosedive/effort/"]))?.split("\n").filter(Boolean) ?? [];
+	const effortRefs = (await out1(heroDir, ["for-each-ref", "--format=%(refname)", ...EFFORT_BRANCHES.map((b) => `refs/remotes/origin/${b}`)]))?.split("\n").filter(Boolean) ?? [];
 	for (const rev of ["HEAD", `refs/remotes/origin/${trunk}`, ...effortRefs]) {
 		if ((await git(heroDir, ["rev-parse", "-q", "--verify", `${rev}^{commit}`])).code !== 0) continue;
 		const hit = (await effortsAt(heroDir, rev).catch(() => [])).find((e) => e.name === want);
